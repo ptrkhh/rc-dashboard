@@ -1394,7 +1394,12 @@ $('#relay-form').addEventListener('submit', e => {
   const password = $('#relay-password').value;
   postRelay({ on: true, name, ...(password && { password }) });
 });
-$('#relay-off').onclick = () => postRelay({ on: false });
+// From a relay origin, Off cuts this very connection and only the host can undo it.
+$('#relay-off').onclick = () => {
+  const onRelay = !!relay.url && new URL(relay.url).origin === location.origin;
+  if (onRelay && !confirm('Turn off remote access? Only the host itself can turn it back on.')) return;
+  postRelay({ on: false });
+};
 
 /* ---------- Folder picker ----------
    A touch-friendly modal that browses server directories from "/", plus
