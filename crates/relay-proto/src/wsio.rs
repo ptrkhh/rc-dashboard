@@ -40,7 +40,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsIo<S> {
         let this = self.get_mut();
         // Same rule as chat/ws.rs: a tick with nothing heard since the last one is a dead peer.
         if let Some(i) = this.ping.as_mut() {
-            if i.poll_tick(cx).is_ready() {
+            // `while`, not `if`: only a Pending poll arms the timer's waker, and an idle
+            // tunnel has nothing else to wake this reader.
+            while i.poll_tick(cx).is_ready() {
                 if !std::mem::take(&mut this.heard) {
                     return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
                 }
@@ -137,18 +139,38 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn silent_peer_times_out() {
         let every = Duration::from_millis(50);
-        // The peer never reads, so it never answers a Ping.
+        // The peer never reads, so it never answers a Ping. No `timeout` around the
+        // read: its timer would re-poll the read and hide a missing interval waker.
         let (mut a, _silent) = pair(Some(every)).await;
-        let err = tokio::time::timeout(every * 3, a.read(&mut [0; 16])).await.expect("errors within 3 intervals").unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        let reader = tokio::spawn(async move { a.read(&mut [0; 16]).await });
+        tokio::time::sleep(every * 3).await;
+        assert!(reader.is_finished(), "errors within 3 intervals on its own timer");
+        assert_eq!(reader.await.unwrap().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn answering_peer_stays_up() {
+    async fn idle_reader_keeps_pinging_an_answering_peer() {
+        use futures_util::StreamExt;
         let every = Duration::from_millis(50);
-        let (mut a, mut b) = pair(Some(every)).await;
+        let (a, b) = duplex(64 * 1024);
+        let a = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut b = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let mut a = WsIo::new(a, Some(every));
+        let reader = tokio::spawn(async move { a.read(&mut [0; 16]).await });
         // Reading is what makes tungstenite send the Pong.
-        tokio::spawn(async move { b.read(&mut [0; 16]).await });
-        assert!(tokio::time::timeout(every * 10, a.read(&mut [0; 16])).await.is_err(), "still reading, no error");
+        let pings = tokio::spawn(async move {
+            let mut n = 0;
+            while let Some(Ok(m)) = b.next().await {
+                if m.is_ping() {
+                    n += 1;
+                }
+            }
+            n
+        });
+        tokio::time::sleep(every * 10).await;
+        assert!(!reader.is_finished(), "an answering peer is never timed out");
+        reader.abort();
+        let n = pings.await.unwrap();
+        assert!(n >= 9, "one Ping per interval while idle, got {n}");
     }
 }
