@@ -40,6 +40,7 @@
     <div class="topbar-actions">
       <span class="health"><span id="health" class="dot"></span><span id="health-label">Connecting…</span></span>
       <button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>
+      <button id="relay-open" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>
       <button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>
     </div>
@@ -108,6 +109,32 @@
     <div class="setup-foot">
       <button id="rename-cancel" class="btn-ghost" type="button">Cancel</button>
       <button class="btn-launch" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="relay" class="dialog" aria-label="Remote access">
+  <form id="relay-form" class="dialog-body">
+    <div class="dialog-head">
+      <h2 class="dialog-title">Remote access</h2>
+      <button id="relay-close" class="icon-btn" type="button" aria-label="Close"></button>
+    </div>
+    <div class="setup-body">
+      <p id="relay-status" class="setup-lede"></p>
+      <p id="relay-link" class="setup-lede" hidden><a id="relay-url" target="_blank" rel="noopener"></a>
+        <button id="relay-copy" class="btn-ghost" type="button">Copy</button></p>
+      <label class="relay-label" for="relay-name">Name</label>
+      <input id="relay-name" class="cb-dir rename-input" maxlength="32" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="relay-name-error">
+      <p id="relay-name-error" class="chat-set-error" role="alert"></p>
+      <label class="relay-label" for="relay-password">Password</label>
+      <input id="relay-password" class="cb-dir rename-input" type="password" minlength="12" autocomplete="new-password" aria-describedby="relay-password-hint relay-error">
+      <p id="relay-password-hint" class="setup-note">At least 12 characters, and not one you use anywhere else. Leave empty to keep the saved one.</p>
+      <p id="relay-error" class="chat-set-error" role="alert"></p>
+      <p class="setup-note">The relay operator and Cloudflare can see this traffic.</p>
+    </div>
+    <div class="setup-foot">
+      <button id="relay-off" class="btn-ghost" type="button">Turn off</button>
+      <button id="relay-on" class="btn-launch" type="submit">Turn on</button>
     </div>
   </form>
 </dialog>

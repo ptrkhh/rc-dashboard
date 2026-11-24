@@ -1318,6 +1318,84 @@ $('#rename-form').addEventListener('submit', async e => {
   catch (err) { toast(err.message); }
 });
 
+/* ---------- Remote access dialog ----------
+   Turns the hosted relay on and off: GET/POST /api/relay. */
+const RELAY_RESERVED = ['relay', 'www', 'api', 'admin', 'status', 'mail'];
+// Mirrors relay-proto's valid_name; the relay has the final say.
+const validRelayName = s => /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(s) && !s.includes('--') && !RELAY_RESERVED.includes(s);
+// On a relay origin a change can drop the tunnel carrying its own answer (the
+// relay or Cloudflare answers instead, or nothing does), so there anything but
+// the agent's JSON error means the change landed and this page is stale.
+function relayOutcome({ ok, json, onRelay, nameChanged }) {
+  if (ok) return onRelay && nameChanged ? 'navigate' : 'ok';
+  if (!onRelay || typeof json?.error === 'string') return 'error';
+  return nameChanged ? 'navigate' : 'reload';
+}
+const relayDlg = $('#relay');
+const RELAY_MSG = {
+  'name taken': 'That name is taken. Pick another.',
+  'invalid name': 'Use 3–32 of a–z, 0–9 and -, with no hyphen at either end or doubled. A few names are reserved.',
+};
+let relay = {};
+function relayError(msg = '') {
+  const onName = Object.hasOwn(RELAY_MSG, msg);
+  $('#relay-name-error').textContent = onName ? RELAY_MSG[msg] : '';
+  $('#relay-error').textContent = onName ? '' : msg;
+  $('#relay-name').setAttribute('aria-invalid', String(onName));
+  if (onName) $('#relay-name').focus();
+}
+function paintRelay(s) {
+  relay = s;
+  const a = $('#relay-url');
+  a.href = a.textContent = s.url || '';
+  $('#relay-link').hidden = !(s.on && s.url);
+  $('#relay-status').textContent = s.error || (!s.on ? 'Off' : s.connected ? 'Connected' : 'Offline');
+  $('#relay-name').value = s.name || '';
+  $('#relay-password').value = '';
+  $('#relay-off').hidden = !s.on;
+  $('#relay-on').textContent = s.on ? 'Save' : 'Turn on';
+  relayError(s.error === 'name taken' ? s.error : '');
+}
+async function postRelay(body) {
+  const btns = [$('#relay-on'), $('#relay-off')];
+  btns.forEach(b => { b.disabled = true; });
+  relayError();
+  const onRelay = !!relay.url && new URL(relay.url).origin === location.origin;
+  // fetch, not api(), to tell the agent's JSON error from a relay or Cloudflare
+  // page. The Tauri page is never on a relay origin, so api() is enough there.
+  const res = isTauri
+    ? await api('/api/relay', body).then(() => ({ ok: true }), e => ({ ok: false, json: { error: e.message } }))
+    : await fetch('/api/relay', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async r => ({ ok: r.ok, status: r.status, json: await r.json().catch(() => null) }), () => ({ ok: false, json: null }));
+  btns.forEach(b => { b.disabled = false; });
+  const outcome = relayOutcome({ ...res, onRelay, nameChanged: body.on && body.name !== relay.name });
+  if (outcome === 'navigate') {
+    const u = new URL(relay.url);
+    u.hostname = body.name + u.hostname.slice(u.hostname.indexOf('.'));
+    location.href = u.href;
+  } else if (outcome === 'reload') location.reload();
+  else if (outcome === 'error') relayError(res.json?.error || (res.status ? `HTTP ${res.status}` : 'Could not reach the agent'));
+  else api('/api/relay').then(paintRelay, e => relayError(e.message));
+}
+$('#relay-open').innerHTML = ICONS.globe;
+$('#relay-open').onclick = () => api('/api/relay').then(s => { relayDlg.showModal(); paintRelay(s); }, e => toast(e.message));
+$('#relay-close').innerHTML = ICONS.x;
+$('#relay-close').onclick = () => relayDlg.close();
+relayDlg.addEventListener('click', e => { if (e.target === relayDlg) relayDlg.close(); }); // backdrop
+$('#relay-copy').onclick = () => copyText(relay.url, 'Address');
+$('#relay-name').addEventListener('input', e => {
+  const v = e.target.value.toLowerCase();
+  if (v !== e.target.value) e.target.value = v;
+});
+$('#relay-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#relay-name').value.trim();
+  if (!validRelayName(name)) return relayError('invalid name');
+  const password = $('#relay-password').value;
+  postRelay({ on: true, name, ...(password && { password }) });
+});
+$('#relay-off').onclick = () => postRelay({ on: false });
+
 /* ---------- Folder picker ----------
    A touch-friendly modal that browses server directories from "/", plus
    server-backed Recents and Favorites. Folders only; dotfolders hidden by
