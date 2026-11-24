@@ -1,0 +1,13 @@
+[package]
+name = "cdash-relay-proto"
+version = "0.9.0"
+edition = "2021"
+rust-version = "1.94.1"
+
+[dependencies]
+tokio = { version = "1", features = ["time"] }
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "io-util", "test-util"] }
