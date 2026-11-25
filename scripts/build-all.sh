@@ -4,6 +4,7 @@
 #
 #   cdash-agent-linux-x86_64          VPS, WSL (x64)
 #   cdash-agent-linux-aarch64         VPS, Termux
+#   cdash-relay-linux-x86_64          relay server, behind cloudflared
 #   cdash-tauri-windows-x64.exe       Windows desktop client, bundles the x86_64 agent
 #   cdash-tauri-windows-arm64.exe     Windows on ARM client, bundles the aarch64 agent
 #   cdash-dashboard-android-arm64.apk Android client, bundles the aarch64 agent
@@ -46,6 +47,7 @@ dist=${CDASH_DIST:-dist}
 mkdir -p "$dist"
 put() { cp "$1" "$dist/$2"; }
 put target/x86_64-unknown-linux-musl/release/cdash-agent cdash-agent-linux-x86_64
+put target/x86_64-unknown-linux-musl/release/cdash-relay cdash-relay-linux-x86_64
 put target/aarch64-unknown-linux-musl/release/cdash-agent cdash-agent-linux-aarch64
 put target/x86_64-pc-windows-msvc/release/cdash-tauri.exe cdash-tauri-windows-x64.exe
 put target/aarch64-pc-windows-msvc/release/cdash-tauri.exe cdash-tauri-windows-arm64.exe

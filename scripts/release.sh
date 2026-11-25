@@ -1,6 +1,7 @@
 #!/bin/sh
 # Every local artifact:
 #   x86_64-unknown-linux-musl   cdash-agent      VPS / WSL
+#   x86_64-unknown-linux-musl   cdash-relay      relay server (behind cloudflared)
 #   aarch64-unknown-linux-musl  cdash-agent      VPS / Termux (Android)
 #   x86_64-pc-windows-msvc      cdash-tauri.exe  Windows desktop client (x64)
 #   aarch64-pc-windows-msvc     cdash-tauri.exe  Windows desktop client (ARM64)
@@ -31,6 +32,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 cargo zigbuild --release --locked -p cdash-agent --target x86_64-unknown-linux-musl
+cargo zigbuild --release --locked -p cdash-relay --target x86_64-unknown-linux-musl
 cargo zigbuild --release --locked -p cdash-agent --target aarch64-unknown-linux-musl
 # Two Windows clients, because Snapdragon machines run Windows natively and an
 # x64 build only gets there through Prism emulation. Each bundles the agent for
