@@ -646,4 +646,35 @@ mod tests {
         assert_eq!(res.status(), 200);
         assert_eq!(sessions(c, r, "pat", &cookie).await, 401);
     }
+
+    #[tokio::test]
+    async fn end_to_end_through_the_relay() {
+        use crate::chat::notify::{Note, NoteKind};
+        let r = relay("ctl-e2e").await;
+        let b = agent(tempdir("ctl-e2e"), &connect_url(&r)).await;
+        assert_eq!(post(&b, on("pat", PW1)).await, (200, json!({ "ok": true })));
+        assert_eq!(status(&b).await["connected"], true);
+        let (c, r) = (&browser(&r), &r);
+
+        let res = c.get(at(r, "pat", "/login")).send().await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.text().await.unwrap(), crate::auth::login::LOGIN_HTML);
+        let (st, cookie) = login(c, r, "pat", PW1).await;
+        assert_eq!(st, 200);
+        let cookie = cookie.expect("a session cookie");
+        assert_eq!(sessions(c, r, "pat", &cookie).await, 200);
+        assert_eq!(c.get(at(r, "pat", "/api/sessions")).send().await.unwrap().status(), 401, "no cookie");
+
+        // The keep-alive is 25 s off, so a note is the first byte. `get_notify`
+        // subscribes before it answers: once the headers are here, the note is seen.
+        let mut res = c.get(at(r, "pat", "/api/notify")).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(res.status(), 200);
+        b.ctx.notes.send(Note { session: "cdash-a".into(), project: "proj".into(), kind: NoteKind::Done, at: 1 }).unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), res.chunk()).await.expect("the note within 5 s");
+        assert!(!first.unwrap().unwrap().is_empty());
+
+        let res = c.post(at(r, "pat", "/api/logout")).header("cookie", &cookie).json(&json!({})).send().await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(sessions(c, r, "pat", &cookie).await, 401);
+    }
 }
