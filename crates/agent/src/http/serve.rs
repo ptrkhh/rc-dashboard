@@ -62,6 +62,8 @@ crate::guarded_routes! {
     post "/api/kill" => routes::post_kill,
     post "/api/purge" => routes::post_purge,
     post "/api/logout" => routes::post_logout,
+    get "/api/relay" => routes::get_relay,
+    post "/api/relay" => routes::post_relay,
 }
 
 impl Config {
@@ -416,6 +418,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
     let app = router(Arc::clone(&ctx), Arc::clone(&cfg.auth), cfg.password.clone(), cf)
         .layer(axum::Extension(stop_rx.clone()));
     crate::chat::notify::spawn(Arc::clone(&ctx), stop_rx.clone());
+    crate::relay::boot(Arc::clone(&ctx), stop_rx.clone()).await;
     // ponytail: one sweeper per serve() call; an embedder that restarts the server in-process starts a second one, which is harmless.
     tokio::spawn(crate::chat::media::sweep_daily());
     let hook = hook_listener.map(|l| {

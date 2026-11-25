@@ -50,7 +50,7 @@ pub async fn dial(url: &str, name: &str, secret: &str) -> Result<Tunnel, DialErr
 }
 
 /// `true` on the channel, or its sender gone.
-async fn fired(mut rx: watch::Receiver<bool>) {
+pub(super) async fn fired(mut rx: watch::Receiver<bool>) {
     let _ = rx.wait_for(|s| *s).await;
 }
 
@@ -109,7 +109,7 @@ impl axum::serve::Listener for RelayListener {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::boot::PasswordPolicy;
     use crate::auth::login::PasswordState;
@@ -130,17 +130,17 @@ mod tests {
         dir
     }
 
-    async fn relay(tag: &str) -> cdash_relay::Bound {
+    pub(crate) async fn relay(tag: &str) -> cdash_relay::Bound {
         let state = tempdir(&format!("relay-{tag}")).join("relay-state.json");
         let cfg = cdash_relay::Config { bind: "127.0.0.1:0".parse().unwrap(), domain: "relay.test".into(), state };
         cdash_relay::serve(cfg).await.unwrap()
     }
 
-    fn connect_url(r: &cdash_relay::Bound) -> String {
+    pub(crate) fn connect_url(r: &cdash_relay::Bound) -> String {
         format!("ws://{}{}", r.addr, cdash_relay_proto::CONNECT_PATH)
     }
 
-    fn secret(byte: u8) -> String {
+    pub(crate) fn secret(byte: u8) -> String {
         URL_SAFE_NO_PAD.encode([byte; 32])
     }
 

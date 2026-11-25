@@ -502,15 +502,59 @@ pub async fn post_purge(
 /// auto-submitting form cannot revoke a live session. Callers send `{}`.
 pub async fn post_logout(
     State(ctx): State<Arc<Ctx>>,
+    relay: Option<axum::Extension<crate::http::serve::RelayPassword>>,
     headers: axum::http::HeaderMap,
     Json(_body): Json<serde_json::Value>,
 ) -> Response {
-    match ctx.password.get() {
+    // Through the relay, its own sessions: `ctx.password` is the local listener's.
+    match relay.as_ref().map(|r| &r.0 .0).or(ctx.password.get()) {
         Some(pw) => crate::auth::login::post_logout(pw, &headers).await,
         // Reachable only under a chain without `password`, where there is no
         // session to revoke.
         None => Json(serde_json::json!({ "ok": true })).into_response(),
     }
+}
+
+impl From<crate::relay::ApplyError> for ApiError {
+    fn from(e: crate::relay::ApplyError) -> Self {
+        use crate::relay::ApplyError as E;
+        let (status, message) = match e {
+            E::Taken => (StatusCode::CONFLICT, "name taken".into()),
+            E::Unreachable => (StatusCode::BAD_GATEWAY, "relay unreachable".into()),
+            E::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            E::State(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+        };
+        Self { status, message }
+    }
+}
+
+/// With no saved name, the host's own is suggested.
+pub async fn get_relay(State(ctx): State<Arc<Ctx>>) -> Response {
+    let mut s = ctx.relay.status();
+    s.name = s.name.or_else(|| Some(crate::relay::state::suggest_name()));
+    Json(s).into_response()
+}
+
+/// On both routers. The CSRF controls are `Json` (415 on the CORS-simple
+/// content types) and the Origin check; no Origin passes, for Tauri's
+/// `api_request`.
+pub async fn post_relay(
+    State(ctx): State<Arc<Ctx>>,
+    headers: axum::http::HeaderMap,
+    axum::Extension(server_stop): axum::Extension<tokio::sync::watch::Receiver<bool>>,
+    Json(change): Json<crate::relay::Change>,
+) -> Result<Response, ApiError> {
+    let h = |k: axum::http::HeaderName| headers.get(k).and_then(|v| v.to_str().ok());
+    let public = std::env::var("CDASH_PUBLIC_URL").ok();
+    if !origin_allowed(h(axum::http::header::ORIGIN), h(axum::http::header::HOST), public.as_deref()) {
+        return Err(ApiError { status: StatusCode::FORBIDDEN, message: "origin not allowed".into() });
+    }
+    // Spawned: a change through the relay can drop the tunnel carrying this
+    // request, and hyper then drops this future mid-change.
+    tokio::spawn(async move { crate::relay::apply(&ctx, change, server_stop).await })
+        .await
+        .map_err(|e| ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: e.to_string() })??;
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
 /// A cached chat image by its hash. Only `^[0-9a-f]{64}$` reaches the file
@@ -621,6 +665,22 @@ mod tests {
         let (status, _) = http_post(&url, &serde_json::json!({"sid":sid,"pinned":false}).to_string()).await;
         assert_eq!(status, 200);
         assert_eq!(std::fs::read_to_string(d.join("cdash-pins.json")).unwrap(), "[]");
+    }
+
+    #[tokio::test]
+    async fn post_relay_refuses_simple_content_types_and_foreign_origins() {
+        let b = serve(cfg_for(tempdir("relay-csrf"))).await.unwrap();
+        let send = |ct: &str, origin: Option<String>| {
+            let mut req = reqwest::Client::new().post(format!("http://{}/api/relay", b.addr)).header("content-type", ct);
+            if let Some(o) = origin {
+                req = req.header("origin", o);
+            }
+            async move { req.body(r#"{"on":false}"#).send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(send("text/plain", None).await, 415, "a cross-site form cannot post it");
+        assert_eq!(send("application/json", Some("http://evil.test".into())).await, 403);
+        assert_eq!(send("application/json", None).await, 200, "Tauri's api_request sends no Origin");
+        assert_eq!(send("application/json", Some(format!("http://{}", b.addr))).await, 200);
     }
 
     #[tokio::test]

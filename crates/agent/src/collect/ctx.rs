@@ -58,6 +58,8 @@ pub struct Ctx {
     pub tmux_env: tokio::sync::OnceCell<bool>,
     /// The relay's tunnel endpoint, from `Config.relay_url`.
     pub relay_url: String,
+    /// The relay tunnel's controller and the status `GET /api/relay` reports.
+    pub relay: crate::relay::Relay,
 }
 
 impl Ctx {
@@ -92,6 +94,7 @@ impl Ctx {
             hook_port: None,
             tmux_env: tokio::sync::OnceCell::new(),
             relay_url: String::new(),
+            relay: crate::relay::Relay::default(),
         }
     }
 
