@@ -330,6 +330,29 @@ pub fn router(
     unauth.merge(guarded)
 }
 
+/// The relay password's state, for handlers that must act on the relay
+/// session rather than `ctx.password`, the local one (`post_logout`).
+#[derive(Clone)]
+pub struct RelayPassword(pub crate::auth::login::PasswordState);
+
+/// What relay tunnel streams are served by: `router()` behind the relay
+/// password alone, whatever `CDASH_AUTH` says for the local listener.
+pub fn relay_app(
+    ctx: Arc<Ctx>,
+    pw: crate::auth::login::PasswordState,
+    server_stop: tokio::sync::watch::Receiver<bool>,
+) -> Router {
+    let auth = AuthConfig::build(vec![GuardKind::Password], None, "X-Forwarded-Email".into(), vec![])
+        .expect("password alone is always buildable");
+    router(ctx, Arc::new(auth), Some(pw.clone()), None)
+        // The notify streams end on the server's stop, as on the local listener.
+        .layer(axum::Extension(server_stop))
+        .layer(axum::Extension(RelayPassword(pw)))
+        // `guard_mw` needs a peer. Peer IPs are a trust input (trusted-proxy, the
+        // hook's loopback check), so relay traffic reports one that matches nothing.
+        .layer(axum::extract::connect_info::MockConnectInfo(SocketAddr::from(([0, 0, 0, 0], 0))))
+}
+
 /// Bind, start serving on a background task, and return the bound address.
 /// Errors rather than logging-and-aborting because the in-process caller has no
 /// stderr to scrape and no child to have exited.
