@@ -46,6 +46,7 @@ Use the dashboard in your browser, on your desktop, or in the Android app. Runni
 |---|---|
 | Use RC Dashboard on the computer or phone you already have: Windows, macOS, Linux, or Android | [Run on this device](#run-on-this-device) |
 | Keep sessions on an always-on host and reach them from any browser | [Run on a server](#run-on-a-server) |
+| Reach a host from anywhere without a domain, Tailscale, or a shared network | [Remote access without a domain](#remote-access-without-a-domain) |
 
 ## Run on this device
 
@@ -189,6 +190,7 @@ The desktop and Android apps’ saved remote profiles currently support **auth: 
 | **CDASH_CF_TEAM_DOMAIN** | — | Cloudflare Access team URL, required for cf-access. |
 | **CDASH_CF_AUD** | — | Cloudflare Access application audience, required for cf-access. |
 | **CDASH_LOGIN_PENDING_MAX** | 1024 | Maximum pending password logins. |
+| **CDASH_RELAY_URL** | the hosted relay | Relay that **Remote access** connects through. Set `wss://relay.<domain>/v1/connect` for [your own relay](#host-your-own-relay). |
 
 #### Cloudflare Access
 
@@ -196,9 +198,48 @@ Set **CDASH_AUTH=cf-access**, **CDASH_CF_TEAM_DOMAIN**, and **CDASH_CF_AUD** to 
 
 A tunnel that forwards only to loopback can use **CDASH_AUTH=none** because there is no inbound origin to bypass. Keep an auth guard if other local users or services share the host.
 
+## Remote access without a domain
+
+Remote access lets you reach a host from any browser without a domain, Tailscale, or a shared network. The agent dials out to a relay, and you open the host at `https://<name>.<relay-domain>`.
+
+The hosted relay is not running yet: its domain is still being chosen, and until then turning remote access on fails with `relay unreachable`. For now it works only with [a relay you host yourself](#host-your-own-relay).
+
+1. In the dashboard on the host, tap **Remote access**, the globe in the header.
+2. Pick a **Name**. It starts as the host's name; use 3 to 32 lowercase letters, digits, and hyphens.
+3. Set a **Password** of at least 12 characters, then tap **Turn on**.
+4. On any other device, open the address the dialog shows and sign in. Use a browser or the web app; the desktop and Android apps cannot sign in to it yet.
+
+To change the name or password later, edit it and tap **Save**. **Turn off** stops remote access.
+
+Each device stays signed in for 30 days. Turning remote access off, changing the password, or restarting the agent signs every device out. Remote access stays on across agent restarts. The relay password guards only relay traffic; the host's own address keeps its [access settings](#access-and-security-settings). A desktop-app host is reachable only while the app runs. While a host is offline, its address shows **Host not available**.
+
+Names are first come, first served. A name stays yours while your host keeps connecting, and is released after a year without a connection. If someone has claimed it since, the dialog says the name is taken; pick another.
+
+**What the relay can see.** Traffic is not end-to-end encrypted. Cloudflare and whoever runs the relay can see it and could control your sessions, the same trust you give Anthropic with Remote Control. Anyone who guesses the name reaches the login page, so the password is the only barrier. Use a password you use nowhere else.
+
+### Host your own relay
+
+The relay is `cdash-relay`, a small server behind a Cloudflare Tunnel. It needs a domain whose zone is on Cloudflare, and it must use the zone root, such as `example.com`: Cloudflare's free certificate covers only one level of subdomain, so hosts are `<name>.example.com`. The relay has no accounts, so anyone can claim a name on it; give it a domain you use for nothing else.
+
+1. On a Linux server, run `cdash-relay-linux-x86_64` from the [latest release](https://github.com/ptrkhh/rc-dashboard/releases/latest) with **RELAY_DOMAIN** set. From a source checkout, `cargo run --release -p cdash-relay` does the same.
+
+       RELAY_DOMAIN=example.com ./cdash-relay-linux-x86_64
+
+2. On the same server, run `cloudflared` with a tunnel whose ingress rule sends `*.example.com` to `http://127.0.0.1:8080`.
+3. In Cloudflare DNS, add a proxied `*` CNAME pointing at `<tunnel-id>.cfargotunnel.com`. Cloudflare does not create the wildcard record for you.
+4. Start each agent with **CDASH_RELAY_URL** set to `wss://relay.example.com/v1/connect`.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| **RELAY_DOMAIN** | — | Required. The zone root; hosts are `<name>.<domain>`. |
+| **RELAY_BIND** | 127.0.0.1:8080 | Listen address. |
+| **RELAY_STATE** | relay-state.json | File that holds the claimed names, relative to the working directory. |
+
+Keep the relay on loopback, reachable only through `cloudflared`. It trusts the `CF-Connecting-IP` header that Cloudflare sets.
+
 ## Keep it private
 
-RC Dashboard can control live coding sessions. The agent listens on your own machine by default, and authentication is off by default too. Keep it local, or add an access guard before opening it to a network. Saved remote profiles in the desktop and Android apps currently support unauthenticated agents only, so use those profiles on a trusted private network.
+RC Dashboard can control live coding sessions. The agent listens on your own machine by default, and authentication is off by default too. Keep it local, or add an access guard before opening it to a network. [Remote access](#remote-access-without-a-domain) always asks for its own password, but Cloudflare and the relay operator can see that traffic. Saved remote profiles in the desktop and Android apps currently support unauthenticated agents only, so use those profiles on a trusted private network.
 
 See [access and security settings](#access-and-security-settings) before exposing an agent to other devices.
 
@@ -276,7 +317,7 @@ Resumable cards can show conversation summaries. The agent reuses a suitable exi
 
 ### Release builds
 
-The main build script produces the agents, desktop clients, and Android APK:
+The main build script produces the agents, the relay, desktop clients, and Android APK:
 
     scripts/toolchain.sh --accept-licenses
     scripts/build-all.sh
@@ -287,6 +328,7 @@ The toolchain is pinned in **scripts/toolchain-env.sh**. Use **scripts/build-all
 |---|---|
 | cdash-agent-linux-x86_64 | Standalone agent, Linux x86_64 |
 | cdash-agent-linux-aarch64 | Standalone agent, Linux ARM64 |
+| cdash-relay-linux-x86_64 | Relay server, Linux x86_64 |
 | cdash-tauri-linux-x64.AppImage | Linux desktop, x64 |
 | cdash-tauri-linux-arm64.AppImage | Linux desktop, ARM64 |
 | cdash-tauri.exe | Windows desktop, x64 or ARM64 |
