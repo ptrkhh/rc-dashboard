@@ -57,6 +57,7 @@ fn server_config() -> cdash_agent::http::serve::Config {
         password: None,
         // Fixed, unlike the dashboard's port: panes outlive the app.
         hook_port: Some(cdash_agent::http::serve::DEFAULT_HOOK_PORT),
+        relay_url: cdash_agent::relay::state::relay_url_from_env(),
     }
 }
 

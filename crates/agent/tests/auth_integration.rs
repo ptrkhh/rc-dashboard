@@ -24,6 +24,7 @@ fn cfg(dir: PathBuf, auth: AuthConfig) -> Config {
         auth: Arc::new(auth),
         password: None,
         hook_port: None,
+        relay_url: "ws://127.0.0.1:9/v1/connect".into(),
     }
 }
 

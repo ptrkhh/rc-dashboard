@@ -41,6 +41,7 @@ fn password_cfg(dir: PathBuf, guards: Vec<GuardKind>, token: Option<String>) -> 
         ),
         password: Some(PasswordState::new(policy, DEFAULT_PENDING_MAX)),
         hook_port: None,
+        relay_url: "ws://127.0.0.1:9/v1/connect".into(),
     }
 }
 

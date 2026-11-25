@@ -56,6 +56,8 @@ pub struct Ctx {
     pub hook_port: Option<u16>,
     /// Whether tmux has `new-session -e` (3.2+), once `tmux -V` answered; see `spawn::launch_hook_port`.
     pub tmux_env: tokio::sync::OnceCell<bool>,
+    /// The relay's tunnel endpoint, from `Config.relay_url`.
+    pub relay_url: String,
 }
 
 impl Ctx {
@@ -89,6 +91,7 @@ impl Ctx {
             own_pids: Mutex::new(HashSet::new()),
             hook_port: None,
             tmux_env: tokio::sync::OnceCell::new(),
+            relay_url: String::new(),
         }
     }
 

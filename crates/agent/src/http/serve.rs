@@ -33,6 +33,9 @@ pub struct Config {
     pub password: Option<crate::auth::login::PasswordState>,
     /// Where the hook listener binds on 127.0.0.1; `None` runs none.
     pub hook_port: Option<u16>,
+    /// The relay's tunnel endpoint. A field, not an env read at use, so tests
+    /// can point it anywhere and still run in parallel.
+    pub relay_url: String,
 }
 
 crate::guarded_routes! {
@@ -116,6 +119,7 @@ impl Config {
                 Err(_) => Some(DEFAULT_HOOK_PORT),
                 Ok(p) => Some(p.parse().map_err(|_| format!("CDASH_HOOK_PORT: not a port number: {p:?}"))?),
             },
+            relay_url: crate::relay::state::relay_url_from_env(),
         })
     }
 }
@@ -365,6 +369,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
 
     let h = host::init::init().await;
     let mut ctx = Ctx::new(h, cfg.claude_dir, cfg.disk_extra);
+    ctx.relay_url = cfg.relay_url;
     let hook_listener = match hook_listener {
         Some(Ok(l)) => {
             ctx.hook_port = Some(l.local_addr()?.port());
@@ -465,6 +470,8 @@ pub(crate) mod tests {
             ),
             password: None,
             hook_port: None,
+            // Port 9 (discard) is closed: a dial here fails fast as unreachable.
+            relay_url: "ws://127.0.0.1:9/v1/connect".into(),
         }
     }
 
@@ -496,6 +503,7 @@ pub(crate) mod tests {
         let b = serve(cfg_for(tempdir("bound"))).await.unwrap();
         assert_ne!(b.addr.port(), 0, "port 0 must resolve to a real port");
         assert!(b.addr.ip().is_loopback());
+        assert_eq!(b.ctx.relay_url, "ws://127.0.0.1:9/v1/connect", "Config.relay_url reaches Ctx");
     }
 
     #[tokio::test]

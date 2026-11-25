@@ -33,6 +33,7 @@ reqwest = { version = "0.13.4", default-features = false, features = ["rustls", 
 
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
+cdash-relay-proto = { path = "../relay-proto" }
 
 [dev-dependencies]
 # Paused clock for the chat hub timing tests; no new crate.
