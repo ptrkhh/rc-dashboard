@@ -3,10 +3,16 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// 12-hour absolute lifetime, no sliding renewal. Conventional 7–30 day
-/// sessions are calibrated for accounts that can be re-secured after theft;
-/// this one cannot be — a stolen cookie is RCE as the running user.
+/// Local logins: a 12-hour absolute lifetime, no sliding renewal. Conventional
+/// 7–30 day sessions are calibrated for accounts that can be re-secured after
+/// theft; this one cannot be — a stolen cookie is RCE as the running user.
 pub const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+/// Relay logins: 30 days, by spec decision, so a phone is not asked for the
+/// password twice a day. That knowingly takes the trade-off `SESSION_TTL`
+/// refuses: a stolen relay cookie is RCE for up to 30 days, bounded only by
+/// turning relay off or changing its password, either of which drops every
+/// relay session.
+pub const RELAY_SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const SID_BYTES: usize = 32;
 
 /// An opaque id in a map. A stateless token would need a signature, a pinned

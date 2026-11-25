@@ -3,7 +3,7 @@ use super::cookie::{
     clear_cookie, read_cookie, set_cookie, COOKIE_NAME_INSECURE, COOKIE_NAME_SECURE,
 };
 use super::password::verify_password;
-use super::session::{Sessions, SESSION_TTL};
+use super::session::Sessions;
 use super::throttle::Throttle;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -139,12 +139,13 @@ pub async fn post_login(State(st): State<PasswordState>, Json(body): Json<LoginB
     }
     st.throttle.note_success();
 
-    let sid = st.sessions.mint();
+    let ttl = st.policy.ttl;
+    let sid = st.sessions.mint_with_expiry(std::time::Instant::now() + ttl);
     (
         StatusCode::OK,
         [(
             header::SET_COOKIE,
-            set_cookie(st.cookie_name(), &sid, SESSION_TTL, st.policy.secure_cookie),
+            set_cookie(st.cookie_name(), &sid, ttl, st.policy.secure_cookie),
         )],
         Json(serde_json::json!({ "ok": true })),
     )
@@ -183,6 +184,37 @@ mod tests {
         }
         assert!(h.contains("sign in"));
         assert!(h.contains("type=\"password\""));
+    }
+
+    use crate::auth::password::{hash_password, parse_hash};
+    use crate::auth::session::{RELAY_SESSION_TTL, SESSION_TTL};
+    use std::time::{Duration, Instant};
+
+    /// Logs in once under a policy with `ttl`; returns the Set-Cookie and the sid's expiry.
+    async fn login_with(ttl: Duration) -> (String, Instant) {
+        const PW: &str = "a good long password";
+        let hash = parse_hash(&hash_password(PW).unwrap()).unwrap();
+        let st = PasswordState::new(PasswordPolicy { hash, secure_cookie: true, ttl }, 4);
+        let r = post_login(State(st.clone()), Json(LoginBody { password: PW.into() })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let c = r.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+        let sid = c.split_once('=').unwrap().1.split(';').next().unwrap();
+        let exp = st.sessions.expires_at(sid).expect("login minted the cookie's sid");
+        (c, exp)
+    }
+
+    #[tokio::test]
+    async fn a_relay_policy_login_lasts_thirty_days() {
+        let (c, exp) = login_with(RELAY_SESSION_TTL).await;
+        assert!(c.contains("Max-Age=2592000"), "{c}");
+        assert!(exp > Instant::now() + SESSION_TTL + Duration::from_secs(1), "outlives 12 h");
+    }
+
+    #[tokio::test]
+    async fn a_local_policy_login_lasts_twelve_hours() {
+        let (c, exp) = login_with(SESSION_TTL).await;
+        assert!(c.contains("Max-Age=43200"), "{c}");
+        assert!(exp <= Instant::now() + SESSION_TTL);
     }
 
     #[test]

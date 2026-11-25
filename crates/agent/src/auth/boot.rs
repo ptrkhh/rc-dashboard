@@ -1,5 +1,7 @@
 use super::password::{parse_hash, ScryptHash};
+use super::session::SESSION_TTL;
 use std::net::IpAddr;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct PasswordPolicy {
@@ -8,6 +10,8 @@ pub struct PasswordPolicy {
     /// two move together: the prefix is refused without `Secure`, so keeping
     /// one without the other yields a cookie no browser will store.
     pub secure_cookie: bool,
+    /// Session lifetime, for both the stored expiry and the cookie's `Max-Age`.
+    pub ttl: Duration,
 }
 
 /// Boot policy for `CDASH_AUTH=password`. Pure, so every branch is testable
@@ -36,14 +40,14 @@ pub fn decide(
     // Without the exemption the rule inverts: the only way forward would strip
     // two protections the browser was willing to honour.
     if bind.is_loopback() {
-        return Ok(PasswordPolicy { hash, secure_cookie: true });
+        return Ok(PasswordPolicy { hash, secure_cookie: true, ttl: SESSION_TTL });
     }
 
     if public_url.is_some_and(|u| u.starts_with("https://")) {
-        return Ok(PasswordPolicy { hash, secure_cookie: true });
+        return Ok(PasswordPolicy { hash, secure_cookie: true, ttl: SESSION_TTL });
     }
     if allow_insecure {
-        return Ok(PasswordPolicy { hash, secure_cookie: false });
+        return Ok(PasswordPolicy { hash, secure_cookie: false, ttl: SESSION_TTL });
     }
     Err(
         "CDASH_AUTH includes 'password' on a non-loopback bind without TLS: set \
@@ -101,6 +105,19 @@ mod tests {
     fn the_insecure_escape_hatch_boots_and_drops_secure() {
         let p = decide(Some(&a_hash()), public(), None, true).unwrap();
         assert!(!p.secure_cookie, "Secure and the __Host- prefix move together");
+    }
+
+    #[test]
+    fn every_boot_policy_lasts_the_local_session_ttl() {
+        // Only the relay builds a longer-lived policy, and it does not go through here.
+        let h = a_hash();
+        for p in [
+            decide(Some(&h), loopback(), None, false),
+            decide(Some(&h), public(), Some("https://cdash.example"), false),
+            decide(Some(&h), public(), None, true),
+        ] {
+            assert_eq!(p.unwrap().ttl, SESSION_TTL);
+        }
     }
 
     #[test]
