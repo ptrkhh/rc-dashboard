@@ -20,7 +20,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const run = (file, args, opts = {}) => execFileAsync(file, args, { timeout: 30_000, ...opts });
 
-const AGENT = '#!/bin/sh\ntouch "$HOME/agent-started"\nprintf "%s" "${SSL_CERT_FILE-}" > "$HOME/agent-cert-file"\nsleep 2\n';
+const AGENT = '#!/bin/sh\ntouch "$HOME/agent-started"\nprintf "%s" "${SSL_CERT_FILE-}" > "$HOME/agent-cert-file"\nprintf "%s" "${TMUX-}" > "$HOME/agent-tmux"\nsleep 2\n';
 // A port nothing else here is using: "down" must be decided from the agent's
 // own port, not from whatever else happens to be listening.
 const PORT = 23274;
@@ -125,6 +125,14 @@ async function checkCommon(script, HOME) {
   assert.ok(existsSync(join(HOME, 'agent-started')), 'the startup block launched the agent');
   const certFile = readFileSync(join(HOME, 'agent-cert-file'), 'utf8');
   rmSync(join(HOME, 'agent-cert-file'));
+  // A shell opened inside a tmux pane must not hand its tmux server to the agent.
+  rmSync(join(HOME, 'agent-tmux'), { force: true });
+  await run('bash', ['-c', '. "$HOME/.bashrc"; sleep 0.5'], {
+    env: { ...env, TMUX: '/tmp/tmux-pane-server,1,0' },
+  });
+  assert.equal(readFileSync(join(HOME, 'agent-tmux'), 'utf8'), '', 'the agent does not inherit $TMUX');
+  assert.equal(bashrc().match(/env -u TMUX/g).length, 1, 'one patched launch line, however many pastes');
+  rmSync(join(HOME, 'agent-cert-file'), { force: true });
   await run('bash', ['-c', '. "$HOME/.bashrc"; sleep 0.5'], {
     env: { ...env, SSL_CERT_FILE: '/custom CA bundle.pem' },
   });
@@ -147,7 +155,8 @@ test('the Termux command curls the agent out of the app and arms the shell', asy
   }
 });
 
-test('the Termux command fixes the certificate path in an existing startup block', async () => {
+// The launch line as earlier releases wrote it: bare, then with the certificate fix.
+for (const [name, prefix] of [['original', ''], ['certificate-patched', 'SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" ']]) test(`the Termux command patches a ${name} startup block`, async () => {
   const { url, server } = await handoff();
   const HOME = mkdtempSync(join(tmpdir(), 'cdash-home-'));
   writeFileSync(join(HOME, '.bashrc'), `# user shell configuration
@@ -155,7 +164,7 @@ export CDASH_TEST_SETTING=keep
 # claude-dashboard: start the agent whenever this shell opens, unless it is up
 if ! curl -fsS -m 1 http://127.0.0.1:${PORT}/api/health >/dev/null 2>&1; then
   termux-wake-lock 2>/dev/null
-  nohup "$HOME/cdash-agent" >"$HOME/cdash-agent.log" 2>&1 </dev/null &
+  ${prefix}nohup "$HOME/cdash-agent" >"$HOME/cdash-agent.log" 2>&1 </dev/null &
 fi
 `);
   try {
