@@ -35,7 +35,7 @@ RC Dashboard lets you start, chat with, and pick up your coding agents (Claude C
 |---|---|---|---|---|---|
 | **Client devices** (where you use it) | Web (PWA), Windows, Mac, Linux, Android | Windows, Mac, Linux, inside a terminal | Web, Windows, Mac, Linux, iPhone, Android | Mac, iPhone and iPad (beta) | Web, Windows, Mac, Linux, iPhone, Android |
 | **Server devices** (where agents run) | Linux, Mac, Windows (WSL), Android (Termux), Docker | Linux, Mac, Windows | Linux, Mac, Windows | Linux, Mac, Windows, FreeBSD | Linux, Mac, Windows |
-| **Touch friendly** | Yes | No | Yes | Partial (only iPhone & iPad version) | Yes |
+| **Touch friendly** | Yes | No | Partial (only iPhone & Android apps) | Partial (only iPhone & iPad version) | Partial (only iPhone & Android apps) |
 | **Chat interface** | Yes | No | Yes | No | Yes |
 | **Terminal interface** | Yes | Yes | Yes | Yes | No |
 | **Watch and use the agent's web browser** | Yes | No | Yes | No | Yes |
