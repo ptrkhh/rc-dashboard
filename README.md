@@ -4,7 +4,7 @@
   <img src="public/icon.svg" alt="RC Dashboard pixel mascot and signal" width="112" />
 </p>
 
-<p align="center"><strong>Start a session. Resume a project. Let Claude app handle the rest.</strong></p>
+<p align="center"><strong>Start a session. Resume a project. Keep coding from any device.</strong></p>
 <p align="center">The missing link for Claude Code Remote Control.</p>
 
 **RC Dashboard starts and resumes coding sessions on the computer where your projects live.** Choose a project, create a session or return to an earlier one, then tap **Chat** to talk to it in the dashboard, **Terminal** to type in it directly, or **Open in Claude** through [Claude Remote Control](https://code.claude.com/docs/en/remote-control). Your everyday coding loop can happen entirely from RC Dashboard and the Claude app, without opening a terminal.
@@ -57,7 +57,7 @@ RC Dashboard lets you start, chat with, and pick up your coding agents (Claude C
 The app and the agent run on the same computer or phone, and your sessions run there too. Choose this to use RC Dashboard on the machine you code on.
 
 1. [Download the app for your platform](https://github.com/ptrkhh/rc-dashboard/releases/latest): a Windows `.exe`, a macOS `.dmg`, a Linux AppImage, or the Android APK.
-2. On the machine where your projects live, install tmux and Claude Code, and [sign in for Remote Control](https://code.claude.com/docs/en/remote-control#requirements).
+2. On the machine where your projects live, install tmux and at least one coding tool (Claude Code, Codex or OpenCode), and sign in to it. **Open in Claude** also needs a Claude account [set up for Remote Control](https://code.claude.com/docs/en/remote-control#requirements).
 3. Open RC Dashboard. Linux and macOS desktop apps start the agent with the app. On Windows and Android, follow the one-time setup prompt for WSL or F-Droid Termux.
 4. Choose a project and tap **Launch**, or tap **Resume** on a previous session.
 5. When the session is ready, tap **Chat** to continue in the dashboard, or **Open in Claude** to continue in the Claude app or website.
@@ -87,7 +87,7 @@ The desktop wrapper can be started from source with:
 
     cargo run -p cdash-tauri
 
-The host needs tmux and Claude Code. Node.js 22 or later is needed for conversation summaries.
+The host needs tmux and a coding tool (Claude Code, Codex or OpenCode). Node.js 22 or later is needed for conversation summaries.
 
 </details>
 
@@ -113,7 +113,7 @@ The image bundles the agent, Claude Code and tmux. A second container runs cloud
 
    Projects appear at `/home/node/projects` in the container. On Linux, the directory and project files must be writable by the container's `node` user (UID/GID 1000); creating a directory as another host user does not automatically grant that access.
 
-4. Sign in once. In the launcher, choose **Terminal** in the Model menu, open the `projects` folder and pick a directory in it, and tap **Launch**. Open the new card's **Terminal** button and run `claude`. Claude Code must be signed in with an account that supports Remote Control.
+4. Sign in once. In the launcher, choose **Terminal** in the Model menu, open the `projects` folder and pick a directory in it, and tap **Launch**. Open the new card's **Terminal** button and sign in to the coding tools you use, for example by running `claude`. **Open in Claude** needs a Claude account that supports Remote Control.
 
 The container starts with fresh CLI configuration. Host logins, plugins, trust lists, and permission settings are not imported. Configure each CLI inside the container, and set Git's `user.name` and `user.email` before committing. Dashboard-launched coding sessions set permissions on launch and resume: Claude Code uses `--dangerously-skip-permissions`. No saved permission configuration is needed for these defaults. The `home` volume preserves container logins, settings, and session history across image updates and `docker compose down`. `docker compose down -v` deletes that volume and its contents.
 
@@ -156,7 +156,7 @@ To check a locally built image without CLI credentials or published ports, run `
 
 Use this on a Linux host you manage yourself, without a container.
 
-1. On the host, install tmux and Claude Code, and [sign in for Remote Control](https://code.claude.com/docs/en/remote-control#requirements). Node.js 22 or later is needed for conversation summaries.
+1. On the host, install tmux and at least one coding tool (Claude Code, Codex or OpenCode), and sign in to it. **Open in Claude** also needs a Claude account [set up for Remote Control](https://code.claude.com/docs/en/remote-control#requirements). Node.js 22 or later is needed for conversation summaries.
 2. Download `cdash-agent-linux-x86_64` or `cdash-agent-linux-aarch64` from the [latest release](https://github.com/ptrkhh/rc-dashboard/releases/latest), make it executable, and run it. From a source checkout, `cargo run -p cdash-agent` does the same.
 
        chmod +x cdash-agent-linux-x86_64
@@ -238,7 +238,7 @@ Windows and Android notification behaviour is not yet checked on real devices.
 ## Technical reference
 
 <details>
-<summary>Session behavior, provider notes, release builds, and branding</summary>
+<summary>Session behavior, chat, Open in Claude, provider notes, release builds, and branding</summary>
 
 ### Session behavior
 
@@ -247,6 +247,27 @@ Sessions run in tmux. Launching or resuming a session prepares its Remote Contro
 <p align="center"><img src="docs/screenshots/terminal-demo.png" alt="Optional terminal view with keyboard controls and illustrative terminal text" width="900" /></p>
 
 The browser terminal sends input to the CLI, so anyone who can reach it can control that session. Terminal connections check the page origin, and session APIs use the configured authentication guards. The log records terminal open and close events, not typed input.
+
+### Chat
+
+**Chat** opens a running session's conversation inside the dashboard. It talks only to `cdash-agent` on the host, so it works when claude.ai is unreachable and for accounts without Remote Control. It is available for Claude Code, Codex and OpenCode sessions the dashboard started. **Terminal** and **Open in Claude** stay on every card, and all three can be used on one session at the same time: a prompt typed in any of them shows in the others.
+
+- Claude Code replies arrive one finished block at a time, not word by word. Codex streams text while it is written.
+- Each tool call is one line; tap it for the command, input, output and any error.
+- A message sent while the session works is held by the dashboard and listed above the composer with **Send now**, **Edit** and **Remove**. When a turn ends on its own, the next held message goes out, one per turn.
+- **Stop** interrupts the running turn. After a stop, from any door, held messages stay held until you choose what to do with each. A Claude Code prompt stopped before any reply is marked not sent and its text can be edited.
+- Questions and plan approvals appear as cards above the composer and can be answered from chat; the first answer from any door wins and the card closes everywhere. Permission prompts and other dialogs still point to Terminal, as do Claude Code sessions started before upgrading until they are restarted.
+- Type `/` for the session's commands. The chip at the top shows the model, effort and plan mode (for OpenCode, the variant and agent); tap it to change them. Claude Code's pickers work while the session is idle, and a model or effort change there also becomes the default for new Claude sessions; Codex applies changes from the next turn.
+- Attach images and files with the paperclip, by pasting into the message box or by dropping them on the chat (20 MB per file, 10 per message). Images in the conversation show as thumbnails; tap one to see it full screen. Claude Code gets images as pasted attachments, Codex gets images and OpenCode images and PDFs as their own attachments, and every other file goes to the tool as a path it reads itself.
+- Uploads stay on the host in `~/.cache/cdash/uploads/<session>` (or under `$XDG_CACHE_HOME`), readable only by you, and are deleted when the session ends and after 7 days. Images seen in history are kept in `~/.cache/cdash/media` and removed after 7 days unused. Codex and OpenCode sessions started before upgrading need a restart to show images.
+- Chat reconnects on its own and catches up without gaps or repeats. Held messages live in the agent's memory; if the agent restarts, the device that wrote them shows them as not sent.
+- Codex and OpenCode sessions started before upgrading need a restart before **Chat** appears on their cards.
+
+### Open in Claude
+
+**Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. Your code, tools, and environment stay on the host. Keep it on and reachable while you work remotely; closing the dashboard leaves the session running.
+
+A Claude Code card whose Remote Control link has not arrived 30 seconds after launch says the link is unavailable instead of waiting; Chat and Terminal still work. External sessions without a Claude link show instructions instead: run `/remote-control` in that session's original terminal, and the card shows **Open in Claude** once the CLI publishes its link.
 
 ### Claude Code sessions
 
