@@ -1555,7 +1555,7 @@ const SHELL = { android: 'Termux', windows: 'WSL' };
 /// path: Termux ships no pkill unless procps is installed, and matching on a bare
 /// name would also take out an editor or `tail` that merely has cdash-agent.log
 /// open. The subshell keeps the loop variable out of the user's own shell.
-const setupScript = (fetch, port, kind) => `${fetch} &&
+const setupScript = (fetch, port, kind) => `${fetch}${fetchFailureHint(kind)} &&
 chmod +x "$HOME/cdash-agent.new" &&
 mv -f "$HOME/cdash-agent.new" "$HOME/cdash-agent" &&
 ( for p in /proc/[0-9]*; do
@@ -1582,6 +1582,15 @@ sed -i --follow-symlinks 's|^  nohup "$HOME/cdash-agent" |  SSL_CERT_FILE="\${SS
 const fetchLine = (kind, source) => kind === 'copy'
   ? `cp "${source.replace(/[\\"$\x60]/g, '\\$&')}" "$HOME/cdash-agent.new"`
   : `curl -fsS -o "$HOME/cdash-agent.new" ${source}`;
+
+/// Termux only. A refused connection almost always means the app is gone:
+/// Android stops it soon after it leaves the screen — and pasting means leaving
+/// it — taking the loopback server with it. A relaunched app listens on a new
+/// port, so the old command cannot work again. The `false` keeps the `&&` chain
+/// from going on to rename a file that was never fetched. No `!` or `$` in the
+/// text: the paste lands in an interactive shell.
+const fetchFailureHint = kind => kind === 'copy' ? '' : ` ||
+{ echo "Could not reach the app. Android stops it soon after it leaves the screen, taking this download with it. Reopen the setup dialog, tap Copy, and paste the new command with the app visible next to Termux (split-screen)." >&2; false; }`;
 
 /// Android kills background processes that hold no wake lock. Nothing on
 /// Windows needs this, and a stray termux-* line in a WSL .bashrc is a puzzle

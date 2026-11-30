@@ -92,7 +92,9 @@ async function checkCommon(script, HOME) {
 
   // A syntax error would surface in the user's shell, one paste too late.
   await run('bash', ['-n', file]);
-  await paste();
+  // The hint hangs off the fetch with `||`, so it must stay silent when the fetch works.
+  const { stderr } = await paste();
+  assert.doesNotMatch(stderr, /could not reach the app/i, 'no failure hint on a good fetch');
 
   const agent = join(HOME, 'cdash-agent');
   assert.equal(readFileSync(agent, 'utf8'), AGENT, 'delivered byte for byte');
@@ -240,6 +242,32 @@ test('a failed download leaves the agent that was already there', async () => {
   assert.equal(readFileSync(agent, 'utf8'), before, 'the old agent is untouched');
   assert.ok(!existsSync(`${agent}.new`), 'no partial download left behind');
   await run('pkill', ['-f', agent]).catch(() => {});
+});
+
+test('the Termux command says why it cannot reach the app, and what to do', async () => {
+  const HOME = mkdtempSync(join(tmpdir(), 'cdash-home-'));
+  const agent = join(HOME, 'cdash-agent');
+  writeFileSync(agent, '#!/bin/sh\nexit 0\n');
+  chmodSync(agent, 0o755);
+  const file = join(mkdtempSync(join(tmpdir(), 'cdash-paste-')), 'setup.sh');
+  // The state a pasted command is in once Android has stopped the app that
+  // printed it: its loopback server died with it, so the port refuses.
+  writeFileSync(file, setupScript('curl', 'http://127.0.0.1:1/cdash-agent'));
+  const { stderr } = await run('bash', [file], { env: { ...process.env, HOME } }).catch(e => e);
+  assert.match(stderr, /could not reach the app/i, 'names the failure rather than ending on curl\'s error');
+  assert.match(stderr, /split-screen/, 'says how to keep the app alive while pasting');
+  assert.match(stderr, /copy/i, 'says to fetch a fresh command: a relaunched app has a new port');
+  await run('pkill', ['-f', agent]).catch(() => {});
+});
+
+test('the WSL command gives no Android advice when its copy fails', async () => {
+  const HOME = mkdtempSync(join(tmpdir(), 'cdash-home-'));
+  const file = join(mkdtempSync(join(tmpdir(), 'cdash-paste-')), 'setup.sh');
+  writeFileSync(file, setupScript('copy', join(HOME, 'no such dir', 'cdash-agent')));
+  const { stderr } = await run('bash', [file], { env: { ...process.env, HOME } }).catch(e => e);
+  assert.match(stderr, /No such file/, 'cp\'s own error is still shown');
+  assert.doesNotMatch(stderr, /app|Android|split-screen/i);
+  await run('pkill', ['-f', join(HOME, 'cdash-agent')]).catch(() => {});
 });
 
 test('a truncated download leaves the agent that was already there', async () => {
