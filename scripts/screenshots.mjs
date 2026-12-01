@@ -331,7 +331,7 @@ const phone = (png, w) => `<div class="phone" style="--p:${w}px"><div class="scr
 /* ---------- Shots ---------- */
 const BELL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
 const DESKTOP = { width: 1280, height: 860 };
-const STREAM = { width: DESKTOP.width, height: DESKTOP.height - 154 }; // the Browser view's stage: the window minus its title bar, tabs and keys
+const STREAM = { width: DESKTOP.width, height: DESKTOP.height - 101 }; // the Browser view's stage: the window minus its title bar and tabs (the key row is touch-only)
 const PHONE = { width: 430, height: 932 };
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });

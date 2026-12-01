@@ -394,6 +394,15 @@ async fn notify_clear(_app: tauri::AppHandle, _name: String) -> Result<(), Strin
     Ok(())
 }
 
+/// The page's theme, for the system bars it draws behind (Android). Elsewhere
+/// the page still calls it and nothing happens.
+#[tauri::command]
+async fn system_bars(_app: tauri::AppHandle, _dark: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    on_watch(_app, move |w| w.bars(_dark)).await?;
+    Ok(())
+}
+
 /// A tap that launched the app (Android). A desktop tap reaches the open window directly.
 #[tauri::command]
 async fn notify_take_open(_app: tauri::AppHandle) -> Option<serde_json::Value> {
@@ -731,6 +740,7 @@ pub fn run() {
             open_external,
             notify_set,
             notify_clear,
+            system_bars,
             notify_take_open
         ])
         .run(tauri::generate_context!())

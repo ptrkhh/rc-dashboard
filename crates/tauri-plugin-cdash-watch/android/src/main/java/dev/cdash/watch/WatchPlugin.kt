@@ -6,12 +6,15 @@ import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -39,6 +42,11 @@ class ClearArgs {
     lateinit var session: String
 }
 
+@InvokeArg
+class BarsArgs {
+    var dark: Boolean = false
+}
+
 /** The chat a notification tap asks for; a relaunch from Recents repeats an old tap, so it asks for none. */
 fun openOf(intent: Intent?): Pair<String, String>? {
     if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
@@ -57,6 +65,40 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
         super.load(webView)
         this.webView = webView
         synchronized(this) { pending = openOf(activity.intent) }
+        // Until the page reports its own theme, the phone's is the best guess.
+        val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        activity.runOnUiThread { paintBars(night) }
+    }
+
+    /**
+     * The page draws behind the system bars, so they take the page's theme, not the phone's: no scrim over the
+     * navigation buttons, icons that contrast with the page, and the page's canvas colour wherever the WebView
+     * has not painted (first frame, overscroll). The colours are style.css's --bg.
+     */
+    @Suppress("DEPRECATION")
+    private fun paintBars(dark: Boolean) {
+        val window = activity.window
+        val canvas = Color.parseColor(if (dark) "#1a1917" else "#f2f0e9")
+        // No-ops from Android 15, where the bars are always transparent.
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        window.decorView.setBackgroundColor(canvas)
+        webView?.setBackgroundColor(canvas)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+
+    @Command
+    fun bars(invoke: Invoke) {
+        val dark = invoke.parseArgs(BarsArgs::class.java).dark
+        activity.runOnUiThread { paintBars(dark) }
+        invoke.resolve()
     }
 
     override fun onNewIntent(intent: Intent) {

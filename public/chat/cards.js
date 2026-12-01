@@ -83,7 +83,7 @@
     if (ask.kind === 'plan') {
       const codex = ask.tool === 'codex';
       if (codex) root.append(el('div', 'chat-card-head', 'Implement this plan?'));
-      const plan = el('div', 'chat-card-plan');
+      const plan = el('div', 'chat-card-plan chat-text');
       plan.innerHTML = g.cdashMd.render(ask.plan || ''); // render() escapes everything first
       root.append(plan);
       if (!gone) {

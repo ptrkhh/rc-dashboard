@@ -1123,7 +1123,9 @@ test('overlay titles carry the session headline, not just its folder', () => {
   const html = context.runningCard(row);
   for (const kind of ['chat', 'term', 'browser'])
     assert.match(html, new RegExp(`data-${kind}="cdash-a" data-title="\\[Codex\\] rc-dashboard · monkey"`));
-  assert.match(html, /class="session-title">\[Codex\] rc-dashboard · monkey</);
+  // The card splits the headline: the name is the title, the tool leads the facts under it.
+  assert.match(html, /class="session-title">rc-dashboard · monkey</);
+  assert.match(html, /class="session-meta">\s*<span class="chip">Codex<\/span>/);
   const bare = { ...row, displayName: undefined, chat: false, browser: false };
   assert.match(context.runningCard(bare), /data-term="cdash-a" data-title="rc-dashboard"/);
 });
@@ -1196,4 +1198,13 @@ test('open overlays take a session\'s new name on the next poll', () => {
   chat = 'kept';
   runInNewContext(`${code}; retitleOverlays();`, { ...context, chatOpenName: 'gone', term: null, browserView: null });
   assert.equal(chat, 'kept', 'an ended session leaves the open overlay alone');
+});
+
+test('sizes and uptimes read in the largest sensible unit', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const context = {};
+  runInNewContext(`${src.slice(src.indexOf('const fmtUp ='), src.indexOf('const fmtReset ='))}; this.fmtUp = fmtUp; this.fmtKb = fmtKb;`, context);
+  const GB = 1048576;
+  assert.deepEqual([0.4, 13.4, 32, 612, 3400].map(g => context.fmtKb(g * GB)), ['410 MB', '13.4 GB', '32 GB', '612 GB', '3.3 TB']);
+  assert.deepEqual([3, 2580, 4380, 400000].map(context.fmtUp), ['3s', '43m', '1h 13m', '4d 15h']);
 });

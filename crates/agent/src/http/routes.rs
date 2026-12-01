@@ -984,6 +984,10 @@ mod tests {
             let body = reqwest_get(&format!("http://{}{path}", b.addr)).await;
             assert!(body.contains(needle), "{path} is served");
         }
+        // The stylesheet's @font-face points here; a 404 silently falls back to system fonts.
+        let font = reqwest::get(format!("http://{}/vendor/InterVariable.woff2", b.addr)).await.unwrap();
+        assert_eq!(font.headers()["content-type"], "font/woff2");
+        assert!(font.bytes().await.unwrap().starts_with(b"wOF2"));
     }
 
     #[tokio::test]
