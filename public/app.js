@@ -89,6 +89,8 @@ function applyMode(mode) {
   m.name = 'theme-color';
   m.content = dark ? '#1a1917' : '#f2f0e9';
   document.head.appendChild(m);
+  // The Android app draws behind the system bars and paints them to match. Other shells ignore the call.
+  try { globalThis.__TAURI__?.core?.invoke('system_bars', { dark })?.catch(() => {}); } catch {}
 }
 $('#theme-toggle').onclick = () => {
   const next = MODES[(MODES.indexOf(themeMode()) + 1) % MODES.length];

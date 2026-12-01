@@ -1,7 +1,8 @@
 //! The Android side of notifications: a foreground service that holds the
 //! agent's `/api/notify` stream open and posts each note, and the tap that
-//! opens its chat. Rust only starts, stops and asks it; nothing is exposed to
-//! JavaScript. Elsewhere the plugin registers nothing.
+//! opens its chat. It also themes the system bars the page draws behind. Rust
+//! only starts, stops and asks it; nothing is exposed to JavaScript. Elsewhere
+//! the plugin registers nothing.
 
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::Runtime;
@@ -53,6 +54,11 @@ mod android {
         /// Removes the session's notification.
         pub fn clear(&self, session: &str) -> Result<(), String> {
             self.run("clear", json!({ "session": session })).map(drop)
+        }
+
+        /// Makes the status and navigation bars match the page's theme.
+        pub fn bars(&self, dark: bool) -> Result<(), String> {
+            self.run("bars", json!({ "dark": dark })).map(drop)
         }
 
         /// The `{s, p}` of a tap that launched the app, once.
