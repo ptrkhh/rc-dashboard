@@ -114,7 +114,7 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
   const text = () => entries.find(i => i.value === value)?.label || value;
   el.innerHTML = `
     <div class="cb-trigger" role="button" tabindex="0" aria-haspopup="listbox" aria-expanded="false" aria-label="${label}">
-      <span class="cb-lead">${label}</span><span class="cb-current">${esc(text())}</span><span class="cb-caret">▾</span>
+      <span class="cb-lead">${label}</span><span class="cb-current">${esc(text())}</span><span class="cb-caret"></span>
     </div>
     <ul class="cb-menu" role="listbox" hidden>
     </ul>`;
@@ -243,10 +243,15 @@ async function copyText(text, label = 'Session ID') {
   toast(ok ? `${label} copied` : `${label}: ${text}`);
 }
 
+let toastTimer;
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg; t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 4000);
+  // Re-enter the top layer, above a dialog opened since the last toast. Browsers without popover keep z-index.
+  try { t.hidePopover(); } catch {}
+  try { t.showPopover(); } catch {}
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
 }
 
 // Confirmed: tauri.conf.json sets withGlobalTauri, so the runtime injects
@@ -292,10 +297,11 @@ async function api(path, body) {
   return data;
 }
 
-const fmtUp = s => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`;
-const fmtKb = k => k >= 1048576 ? `${(k / 1048576).toFixed(1)}G` : `${Math.round(k / 1024)}M`;
+const fmtUp = s => s >= 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h` : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`;
+// Three significant figures at most: 410 MB, 13.4 GB, 612 GB, 3.3 TB.
+const fmtKb = k => { const u = k >= 1073741824 ? [1073741824, 'TB'] : k >= 1048576 ? [1048576, 'GB'] : [1024, 'MB']; const v = k / u[0]; return `${v >= 100 || u[1] === 'MB' ? Math.round(v) : +v.toFixed(1)} ${u[1]}`; };
 const fmtReset = iso => { const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
-const fmtTs = t => new Date(t < 1e12 ? t * 1000 : t).toISOString().slice(5, 16).replace('T', ' '); // history.jsonl timestamps may be seconds or ms
+const fmtTs = t => fmtReset(t < 1e12 ? t * 1000 : t); // history.jsonl timestamps may be seconds or ms
 
 function gitBadge(g) {
   if (!g?.branch) return '';
@@ -306,8 +312,9 @@ function gitBadge(g) {
   return `<span class="branch" title="${esc(g.branch)}">${s}</span>`;
 }
 
-function statTile({ label, value, pct, sub, title }) {
-  const cls = pct == null ? '' : pct >= 90 ? 'crit' : pct >= 75 ? 'warn' : '';
+// `level` colours the meter when fullness is not the worry (a battery is fine at 100%).
+function statTile({ label, value, pct, sub, title, level = pct }) {
+  const cls = level == null ? '' : level >= 90 ? 'crit' : level >= 75 ? 'warn' : '';
   const meter = pct == null ? ''
     : `<div class="meter"><div class="meter-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>`;
   const caption = sub ? `<div class="stat-sub">${esc(sub)}</div>` : '';
@@ -323,11 +330,14 @@ const copyIdBtn = sid => sid
 function runningCard(r) {
   const status = r.working ? 'working' : 'idle';
   // The headline doubles as the header of the chat, terminal and browser overlays.
-  const title = esc(r.displayName || r.dir.split('/').pop());
-  const chips = [r.model, r.effort && effortLabel(r.effort), r.variant && `Variant: ${r.variant}`].filter(Boolean);
-  const chipHtml = chips.length
-    ? chips.map(x => `<span class="chip">${esc(x)}</span>`).join('')
-    : `<span class="chip">${r.external ? 'external' : 'resumed'}</span>`;
+  const raw = r.displayName || r.dir.split('/').pop();
+  const title = esc(raw);
+  // "[Claude] storefront · otter": the card names the session and lists the tool with its other facts.
+  const [, tool, name] = /^\[([^\]]+)\]\s*(.+)$/.exec(raw) || [, '', raw];
+  // A bare family name reads as a name ("Opus"); a model id is shown as it is written.
+  const facts = [r.model?.replace(/^[a-z]+$/, w => w[0].toUpperCase() + w.slice(1)), r.effort && effortLabel(r.effort), r.variant && `Variant: ${r.variant}`].filter(Boolean);
+  const chipHtml = [tool, ...(facts.length ? facts : [r.external ? 'External' : 'Resumed'])].filter(Boolean)
+    .map(x => `<span class="chip">${esc(x)}</span>`).join('');
   const peek = r.lastMessage
     ? `<div class="peek" onclick="this.classList.toggle('open')"><span class="peek-text">${esc(r.lastMessage)}</span></div>` : '';
   // Chat leads where the agent can serve it; Open in Claude stays beside it.
@@ -337,9 +347,9 @@ function runningCard(r) {
     : r.rcLink
     ? `<a class="${r.chat ? 'action' : 'action primary'}" href="${esc(r.rcLink)}" target="_blank" rel="noopener">${ICONS.external}<span>Open in Claude</span></a>`
     : r.external
-      ? '<span class="action pending">No Claude link · run /remote-control in original terminal</span>'
+      ? '<span class="action pending">No Claude link. Run /remote-control in the original terminal.</span>'
       : r.rcUnavailable
-        ? '<span class="action pending">Claude link unavailable · use Terminal</span>'
+        ? '<span class="action pending">Claude link unavailable. Use Terminal.</span>'
         : `<span class="action pending">${ICONS.spinner}<span>Waiting for link…</span></span>`;
   const kill = r.external ? ''
     : `<button class="action danger" type="button" data-kill="${esc(r.name)}" ${r.name === armedKill ? 'data-arm="1"' : ''} aria-label="Kill session">${r.name === armedKill ? 'Sure?' : ICONS.x}</button>`;
@@ -354,11 +364,13 @@ function runningCard(r) {
     ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}">${ICONS.globe}<span>Browser</span></button>` : '';
   const rename = r.sid
     ? `<button class="action ghost" type="button" data-rename="${esc(r.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>` : '';
+  // One group, so a narrow card wraps all of them together, not the last one alone.
+  const icons = copyIdBtn(r.sid) + rename + kill;
   return `
     <div class="session ${status} ${r.external ? 'external' : ''}">
       <div class="session-head">
         <div class="session-headline">
-          <span class="session-title">${title}</span>
+          <span class="session-title">${esc(name)}</span>
         </div>
         ${r.provider === 'terminal' ? '' : `<span class="status ${r.working ? 'on' : 'off'}"><span class="dot"></span>${r.working ? 'Working' : 'Waiting'}</span>`}
       </div>
@@ -367,7 +379,7 @@ function runningCard(r) {
         <span class="time">${fmtUp(r.uptimeSec)}</span>
       </div>
       ${peek}
-      <div class="actions actions-stack">${[chatBtn + rc, termBtn + browserBtn + copyIdBtn(r.sid) + rename + kill].filter(Boolean).map(row => `<div class="actions-row">${row}</div>`).join('')}</div>
+      <div class="actions actions-stack">${[chatBtn + rc, termBtn + browserBtn + (icons && `<span class="action-icons">${icons}</span>`)].filter(Boolean).map(row => `<div class="actions-row">${row}</div>`).join('')}</div>
     </div>`;
 }
 
@@ -411,7 +423,7 @@ function resumePayload(s) {
 const pickDropdown = (s, kind, label, items, value) => `
   <div class="cb-select pick-dd" data-sid="${esc(s.sid)}" data-pick="${kind}">
     <div class="cb-trigger" role="button" tabindex="0" aria-haspopup="listbox" aria-expanded="false" aria-label="${label}">
-      <span class="cb-lead">${label}</span><span class="cb-current">${esc(items.find(i => i.value === value)?.label ?? value)}</span><span class="cb-caret">▾</span>
+      <span class="cb-lead">${label}</span><span class="cb-current">${esc(items.find(i => i.value === value)?.label ?? value)}</span><span class="cb-caret"></span>
     </div>
     <ul class="cb-menu" role="listbox" hidden>${optionsHtml(items, value)}</ul>
   </div>`;
@@ -427,23 +439,26 @@ function pickHtml(s) {
 }
 
 function resumableCard(s, pinned = false) {
+  const raw = s.displayName || s.dir?.split('/').pop() || '?';
+  const [, tool, name] = /^\[([^\]]+)\]\s*(.+)$/.exec(raw) || [, '', raw]; // as on a running card
+  const facts = [tool, s.model?.replace(/^[a-z]+$/, w => w[0].toUpperCase() + w.slice(1)), s.model && s.effort && effortLabel(s.effort), s.model && s.variant && `Variant: ${s.variant}`]
+    .filter(Boolean).map(x => `<span class="chip">${esc(x)}</span>`).join('') + gitBadge({ branch: s.branch });
   return `
     <div class="session resumable${pinned ? ' pinned' : ''}">
       <div class="session-head">
         <div class="session-headline">
-          <span class="session-title">${esc(s.displayName || s.dir?.split('/').pop() || '?')}</span>
-          ${gitBadge({ branch: s.branch })}
+          <span class="session-title">${esc(name)}</span>
         </div>
         <span class="time">${fmtTs(s.ts)}</span>
       </div>
-      ${s.model ? `<div class="session-meta"><span class="chip">${esc(s.model)}</span>${s.effort ? `<span class="chip">${esc(effortLabel(s.effort))}</span>` : ''}${s.variant ? `<span class="chip">${esc(`Variant: ${s.variant}`)}</span>` : ''}</div>` : ''}
+      ${facts ? `<div class="session-meta">${facts}</div>` : ''}
       ${s.summary ? `<details class="peek summary" data-summary="${esc(s.sid)}"><summary class="peek-text">${esc(s.summary)}</summary></details>` : `<div class="prompts">↳ ${esc(s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available')}</div>`}
       ${pickHtml(s)}
       <div class="actions">
         <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
         ${copyIdBtn(s.sid)}
         <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
-        <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
+        <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
         <button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list">${ICONS.trash}</button>
       </div>
     </div>`;
@@ -476,10 +491,11 @@ function render(d) {
   const hardwareTiles = [
     { label: 'CPU', value: `${st.cpuPct}<span class="unit">%</span>`, pct: st.cpuPct },
     { label: 'RAM', value: `${fmtKb(st.ramUsedKb)}<span class="unit"> / ${fmtKb(st.ramTotalKb)}</span>`, pct: st.ramTotalKb ? Math.round(st.ramUsedKb / st.ramTotalKb * 100) : null },
-    ...st.disks.map(x => ({ label: esc(x.mount), value: `${fmtKb(x.freeKb)}<span class="unit"> free</span>`, pct: x.totalKb ? Math.round((x.totalKb - x.freeKb) / x.totalKb * 100) : null })),
+    ...st.disks.map(x => ({ label: `Disk ${esc(x.mount)}`, value: `${fmtKb(x.freeKb)}<span class="unit"> free</span>`, pct: x.totalKb ? Math.round((x.totalKb - x.freeKb) / x.totalKb * 100) : null })),
     ...(Number.isFinite(st.battery?.pct) && st.battery.pct >= 0 && st.battery.pct <= 100 && typeof st.battery.plugged === 'boolean' ? [{
       label: 'Battery', value: `${st.battery.pct}<span class="unit">%</span>`,
       pct: st.battery.pct,
+      level: st.battery.plugged ? 0 : 100 - st.battery.pct, // only a draining battery warns
       sub: st.battery.plugged ? 'Plugged in' : 'Unplugged',
     }] : []),
   ];
@@ -497,7 +513,7 @@ function render(d) {
   $('#stats').innerHTML = [hardwareTiles, usageTiles].filter(row => row.length)
     .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
 
-  $('#running').innerHTML = d.running.map(runningCard).join('') || '<div class="empty">No running sessions</div>';
+  $('#running').innerHTML = d.running.map(runningCard).join('') || '<div class="empty">No running sessions. Choose a folder above and press Launch.</div>';
   markChatCards();
   const runningSids = new Set(d.running.map(s => s.sid).filter(Boolean));
   // Remove stale cards even when an unrelated open picker defers the full render.

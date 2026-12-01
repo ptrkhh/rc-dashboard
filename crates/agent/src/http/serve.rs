@@ -233,6 +233,10 @@ async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap) -> Respons
             "text/css; charset=utf-8",
             include_bytes!("../../../../public/vendor/xterm.css"),
         ),
+        "vendor/InterVariable.woff2" => (
+            "font/woff2",
+            include_bytes!("../../../../public/vendor/InterVariable.woff2"),
+        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     use sha2::{Digest, Sha256};

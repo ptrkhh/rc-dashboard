@@ -19,6 +19,9 @@
   const stopOffered = (mode, text, u) => mode === 'stop' && !text && u.items.every(i => i.error);
   const pending = s => s.mine.some(m => m.seq == null && (m.status === 'sending' || m.status === 'sent'));
 
+  // The headline without its "[Claude] " tool tag, as the card shows it: the bar is narrow on a phone.
+  const bare = t => String(t).replace(/^\[[^\]]+\]\s*/, '');
+
   function el(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -155,7 +158,7 @@
       acted: null, opened: new Set(), todoOpen: false, todoSig: null, hint: '',  // row with its action line, open Thinking rows
       rewinding: null,  // the button whose rewind or undo awaits its `rewound`
     };
-    $('#chat-title').textContent = opts.title || opts.name;
+    $('#chat-title').textContent = bare(opts.title || opts.name);
     const rc = $('#chat-rc');
     rc.hidden = !opts.rcLink;
     if (opts.rcLink) rc.href = opts.rcLink;
@@ -741,7 +744,7 @@
     close,
     isOpen: () => !!c,
     // opts is shared with the Terminal button's handler, so it picks the new title up too.
-    retitle: title => { if (c) { c.opts.title = title; $('#chat-title').textContent = title; } },
+    retitle: title => { if (c) { c.opts.title = title; $('#chat-title').textContent = bare(title); } },
     name: () => c?.opts.name ?? null,
   };
 })(typeof globalThis === 'undefined' ? this : globalThis);
