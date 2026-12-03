@@ -492,6 +492,7 @@ body:has(#health.bad) #running:empty::before {
 }
 #toast:not(:popover-open) { display: block; }
 #toast.show { transform: translateX(-50%); opacity: 1; visibility: visible; transition-delay: 0s; }
+#toast button { margin-left: 12px; padding: 4px 10px; font: inherit; font-weight: 600; color: inherit; background: none; border: 1px solid currentColor; border-radius: var(--r-sm); cursor: pointer; }
 
 /* ---------- Dialogs ---------- */
 .dialog {

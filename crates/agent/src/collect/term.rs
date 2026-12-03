@@ -238,6 +238,19 @@ async fn pump(
     rows: u16,
     ws: &mut WebSocket,
 ) -> io::Result<Ended> {
+    // OpenCode copies with OSC 52 wrapped for tmux passthrough, which tmux
+    // drops unless the pane allows it; Claude Code and Codex use `tmux
+    // load-buffer -w`, which needs nothing. The window keeps the setting after
+    // the attach ends. `-q` quiets tmux older than 3.3, which lacks the option;
+    // any other failure is the attach's to report.
+    let window = format!("={name}:");
+    ctx.runner
+        .run(
+            "tmux",
+            &["set-option", "-q", "-w", "-t", &window, "allow-passthrough", "on"],
+            "tmux set-option",
+        )
+        .await;
     let (master, slave) = open_pty(cols, rows)?;
     let _child = spawn_attach(name, &ctx.host.path, slave)?; // killed on drop
     let master = AsyncFd::new(master)?;
@@ -631,6 +644,28 @@ pub(crate) mod tests {
             .await
             .unwrap();
         read_until(&mut ws, "hi-42").await;
+    }
+
+    #[tokio::test]
+    async fn a_clipboard_write_wrapped_for_tmux_reaches_the_browser() {
+        // OpenCode copies with OSC 52 inside tmux's passthrough wrapper, which
+        // tmux drops unless the pane allows passthrough.
+        if !have_tmux() {
+            return;
+        }
+        let s = Session::new("osc52");
+        let b = serve(cfg_for(tempdir("osc52"))).await.unwrap();
+        let mut ws = connect(b.addr, &format!("name={}&cols=80&rows=24", s.0), None)
+            .await
+            .unwrap();
+        // printf makes the escapes bytes, so the echoed command line cannot
+        // satisfy the wait. "aGk=" is "hi".
+        ws.send(WsMsg::binary(
+            b"printf '\\033Ptmux;\\033\\033]52;c;aGk=\\a\\033\\\\'\r".to_vec(),
+        ))
+        .await
+        .unwrap();
+        read_until(&mut ws, "\x1b]52;c;aGk=").await;
     }
 
     #[tokio::test]
