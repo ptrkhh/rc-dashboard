@@ -245,15 +245,27 @@ async function copyText(text, label = 'Session ID') {
   toast(ok ? `${label} copied` : `${label}: ${text}`);
 }
 
+// A copy from inside the terminal comes with no tap, and Safari, Firefox and
+// Android WebView refuse the clipboard without one; the toast's button is that tap.
+async function termCopy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copied from terminal'); return; } catch {}
+  toast('Terminal copied text', { label: 'Copy', run: () => copyText(text, 'Text') });
+}
+
 let toastTimer;
-function toast(msg) {
+function toast(msg, action) {
   const t = $('#toast');
   t.textContent = msg; t.classList.add('show');
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = action.label; b.onclick = action.run;
+    t.append(b);
+  }
   // Re-enter the top layer, above a dialog opened since the last toast. Browsers without popover keep z-index.
   try { t.hidePopover(); } catch {}
   try { t.showPopover(); } catch {}
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
+  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 10000 : 4000); // time to reach the button
 }
 
 // Confirmed: tauri.conf.json sets withGlobalTauri, so the runtime injects
@@ -728,6 +740,15 @@ function openTerm(name, title) {
       const key = e.key.toLowerCase();
       if (key === 'v' || (key === 'c' && xterm.hasSelection())) return false;
     }
+    return true;
+  });
+  // Claude Code, Codex and OpenCode copy with OSC 52, which tmux forwards and
+  // xterm.js drops without a handler. Write only: a "?" read request gets no
+  // answer, so a session never reads this device's clipboard.
+  xterm.parser.registerOscHandler(52, data => {
+    let text = '';
+    try { text = new TextDecoder().decode(Uint8Array.from(atob(data.slice(data.indexOf(';') + 1)), c => c.charCodeAt(0))); } catch {} // "?" or not base64
+    if (text) termCopy(text);
     return true;
   });
   // The hidden textarea is what the phone keyboard types into.

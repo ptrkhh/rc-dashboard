@@ -600,7 +600,7 @@ function overlayHarness({ protocol = 'http:', tauri = false } = {}) {
     decode() { return this.done; }
   }
   class FakeTerminal {
-    cols = 80; rows = 24; textarea = { setAttribute() {} };
+    cols = 80; rows = 24; textarea = { setAttribute() {} }; parser = { registerOscHandler() {} };
     loadAddon() {} open() {} onData() {} onResize() {} focus() {} reset() {} dispose() {} write() {}
     attachCustomKeyEventHandler() {} hasSelection() { return false; }
   }
