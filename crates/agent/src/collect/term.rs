@@ -659,13 +659,26 @@ pub(crate) mod tests {
             .await
             .unwrap();
         // printf makes the escapes bytes, so the echoed command line cannot
-        // satisfy the wait. "aGk=" is "hi".
-        ws.send(WsMsg::binary(
-            b"printf '\\033Ptmux;\\033\\033]52;c;aGk=\\a\\033\\\\'\r".to_vec(),
-        ))
+        // satisfy the wait. "aGk=" is "hi". tmux drops a passthrough while a
+        // redraw is pending, as one is more than once just after attaching, so
+        // print again until one gets through.
+        let printf = b"printf '\\033Ptmux;\\033\\033]52;c;aGk=\\a\\033\\\\'\r";
+        let mut again = tokio::time::interval(Duration::from_secs(2));
+        let mut seen = String::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !seen.contains("\x1b]52;c;aGk=") {
+                tokio::select! {
+                    _ = again.tick() => ws.send(WsMsg::binary(printf.to_vec())).await.unwrap(),
+                    m = ws.next() => match m {
+                        Some(Ok(WsMsg::Binary(b))) => seen.push_str(&String::from_utf8_lossy(&b)),
+                        Some(Ok(_)) => {}
+                        other => panic!("socket ended: {other:?}\n{seen}"),
+                    },
+                }
+            }
+        })
         .await
-        .unwrap();
-        read_until(&mut ws, "\x1b]52;c;aGk=").await;
+        .unwrap_or_else(|_| panic!("no clipboard write in 30 s; saw:\n{seen}"));
     }
 
     #[tokio::test]
