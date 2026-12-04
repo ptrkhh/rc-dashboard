@@ -204,25 +204,43 @@ pub async fn models(ctx: &Ctx, dir: &str) -> Result<Vec<ModelChoice>, Refused> {
         return Ok(Vec::new());
     }
     let mut cache = ctx.opencode_models.lock().await;
-    if let Some((when, values)) = cache
+    // The instant is when the project's catalog goes stale, not when it was read.
+    if let Some((_, values)) = cache
         .get(dir)
-        .filter(|(when, _)| when.elapsed() < Duration::from_secs(60))
+        .filter(|(stale_at, _)| Instant::now() < *stale_at)
     {
-        let _ = when;
         return Ok(values.clone());
     }
-    versions(ctx).await?;
-    let choices = discover_models(ctx, dir).await?;
+    let discovered = async {
+        versions(ctx).await?;
+        discover_models(ctx, dir).await
+    }
+    .await;
+    let (choices, fresh) = match (discovered, cache.get(dir)) {
+        (Ok(choices), _) => (choices, 60),
+        // A probe that fails once keeps the project's last catalog and is retried soon:
+        // without it the picker lost every OpenCode model until the next good probe.
+        (Err(error), Some((_, last))) => {
+            ctx.host.log.push(format!(
+                "OpenCode model discovery failed, keeping the last catalog: {error:?}"
+            ));
+            (last.clone(), 10)
+        }
+        (Err(error), None) => return Err(error),
+    };
     if cache.len() >= 32 && !cache.contains_key(dir) {
         if let Some(oldest) = cache
             .iter()
-            .min_by_key(|(_, (when, _))| *when)
+            .min_by_key(|(_, (stale_at, _))| *stale_at)
             .map(|(key, _)| key.clone())
         {
             cache.remove(&oldest);
         }
     }
-    cache.insert(dir.to_owned(), (Instant::now(), choices.clone()));
+    cache.insert(
+        dir.to_owned(),
+        (Instant::now() + Duration::from_secs(fresh), choices.clone()),
+    );
     Ok(choices)
 }
 
@@ -529,6 +547,23 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_opencode_probe_keeps_the_project_catalog_and_is_retried_soon() {
+        let (dir, ctx) = fixture("stale-catalog", true);
+        let project = dir.to_str().unwrap();
+        let good = models(&ctx, project).await.unwrap();
+        std::fs::write(dir.join("catalog.json"), r#"{"error":"offline"}"#).unwrap();
+        ctx.opencode_models.lock().await.get_mut(project).unwrap().0 = Instant::now();
+        assert_eq!(models(&ctx, project).await.unwrap()[0].value, good[0].value);
+        let stale_at = ctx.opencode_models.lock().await[project].0;
+        assert!(stale_at < Instant::now() + Duration::from_secs(30), "a failure is not fresh for the full minute");
+        assert!(ctx.host.log.lines().join("\n").contains("OpenCode model discovery failed"));
+        // A project with nothing to fall back on still reports the failure.
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(models(&ctx, other.to_str().unwrap()).await.is_err());
     }
 
     #[tokio::test]

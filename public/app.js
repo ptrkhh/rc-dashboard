@@ -148,13 +148,21 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!isOpen()) open(); else if (opts[active]) pick(opts[active]); }
   });
   document.addEventListener('click', e => { if (isOpen() && !el.contains(e.target)) close(); });
+  let html = '';
   const setItems = (items, fallback, reset = false) => {
     entries = choices(items);
     if (reset || !entries.some(i => i.value === value)) value = fallback ?? entries[0]?.value ?? '';
     current.textContent = text();
-    menu.innerHTML = optionsHtml(entries, value);
+    const next = optionsHtml(entries, value);
+    // Model discovery calls this on every poll: an unchanged list must not rebuild the rows under the pointer,
+    // and a changed one keeps an open menu open, with its highlight and scroll position.
+    if (next === html) return;
+    const wasOpen = isOpen(), activeValue = opts[active]?.dataset.value, scrollTop = menu.scrollTop;
+    menu.innerHTML = html = next;
     opts = [...menu.querySelectorAll('li')];
-    close();
+    const highlighted = opts.findIndex(o => o.dataset.value === activeValue);
+    setActive(wasOpen ? (highlighted >= 0 ? highlighted : Math.max(0, opts.findIndex(o => o.dataset.value === value))) : -1);
+    menu.scrollTop = scrollTop;
   };
   setItems(items, initial);
   const setLabel = label => { trigger.setAttribute('aria-label', label); el.querySelector('.cb-lead').textContent = label; };
@@ -192,8 +200,11 @@ let modelsGeneration = -1;
 async function refreshModels(g, dir = $('#dir').value.trim()) {
   if (g !== gen || (dir && !dir.startsWith('/'))) return;
   if (modelsGeneration !== g) {
-    modelsGeneration = g; modelCatalogs.clear(); modelChoices = MODELS;
-    modelDD.setItems([...modelChoices, TERMINAL], 'sonnet'); updateEfforts();
+    modelsGeneration = g;
+    // A new poll revalidates every catalog but keeps showing the last one: resetting to the bare aliases dropped
+    // the versions, the other providers and the selection until discovery answered, or for good when it failed.
+    // Fresh entries, so a superseded request can neither write to nor unlock the new one.
+    for (const [key, entry] of modelCatalogs) modelCatalogs.set(key, { at: 0, models: entry.models, loading: null });
   }
   const key = dir || '';
   let entry = modelCatalogs.get(key);
@@ -210,7 +221,8 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
   };
   if (entry?.loading) return entry.loading;
   if (entry?.at && Date.now() - entry.at < 60_000) { if (entry.models) apply(entry.models); return; }
-  if (active()) apply(entry?.models || modelChoices.filter(model => model.value.startsWith('codex:')));
+  // Only OpenCode models belong to a project: Claude versions and Codex carry over while this one loads.
+  if (active()) apply(entry?.models || modelChoices.filter(model => !model.value.startsWith('opencode:')));
   if (!entry) {
     if (modelCatalogs.size >= 32) modelCatalogs.delete(modelCatalogs.keys().next().value);
     entry = { at: 0, models: null, loading: null }; modelCatalogs.set(key, entry);
