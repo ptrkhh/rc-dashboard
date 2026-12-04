@@ -1,9 +1,10 @@
 //! One background queue per agent; polling never waits for model inference.
+//! Summaries and titles share it, so one model job runs at a time.
 use super::{ctx::Ctx, sessions::Resumable};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,13 +12,18 @@ use std::time::{Duration, Instant, SystemTime};
 pub struct SummaryCache(Mutex<State>);
 #[derive(Default)]
 struct State {
-    entries: HashMap<PathBuf, Entry>,
+    entries: HashMap<(PathBuf, Kind), Entry>,
     queue: VecDeque<Job>,
     running: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    Summary,
+    Title,
+}
 struct Entry {
     observed: (SystemTime, u64),
-    summary: Option<String>,
+    text: Option<String>,
     busy: bool,
     failed: bool,
     retry_at: Instant,
@@ -25,28 +31,47 @@ struct Entry {
 struct Job {
     source: PathBuf,
     cache: PathBuf,
+    kind: Kind,
 }
 
-fn cache_file(ctx: &Ctx, source: &std::path::Path) -> PathBuf {
+impl Kind {
+    /// The key of the text, in the cache file and in the worker's reply.
+    fn field(self) -> &'static str {
+        match self {
+            Kind::Summary => "summary",
+            Kind::Title => "title",
+        }
+    }
+}
+
+fn cache_file(ctx: &Ctx, source: &Path, kind: Kind) -> PathBuf {
     let key = format!(
         "{:x}",
         Sha256::digest(source.as_os_str().as_encoded_bytes())
     );
+    let suffix = if kind == Kind::Title { ".title" } else { "" };
     ctx.claude_dir
         .join("cdash-summaries")
-        .join(format!("{key}.json"))
+        .join(format!("{key}{suffix}.json"))
 }
 
-async fn saved(path: &std::path::Path) -> Option<String> {
+async fn saved(path: &Path, kind: Kind) -> Option<String> {
     let value: Value = serde_json::from_str(&tokio::fs::read_to_string(path).await.ok()?).ok()?;
-    let summary = value.get("summary")?.as_str()?;
-    (value.get("version")?.as_u64()? == 1 && (80..=2000).contains(&summary.len()))
-        .then(|| summary.to_owned())
+    let text = value.get(kind.field())?.as_str()?;
+    let fits = match kind {
+        Kind::Summary => (80..=2000).contains(&text.len()),
+        // One short line: a card splits its name on the first line only.
+        Kind::Title => !text.is_empty() && text.chars().count() <= 60 && !text.chars().any(char::is_control),
+    };
+    (value.get("version")?.as_u64()? == 1 && fits).then(|| text.to_owned())
 }
+
+/// How soon a session that had too few prompts for a title is read again once
+/// it has grown: each look starts node.
+const TITLE_RECHECK: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
 
 impl SummaryCache {
     pub async fn attach(ctx: &Arc<Ctx>, sessions: &mut [Resumable]) {
-        let can_generate = crate::host::probe::has_binary(&ctx.host.path, "node");
         for session in sessions {
             let Some(source) = session.source_file.as_ref().filter(|p| p.is_absolute()) else {
                 continue;
@@ -58,47 +83,84 @@ impl SummaryCache {
                 continue;
             };
             let observed = (modified, meta.len());
-            let cache = cache_file(ctx, source);
-            let missing = !ctx
-                .summaries
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entries
-                .contains_key(source);
-            let existing = if missing { saved(&cache).await } else { None };
-            let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
-            let has_room = state.queue.len() < super::sessions::RESUMABLE_CEILING;
-            let entry = state
-                .entries
-                .entry(source.clone())
-                .or_insert_with(|| Entry {
-                    observed,
-                    summary: existing,
-                    busy: false,
-                    failed: true,
-                    retry_at: Instant::now(),
-                });
-            session.summary = entry.summary.clone();
-            if can_generate
-                && has_room
-                && !entry.busy
-                && (!entry.failed || Instant::now() >= entry.retry_at)
-                && (entry.observed != observed || entry.failed)
-            {
-                entry.busy = true;
-                entry.observed = observed;
-                state.queue.push_back(Job {
-                    source: source.clone(),
-                    cache,
-                });
+            session.summary = Self::lookup(ctx, source, Kind::Summary, observed).await;
+            if let Some(name) = session.display_name.take() {
+                session.display_name = Some(Self::titled(ctx, name, Some(source)).await);
             }
         }
-        let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.running && !state.queue.is_empty() {
-            state.running = true;
-            tokio::spawn(worker(Arc::clone(ctx)));
+    }
+
+    /// The one place a session's name is settled: a manual rename, else its
+    /// generated title, else the animal. `name` is what the session is called
+    /// without a title and `source` its conversation. A renamed session costs
+    /// no model call.
+    pub async fn titled(ctx: &Arc<Ctx>, name: String, source: Option<&Path>) -> String {
+        let (Some(source), Some(head)) = (source, super::names::untitled(&name)) else {
+            return name;
+        };
+        let Ok(meta) = tokio::fs::metadata(source).await else {
+            return name;
+        };
+        let Ok(modified) = meta.modified() else {
+            return name;
+        };
+        match Self::lookup(ctx, source, Kind::Title, (modified, meta.len())).await {
+            Some(title) => format!("{head} · {title}"),
+            None => name,
         }
+    }
+
+    /// The cached text, after queuing the job that makes or refreshes it.
+    async fn lookup(
+        ctx: &Arc<Ctx>,
+        source: &Path,
+        kind: Kind,
+        observed: (SystemTime, u64),
+    ) -> Option<String> {
+        let key = (source.to_owned(), kind);
+        let cache = cache_file(ctx, source, kind);
+        let missing = !ctx
+            .summaries
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .contains_key(&key);
+        let existing = if missing { saved(&cache, kind).await } else { None };
+        let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
+        let has_room = state.queue.len() < super::sessions::RESUMABLE_CEILING;
+        let entry = state.entries.entry(key).or_insert_with(|| Entry {
+            observed,
+            text: existing,
+            busy: false,
+            failed: true,
+            retry_at: Instant::now(),
+        });
+        let text = entry.text.clone();
+        let due = match kind {
+            Kind::Summary => !entry.failed || Instant::now() >= entry.retry_at,
+            // A title is made once and never refreshed.
+            Kind::Title => text.is_none() && Instant::now() >= entry.retry_at,
+        };
+        if has_room
+            && !entry.busy
+            && due
+            && (entry.observed != observed || entry.failed)
+            && crate::host::probe::has_binary(&ctx.host.path, "node")
+        {
+            entry.busy = true;
+            entry.observed = observed;
+            state.queue.push_back(Job {
+                source: source.to_owned(),
+                cache,
+                kind,
+            });
+            if !state.running {
+                state.running = true;
+                tokio::spawn(worker(Arc::clone(ctx)));
+            }
+        }
+        text
     }
 }
 
@@ -124,10 +186,10 @@ async fn worker(ctx: Arc<Ctx>) {
                 }
             }
         };
-        let summary = if initialized {
-            let payload =
-                json!({ "source": job.source, "cache": job.cache, "claudeDir": ctx.claude_dir })
-                    .to_string();
+        let reply = if initialized {
+            let payload = json!({ "source": job.source, "cache": job.cache,
+                "claudeDir": ctx.claude_dir, "kind": job.kind.field() })
+            .to_string();
             let result = ctx
                 .runner
                 .run_checked_with_timeout(
@@ -144,20 +206,32 @@ async fn worker(ctx: Arc<Ctx>) {
             result
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .and_then(|v| v.get("summary").and_then(Value::as_str).map(str::to_owned))
         } else {
             None
         };
+        let text = reply
+            .as_ref()
+            .and_then(|v| v.get(job.kind.field()).and_then(Value::as_str).map(str::to_owned));
+        // Too few prompts for a title yet: nothing failed, the session is read again once it has grown.
+        let pending = reply.is_some_and(|v| v.get("pending") == Some(&Value::Bool(true)));
         let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = state.entries.get_mut(&job.source) {
+        if let Some(entry) = state.entries.get_mut(&(job.source, job.kind)) {
             entry.busy = false;
-            entry.failed = summary.is_none();
-            entry.retry_at = Instant::now() + Duration::from_secs(300);
-            if summary.is_some() {
-                entry.summary = summary;
+            entry.failed = text.is_none() && !pending;
+            entry.retry_at = Instant::now() + if pending { TITLE_RECHECK } else { Duration::from_secs(300) };
+            if text.is_some() {
+                entry.text = text;
             }
         }
     }
+}
+
+/// A title as the worker leaves it, for tests of the cards that show one.
+#[cfg(test)]
+pub(crate) fn save_title(ctx: &Ctx, source: &Path, title: &str) {
+    let cache = cache_file(ctx, source, Kind::Title);
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(cache, json!({ "version": 1, "title": title }).to_string()).unwrap();
 }
 
 #[cfg(test)]
@@ -190,7 +264,7 @@ mod tests {
         let ctx = make_ctx();
         let source = dir.join("session.jsonl");
         std::fs::write(&source, "history").unwrap();
-        let cache = cache_file(&ctx, &source);
+        let cache = cache_file(&ctx, &source, Kind::Summary);
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         let preview = "A previous summary remains readable when the provider fails. ".repeat(3);
         std::fs::write(
@@ -245,6 +319,87 @@ mod tests {
         SummaryCache::attach(&restarted, &mut sessions).await;
         assert_eq!(sessions[0].summary.as_deref(), Some(preview.as_str()));
         tokio::time::sleep(Duration::from_millis(500)).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_title_is_made_once_off_the_poll_survives_a_restart_and_never_replaces_a_rename() {
+        let dir = std::env::temp_dir().join(format!("cdash-title-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let make_ctx = || {
+            let path = format!("{}:/usr/bin:/bin", dir.join("bin").display());
+            Arc::new(Ctx::new(
+                Host {
+                    runner: crate::host::cmd::Runner::new(path.clone(), Arc::new(LogBuffer::new())),
+                    path,
+                    log: Arc::new(LogBuffer::new()),
+                    sampler: Mutex::new(Sampler::new()),
+                },
+                dir.clone(),
+                None,
+            ))
+        };
+        let ctx = make_ctx();
+        let source = dir.join("session.jsonl");
+        std::fs::write(&source, "one prompt").unwrap();
+        // Node answers with `reply`; an answer that holds a title is also what it saved.
+        install_stub(&dir, "node", &format!(
+            "#!/bin/sh\necho run >> '{d}/calls'\nsleep 0.2\ncat '{d}/reply'\nif grep -q title '{d}/reply'; then cp '{d}/reply' '{cache}'; fi\n",
+            d = dir.display(),
+            cache = cache_file(&ctx, &source, Kind::Title).display(),
+        ));
+        let reply = |text: &str| std::fs::write(dir.join("reply"), text).unwrap();
+        let calls = || std::fs::read_to_string(dir.join("calls")).map_or(0, |c| c.lines().count());
+        let settle = || tokio::time::sleep(Duration::from_millis(600));
+        let animal = "[Claude] proj · turtle";
+        let name = |ctx: &Arc<Ctx>| {
+            let (ctx, source) = (Arc::clone(ctx), source.clone());
+            async move { SummaryCache::titled(&ctx, animal.into(), Some(&source)).await }
+        };
+
+        // Fewer than three prompts: the animal stays, and the session is not read again until it grows.
+        reply(r#"{"pending":true}"#);
+        for _ in 0..3 {
+            assert_eq!(name(&ctx).await, animal);
+        }
+        settle().await;
+        assert_eq!(name(&ctx).await, animal);
+        settle().await;
+        assert_eq!(calls(), 1);
+
+        // It grew, but the model fails: still the animal, and no retry before the backoff ends.
+        reply(r#"{"error":"unavailable"}"#);
+        std::fs::write(&source, "three prompts by now").unwrap();
+        assert_eq!(name(&ctx).await, animal);
+        settle().await;
+        std::fs::write(&source, "three prompts and one more").unwrap();
+        assert_eq!(name(&ctx).await, animal);
+        settle().await;
+        assert_eq!(calls(), 2, "a failed title must wait out its backoff");
+
+        // A restart forgets the backoff. The poll gets the animal at once and the title when it is ready.
+        let ctx = make_ctx();
+        reply(r#"{"version":1,"title":"Fix model menu flicker"}"#);
+        assert_eq!(name(&ctx).await, animal, "the poll must not wait for the model");
+        settle().await;
+        let titled = "[Claude] proj · Fix model menu flicker";
+        assert_eq!(name(&ctx).await, titled);
+        std::fs::write(&source, "the session went on").unwrap();
+        assert_eq!(name(&ctx).await, titled);
+        // A renamed session keeps its name, and one without a title is never sent to the model.
+        assert_eq!(SummaryCache::titled(&ctx, "Renamed by hand".into(), Some(&source)).await, "Renamed by hand");
+        let other = dir.join("other.jsonl");
+        std::fs::write(&other, "three prompts").unwrap();
+        assert_eq!(SummaryCache::titled(&ctx, "[Claude] proj · Renamed".into(), Some(&other)).await, "[Claude] proj · Renamed");
+        settle().await;
+        assert_eq!(calls(), 3, "a title is made once");
+
+        // The next agent reads the saved title and asks nobody.
+        let ctx = make_ctx();
+        assert_eq!(name(&ctx).await, titled);
+        settle().await;
+        assert_eq!(calls(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

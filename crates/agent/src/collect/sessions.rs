@@ -123,8 +123,14 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
             let active = active.unwrap_or(s.ts).max(launched);
             let cpu = ctx.host.sampler.lock().unwrap_or_else(|e| e.into_inner()).tree_usage(p.pid);
             let git = Arc::clone(&ctx.git).status_for(Arc::clone(&ctx.runner), &p.path, now as u64);
+            // The snapshot the thread list keeps of the conversation: what its title is made from.
+            let source = s.sid.as_deref().map(|sid| super::opencode::root(ctx).join(format!("{sid}.jsonl")));
+            let display_name = match renamed.or(s.display_name).or_else(|| s.sid.as_deref().map(|sid| super::names::session_name("OpenCode", &s.dir, sid))) {
+                Some(name) => Some(super::summaries::SummaryCache::titled(ctx, name, source.as_deref()).await),
+                None => None,
+            };
             running.push((active, Session {
-                display_name: renamed.or(s.display_name).or_else(|| s.sid.as_deref().map(|sid| super::names::session_name("OpenCode", &s.dir, sid))),
+                display_name,
                 name: p.name.clone(), dir: s.dir, pid: p.pid,
                 uptime_sec: ((now / 1000.0 - p.created as f64).round() as i64).max(0),
                 model: s.model_label.or(s.model).or_else(|| Some("OpenCode".into())), effort: None, variant: s.variant,
@@ -141,8 +147,13 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
             let active = active.unwrap_or(s.ts).max(launched);
             let cpu = ctx.host.sampler.lock().unwrap_or_else(|e| e.into_inner()).tree_usage(p.pid);
             let git = Arc::clone(&ctx.git).status_for(Arc::clone(&ctx.runner), &p.path, now as u64);
+            let source = match s.sid.as_deref() { Some(sid) => super::codex::rollout(ctx, sid).await, None => None };
+            let display_name = match renamed.or(s.display_name).or_else(|| s.sid.as_deref().map(|sid| super::names::session_name("Codex", &s.dir, sid))) {
+                Some(name) => Some(super::summaries::SummaryCache::titled(ctx, name, source.as_deref()).await),
+                None => None,
+            };
             running.push((active, Session {
-                display_name: renamed.or(s.display_name).or_else(|| s.sid.as_deref().map(|sid| super::names::session_name("Codex", &s.dir, sid))),
+                display_name,
                 name: p.name.clone(), dir: s.dir, pid: p.pid,
                 uptime_sec: ((now / 1000.0 - p.created as f64).round() as i64).max(0),
                 model: s.model_label.or(s.model).or_else(|| Some("Codex".into())), effort: s.effort, variant: None,
@@ -215,9 +226,14 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
         let name_sid = sess.as_ref().and_then(|s| s.session_id.as_deref()).or(sid.as_deref());
         let name_cwd = sess.as_ref().and_then(|s| s.cwd.as_deref()).unwrap_or(&p.path);
         let display_name = match name_sid {
-            Some(sid) => super::lookup::custom_title(&ctx.claude_dir, name_cwd, sid)
-                .await
-                .or_else(|| Some(super::names::session_name("Claude", name_cwd, sid))),
+            Some(sid) => {
+                let name = super::lookup::custom_title(&ctx.claude_dir, name_cwd, sid)
+                    .await
+                    .unwrap_or_else(|| super::names::session_name("Claude", name_cwd, sid));
+                // Until the session writes its own transcript, `tr` is an mtime guess: another session's.
+                let source = tr.as_ref().map(|(file, _)| file.as_path()).filter(|f| f.file_stem().is_some_and(|stem| stem == sid));
+                Some(super::summaries::SummaryCache::titled(ctx, name, source).await)
+            }
             None => None,
         };
 
@@ -813,6 +829,64 @@ mod tests {
             r.running[0].display_name.as_deref(),
             Some("[Claude] proj · renamed")
         );
+    }
+
+    #[tokio::test]
+    async fn a_generated_title_takes_the_place_of_the_animal_on_every_card() {
+        use super::super::summaries::save_title;
+        const SID: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+        const TITLE: &str = "Fix model menu flicker";
+
+        // Resumable Claude cards: the title names the unrenamed one only.
+        let d = tempdir("title-resumable");
+        let hist = seed(&d, "aaa", "/p/deep", 300, 3) + &seed(&d, "bbb", "/p/deep", 200, 3);
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let project = d.join("projects").join(project_dir_name("/p/deep"));
+        std::fs::create_dir_all(project.join("aaa")).unwrap();
+        std::fs::write(project.join("aaa/custom-title.json"), r#"{"customTitle":"Renamed by hand"}"#).unwrap();
+        let ctx = ctx_for(d);
+        save_title(&ctx, &project.join("aaa.jsonl"), TITLE);
+        save_title(&ctx, &project.join("bbb.jsonl"), TITLE);
+        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        assert_eq!(r.resumable[0].display_name.as_deref(), Some("Renamed by hand"));
+        assert_eq!(r.resumable[1].display_name.as_deref(), Some("[Claude] deep · Fix model menu flicker"));
+
+        // A running Claude pane.
+        let d = tempdir("title-pane");
+        std::fs::write(d.join("history.jsonl"), "").unwrap();
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"s-9","cwd":"/proj"}"#).unwrap();
+        let transcript = d.join("projects").join(project_dir_name("/proj")).join("s-9.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "").unwrap();
+        let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");
+        let ctx = ctx_with_path(d, path);
+        save_title(&ctx, &transcript, TITLE);
+        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        assert_eq!(r.running[0].display_name.as_deref(), Some("[Claude] proj · Fix model menu flicker"));
+
+        // Running Codex and OpenCode panes, whose rename store the bridge seeds with the animal.
+        for (tool, label, sid, sidecar, contents) in [
+            ("cdash-codex", "Codex", SID, format!("{SID}.name"), "[Codex] proj · turtle".to_string()),
+            ("cdash-opencode", "OpenCode", "ses_live", "ses_live.owned.json".into(), r#"{"sid":"ses_live","dir":"/proj","display_name":"[OpenCode] proj · turtle"}"#.into()),
+        ] {
+            let d = tempdir(&format!("title-{tool}"));
+            let root = d.join(tool);
+            std::fs::create_dir_all(&root).unwrap();
+            let state = serde_json::json!({"sid":sid, "dir":"/proj", "pid":4242, "native_terminal":true, "display_name":format!("[{label}] proj · turtle")});
+            std::fs::write(root.join("cdash-test-1200-abc.json"), state.to_string()).unwrap();
+            std::fs::write(root.join("cdash-test-1200-abc.native"), state.to_string()).unwrap();
+            std::fs::write(root.join(&sidecar), contents).unwrap();
+            let conversation = root.join(format!("{sid}.jsonl"));
+            std::fs::write(&conversation, "").unwrap();
+            let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");
+            let ctx = ctx_with_path(d, path);
+            *ctx.opencode_threads.lock().await = Some((std::time::Instant::now(), Vec::new()));
+            let threads = serde_json::json!([{"sid":SID, "dir":"/proj", "ts":1.0, "rollout_path":conversation}]);
+            *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(threads).unwrap()));
+            save_title(&ctx, &conversation, TITLE);
+            let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+            assert_eq!(r.running[0].display_name, Some(format!("[{label}] proj · Fix model menu flicker")), "{tool}");
+        }
     }
 
     #[tokio::test]

@@ -409,6 +409,11 @@ async fn cached_threads(ctx: &Ctx) -> Vec<Thread> {
     }
 }
 
+/// The thread's conversation file, which its title is made from.
+pub async fn rollout(ctx: &Ctx, sid: &str) -> Option<PathBuf> {
+    cached_threads(ctx).await.into_iter().find(|t| t.sid == sid)?.rollout_path
+}
+
 /// When Codex last wrote this thread's rollout file: the same signal as a
 /// Claude transcript's mtime. None for a thread Codex does not list yet.
 pub async fn last_activity(ctx: &Ctx, sid: &str) -> Option<f64> {
