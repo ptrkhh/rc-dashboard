@@ -21,22 +21,49 @@ pub struct ModelChoice {
 }
 
 pub async fn models(ctx: &Ctx) -> Result<Vec<ModelChoice>, Refused> {
-    // ponytail: one catalog per agent for 60s; key by project if catalogs become project-specific.
+    // ponytail: one catalog per agent; key by project if catalogs become project-specific.
     let mut cache = ctx.codex_models.lock().await;
-    if let Some((when, choices)) = cache.as_ref() {
-        if when.elapsed() < Duration::from_secs(60) {
+    // The instant is when the catalog goes stale, not when it was read.
+    if let Some((stale_at, choices)) = cache.as_ref() {
+        if Instant::now() < *stale_at {
             return Ok(choices.clone());
         }
     }
     let (codex, claude) = tokio::join!(discover_models(ctx), query(ctx, "--claude-models"));
-    let mut choices = codex?;
-    // Older Claude CLIs keep the generic alias labels when discovery is unavailable.
-    if let Ok(value) = claude {
-        if let Ok(models) = serde_json::from_value::<Vec<ModelChoice>>(value) {
-            choices.extend(models);
+    let claude = claude.and_then(|value| {
+        serde_json::from_value::<Vec<ModelChoice>>(value).map_err(|e| format!("Claude model catalog: {e}"))
+    });
+    let complete = codex.is_ok() && claude.is_ok();
+    // A probe that fails once (a slow CLI start on a busy host) keeps that provider's last answer:
+    // an empty one took the versions, or every Codex model, out of the pickers for a minute.
+    let known = cache.is_some();
+    let (last_codex, last_claude): (Vec<_>, Vec<_>) = cache
+        .take()
+        .map(|(_, choices)| choices)
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|choice| choice.value.starts_with("codex:"));
+    let mut choices = match codex {
+        Ok(choices) => choices,
+        Err(error) if known => {
+            ctx.host.log.push(format!("Codex model discovery failed, keeping the last catalog: {error:?}"));
+            last_codex
+        }
+        Err(error) => return Err(error),
+    };
+    match claude {
+        Ok(models) => choices.extend(models),
+        // Older Claude CLIs keep the generic alias labels when discovery is unavailable.
+        Err(error) => {
+            if !last_claude.is_empty() {
+                ctx.host.log.push(format!("Claude model discovery failed, keeping the last catalog: {error}"));
+            }
+            choices.extend(last_claude);
         }
     }
-    *cache = Some((Instant::now(), choices.clone()));
+    // A partial answer is retried soon, never served as fresh for the whole minute.
+    let fresh = Duration::from_secs(if complete { 60 } else { 10 });
+    *cache = Some((Instant::now() + fresh, choices.clone()));
     Ok(choices)
 }
 
@@ -712,6 +739,32 @@ mod tests {
         assert_eq!(models(&ctx).await.unwrap()[0].label, "Claude Opus 5.5");
         *ctx.codex_models.lock().await = None;
         assert!(models(&ctx).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_keeps_the_last_catalog_and_is_retried_soon() {
+        let (dir, ctx) = codex_ctx("stale-catalog");
+        let claude = r#"[{"value":"opus","model":"claude-opus-5-5","label":"Claude Opus 5.5","efforts":["low"],"defaultEffort":"low"}]"#;
+        std::fs::write(dir.join("claude-models.json"), claude).unwrap();
+        let labels = |choices: Vec<ModelChoice>| choices.into_iter().map(|c| c.label).collect::<Vec<_>>();
+        let good = labels(models(&ctx).await.unwrap());
+        assert_eq!(good, ["GPT B", "Claude Opus 5.5"]);
+        // Claude alone fails once the catalog is stale: its versions stay next to the Codex answer.
+        std::fs::write(dir.join("claude-models.json"), r#"{"error":"timed out"}"#).unwrap();
+        ctx.codex_models.lock().await.as_mut().unwrap().0 = Instant::now();
+        assert_eq!(labels(models(&ctx).await.unwrap()), good);
+        let stale_at = ctx.codex_models.lock().await.as_ref().unwrap().0;
+        assert!(stale_at < Instant::now() + Duration::from_secs(30), "a partial answer is not fresh for the full minute");
+        // Both providers fail: the whole last catalog stays.
+        install_stub(&dir, "node", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.1.0; exit; fi\necho '{\"error\":\"offline\"}'\n");
+        ctx.codex_models.lock().await.as_mut().unwrap().0 = Instant::now();
+        assert_eq!(labels(models(&ctx).await.unwrap()), good);
+        let log = ctx.host.log.lines().join("\n");
+        assert!(log.contains("Codex model discovery failed") && log.contains("Claude model discovery failed"), "{log}");
+        // With nothing to fall back on, a Codex failure is still an error and is not cached.
+        *ctx.codex_models.lock().await = None;
+        assert!(models(&ctx).await.is_err());
+        assert!(ctx.codex_models.lock().await.is_none());
     }
 
     #[tokio::test]

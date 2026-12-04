@@ -35,6 +35,7 @@ pub struct Ctx {
     /// Claude subscription limits, refreshed off the poll path.
     pub usage: Arc<UsageCache>,
     pub codex_usage: Arc<UsageCache>,
+    /// Model catalogs with the instant they go stale; a failed probe keeps the last one.
     pub codex_models: tokio::sync::Mutex<Option<(std::time::Instant, Vec<super::codex::ModelChoice>)>>,
     pub opencode_models: tokio::sync::Mutex<HashMap<String, (std::time::Instant, Vec<super::opencode::ModelChoice>)>>,
     pub opencode_threads: tokio::sync::Mutex<Option<(std::time::Instant, Vec<super::opencode::Thread>)>>,
