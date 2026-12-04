@@ -445,6 +445,18 @@ body:has(#health.bad) #running:empty::before {
 .actions :is(.action.ghost, .action.pin, .action.danger):last-child { margin-right: -8px; }
 /* The ways into the conversation split their row evenly. */
 .actions-row:has(.primary) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+/* Remote Control off: Chat, Terminal, Browser and the icons share one line. */
+.actions-one { container-type: inline-size; }
+.actions-one .actions-row { display: flex; flex-wrap: nowrap; }
+/* Where every label cannot fit, Terminal and Browser fall back to their icons, then Chat does.
+   The label stays for screen readers, as in .sr-only. */
+@container (max-width: 409px) {
+  .actions-one .actions-row:has([data-browser]) :is([data-term], [data-browser]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container (max-width: 299px) {
+  .actions-one .actions-row:has([data-chat]) [data-term] span,
+  .actions-one .actions-row:has([data-browser]) [data-chat] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 .action.pin[aria-pressed="true"] { color: var(--accent-text); }
 .actions .action.pending {
   flex: 1 1 0; min-width: 0; padding: 0; border-color: transparent; background: transparent; cursor: default;

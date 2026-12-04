@@ -124,16 +124,23 @@ pub async fn poll_rc_link(
 
 /// The `--settings` JSON for a dashboard launch, with the permission hook when
 /// the hook listener runs.
-pub fn hook_settings(hook: Option<(u16, &str)>) -> String {
+pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool) -> String {
     // Written out, not built with `json!`, which would sort the keys.
-    const BASE: &str = r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}"#;
+    // On, the env override lets the explicit Remote Control request win over a
+    // user-level opt-out. Off, that opt-out stands and no user or organization
+    // default may start Remote Control anyway.
+    let base = if remote_control {
+        r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}"#
+    } else {
+        r#"{"tui":"fullscreen","remoteControlAtStartup":false"#
+    };
     match hook {
-        None => format!("{BASE}}}"),
+        None => format!("{base}}}"),
         Some((port, name)) => {
             // A pane name is what keeps the JSON and the URL below well formed.
             debug_assert!(assert_kill_name(name).is_ok(), "not a pane name");
             format!(
-                r#"{BASE},"hooks":{{"PermissionRequest":[{{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}]}}}}"#
+                r#"{base},"hooks":{{"PermissionRequest":[{{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}]}}}}"#
             )
         }
     }
@@ -212,11 +219,11 @@ async fn spawn_claude(
         None => None,
     };
     let env = hook.as_ref().map(|(_, token)| format!("CDASH_HOOK_TOKEN={token}"));
-    let settings = hook_settings(hook.as_ref().map(|(port, _)| (*port, name.as_str())));
+    let remote_control = super::settings::remote_control(&ctx.claude_dir).await;
+    let settings = hook_settings(hook.as_ref().map(|(port, _)| (*port, name.as_str())), remote_control);
     // Per dashboard child only; the user's settings file stays untouched.
-    // The explicit Remote Control request must win over the user-level
-    // opt-out, and the fullscreen renderer is what makes PgUp/PgDn scroll the
-    // conversation from the phone's terminal key bar.
+    // The fullscreen renderer is what makes PgUp/PgDn scroll the conversation
+    // from the phone's terminal key bar.
     let mut args: Vec<&str> = vec!["new-session", "-d", "-s", &name, "-c", dir];
     if let Some(env) = &env {
         args.extend_from_slice(&["-e", env]);
@@ -226,9 +233,10 @@ async fn spawn_claude(
     if !claude_args.contains(&"--resume") {
         args.extend_from_slice(&["--session-id", &sid]);
     }
-    args.extend_from_slice(&[
-        "--dangerously-skip-permissions", "--remote-control", &display_name,
-    ]);
+    args.push("--dangerously-skip-permissions");
+    if remote_control {
+        args.extend_from_slice(&["--remote-control", &display_name]);
+    }
     // Same tmux call, as `spawn_terminal` marks its pane: no poll sees the
     // pane without its token.
     if let Some((_, token)) = &hook {
@@ -248,6 +256,9 @@ async fn spawn_claude(
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default()
     ));
+    if !remote_control {
+        return Ok(name); // not registered with claude.ai: no link to wait for
+    }
 
     let pid_out = ctx
         .runner
@@ -787,10 +798,26 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn with_remote_control_off_launch_and_resume_start_claude_unregistered() {
+        let (d, ctx) = ctx_with_history("rc-off").await;
+        super::super::settings::set_remote_control(&d, false).await.unwrap();
+        launch_session(&ctx, d.to_str().unwrap(), "sonnet", "medium", None).await.unwrap();
+        resume_session(&ctx, SID, None, None, None).await.unwrap();
+        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
+        let lines: Vec<_> = args.lines().collect();
+        assert_eq!(lines.len(), 2, "no pane-pid lookup, so no link poll: {args}");
+        for launch in lines {
+            assert!(launch.contains(r#"--settings {"tui":"fullscreen","remoteControlAtStartup":false} "#), "{launch}");
+            assert!(launch.ends_with("--dangerously-skip-permissions") && !launch.contains("--remote-control"), "{launch}");
+        }
+    }
+
     #[test]
     fn the_hook_settings_are_exactly_the_spec_s() {
-        assert_eq!(hook_settings(None), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}}"#);
-        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc"))), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
+        assert_eq!(hook_settings(None, true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}}"#);
+        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
+        assert!(hook_settings(Some((23275, "cdash-p-1200-abc")), false).starts_with(r#"{"tui":"fullscreen","remoteControlAtStartup":false,"hooks":{"#));
     }
     #[tokio::test]
     async fn with_the_hook_listener_up_a_launch_adds_the_hook_and_keeps_the_token_out_of_claude_s_arguments() {
@@ -802,7 +829,7 @@ mod tests {
         let token = launch.split("-e CDASH_HOOK_TOKEN=").nth(1).unwrap().split(' ').next().unwrap();
         assert!(token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(launch.starts_with(&format!("new-session -d -s {name} -c {} -e CDASH_HOOK_TOKEN={token} claude --settings ", d.display())));
-        assert!(launch.contains(&format!("--settings {} ", hook_settings(Some((23999, &name))))));
+        assert!(launch.contains(&format!("--settings {} ", hook_settings(Some((23999, &name)), true))));
         assert!(launch.ends_with(&format!(" ; set-option -t {name} @cdash_hook {token}")));
         assert!(launch.contains("--remote-control "));
         assert_eq!(launch.matches(token).count(), 2, "only in -e and the option");
@@ -829,7 +856,7 @@ mod tests {
         let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
         assert_eq!(args.lines().filter(|l| *l == "-V").count(), 1, "checked once");
         for launch in args.lines().filter(|l| l.starts_with("new-session")) {
-            assert!(launch.contains(&format!("--settings {} ", hook_settings(None))), "{launch}");
+            assert!(launch.contains(&format!("--settings {} ", hook_settings(None, true))), "{launch}");
             assert!(!launch.contains("CDASH_HOOK_TOKEN") && !launch.contains("@cdash_hook") && launch.contains("--remote-control "));
         }
         assert_eq!(ctx.host.log.lines().iter().filter(|l| l.contains("hook off:")).count(), 1);

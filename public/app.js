@@ -47,6 +47,8 @@ const ICONS = {
   star: svg('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>'),
   bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
   bellOff: svg('<path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M18.6 13A17 17 0 0 1 18 8a6 6 0 0 0-9.3-5"/><path d="M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M2 2l20 20"/>'),
+  cloud: svg('<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>'),
+  cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
 };
 
@@ -341,7 +343,10 @@ function statTile({ label, value, pct, sub, title, level = pct }) {
 const copyIdBtn = sid => sid
   ? `<button class="action ghost" type="button" data-copy="${esc(sid)}" title="Copy session ID ${esc(sid)}" aria-label="Copy session ID">${ICONS.copy}</button>` : '';
 
-function runningCard(r) {
+// `remote` false: Remote Control is switched off, so its link and statuses go and the actions fit one row.
+function runningCard(r, remote = true) {
+  // A Codex bridge from before native terminals has no control but its claude.ai session.
+  remote ||= r.provider === 'codex' && !r.nativeTerminal;
   const status = r.working ? 'working' : 'idle';
   // The headline doubles as the header of the chat, terminal and browser overlays.
   const raw = r.displayName || r.dir.split('/').pop();
@@ -357,7 +362,7 @@ function runningCard(r) {
   // Chat leads where the agent can serve it; Open in Claude stays beside it.
   const chatBtn = r.chat
     ? `<button class="action primary" type="button" data-chat="${esc(r.name)}" data-title="${title}">${ICONS.chat}<span>Chat</span></button>` : '';
-  const rc = r.provider === 'terminal' ? ''
+  const rc = !remote || r.provider === 'terminal' ? ''
     : r.rcLink
     ? `<a class="${r.chat ? 'action' : 'action primary'}" href="${esc(r.rcLink)}" target="_blank" rel="noopener">${ICONS.external}<span>Open in Claude</span></a>`
     : r.external
@@ -372,14 +377,15 @@ function runningCard(r) {
   const termBtn = r.external ? ''
     : r.provider === 'codex' && !r.nativeTerminal
       ? '<span class="action pending">Terminal available for new or resumed sessions</span>'
-      : `<button class="action" type="button" data-term="${esc(r.name)}" data-title="${title}">${ICONS.terminal}<span>Terminal</span></button>`;
+      : `<button class="action" type="button" data-term="${esc(r.name)}" data-title="${title}" title="Terminal">${ICONS.terminal}<span>Terminal</span></button>`;
   // The session's Chromium tab, shown only while its configured debugging port answers.
   const browserBtn = r.browser
-    ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}">${ICONS.globe}<span>Browser</span></button>` : '';
+    ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}" title="Browser">${ICONS.globe}<span>Browser</span></button>` : '';
   const rename = r.sid
     ? `<button class="action ghost" type="button" data-rename="${esc(r.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>` : '';
   // One group, so a narrow card wraps all of them together, not the last one alone.
   const icons = copyIdBtn(r.sid) + rename + kill;
+  const rows = [chatBtn + rc, termBtn + browserBtn + (icons && `<span class="action-icons">${icons}</span>`)];
   return `
     <div class="session ${status} ${r.external ? 'external' : ''}">
       <div class="session-head">
@@ -393,7 +399,7 @@ function runningCard(r) {
         <span class="time">${fmtUp(r.uptimeSec)}</span>
       </div>
       ${peek}
-      <div class="actions actions-stack">${[chatBtn + rc, termBtn + browserBtn + (icons && `<span class="action-icons">${icons}</span>`)].filter(Boolean).map(row => `<div class="actions-row">${row}</div>`).join('')}</div>
+      <div class="actions actions-stack${remote ? '' : ' actions-one'}">${(remote ? rows : [rows.join('')]).filter(Boolean).map(row => `<div class="actions-row">${row}</div>`).join('')}</div>
     </div>`;
 }
 
@@ -527,7 +533,8 @@ function render(d) {
   $('#stats').innerHTML = [hardwareTiles, usageTiles].filter(row => row.length)
     .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
 
-  $('#running').innerHTML = d.running.map(runningCard).join('') || '<div class="empty">No running sessions. Choose a folder above and press Launch.</div>';
+  paintRemoteControl(d.remoteControl);
+  $('#running').innerHTML = d.running.map(r => runningCard(r, remoteControl)).join('') || '<div class="empty">No running sessions. Choose a folder above and press Launch.</div>';
   markChatCards();
   const runningSids = new Set(d.running.map(s => s.sid).filter(Boolean));
   // Remove stale cards even when an unrelated open picker defers the full render.
@@ -1187,7 +1194,7 @@ function openChat(name, title) {
   const already = cdashChat.isOpen();
   cdashChat.open({
     name, title, wsUrl, toast,
-    rcLink: lastRunning.find(r => r.name === name)?.rcLink || null,
+    rcLink: remoteControl && lastRunning.find(r => r.name === name)?.rcLink || null,
     openTerm: (n, t) => openTerm(n, t),
     store,
     copy: text => copyText(text, 'Text'),
@@ -1223,6 +1230,27 @@ wide.addEventListener('change', () => {
   chatFull = !wide.matches;
   if (!chatFull) poll();
 });
+
+/* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */
+let remoteControl = true;
+function paintRemoteControl(on) {
+  const btn = $('#rc-toggle');
+  btn.hidden = typeof on !== 'boolean'; // an agent from before the switch
+  remoteControl = on !== false;
+  btn.innerHTML = remoteControl ? ICONS.cloud : ICONS.cloudOff;
+  btn.setAttribute('aria-checked', String(remoteControl));
+  btn.title = remoteControl
+    ? 'Remote Control is on: sessions are registered with claude.ai and can be opened in Claude. Click to turn it off.'
+    : 'Remote Control is off: new and resumed sessions are not registered with claude.ai. Click to turn it on.';
+}
+$('#rc-toggle').onclick = async () => {
+  const on = !remoteControl;
+  try {
+    await api('/api/settings', { remoteControl: on });
+    toast(on ? 'Remote Control on for new and resumed sessions' : 'Remote Control off. Running sessions stay registered until restarted.');
+    poll();
+  } catch (e) { toast(String(e?.message ?? e)); }
+};
 
 /* ---------- Notifications: the switch, the subscription, taps ---------- */
 function notifyBlocked({ tauri, secure, push, permission }) {

@@ -159,6 +159,12 @@ pub struct PinBody {
 }
 
 #[derive(Deserialize)]
+pub struct SettingsBody {
+    #[serde(rename = "remoteControl")]
+    pub remote_control: bool,
+}
+
+#[derive(Deserialize)]
 pub struct RenameBody {
     #[serde(default)]
     pub tool: String,
@@ -203,6 +209,14 @@ pub async fn post_pin(
     Json(body): Json<PinBody>,
 ) -> Result<Response, ApiError> {
     crate::collect::pins::set_pin(&ctx, &body.sid, body.pinned).await?;
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
+}
+
+pub async fn post_settings(
+    State(ctx): State<Arc<Ctx>>,
+    Json(body): Json<SettingsBody>,
+) -> Result<Response, ApiError> {
+    crate::collect::settings::set_remote_control(&ctx.claude_dir, body.remote_control).await?;
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -714,6 +728,21 @@ mod tests {
         assert!(v["pinned"].is_array());
         assert!(v["resumable"].is_array());
         assert!(v["stats"]["ramTotalKb"].is_number());
+        assert_eq!(v["remoteControl"], true, "on until someone switches it off");
+    }
+
+    #[tokio::test]
+    async fn the_remote_control_switch_is_saved_and_reported_by_the_next_poll() {
+        let d = tempdir("settings");
+        let b = serve(cfg_for(d.clone())).await.unwrap();
+        for body in ["{}", r#"{"remoteControl":"no"}"#] {
+            assert_eq!(post(&b, "/api/settings", body).await, 422);
+        }
+        assert!(!d.join("cdash-settings.json").exists());
+        assert_eq!(post(&b, "/api/settings", r#"{"remoteControl":false}"#).await, 200);
+        let body = reqwest_get(&format!("http://{}/api/sessions", b.addr)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["remoteControl"], false);
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ function stopped(child) {
   return exit.finally(() => clearTimeout(force));
 }
 
-async function fixture(t, failure = '', platform = 'linux', resuming = false, { history } = {}) {
+async function fixture(t, failure = '', platform = 'linux', resuming = false, { history, args = [] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cdash-native-test-'));
   const state = join(dir, 'state.json'), wire = join(dir, 'wire.jsonl');
   await mkdir(join(dir,'controls','cdash-test'),{recursive:true});
@@ -86,7 +86,7 @@ setInterval(()=>{const marker=process.env.CDASH_CHECK_ROOT+'/stop-remote';if(fs.
 `, { mode: 0o700 });
   // The transport depends on the platform, so pin it: this suite also runs on Termux.
   const pin = `data:text/javascript,${encodeURIComponent(`Object.defineProperty(process,'platform',{value:'${platform}'})`)}`;
-  const child = spawn(process.execPath, ['--import', pin, resolve('crates/agent/src/collect/codex-remote.mjs'), '--state', state, '--name', 'cdash-test'], {
+  const child = spawn(process.execPath, ['--import', pin, resolve('crates/agent/src/collect/codex-remote.mjs'), '--state', state, '--name', 'cdash-test', ...args], {
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_CHECK_ROOT: dir, CDASH_CHECK_WIRE: wire,
       CDASH_CHECK_FAILURE: failure, ...(history ? { CDASH_CHECK_HISTORY: JSON.stringify(history) } : {}), CDASH_MEDIA_DIR: join(dir, 'media'), CDASH_CODEX_AGENT: join(dir, 'agent'), CLAUDE_CODE_SESSION_ACCESS_TOKEN: 'test-must-not-leak' },
     stdio: ['pipe','pipe','pipe'],
@@ -225,6 +225,16 @@ for(const exitCode of [0,1]) test(`resumed native session retries Remote Control
   f.child.stdin.write('quit\n');
   await f.wait(()=>f.child.exitCode!==null);
   await f.wait(async()=> (await f.messages()).filter(m=>m.pid).every(m=>!f.alive(m.pid)));
+});
+
+test('with Remote Control switched off the native session runs without its claude.ai runner', {timeout:30000}, async t=>{
+  const f=await fixture(t,'','linux',false,{args:['--no-remote-control']});
+  await f.wait(async()=> (await f.messages()).some(m=>m.kind==='tui'));
+  await f.wait(()=>f.native()?.rc_unavailable===true);
+  await new Promise(r=>setTimeout(r,500)); // the runner used to start right after the TUI
+  assert.equal((await f.messages()).some(m=>m.kind==='remote'),false,'not registered with claude.ai');
+  f.child.stdin.write('quit\n');
+  await f.wait(()=>f.child.exitCode!==null);
 });
 
 test('Remote Control keeps retrying after the Terminal fallback and shutdown cancels pending retries', {timeout:30000}, async t=>{
