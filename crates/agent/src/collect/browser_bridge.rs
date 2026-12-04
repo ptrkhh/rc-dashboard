@@ -1,5 +1,5 @@
 //! `GET /api/browser`: stream one tab of a session's Chromium-based browser to
-//! the phone over a WebSocket. The phone gets JPEG frames and a tab list; this
+//! the phone over a WebSocket. The phone gets JPEG or H.264 frames and a tab list; this
 //! side speaks a narrow set of CDP methods and never relays raw CDP either way.
 //! Only the newest frame is ever sent, and no faster than the phone shows them.
 //! Nothing the browser or the phone sends may reach the log or a close reason:
@@ -8,6 +8,7 @@
 use super::browser::{browser_ws_url, char_events, clamp_point, key_events, parse_phone, PhoneMsg, Viewport};
 use super::cdp::{page_order, Cdp, Event, Sent};
 use super::ctx::Ctx;
+use super::h264::Video;
 use super::term::{close_and_drain, ping_interval, send_or_drop};
 use axum::extract::ws::{Message, WebSocket};
 use base64::Engine;
@@ -43,6 +44,9 @@ struct View {
     latest: Option<(Viewport, String)>,
     /// The pointer's place while the phone holds the left button down.
     held: Option<(f64, f64)>,
+    /// This view's encoder when the phone takes H.264. A new view starts a new
+    /// stream, so the phone's first picture of it is a key frame.
+    video: Option<Video>,
 }
 
 /// When the phone may have its next frame: `FRAME_EVERY` after the last one,
@@ -128,12 +132,15 @@ fn initial_tab<'a>(tabs: &'a [Tab], order: &[String]) -> Option<&'a Tab> {
     ranked().find(|t| !t.origin.is_null()).or_else(|| ranked().next())
 }
 
-async fn start_view(cdp: &Cdp, target: &str) -> Result<View, &'static str> {
+async fn start_view(cdp: &Cdp, target: &str, h264: bool) -> Result<View, &'static str> {
     let r = cdp.call("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?;
     let session = r["sessionId"].as_str().ok_or("protocol")?.to_string();
+    let video = h264.then(Video::new).flatten();
+    // A JPEG the encoder reads only crosses loopback, so it can be a good one.
+    let quality = if video.is_some() { 90 } else { 60 };
     cdp.call("Page.enable", json!({}), Some(&session)).await?;
-    cdp.call("Page.startScreencast", json!({"format": "jpeg", "quality": 60, "maxWidth": 1280}), Some(&session)).await?;
-    Ok(View { target: target.to_string(), session, viewport: None, latest: None, held: None })
+    cdp.call("Page.startScreencast", json!({"format": "jpeg", "quality": quality, "maxWidth": 1280}), Some(&session)).await?;
+    Ok(View { target: target.to_string(), session, viewport: None, latest: None, held: None, video })
 }
 
 async fn list_tabs(cdp: &Cdp) -> Result<Vec<Tab>, &'static str> {
@@ -142,8 +149,8 @@ async fn list_tabs(cdp: &Cdp) -> Result<Vec<Tab>, &'static str> {
     Ok(infos.iter().filter_map(tab_of).collect())
 }
 
-async fn select_view(cdp: &Cdp, tabs: &mut Vec<Tab>, id: &str) -> Result<Option<View>, &'static str> {
-    match start_view(cdp, id).await {
+async fn select_view(cdp: &Cdp, tabs: &mut Vec<Tab>, id: &str, h264: bool) -> Result<Option<View>, &'static str> {
+    match start_view(cdp, id, h264).await {
         // A popup can close between the tab list and the attach request.
         Err("protocol") if !list_tabs(cdp).await?.iter().any(|tab| tab.id == id) => {
             tabs.retain(|tab| tab.id != id);
@@ -186,26 +193,43 @@ async fn keep_frame(cdp: &Cdp, view: &mut View, mut e: Event) -> Option<Exit> {
     cdp.call("Page.screencastFrameAck", json!({"sessionId": ack}), e.session.as_deref()).await.err().map(failed)
 }
 
-/// Metadata text, then the JPEG. Only a phone that confirms frames gets `seq`,
-/// and it gets no further frame until its `ack`.
-// shortcut: the write is awaited in the pump loop, so input waits behind one frame; give the socket its own writer task if input lags on a slow direct link.
+/// Metadata text, then the JPEG or H.264 access unit (`codec`, `key`). Only a
+/// phone that confirms frames gets `seq`, and it gets no further frame until its `ack`.
+// shortcut: encoding and the write are awaited in the pump loop, so input waits behind one frame; give them their own task if input lags on a slow link or a slow host.
 async fn send_frame(ws: &mut WebSocket, view: &mut View, pace: &mut Pace) -> Option<Exit> {
     let (vp, data) = view.latest.take()?;
+    let started = tokio::time::Instant::now(); // encoding counts toward the frame interval
     // Not a JPEG the phone could show: the next frame replaces it.
     let jpeg = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
-    pace.seq += 1;
     let mut frame = json!({"deviceWidth": vp.width, "deviceHeight": vp.height});
+    let body = match view.video.take() {
+        None => jpeg,
+        Some(mut video) => {
+            let (video, coded) = tokio::task::spawn_blocking(move || {
+                let coded = video.encode(&jpeg);
+                (video, coded)
+            })
+            .await
+            .ok()?;
+            view.video = Some(video);
+            let coded = coded?;
+            frame["codec"] = coded.codec.into();
+            frame["key"] = coded.key.into();
+            coded.data
+        }
+    };
+    pace.seq += 1;
     if pace.acks {
         frame["seq"] = pace.seq.into();
     }
     if !send_or_drop(ws, Message::Text(json!({"frame": frame}).to_string().into())).await
-        || !send_or_drop(ws, Message::Binary(jpeg.into())).await
+        || !send_or_drop(ws, Message::Binary(body.into())).await
     {
         return Some(Exit::Failed("send"));
     }
     view.viewport = Some(vp);
     pace.confirmed = !pace.acks;
-    pace.next = tokio::time::Instant::now() + FRAME_EVERY;
+    pace.next = started + FRAME_EVERY;
     None
 }
 
@@ -241,11 +265,11 @@ async fn on_event(cdp: &Cdp, ws: &mut WebSocket, tabs: &mut Vec<Tab>, view: &mut
 
 /// Leave the old tab (if any) and stream `id`. Input stays off until the new
 /// tab's first frame, because the viewport went with the old view.
-async fn switch_tab(cdp: &Cdp, ws: &mut WebSocket, tabs: &mut Vec<Tab>, view: &mut Option<View>, id: &str) -> Option<Exit> {
+async fn switch_tab(cdp: &Cdp, ws: &mut WebSocket, tabs: &mut Vec<Tab>, view: &mut Option<View>, id: &str, h264: bool) -> Option<Exit> {
     if !tabs.iter().any(|t| t.id == id) || view.as_ref().is_some_and(|v| v.target == id) {
         return None;
     }
-    match select_view(cdp, tabs, id).await {
+    match select_view(cdp, tabs, id, h264).await {
         Ok(Some(v)) => {
             if let Some(old) = view.replace(v) {
                 stop_view(cdp, &old).await;
@@ -320,17 +344,7 @@ type Inflight = VecDeque<(String, Sent)>;
 /// a flood waits on the phone's side instead of piling up in the browser.
 const MAX_INFLIGHT: usize = 16;
 
-async fn on_phone(
-    cdp: &Cdp,
-    ws: &mut WebSocket,
-    tabs: &mut Vec<Tab>,
-    view: &mut Option<View>,
-    inflight: &mut Inflight,
-    msg: PhoneMsg,
-) -> Option<Exit> {
-    if let PhoneMsg::Tab(id) = &msg {
-        return switch_tab(cdp, ws, tabs, view, id).await;
-    }
+async fn on_phone(cdp: &Cdp, view: &mut Option<View>, inflight: &mut Inflight, msg: PhoneMsg) -> Option<Exit> {
     // With no tab, navigation and input have nowhere to go.
     let v = view.as_mut()?;
     let session = Some(v.session.as_str());
@@ -358,6 +372,7 @@ async fn pump(
     tabs: &mut Vec<Tab>,
     view: &mut Option<View>,
     acks: bool,
+    h264: bool,
 ) -> Exit {
     // The list goes first; frames queued while attaching follow it.
     if !send_or_drop(ws, tabs_msg(tabs, view.as_ref())).await {
@@ -395,7 +410,8 @@ async fn pump(
                     Some(Ok(Message::Text(t))) => match parse_phone(t.as_str()) {
                         // Only the frame last sent counts: an older number changes nothing.
                         Some(PhoneMsg::Ack(n)) => pace.confirmed |= n == pace.seq,
-                        Some(m) => if let Some(exit) = on_phone(cdp, ws, tabs, view, &mut inflight, m).await { return exit },
+                        Some(PhoneMsg::Tab(id)) => if let Some(exit) = switch_tab(cdp, ws, tabs, view, &id, h264).await { return exit },
+                        Some(m) => if let Some(exit) = on_phone(cdp, view, &mut inflight, m).await { return exit },
                         None => {}
                     },
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Exit::Phone,
@@ -406,7 +422,7 @@ async fn pump(
     }
 }
 
-async fn run(port: u16, acks: bool, ws: &mut WebSocket) -> Exit {
+async fn run(port: u16, acks: bool, h264: bool, ws: &mut WebSocket) -> Exit {
     let url = match browser_ws_url(port).await {
         Ok(u) => u,
         Err(e) => return Exit::NotRunning(e),
@@ -426,12 +442,12 @@ async fn run(port: u16, acks: bool, ws: &mut WebSocket) -> Exit {
     };
     let mut view = None;
     if let Some(id) = initial_tab(&tabs, &page_order(port).await).map(|tab| tab.id.clone()) {
-        match select_view(&cdp, &mut tabs, &id).await {
+        match select_view(&cdp, &mut tabs, &id, h264).await {
             Ok(selected) => view = selected,
             Err(e) => return failed(e),
         }
     }
-    let exit = pump(&cdp, &mut events, ws, &mut tabs, &mut view, acks).await;
+    let exit = pump(&cdp, &mut events, ws, &mut tabs, &mut view, acks, h264).await;
     if let Some(v) = &view {
         stop_view(&cdp, v).await;
     }
@@ -440,9 +456,10 @@ async fn run(port: u16, acks: bool, ws: &mut WebSocket) -> Exit {
 
 /// Run one browser connection to the end, then tell the phone why it ended.
 /// `acks`: the phone confirms each frame and is sent the next only after that.
-pub async fn bridge(ctx: Arc<Ctx>, name: String, port: u16, acks: bool, mut ws: WebSocket) {
+/// `h264`: the phone decodes H.264; JPEG still goes out if this build cannot encode.
+pub async fn bridge(ctx: Arc<Ctx>, name: String, port: u16, acks: bool, h264: bool, mut ws: WebSocket) {
     ctx.host.log.push(format!("browser open {name}"));
-    let close = match run(port, acks, &mut ws).await {
+    let close = match run(port, acks, h264, &mut ws).await {
         Exit::Phone => None,
         Exit::Gone => Some((4003, "Browser closed")),
         Exit::NotRunning(c) => {
@@ -693,6 +710,30 @@ mod tests {
         send(&mut ws, json!({"ack": 2})).await;
         assert_eq!(text(&mut ws).await, numbered(3));
         assert_eq!(next_msg(&mut ws).await, WsMsg::binary(b"D".to_vec()));
+    }
+
+    #[cfg(feature = "h264")]
+    #[tokio::test]
+    async fn a_phone_that_takes_h264_gets_a_key_frame_then_deltas() {
+        let Some(mut r) = rig("h264", &[("P1", "https://a.example/", "A")]).await else { return };
+        let mut ws = connect(r.b.addr, &format!("name={}&ack=1&video=h264", r.name), None).await.unwrap();
+        text(&mut ws).await;
+        let (p, _) = call_until(&mut r.fake, "Page.startScreencast").await;
+        assert_eq!(p["quality"], 90, "the encoder's input only crosses loopback");
+        // Not a JPEG: nothing is coded and nothing is sent.
+        r.fake.events.send(frame_event("S-P1", "SlBFRw==", 1, 64.0, 48.0)).unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD.encode(include_bytes!("testdata/frame-64x48.jpg"));
+        for (seq, key) in [(1, true), (2, false)] {
+            r.fake.events.send(frame_event("S-P1", &jpeg, 1 + seq, 64.0, 48.0)).unwrap();
+            let f = &text(&mut ws).await["frame"];
+            assert_eq!((f["seq"].as_u64(), f["key"].as_bool(), f["deviceWidth"].as_f64()), (Some(seq), Some(key), Some(64.0)));
+            assert!(f["codec"].as_str().is_some_and(|c| c.starts_with("avc1.42")), "{f}");
+            match next_msg(&mut ws).await {
+                WsMsg::Binary(b) => assert!(b.starts_with(&[0, 0, 0, 1]), "an Annex B access unit"),
+                m => panic!("expected the coded frame, got {m:?}"),
+            }
+            send(&mut ws, json!({"ack": seq})).await;
+        }
     }
 
     #[tokio::test]

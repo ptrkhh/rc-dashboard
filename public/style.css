@@ -651,11 +651,12 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   flex: 1; min-height: 0; overflow: hidden;
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
-.browser-stage img {
+.browser-stage img, .browser-stage canvas {
   display: block; max-width: 100%; max-height: 100%; transform-origin: 0 0;
   pointer-events: none; -webkit-user-drag: none;
 }
 .browser-stage img:not([src]) { visibility: hidden; }
+.browser-stage [hidden] { display: none; }
 /* Concealed but still focusable: a hidden or display:none input cannot open the keyboard. */
 .browser-input {
   position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0;

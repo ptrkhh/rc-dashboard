@@ -224,7 +224,9 @@ followed by one Annex B access unit.
   frames depend on it.
 - A key frame starts every view (connect, tab switch) and every change of
   frame size (a new encoder).
-- Encoding runs off the async threads.
+- Encoding runs off the async threads, but the bridge's loop waits for it, as
+  it does for the frame write (1.1). The 66 ms between frames count from the
+  start of encoding, so encoding does not lower the frame rate.
 - `codec` is read from the stream's own SPS, not hard-coded.
 - Both crates sit behind a cargo feature, on by default, so a target that
   cannot build C++ ships JPEG only.
@@ -269,6 +271,18 @@ Step 1:
 
 Step 2 adds: encode-then-decode round trip in the agent, the key-frame rules,
 and a browser check that the stream decodes.
+
+Step 2, measured end to end (release agent, Chromium 159, 1280×600, 3 s of
+scrolling, the phone's answer delayed as shown):
+
+| Phone answers after | JPEG | H.264 |
+|---|---|---|
+| 0 ms | 15 frames/s, 8.97 Mbit/s | 15 frames/s, 0.54 Mbit/s |
+| 150 ms | 6.7 frames/s, 4 Mbit/s | 5.7 frames/s, 0.37 Mbit/s |
+| 400 ms | 2.7 frames/s, 1.6 Mbit/s | 2.3 frames/s, 0.29 Mbit/s |
+
+In the real overlay the canvas showed the click-then-burst page's final state,
+and a mouse and a finger with Drag on both moved the slider.
 
 ## Considered and dropped
 
