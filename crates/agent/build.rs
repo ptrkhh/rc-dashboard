@@ -18,6 +18,10 @@ fn av1() {
         .define("EXCLUDE_HASH", "ON") // the bundled source is not a git checkout
         .define("SVT_AV1_LTO", "OFF") // rustc's linker cannot read the C compiler's LTO objects
         .define("CMAKE_INSTALL_LIBDIR", "lib")
+        // Its default is inside the source, which every build of every target
+        // shares: a rebuild with nothing to recompile installed whichever
+        // target's library was written there last.
+        .define("CMAKE_OUTPUT_DIRECTORY", std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("bin"))
         .build();
     // The shim first: a static library must follow the one that calls it.
     cc::Build::new().file("src/collect/av1.c").include(src.join("Source/API")).compile("cdash_av1");
