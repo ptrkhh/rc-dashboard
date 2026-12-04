@@ -251,6 +251,56 @@ followed by one Annex B access unit.
   own prebuilt binaries, not to a source build. This is a note, not legal
   advice.
 
+### Step 3: AV1 first, then H.264, then JPEG
+
+At the same picture quality AV1 takes about half H.264's bytes on a scrolling
+page, and a mid-range phone from the last few years decodes it in hardware or,
+at this size, cheaply in software (dav1d: about 0.6 ms a frame).
+
+#### 3.1 Choosing the codec
+
+- The client probes each codec with `isConfigSupported` and sends the ones it
+  decodes, best first: `video=av1,h264`. The agent encodes the first it can
+  open; `codec` in the frame message says which (`av01.0.05M.08`, read from
+  the stream's sequence header).
+- A decoder error, or no picture within one second, drops that codec for the
+  rest of the overlay session and reconnects with the rest, ending at JPEG.
+- The agent serves the client, so the two always come from the same build;
+  a step 2 agent alone would read `video=av1,h264` as no video and send JPEG.
+
+#### 3.2 The agent
+
+- SVT-AV1 4.2, preset 8, CRF 40, screen-content tools on, low delay without
+  lookahead (one packet out per picture in), no key frames after the first,
+  one thread. A 64×64 encoder is opened before the view starts, so a machine
+  that cannot run it gets H.264 instead of a blank view.
+- The JPEG decoding, cropping and colour conversion are step 2's.
+
+Measured on one core of an i7-13700K, 44 frames of a scrolling page at
+1280×600 (the spike's recording):
+
+| Encoder | First frame | Later frames | Encode | PSNR |
+|---|---|---|---|---|
+| openh264 (step 2) | 57.6 KB | 5.0 KB | 10.5 ms | 41.5 dB |
+| SVT-AV1 preset 8 | 14.1 KB | 2.2 KB | 13.6 ms | 42.3 dB |
+| SVT-AV1 preset 6 | 12.8 KB | 1.7 KB | 21.6 ms | 42.7 dB |
+
+At preset 12 the screen-content tools have no effect and frames come out
+larger than H.264's (11.5 KB). An i3 or i5 laptop core is roughly half as fast (estimated, not
+measured), which still fits in the 66 ms between frames.
+
+#### 3.3 Building
+
+- `build.rs` compiles SVT-AV1 from the unmodified upstream source that the
+  `hwcodec-svt-av1-src` crate carries (pinned), with cmake, and nasm on
+  x86_64. Four functions in a small C file (`av1.c`) are the whole binding, so
+  there is no bindgen and no libclang.
+- The `av1` cargo feature is on by default and needs `h264`. The stripped
+  x86_64 agent grows by 6.3 MB, from 14.9 to 21.2 MB: SVT-AV1 carries SIMD
+  kernels for every CPU level and picks one at run time.
+- SVT-AV1 is BSD-3-Clause-Clear (some files BSD-2-Clause) with the Alliance
+  for Open Media patent licence. This is a note, not legal advice.
+
 ## Testing
 
 Step 1:
@@ -284,6 +334,14 @@ scrolling, the phone's answer delayed as shown):
 In the real overlay the canvas showed the click-then-burst page's final state,
 and a mouse and a finger with Drag on both moved the slider.
 
+Step 3 adds: an AV1 encode with the key-frame rules, the codec read from a
+sequence header, a bridge test that a phone offering `av1,h264` gets AV1, and
+a client test that a failing AV1 decoder falls back to H.264 and then JPEG.
+End to end, same setup, the phone answering at once: AV1 15 frames/s at
+0.39 Mbit/s, H.264 0.51 Mbit/s, JPEG 9.0 Mbit/s. In the real overlay
+Chromium decoded the AV1 stream, the click-then-burst page ended on its final
+state, and a mouse and a finger with Drag on both moved the slider.
+
 ## Considered and dropped
 
 - **The browser's own recording.** Least work and no codec in the agent, but
@@ -292,8 +350,12 @@ and a mouse and a finger with Drag on both moved the slider.
   for (captchas in cross-origin frames, canvas, video), needs the agent to
   read page state, and a recorder injected into the page is visible to bot
   detection. Not measured; judged from how such tools work.
-- **A pure-Rust AV1 encoder.** No C++ and no patents, but too slow for a
-  phone-hosted agent and not decodable on many phones.
+- **A pure-Rust AV1 encoder (rav1e).** No C++, but too slow for a
+  phone-hosted agent and without screen-content tools; step 3 uses SVT-AV1.
+- **Prebuilt or system SVT-AV1.** Prebuilt downloads cover only some
+  distribution releases, and system packages differ in version from one
+  distribution to the next; building the pinned source works the same on
+  every target.
 - **`maxFramesInFlight: 1` with `sendLastFrame: true`.** Chromium 159 offers
   these and they also fix the stale picture (17 ms after the end at every
   delay tested), while letting the browser skip frames nobody will see. They

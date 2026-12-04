@@ -12,10 +12,12 @@ pub mod browser;
 pub mod cdp;
 pub mod browser_bridge;
 #[cfg(feature = "h264")]
-pub mod h264;
+pub mod video;
+#[cfg(feature = "av1")]
+pub mod av1;
 /// Built without the `h264` feature: every phone gets JPEG.
 #[cfg(not(feature = "h264"))]
-pub mod h264 {
+pub mod video {
     pub struct Video;
     pub struct Coded {
         pub data: Vec<u8>,
@@ -23,7 +25,7 @@ pub mod h264 {
         pub codec: String,
     }
     impl Video {
-        pub fn new() -> Option<Video> {
+        pub fn new(_: &str) -> Option<Video> {
             None
         }
         pub fn encode(&mut self, _: &[u8]) -> Option<Coded> {

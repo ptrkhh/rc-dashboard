@@ -5,6 +5,10 @@ FROM rust:1.94.1-bookworm AS build
 # The default 30s idle timeout is short enough that a slow crates.io mirror
 # fails the build outright.
 ENV CARGO_NET_RETRY=10 CARGO_HTTP_TIMEOUT=120
+# The browser view's AV1 encoder, SVT-AV1, builds from source with these.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake nasm \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=${CARGO_HOME}/registry \

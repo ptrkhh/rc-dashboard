@@ -700,7 +700,7 @@ test('a numbered frame is answered once shown or dropped, and not while the page
   assert.deepEqual(h.sent(ws).slice(-2), [{ ack: 3 }, { ack: 4 }], 'answered once');
 });
 
-test('an H.264 stream draws on the canvas, and a failing decoder falls back to JPEG', async () => {
+test('a video stream draws on the canvas, and a failing decoder falls back to the next codec, then JPEG', async () => {
   const decoders = [];
   const h = overlayHarness({
     VideoDecoder: class {
@@ -715,12 +715,12 @@ test('an H.264 stream draws on the canvas, and a failing decoder falls back to J
   h.api.openBrowser('cdash-a', 'JOBS');
   await h.flush();
   const ws = h.sockets.at(-1);
-  assert.match(ws.url, /\/api\/browser\?name=cdash-a&ack=1&video=h264$/);
+  assert.match(ws.url, /\/api\/browser\?name=cdash-a&ack=1&video=av1,h264$/);
   ws.open();
   ws.recv(JSON.stringify({ tabs: [{ id: 'T1', title: 'A', origin: 'https://a.example' }], active: 'T1' }));
-  const unit = (seq, key) => {
-    ws.recv(JSON.stringify({ frame: { deviceWidth: 1000, deviceHeight: 500, seq, codec: 'avc1.42c01f', key } }));
-    ws.recv(new ArrayBuffer(4));
+  const unit = (seq, key, codec = 'av01.0.04M.08', sock = ws) => {
+    sock.recv(JSON.stringify({ frame: { deviceWidth: 1000, deviceHeight: 500, seq, codec, key } }));
+    sock.recv(new ArrayBuffer(4));
   };
   unit(1, false);
   assert.equal(decoders.length, 0, 'a stream never starts mid-way');
@@ -728,7 +728,7 @@ test('an H.264 stream draws on the canvas, and a failing decoder falls back to J
   unit(2, true);
   unit(3, false);
   const [dec] = decoders;
-  assert.equal(dec.config.codec, 'avc1.42c01f');
+  assert.equal(dec.config.codec, 'av01.0.04M.08');
   assert.deepEqual(dec.chunks.map(c => [c.type, c.timestamp]), [['key', 2], ['delta', 3]]);
 
   const picture = { displayWidth: 1000, displayHeight: 500, close() { this.closed = true; } };
@@ -748,6 +748,14 @@ test('an H.264 stream draws on the canvas, and a failing decoder falls back to J
   await h.flush();
   assert.equal(dec.state, 'closed');
   assert.equal(ws.readyState, 3);
+  const ws2 = h.sockets.at(-1);
+  assert.match(ws2.url, /ack=1&video=h264$/, 'AV1 failed: H.264 next');
+  ws2.open();
+  ws2.recv(JSON.stringify({ tabs: [{ id: 'T1', title: 'A', origin: 'https://a.example' }], active: 'T1' }));
+  unit(1, true, 'avc1.42c01f', ws2);
+  assert.equal(decoders.at(-1).config.codec, 'avc1.42c01f');
+  decoders.at(-1).init.error(new Error('unsupported'));
+  await h.flush();
   assert.match(h.sockets.at(-1).url, /ack=1$/, 'JPEG for the rest of this overlay');
   assert.deepEqual([canvas.hidden, h.$('#browser-screen').hidden], [true, false]);
 });

@@ -537,9 +537,12 @@ version = "0.9.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "cc",
+ "cmake",
  "futures-util",
  "getrandom 0.4.3",
  "hmac 0.12.1",
+ "hwcodec-svt-av1-src",
  "jsonwebtoken",
  "libc",
  "openh264",
@@ -1822,6 +1825,12 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "hwcodec-svt-av1-src"
+version = "0.1.0+4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3391dc4893e117f3dd6047d241eac9930dbce524f489254e8d5ffd2ae10042da"
 
 [[package]]
 name = "hybrid-array"

@@ -20,6 +20,7 @@
 #   pip install ziglang && cargo install cargo-zigbuild   # musl libc + a cross
 #       C compiler for aws-lc-sys, replacing musl-tools and the musl.cc
 #       toolchain that stopped responding
+#   apt install cmake nasm                                # the agent's AV1 encoder
 #   cargo install cargo-xwin && apt install clang lld     # MSVC headers and
 #       libs, fetched on first build
 #   apt install qemu-user-static                          # runs the aarch64 gate
