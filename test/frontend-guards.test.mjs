@@ -548,7 +548,7 @@ test('the browser typing field stays focusable and its scripts load before app.j
 
 /* A fake DOM, WebSocket, Image and history around the real Terminal and Browser
    sections of app.js, so the two overlays run against each other. */
-function overlayHarness({ protocol = 'http:', tauri = false } = {}) {
+function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const start = src.indexOf('/* ---------- Terminal: ');
   const end = src.indexOf('/* ---------- Chat: ');
@@ -578,6 +578,7 @@ function overlayHarness({ protocol = 'http:', tauri = false } = {}) {
       closest: () => null,
       getBoundingClientRect: () => e.rect,
       setPointerCapture() {},
+      getContext: () => ({ drawImage(p) { e.drawn = p; } }),
     };
     Object.defineProperty(e, 'textContent', { get: () => text, set: v => { text = String(v); if (text === '') e.children = []; } });
     Object.defineProperty(e, 'innerHTML', { get: () => '', set: () => { e.htmlWrites++; } });
@@ -620,9 +621,10 @@ function overlayHarness({ protocol = 'http:', tauri = false } = {}) {
     cdashChat: { watchFocus: () => () => {} },
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
-    TextEncoder, setTimeout,
+    TextEncoder, setTimeout, clearTimeout,
     requestAnimationFrame: f => frames.push(f),
     addEventListener: (t, f) => (listeners[t] ||= []).push(f),
+    ...globals,
   };
   for (const file of ['term/keys.js', 'browser/view.js']) runInNewContext(readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
   runInNewContext(`${region}\nthis.api = { openTerm, closeTerm, openBrowser, closeBrowser, isOpen: () => !!browserView, termOpen: () => !!term };`, context);
@@ -696,6 +698,58 @@ test('a numbered frame is answered once shown or dropped, and not while the page
   for (const f of h.listeners['doc:visibilitychange'] || []) f();
   for (const f of h.listeners['doc:visibilitychange'] || []) f();
   assert.deepEqual(h.sent(ws).slice(-2), [{ ack: 3 }, { ack: 4 }], 'answered once');
+});
+
+test('an H.264 stream draws on the canvas, and a failing decoder falls back to JPEG', async () => {
+  const decoders = [];
+  const h = overlayHarness({
+    VideoDecoder: class {
+      static async isConfigSupported() { return { supported: true }; }
+      constructor(init) { this.init = init; this.state = 'unconfigured'; this.chunks = []; decoders.push(this); }
+      configure(c) { this.config = c; this.state = 'configured'; }
+      decode(c) { this.chunks.push(c); }
+      close() { this.state = 'closed'; }
+    },
+    EncodedVideoChunk: class { constructor(o) { Object.assign(this, o); } },
+  });
+  h.api.openBrowser('cdash-a', 'JOBS');
+  await h.flush();
+  const ws = h.sockets.at(-1);
+  assert.match(ws.url, /\/api\/browser\?name=cdash-a&ack=1&video=h264$/);
+  ws.open();
+  ws.recv(JSON.stringify({ tabs: [{ id: 'T1', title: 'A', origin: 'https://a.example' }], active: 'T1' }));
+  const unit = (seq, key) => {
+    ws.recv(JSON.stringify({ frame: { deviceWidth: 1000, deviceHeight: 500, seq, codec: 'avc1.42c01f', key } }));
+    ws.recv(new ArrayBuffer(4));
+  };
+  unit(1, false);
+  assert.equal(decoders.length, 0, 'a stream never starts mid-way');
+  assert.deepEqual(h.sent(ws), [{ ack: 1 }]);
+  unit(2, true);
+  unit(3, false);
+  const [dec] = decoders;
+  assert.equal(dec.config.codec, 'avc1.42c01f');
+  assert.deepEqual(dec.chunks.map(c => [c.type, c.timestamp]), [['key', 2], ['delta', 3]]);
+
+  const picture = { displayWidth: 1000, displayHeight: 500, close() { this.closed = true; } };
+  dec.init.output(picture);
+  const canvas = h.$('#browser-video');
+  assert.equal(canvas.drawn, picture);
+  assert.ok(picture.closed);
+  assert.deepEqual([canvas.width, canvas.hidden, h.$('#browser-screen').hidden], [1000, false, true]);
+  assert.deepEqual(h.sent(ws).at(-1), { ack: 2 });
+  canvas.rect = { left: 0, top: 0, width: 500, height: 250 };
+  const mouse = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 250, clientY: 125 };
+  h.$('#browser-stage').dispatch('pointerdown', mouse);
+  h.$('#browser-stage').dispatch('pointerup', mouse);
+  assert.deepEqual(h.sent(ws).at(-1), { release: [500, 250] }, 'input maps through the canvas');
+
+  dec.init.error(new Error('unsupported'));
+  await h.flush();
+  assert.equal(dec.state, 'closed');
+  assert.equal(ws.readyState, 3);
+  assert.match(h.sockets.at(-1).url, /ack=1$/, 'JPEG for the rest of this overlay');
+  assert.deepEqual([canvas.hidden, h.$('#browser-screen').hidden], [true, false]);
 });
 
 test('a mouse holds its button, a finger does with Drag on, and moves merge per display frame', async () => {

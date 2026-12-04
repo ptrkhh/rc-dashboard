@@ -33,6 +33,14 @@ reqwest = { version = "0.13.4", default-features = false, features = ["rustls", 
 
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
+# The browser view as H.264. openh264 builds C++ from source; a target that
+# cannot builds with --no-default-features and streams JPEG only.
+openh264 = { version = "0.9", optional = true }
+zune-jpeg = { version = "0.5", optional = true }
+
+[features]
+default = ["h264"]
+h264 = ["dep:openh264", "dep:zune-jpeg"]
 
 [dev-dependencies]
 # Paused clock for the chat hub timing tests; no new crate.
