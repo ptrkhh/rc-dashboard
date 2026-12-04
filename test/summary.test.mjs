@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { conversation, summaryInput, validSummary, validateOutput } from '../crates/agent/src/collect/summary.mjs';
+import { conversation, summaryInput, validSummary, validateOutput, TITLE, TITLE_SCHEMA, titleInput, validateTitle } from '../crates/agent/src/collect/summary.mjs';
 
 const native = 'The user wanted to fix dashboard session resuming while preserving previous model choices and avoiding unnecessary work after restarting the application. The implementation added saved settings and checked the parser against historical sessions before updating the visible resumable session cards for review. Local tests passed for the changed components while device checks and real provider authentication remained unverified and needed separate validation before release. The agreed next step was to review the patch and open a pull request while keeping deployment pending until the user approved it.';
 const line = x => JSON.stringify(x);
@@ -56,6 +56,49 @@ test('structured output rejects missing fields and joined words', () => {
   assert.throws(() => validateOutput({ ...fields, extra: 'unexpected' }));
 });
 
+test('only what a person typed counts as a request, in every tool\'s transcript', () => {
+  const codex = text => ({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+  const item = text => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } } });
+  const { prompts } = conversation([
+    { ...user('Fix the model menu flicker'), origin: { kind: 'human' } },
+    { ...user('A background task finished'), origin: { kind: 'task-notification' } },
+    user('<command-name>/model</command-name>'), user('[Request interrupted by user]'), user('/compact'), user(' OK '),
+    assistant('Looking into it.'), { type: 'user', message: { content: [{ type: 'tool_result', content: 'huge' }] } },
+    codex('# AGENTS.md instructions\n\n<INSTRUCTIONS>Never push</INSTRUCTIONS>'), codex('Keep the versions in the list'), item('Keep the versions in the list'),
+    user('Add a test for it'),
+  ].map(line).join('\n'));
+  assert.deepEqual(prompts, ['Fix the model menu flicker', 'Keep the versions in the list', 'Add a test for it']);
+});
+
+test('a title is one line of 3 to 7 plain words that cannot break the card name', () => {
+  const fits = new RegExp(TITLE_SCHEMA.properties.title.pattern);
+  for (const title of ['Fix model menu flicker', 'Rename session_name helper in names.rs', 'Don’t restart cdash-agent on deploy', 'Bump v1.2 to v1.3 release']) {
+    assert.equal(validateTitle({ title }), title);
+    assert.ok(fits.test(title));
+  }
+  for (const title of ['Fix menu', 'One two three four five six seven eight', 'Fix model menu flicker.', '"Fix model menu flicker"', '**Fix** model menu',
+    'Fix model  menu flicker', 'Fix model menu\nflicker', 'Fix · model menu', '[Claude] fix model menu', '`fix` model menu', ' Fix model menu',
+    'Internationalization of every remaining configuration administration surface', 5])
+    assert.throws(() => validateTitle({ title }), JSON.stringify(title));
+  assert.throws(() => validateTitle({ title: 'Fix model menu flicker', extra: 'unexpected' }));
+  assert.throws(() => validateTitle(null));
+});
+
+test('the title request holds the first ten requests, each cut short', () => {
+  const input = titleInput(['one', 'two', 'x'.repeat(600), ...Array.from({ length: 8 }, (_, i) => `r${i + 4}`)]);
+  assert.match(input, /^Title language: the language the requests are written in\.\nFirst user requests[^\n]*\n1\. one\n\n2\. two\n\n3\. x{500}\n\n4\. r4\n\n(?:\d\. r\d\n\n){5}10\. r10$/);
+});
+
+test('a session in a language written without spaces is titled in English', () => {
+  assert.match(TITLE, /in the title language stated above the requests/);
+  for (const prompt of ['モデルメニューのちらつきを直して', '请修复模型菜单', 'แก้เมนูโมเดลกะพริบ', 'Fix the 模型 menu'])
+    assert.match(titleInput([prompt]), /^Title language: English\.\n/, prompt);
+  for (const prompt of ['Fix the model menu', 'Perbaiki menu model yang berkedip', 'Répare le menu des modèles', 'Почини меню моделей'])
+    assert.match(titleInput([prompt]), /^Title language: the language the requests are written in\.\n/, prompt);
+  for (const title of ['モデルメニューのちらつきを修正', '修复 模型 菜单 闪烁', 'Fix the 模型 menu']) assert.throws(() => validateTitle({ title }), title);
+  assert.equal(validateTitle({ title: 'Répare le menu des modèles' }), 'Répare le menu des modèles');
+});
+
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, rm, stat, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -103,8 +146,8 @@ else {
 `, { mode: 0o700 });
   const source = join(dir, 'session.jsonl'), cache = join(dir, 'summary.json');
   await writeFile(source, [user('Fix resumable sessions'), assistant('Local parser checks passed; device tests pending.')].map(line).join('\n'));
-  const run = (extra = {}, bridge = resolve('crates/agent/src/collect/codex-remote.mjs')) => new Promise((done, reject) => {
-    const child = spawn(process.execPath, [bridge, '--summary', JSON.stringify({ source, cache })], {
+  const run = (extra = {}, bridge = resolve('crates/agent/src/collect/codex-remote.mjs'), job = {}) => new Promise((done, reject) => {
+    const child = spawn(process.execPath, [bridge, '--summary', JSON.stringify({ source, cache, ...job })], {
       env: { ...process.env, PATH: dir, CDASH_CHECK_WIRE: wire, CDASH_CHECK_OUTPUT: JSON.stringify(output),
         OPENAI_API_KEY: 'must-not-leak', ANTHROPIC_API_KEY: 'must-not-leak', ...extra }, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -190,4 +233,48 @@ test('copied summary bridge works without a Claude worker transport', { timeout:
   await writeFile(bridge, await readFile(resolve('crates/agent/src/collect/codex-remote.mjs')));
   await writeFile(join(f.dir, 'summary.mjs'), await readFile(resolve('crates/agent/src/collect/summary.mjs')));
   assert.equal((await f.run({}, bridge)).summary, native);
+});
+
+test('a title waits for three requests, is made again once at ten from the requests alone, and falls back to Haiku', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const cache = join(f.dir, 'title.json'), made = 'Fix resumable session cards';
+  const title = (extra = {}) => f.run({ CDASH_CHECK_OUTPUT: line({ title: made }), ...extra }, undefined, { kind: 'title', cache });
+  assert.deepEqual(await title(), { pending: true });
+  assert.equal((await f.events()).length, 0);
+  const long = `Add a test ${'x'.repeat(600)}`;
+  await writeFile(f.source, [user('Fix resumable sessions'), assistant('Private assistant words'), user('Keep the previous model'), user('ok'), user(long)].map(line).join('\n'));
+  assert.deepEqual(await title(), { title: made, pending: true });
+  const events = await f.events();
+  const thread = events.find(e => e.rpc?.method === 'thread/start').rpc.params;
+  const turn = events.find(e => e.rpc?.method === 'turn/start').rpc.params;
+  assert.equal(thread.baseInstructions, TITLE);
+  assert.deepEqual(turn.outputSchema, TITLE_SCHEMA);
+  assert.equal(turn.input[0].text, titleInput(['Fix resumable sessions', 'Keep the previous model', long]));
+  assert.doesNotMatch(turn.input[0].text, /Private|x{490}/);
+  assert.equal((await stat(cache)).mode & 0o777, 0o600);
+  // Between the third request and the tenth the first title stands, without a model call.
+  let step = 0;
+  const more = async n => writeFile(f.source, (await readFile(f.source, 'utf8')) + '\n' + Array.from({ length: n }, () => line(user(`Now do step ${++step}`))).join('\n'));
+  const turns = async () => (await f.events()).filter(e => e.rpc?.method === 'turn/start');
+  const later = 'Rework resumable cards and models';
+  await more(6);
+  assert.deepEqual(await title({ CDASH_CHECK_OUTPUT: line({ title: later }) }), { title: made, pending: true });
+  assert.equal((await turns()).length, 1);
+  // The tenth request makes the final title, from the first ten.
+  await more(1);
+  assert.deepEqual(await title({ CDASH_CHECK_OUTPUT: line({ title: later }) }), { title: later, pending: false });
+  assert.match((await turns())[1].rpc.params.input[0].text, /\n\n10\. Now do step 7$/);
+  assert.equal(JSON.parse(await readFile(cache, 'utf8')).final, true);
+  await more(1);
+  assert.deepEqual(await title({ CDASH_CHECK_OUTPUT: line({ title: 'A different title now' }) }), { title: later, pending: false });
+  assert.equal((await turns()).length, 2);
+  await rm(cache);
+  assert.ok((await title({ CDASH_CHECK_OUTPUT: line({ title: '**Fix** resumable cards.' }) })).error);
+  await assert.rejects(stat(cache));
+  assert.deepEqual(await title({ CDASH_CHECK_AUTH: 'apiKey' }), { title: made, pending: false });
+  const haiku = (await f.events()).filter(e => e.kind === 'claude' && e.args.includes('-p')).at(-1);
+  const value = flag => haiku.args[haiku.args.indexOf(flag) + 1];
+  assert.equal(value('--system-prompt'), TITLE);
+  assert.deepEqual(JSON.parse(value('--json-schema')), TITLE_SCHEMA);
+  assert.equal(JSON.parse(await readFile(cache, 'utf8')).provider, 'haiku');
 });

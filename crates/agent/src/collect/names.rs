@@ -36,6 +36,14 @@ pub fn session_name(agent: &str, dir: &str, sid: &str) -> String {
     format!("[{agent}] {} · {animal}", project.to_string_lossy())
 }
 
+/// The `[Tool] project` of a name that is still the launch animal, which a
+/// generated title may replace. Codex and OpenCode seed their rename store
+/// with that name, so only its shape tells it from a manual rename.
+pub fn untitled(name: &str) -> Option<&str> {
+    let (head, animal) = name.rsplit_once(" · ")?;
+    (head.starts_with('[') && ANIMALS.contains(&animal)).then_some(head)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +66,13 @@ mod tests {
         super::super::validate::assert_valid_sid(&sid).unwrap();
         assert_eq!(&sid[14..15], "4");
         assert!(!ANIMALS.contains(&"otter") && !ANIMALS.contains(&"hawk"));
+    }
+
+    #[test]
+    fn only_a_name_that_is_still_an_animal_may_take_a_title() {
+        assert_eq!(untitled("[Codex] a · b · turtle"), Some("[Codex] a · b"));
+        for renamed in ["Fix the login", "[Claude] shop · Fix the login", "shop · turtle", "[Claude] shop · Turtle"] {
+            assert_eq!(untitled(renamed), None, "{renamed}");
+        }
     }
 }

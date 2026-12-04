@@ -209,6 +209,9 @@ async fn spawn_claude(
         Some(title) => title,
         None => super::names::session_name("Claude", dir, &sid),
     };
+    // A resumed session registers with Remote Control under the title its card shows.
+    let transcript = ctx.claude_dir.join("projects").join(crate::parse::paths::project_dir_name(dir)).join(format!("{sid}.jsonl"));
+    let display_name = super::summaries::SummaryCache::titled(ctx, display_name, Some(&transcript)).await;
 
     // The hook's token reaches Claude through the pane's environment (tmux
     // runs a multi-argument command with execvp, so `$CDASH_HOOK_TOKEN` in the
@@ -703,6 +706,18 @@ mod tests {
         resume_session(&ctx, SID, None, None, None).await.unwrap();
         let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
         assert!(args.lines().next().unwrap().ends_with("--remote-control Brainstorming"), "{args}");
+    }
+
+    #[tokio::test]
+    async fn resume_registers_the_generated_title_with_remote_control() {
+        let (d, ctx) = ctx_with_history("resume-generated-title").await;
+        let transcript = d.join("projects").join(crate::parse::paths::project_dir_name("/tmp")).join(format!("{SID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "").unwrap();
+        super::super::summaries::save_title(&ctx, &transcript, "Fix model menu flicker");
+        resume_session(&ctx, SID, None, None, None).await.unwrap();
+        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
+        assert!(args.lines().next().unwrap().ends_with("--remote-control [Claude] tmp · Fix model menu flicker"), "{args}");
     }
 
     #[tokio::test]
