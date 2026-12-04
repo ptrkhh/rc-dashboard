@@ -810,11 +810,13 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- Browser: a session's Chromium tab over a WebSocket ----------
-   The agent streams JPEG frames of one tab and forwards taps, typing and
-   navigation; it never relays raw CDP. A frame's metadata arrives as text just
-   before its JPEG. That pair stays pending until the image has decoded, and
-   only a displayed pair enables input, so a tap is always measured against the
-   picture the user saw. Tab labels and titles are page-controlled: DOM text,
+   The agent streams JPEG frames of one tab and forwards taps, drags, typing
+   and navigation; it never relays raw CDP. A frame's metadata arrives as text
+   just before its JPEG. That pair stays pending until the image has decoded,
+   and only a displayed pair enables input, so a tap is always measured against
+   the picture the user saw. A numbered frame is answered once it is shown or
+   dropped, and the agent sends the next only then: a slow link gets fewer
+   frames, never old ones. Tab labels and titles are page-controlled: DOM text,
    never HTML. Nothing typed is kept: no buffering, no replay. */
 const BROWSER_SENTINEL = '​'; // keeps an empty-field Backspace observable
 const BROWSER_MAX_SCALE = 5;
@@ -838,6 +840,7 @@ function browserReady() {
 function browserSync() {
   const v = browserView, open = v?.ws?.readyState === WebSocket.OPEN;
   $('#browser-input').disabled = !browserReady();
+  $('#browser-drag').disabled = !v?.paced; // an older agent cannot hold a button down
   for (const id of ['#browser-back', '#browser-reload']) $(id).disabled = !(open && v.active);
 }
 
@@ -856,6 +859,8 @@ function browserClearFrame(v) {
   v.shown = null;
   v.scale = 1; v.tx = 0; v.ty = 0; v.multi = false;
   v.pointers.clear();
+  v.hold = null; // the agent lets go itself when a view ends
+  v.queue = {};
   const img = $('#browser-screen');
   img.removeAttribute('src');
   img.style.transform = '';
@@ -871,6 +876,29 @@ function browserSend(msg, needFrame = true) {
   v.ws.send(JSON.stringify(msg));
 }
 
+/* Scrolls and held-button moves go out once per painted frame, merged, so a
+   fast finger never sends more than the screen can show. */
+function browserQueue(v, kind, val) {
+  v.queue[kind] = kind === 'scroll' ? cdashBrowser.mergeScroll(v.queue.scroll, val) : val;
+  v.raf ||= requestAnimationFrame(() => {
+    v.raf = 0;
+    const q = v.queue;
+    v.queue = {};
+    if (browserView !== v) return;
+    if (q.scroll) browserSend({ scroll: q.scroll });
+    if (q.move) browserSend({ move: q.move });
+  });
+}
+
+/* Answer a numbered frame, shown or dropped: the agent sends no other until
+   then. A hidden page keeps the answer back, so nothing streams to a screen
+   nobody sees; it goes out when the page is visible again. */
+function browserAck(v, ws, seq) {
+  if (seq == null || v.ws !== ws) return; // an older agent numbers nothing
+  if (document.hidden) { v.owed = seq; return; }
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ack: seq }));
+}
+
 function browserShow(v, ws, meta, buf) {
   const frame = { epoch: v.epoch, seq: ++v.seq, meta, url: URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' })) };
   const probe = new Image();
@@ -882,7 +910,13 @@ function browserShow(v, ws, meta, buf) {
     if (v.shown) URL.revokeObjectURL(v.shown.url);
     v.shown = frame;
     browserSync();
-  }, () => URL.revokeObjectURL(frame.url));
+  }, () => URL.revokeObjectURL(frame.url)).finally(() => browserAck(v, ws, meta.seq));
+}
+
+function browserDrag(v, on) {
+  v.drag = on;
+  $('#browser-drag').classList.toggle('on', on);
+  $('#browser-drag').setAttribute('aria-pressed', String(on));
 }
 
 /* One tab per page: the page's own title on top, the site under it. Only the
@@ -940,8 +974,10 @@ function browserOnMessage(v, ws, data) {
   if (typeof data === 'string') {
     let m;
     try { m = JSON.parse(data); } catch { return; }
-    if (m?.frame) v.pending = m.frame; // the agent sends only positive, finite sizes
-    else if (Array.isArray(m?.tabs)) browserTabs(v, m.tabs, m.active ?? null);
+    if (m?.frame) {
+      v.pending = m.frame; // the agent sends only positive, finite sizes
+      if (v.paced !== (m.frame.seq != null)) { v.paced = !v.paced; browserSync(); }
+    } else if (Array.isArray(m?.tabs)) browserTabs(v, m.tabs, m.active ?? null);
     return;
   }
   // A JPEG pairs with the metadata sent just before it. While a tab switch is
@@ -949,6 +985,7 @@ function browserOnMessage(v, ws, data) {
   const meta = v.pending;
   v.pending = null;
   if (meta && !v.want) browserShow(v, ws, meta, data);
+  else browserAck(v, ws, meta?.seq);
 }
 
 async function browserConnect() {
@@ -956,11 +993,14 @@ async function browserConnect() {
   v.retry = false;
   v.active = null;
   v.want = null;
+  v.paced = false;
+  v.owed = null;
   browserClearFrame(v);
   browserTabStrip([], null);
   browserStatus('Connecting…', false);
   let url;
-  try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}`); }
+  // ack=1: this client answers each frame, and the agent may wait for that from the first one.
+  try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1`); }
   catch (e) { browserStatus(String(e?.message ?? e), true); return; }
   if (browserView !== v) return; // closed while resolving the URL
   const ws = new WebSocket(url);
@@ -989,7 +1029,9 @@ function openBrowser(name, title) {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
     scale: 1, tx: 0, ty: 0, pointers: new Map(), multi: false,
+    paced: false, owed: null, hold: null, queue: {}, raf: 0,
   };
+  browserDrag(browserView, false);
   $('#browser-title').textContent = `Browser · ${title}`;
   $('#browser').hidden = false;
   history.pushState({ browser: name }, ''); // Android back closes the overlay
@@ -1009,16 +1051,16 @@ function closeBrowser() {
   poll(); // the poll paused while the overlay was open
 }
 
-/* ---- Picture gestures: tap, scroll, pinch, pan ----
+/* ---- Picture gestures: tap, scroll, pinch, pan, drag ----
    Coordinates come from the transformed image's own rect, so stage padding,
    pan offsets and letterboxing never count, and a touch outside the picture is
-   dropped. */
-function browserPoint(clientX, clientY) {
+   dropped. A drag may leave the picture (`outside`): the agent clamps it. */
+function browserPoint(clientX, clientY, outside = false) {
   if (!browserReady()) return null;
   const r = $('#browser-screen').getBoundingClientRect();
   if (!(r.width > 0 && r.height > 0)) return null;
   const x = clientX - r.left, y = clientY - r.top;
-  if (x < 0 || y < 0 || x > r.width || y > r.height) return null;
+  if (!outside && (x < 0 || y < 0 || x > r.width || y > r.height)) return null;
   return cdashBrowser.toPage(x, y, { w: r.width, h: r.height }, browserView.shown.meta);
 }
 
@@ -1036,14 +1078,20 @@ $('#browser-stage').addEventListener('wheel', e => {
   if (!pt) return;
   const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? e.currentTarget.clientHeight : 1;
   const scale = browserView.shown.meta.deviceWidth / $('#browser-screen').getBoundingClientRect().width;
-  browserSend({ scroll: [pt[0], pt[1], e.deltaX * unit * scale, e.deltaY * unit * scale] });
+  browserQueue(browserView, 'scroll', [pt[0], pt[1], e.deltaX * unit * scale, e.deltaY * unit * scale]);
 }, { passive: false });
 $('#browser-stage').addEventListener('pointerdown', e => {
   const v = browserView;
   if (!v) return;
   e.preventDefault();
-  v.pointers.set(e.pointerId, { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false });
+  if (v.hold) return; // while the button is held, another finger does nothing
   $('#browser-stage').setPointerCapture?.(e.pointerId);
+  // A mouse holds its left button for real; a finger does while Drag is on.
+  // Otherwise a finger taps, scrolls and pinches, as with an older agent.
+  const holds = v.paced && !v.pointers.size && (e.pointerType === 'mouse' ? e.button === 0 : v.drag);
+  const at = holds && browserPoint(e.clientX, e.clientY);
+  if (at) { v.hold = { id: e.pointerId, pt: at }; browserSend({ press: at }); return; }
+  v.pointers.set(e.pointerId, { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false });
   if (v.pointers.size === 2) {
     const [a, b] = [...v.pointers.values()];
     v.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: v.scale };
@@ -1051,7 +1099,13 @@ $('#browser-stage').addEventListener('pointerdown', e => {
   }
 });
 $('#browser-stage').addEventListener('pointermove', e => {
-  const v = browserView, p = v?.pointers.get(e.pointerId);
+  const v = browserView;
+  if (v?.hold?.id === e.pointerId) {
+    const pt = browserPoint(e.clientX, e.clientY, true);
+    if (pt) { v.hold.pt = pt; browserQueue(v, 'move', pt); }
+    return;
+  }
+  const p = v?.pointers.get(e.pointerId);
   if (!p) return;
   const dx = e.clientX - p.x, dy = e.clientY - p.y;
   p.x = e.clientX; p.y = e.clientY;
@@ -1071,12 +1125,22 @@ $('#browser-stage').addEventListener('pointermove', e => {
     const pt = browserPoint(p.x, p.y);
     if (!pt) return;
     const k = v.shown.meta.deviceWidth / $('#browser-screen').getBoundingClientRect().width;
-    browserSend({ scroll: [pt[0], pt[1], -dx * k, -dy * k] });
+    browserQueue(v, 'scroll', [pt[0], pt[1], -dx * k, -dy * k]);
   }
 });
 for (const type of ['pointerup', 'pointercancel']) {
   $('#browser-stage').addEventListener(type, e => {
-    const v = browserView, p = v?.pointers.get(e.pointerId);
+    const v = browserView;
+    if (v?.hold?.id === e.pointerId) {
+      // A cancel carries no point worth trusting: let go where the pointer last was.
+      const pt = (type === 'pointerup' && browserPoint(e.clientX, e.clientY, true)) || v.hold.pt;
+      v.hold = null;
+      delete v.queue.move; // the release carries the last point
+      browserSend({ release: pt }, false);
+      if (e.pointerType === 'mouse') $('#browser-input').focus({ preventScroll: true });
+      return;
+    }
+    const p = v?.pointers.get(e.pointerId);
     if (!p) return;
     v.pointers.delete(e.pointerId);
     if (type === 'pointerup' && !p.moved && !v.multi) {
@@ -1150,11 +1214,16 @@ $('#browser-keys').addEventListener('click', e => {
   if (!b || !browserView) return;
   const k = b.dataset.bkey;
   if (k === 'kbd') { if (browserReady()) $('#browser-input').focus(); return; }
+  if (k === 'drag') return browserDrag(browserView, !browserView.drag);
   const key = cdashBrowser.KEYBAR[k];
   if (key) browserSend({ key });
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && browserView?.retry && !browserView.ws) browserConnect();
+  const v = browserView;
+  if (!v || document.hidden) return;
+  if (v.retry && !v.ws) return browserConnect();
+  // The frame that came while hidden was never answered: answering it restarts the stream.
+  if (v.owed != null && v.ws) { const seq = v.owed; v.owed = null; browserAck(v, v.ws, seq); }
 });
 
 /* ---------- Chat: the session's conversation, through the agent only ----------

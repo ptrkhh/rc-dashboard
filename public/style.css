@@ -661,7 +661,8 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0;
   opacity: 0; pointer-events: none;
 }
-.browser .term-keys { grid-template-columns: repeat(7, 1fr); }
+.browser .term-keys { grid-template-columns: repeat(8, 1fr); }
+.term-keys button:disabled { opacity: 0.5; }
 /* A mouse comes with a keyboard: the key rows are for touch. */
 @media (hover: hover) and (pointer: fine) { .term-keys { display: none; } .term { padding-bottom: env(safe-area-inset-bottom); } }
 

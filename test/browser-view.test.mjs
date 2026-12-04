@@ -20,3 +20,8 @@ test('keyboard input becomes text or keys', () => {
   assert.deepEqual(B.fromInput('insertCompositionText', 'に'), [], 'partial composition is not committed input');
   assert.deepEqual(Object.values(B.KEYBAR).sort(), ['ArrowLeft', 'ArrowRight', 'Backspace', 'Enter', 'Escape', 'Tab']);
 });
+
+test('waiting scrolls merge: distances add up, the later point wins', () => {
+  assert.deepEqual(B.mergeScroll(null, [1, 2, 3, 4]), [1, 2, 3, 4]);
+  assert.deepEqual(B.mergeScroll([1, 2, 3, 4], [5, 6, -1, 10]), [5, 6, 2, 14]);
+});

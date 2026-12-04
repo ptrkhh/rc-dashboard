@@ -72,6 +72,34 @@ fn route(pending: &Pending, events: &mpsc::UnboundedSender<Event>, text: &str) {
     }
 }
 
+/// A call already written to the browser whose reply is read later, so calls
+/// that must keep their order (input) need not wait for each other's replies.
+pub struct Sent {
+    id: u64,
+    rx: oneshot::Receiver<Reply>,
+    deadline: tokio::time::Instant,
+    pending: Pending,
+}
+
+impl Sent {
+    pub async fn reply(&mut self) -> Result<Value, &'static str> {
+        match tokio::time::timeout_at(self.deadline, &mut self.rx).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => Err("connect"),
+            Err(_) => Err("timeout"),
+        }
+    }
+}
+
+impl Drop for Sent {
+    /// A reply nobody waits for any more is not kept.
+    fn drop(&mut self) {
+        if let Some(map) = lock(&self.pending).as_mut() {
+            map.remove(&self.id);
+        }
+    }
+}
+
 impl Cdp {
     /// `ws_url` must come from `browser::browser_ws_url`. Anything that is not
     /// plain `ws://127.0.0.1:` is refused here too. `connect_async` sends no
@@ -132,29 +160,28 @@ impl Cdp {
         session: Option<&str>,
         limit: Duration,
     ) -> Result<Value, &'static str> {
+        self.send_within(method, params, session, limit)?.reply().await
+    }
+
+    /// Write the call now, in order with every other call; read the reply later.
+    pub fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Sent, &'static str> {
+        self.send_within(method, params, session, CALL_TIMEOUT)
+    }
+
+    fn send_within(&self, method: &str, params: Value, session: Option<&str>, limit: Duration) -> Result<Sent, &'static str> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         match lock(&self.pending).as_mut() {
             Some(map) => map.insert(id, tx),
             None => return Err("connect"),
         };
+        let sent = Sent { id, rx, deadline: tokio::time::Instant::now() + limit, pending: Arc::clone(&self.pending) };
         let mut msg = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
             msg["sessionId"] = s.into();
         }
-        let result = if self.out.send(msg.to_string()).is_err() {
-            Err("connect")
-        } else {
-            match tokio::time::timeout(limit, rx).await {
-                Ok(Ok(reply)) => reply,
-                Ok(Err(_)) => Err("connect"),
-                Err(_) => Err("timeout"),
-            }
-        };
-        if let Some(map) = lock(&self.pending).as_mut() {
-            map.remove(&id);
-        }
-        result
+        self.out.send(msg.to_string()).map_err(|_| "connect")?;
+        Ok(sent)
     }
 }
 

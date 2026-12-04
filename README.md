@@ -31,7 +31,7 @@ Coding agents do their best work while you are away from the keyboard, until the
 - **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Every card says Working or Waiting. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
-- **See what your agent sees.** Watch the Chromium tab your agent is testing in, and click, type and scroll in it yourself.
+- **See what your agent sees.** Watch the Chromium tab your agent is testing in, and click, drag, type and scroll in it yourself.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. The agent CLIs run unchanged, and RC Dashboard needs no account of its own.
 
 ## A closer look
@@ -61,7 +61,7 @@ Coding agents do their best work while you are away from the keyboard, until the
 
 <p align="center"><img src="docs/screenshots/resumable.png" alt="Resumable sessions from Claude Code, Codex and OpenCode, each card showing a four-sentence summary of the goal, work, status and next step" width="880"></p>
 
-**See what your agent sees.** The Browser button streams the tab your agent is driving. Switch tabs, click, type and scroll, from a desk or a phone. It takes a [one-time setup](#more-details).
+**See what your agent sees.** The Browser button streams the tab your agent is driving. Switch tabs, click, drag, type and scroll, from a desk or a phone. It takes a [one-time setup](#more-details).
 
 <p align="center"><img src="docs/screenshots/browser-view.png" alt="Browser view streaming a checkout page the agent is testing, with a postcode error shown under the field" width="880"></p>
 
@@ -260,7 +260,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 <details>
 <summary><b>Browser view setup</b></summary>
 
-**Browser** streams a session's Chromium tab and forwards clicks, taps, typing and scrolling. Click the streamed field to type on desktop. On touchscreens, tap the field and then **Kbd**. Switch between existing tabs or a sign-in popup using the tab strip.
+**Browser** streams a session's tab in Chromium or a Chromium-based browser such as Chrome or Edge, and forwards clicks, taps, drags, typing and scrolling. Click the streamed field to type on desktop. On touchscreens, tap the field and then **Kbd**; a finger scrolls the page until you turn on **Drag**, then it drags (sliders, maps, drag and drop). On a slow connection you get fewer frames, never old ones. Switch between existing tabs or a sign-in popup using the tab strip.
 
 1. Add `cdash-browsers.json` to `~/.claude` (or `CLAUDE_DIR`), mapping absolute session folders to debugging ports. The longest matching folder wins. Folders that share a browser profile share its port and tab list.
 

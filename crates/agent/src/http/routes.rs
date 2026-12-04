@@ -431,7 +431,9 @@ pub async fn get_browser(
     let Some(port) = crate::collect::browser::port_for(&map, &dir) else {
         return Err(refuse("mapping", StatusCode::NOT_FOUND, "no browser for this session"));
     };
-    Ok(ws.on_upgrade(move |socket| crate::collect::browser_bridge::bridge(ctx, name, port, socket)))
+    // A client that confirms each frame says so here: the first frame is already paced.
+    let acks = q.get("ack").is_some_and(|v| v == "1");
+    Ok(ws.on_upgrade(move |socket| crate::collect::browser_bridge::bridge(ctx, name, port, acks, socket)))
 }
 
 /// A session's conversation over a WebSocket. Same checks and order as
