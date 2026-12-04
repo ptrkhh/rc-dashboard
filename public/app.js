@@ -827,8 +827,9 @@ const BROWSER_CLOSED = {
   4004: 'Browser view unsupported', 1011: 'Browser connection failed',
 };
 let browserView = null; // while the overlay is open: socket, tab, displayed/pending frame, input state
-const BROWSER_H264 = { codec: 'avc1.42c01f', optimizeForLatency: true };
-const BROWSER_VIDEO_WAIT = 1000; // ms a unit may take to become a picture before JPEG takes over
+// What the view may stream as, best first: the agent sends the first it can encode.
+const BROWSER_CODECS = { av1: 'av01.0.04M.08', h264: 'avc1.42c01f' };
+const BROWSER_VIDEO_WAIT = 1000; // ms a unit may take to become a picture before the next codec takes over
 
 const browserStatus = (text, reconnect) => {
   $('#browser-status').textContent = text;
@@ -930,9 +931,14 @@ function browserPicture(video) {
   $('#browser-screen').hidden = video;
 }
 
-async function browserCanVideo() {
-  try { return typeof VideoDecoder !== 'undefined' && !!(await VideoDecoder.isConfigSupported(BROWSER_H264)).supported; }
-  catch { return false; }
+// The codecs this browser decodes, less those that already failed in this overlay.
+async function browserCanVideo(failed) {
+  if (typeof VideoDecoder === 'undefined') return [];
+  const ok = await Promise.all(Object.entries(BROWSER_CODECS).map(async ([name, codec]) => {
+    try { return !failed.includes(name) && !!(await VideoDecoder.isConfigSupported({ codec, optimizeForLatency: true })).supported; }
+    catch { return false; }
+  }));
+  return Object.keys(BROWSER_CODECS).filter((_, i) => ok[i]);
 }
 
 function browserVideo(v, ws, meta, buf) {
@@ -943,7 +949,7 @@ function browserVideo(v, ws, meta, buf) {
     d.dec = new VideoDecoder({ output: f => browserDrawn(v, d, f), error: () => browserNoVideo(v, d) });
     v.decoder = d;
   }
-  if (meta.key && meta.codec !== d.codec) { d.codec = meta.codec; d.dec.configure({ ...BROWSER_H264, codec: meta.codec }); }
+  if (meta.key && meta.codec !== d.codec) { d.codec = meta.codec; d.dec.configure({ codec: meta.codec, optimizeForLatency: true }); }
   d.metas.push(meta);
   d.timer ||= setTimeout(() => browserNoVideo(v, d), BROWSER_VIDEO_WAIT);
   try { d.dec.decode(new EncodedVideoChunk({ type: meta.key ? 'key' : 'delta', timestamp: meta.seq ?? 0, data: buf })); }
@@ -980,10 +986,10 @@ function browserEndVideo(v) {
   browserAck(v, d.ws, d.metas.at(-1)?.seq);
 }
 
-// A decoder that fails or holds pictures back: JPEG for the rest of this overlay.
+// A decoder that fails or holds pictures back: the next codec, or JPEG, for the rest of this overlay.
 function browserNoVideo(v, d) {
   if (browserView !== v || v.decoder !== d) return;
-  v.noVideo = true;
+  v.noVideo.push(d.codec?.startsWith('av01') ? 'av1' : 'h264');
   const ws = v.ws;
   v.ws = null; // its close is ours, not a dropped connection
   ws?.close();
@@ -1078,9 +1084,9 @@ async function browserConnect() {
   browserStatus('Connecting…', false);
   let url;
   // ack=1: this client answers each frame, and the agent may wait for that from the first one.
-  // video=h264: an agent that can encode sends H.264; any other sends JPEG.
-  const video = !v.noVideo && await browserCanVideo();
-  try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1${video ? '&video=h264' : ''}`); }
+  // video=av1,h264: an agent that can encode one of these sends the first it can; any other sends JPEG.
+  const video = (await browserCanVideo(v.noVideo)).join(',');
+  try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1${video ? `&video=${video}` : ''}`); }
   catch (e) { browserStatus(String(e?.message ?? e), true); return; }
   if (browserView !== v) return; // closed while resolving the URL
   const ws = new WebSocket(url);
@@ -1109,7 +1115,7 @@ function openBrowser(name, title) {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
     scale: 1, tx: 0, ty: 0, pointers: new Map(), multi: false,
-    paced: false, owed: null, hold: null, queue: {}, raf: 0, decoder: null, noVideo: false,
+    paced: false, owed: null, hold: null, queue: {}, raf: 0, decoder: null, noVideo: [],
   };
   browserDrag(browserView, false);
   $('#browser-title').textContent = `Browser · ${title}`;

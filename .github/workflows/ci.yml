@@ -18,11 +18,11 @@ jobs:
           components: clippy
       # cdash-tauri links webkit2gtk and libappindicator; ubuntu-latest ships
       # neither, so without this `--all` dies in a build script before a single
-      # test runs.
+      # test runs. nasm: the agent's SVT-AV1 build (cmake is on the runner).
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev tmux
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev tmux nasm
       - run: npm test
       - run: cargo test --all --locked
       - run: cargo clippy --all-targets --locked -- -D warnings -D clippy::disallowed_types
@@ -98,6 +98,8 @@ jobs:
       - uses: taiki-e/setup-cross-toolchain-action@v1
         with:
           target: ${{ matrix.target }}
+      # The agent's SVT-AV1 build assembles its x86 code with nasm.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
       - run: cargo build --release --locked -p cdash-agent
       # Building is not the gate; booting is. `cargo run` goes through the
       # runner the action registered, so aarch64 executes under qemu here.

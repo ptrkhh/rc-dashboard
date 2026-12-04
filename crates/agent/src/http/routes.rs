@@ -433,8 +433,8 @@ pub async fn get_browser(
     };
     // A client that confirms each frame says so here: the first frame is already paced.
     let acks = q.get("ack").is_some_and(|v| v == "1");
-    let h264 = q.get("video").is_some_and(|v| v == "h264");
-    Ok(ws.on_upgrade(move |socket| crate::collect::browser_bridge::bridge(ctx, name, port, acks, h264, socket)))
+    let codecs = q.get("video").cloned().unwrap_or_default();
+    Ok(ws.on_upgrade(move |socket| crate::collect::browser_bridge::bridge(ctx, name, port, acks, codecs, socket)))
 }
 
 /// A session's conversation over a WebSocket. Same checks and order as

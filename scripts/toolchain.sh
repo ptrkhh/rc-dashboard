@@ -110,10 +110,10 @@ fi
   die "this needs a Linux x86_64 host (Ubuntu, Debian or WSL2); this is $(uname -s) $(uname -m)"
 
 missing=()
-for t in curl tar xz unzip git cc make rustup sha256sum; do have "$t" || missing+=("$t"); done
+for t in curl tar xz unzip git cc make cmake nasm rustup sha256sum; do have "$t" || missing+=("$t"); done
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "missing host tools: ${missing[*]}" >&2
-  have apt-get && echo "  sudo apt install -y build-essential pkg-config libssl-dev curl unzip xz-utils git   # and rustup from https://rustup.rs" >&2
+  have apt-get && echo "  sudo apt install -y build-essential cmake nasm pkg-config libssl-dev curl unzip xz-utils git   # and rustup from https://rustup.rs" >&2
   exit 1
 fi
 

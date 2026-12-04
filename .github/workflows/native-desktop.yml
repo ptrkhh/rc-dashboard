@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential file libayatana-appindicator3-dev libfuse2 \
-            libssl-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev
+            libssl-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev nasm
       - name: Install Rust target and Tauri CLI
         run: |
           rustup target add "${{ matrix.target }}"
@@ -81,6 +81,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.1
+      # build-all.sh also builds the agent, whose SVT-AV1 build needs nasm.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
       - name: Install pinned Windows cross-build toolchain
         run: scripts/toolchain.sh --accept-licenses --skip-android
       - name: Build and check Windows clients

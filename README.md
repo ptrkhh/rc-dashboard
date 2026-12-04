@@ -198,7 +198,7 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 
 **Android security.** Android apps share loopback access. The Android client cannot authenticate a saved remote profile yet, and the agent can control coding sessions. Use it only on a phone where you trust the installed apps, and keep remote access on a trusted private network.
 
-**From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for conversation summaries.
+**From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
 
 </details>
 
@@ -260,7 +260,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 <details>
 <summary><b>Browser view setup</b></summary>
 
-**Browser** streams a session's tab in Chromium or a Chromium-based browser such as Chrome or Edge, and forwards clicks, taps, drags, typing and scrolling. Click the streamed field to type on desktop. On touchscreens, tap the field and then **Kbd**; a finger scrolls the page until you turn on **Drag**, then it drags (sliders, maps, drag and drop). On a slow connection you get fewer frames, never old ones. Where the browser you watch from can decode H.264 (over HTTPS or on the same computer), the view streams as video and uses about a sixteenth of the data. Switch between existing tabs or a sign-in popup using the tab strip.
+**Browser** streams a session's tab in Chromium or a Chromium-based browser such as Chrome or Edge, and forwards clicks, taps, drags, typing and scrolling. Click the streamed field to type on desktop. On touchscreens, tap the field and then **Kbd**; a finger scrolls the page until you turn on **Drag**, then it drags (sliders, maps, drag and drop). On a slow connection you get fewer frames, never old ones. Where the browser you watch from can decode AV1 or H.264 (over HTTPS or on the same computer), the view streams as video and uses a sixteenth of the data or less. Switch between existing tabs or a sign-in popup using the tab strip.
 
 1. Add `cdash-browsers.json` to `~/.claude` (or `CLAUDE_DIR`), mapping absolute session folders to debugging ports. The longest matching folder wins. Folders that share a browser profile share its port and tab list.
 
