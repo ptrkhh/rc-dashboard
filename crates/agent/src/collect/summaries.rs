@@ -24,6 +24,8 @@ enum Kind {
 struct Entry {
     observed: (SystemTime, u64),
     text: Option<String>,
+    /// A title that is final. Until then it is made again as the session grows.
+    settled: bool,
     busy: bool,
     failed: bool,
     retry_at: Instant,
@@ -55,7 +57,8 @@ fn cache_file(ctx: &Ctx, source: &Path, kind: Kind) -> PathBuf {
         .join(format!("{key}{suffix}.json"))
 }
 
-async fn saved(path: &Path, kind: Kind) -> Option<String> {
+/// The saved text, and whether it is final.
+async fn saved(path: &Path, kind: Kind) -> Option<(String, bool)> {
     let value: Value = serde_json::from_str(&tokio::fs::read_to_string(path).await.ok()?).ok()?;
     let text = value.get(kind.field())?.as_str()?;
     let fits = match kind {
@@ -63,11 +66,12 @@ async fn saved(path: &Path, kind: Kind) -> Option<String> {
         // One short line: a card splits its name on the first line only.
         Kind::Title => !text.is_empty() && text.chars().count() <= 60 && !text.chars().any(char::is_control),
     };
-    (value.get("version")?.as_u64()? == 1 && fits).then(|| text.to_owned())
+    let settled = value.get("final") == Some(&Value::Bool(true));
+    (value.get("version")?.as_u64()? == 1 && fits).then(|| (text.to_owned(), settled))
 }
 
-/// How soon a session that had too few prompts for a title is read again once
-/// it has grown: each look starts node.
+/// How soon a session whose title is not final is read again once it has
+/// grown: each look starts node.
 const TITLE_RECHECK: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
 
 impl SummaryCache {
@@ -131,7 +135,8 @@ impl SummaryCache {
         let has_room = state.queue.len() < super::sessions::RESUMABLE_CEILING;
         let entry = state.entries.entry(key).or_insert_with(|| Entry {
             observed,
-            text: existing,
+            settled: existing.as_ref().is_some_and(|(_, settled)| *settled),
+            text: existing.map(|(text, _)| text),
             busy: false,
             failed: true,
             retry_at: Instant::now(),
@@ -139,8 +144,8 @@ impl SummaryCache {
         let text = entry.text.clone();
         let due = match kind {
             Kind::Summary => !entry.failed || Instant::now() >= entry.retry_at,
-            // A title is made once and never refreshed.
-            Kind::Title => text.is_none() && Instant::now() >= entry.retry_at,
+            // A title is made at three prompts and once more at ten.
+            Kind::Title => !entry.settled && Instant::now() >= entry.retry_at,
         };
         if has_room
             && !entry.busy
@@ -212,12 +217,13 @@ async fn worker(ctx: Arc<Ctx>) {
         let text = reply
             .as_ref()
             .and_then(|v| v.get(job.kind.field()).and_then(Value::as_str).map(str::to_owned));
-        // Too few prompts for a title yet: nothing failed, the session is read again once it has grown.
+        // No title yet, or not the final one: nothing failed, the session is read again once it has grown.
         let pending = reply.is_some_and(|v| v.get("pending") == Some(&Value::Bool(true)));
         let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = state.entries.get_mut(&(job.source, job.kind)) {
             entry.busy = false;
             entry.failed = text.is_none() && !pending;
+            entry.settled = text.is_some() && !pending;
             entry.retry_at = Instant::now() + if pending { TITLE_RECHECK } else { Duration::from_secs(300) };
             if text.is_some() {
                 entry.text = text;
@@ -226,12 +232,12 @@ async fn worker(ctx: Arc<Ctx>) {
     }
 }
 
-/// A title as the worker leaves it, for tests of the cards that show one.
+/// A final title as the worker leaves it, for tests of the cards that show one.
 #[cfg(test)]
 pub(crate) fn save_title(ctx: &Ctx, source: &Path, title: &str) {
     let cache = cache_file(ctx, source, Kind::Title);
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
-    std::fs::write(cache, json!({ "version": 1, "title": title }).to_string()).unwrap();
+    std::fs::write(cache, json!({ "version": 1, "title": title, "final": true }).to_string()).unwrap();
 }
 
 #[cfg(test)]
@@ -323,7 +329,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_title_is_made_once_off_the_poll_survives_a_restart_and_never_replaces_a_rename() {
+    async fn a_title_is_made_off_the_poll_updated_once_survives_a_restart_and_never_replaces_a_rename() {
         let dir = std::env::temp_dir().join(format!("cdash-title-queue-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
@@ -380,10 +386,19 @@ mod tests {
 
         // A restart forgets the backoff. The poll gets the animal at once and the title when it is ready.
         let ctx = make_ctx();
-        reply(r#"{"version":1,"title":"Fix model menu flicker"}"#);
+        reply(r#"{"version":1,"title":"Fix model menu flicker","pending":true}"#);
         assert_eq!(name(&ctx).await, animal, "the poll must not wait for the model");
         settle().await;
         let titled = "[Claude] proj · Fix model menu flicker";
+        assert_eq!(name(&ctx).await, titled);
+        settle().await;
+        assert_eq!(calls(), 3, "a first title is not read again until the session grows");
+        // At ten prompts the title is made once more; the first one shows until the new one is ready.
+        reply(r#"{"version":1,"title":"Keep model versions in menu","final":true}"#);
+        std::fs::write(&source, "ten prompts by now").unwrap();
+        assert_eq!(name(&ctx).await, titled);
+        settle().await;
+        let titled = "[Claude] proj · Keep model versions in menu";
         assert_eq!(name(&ctx).await, titled);
         std::fs::write(&source, "the session went on").unwrap();
         assert_eq!(name(&ctx).await, titled);
@@ -393,13 +408,13 @@ mod tests {
         std::fs::write(&other, "three prompts").unwrap();
         assert_eq!(SummaryCache::titled(&ctx, "[Claude] proj · Renamed".into(), Some(&other)).await, "[Claude] proj · Renamed");
         settle().await;
-        assert_eq!(calls(), 3, "a title is made once");
+        assert_eq!(calls(), 4, "a final title is never made again");
 
         // The next agent reads the saved title and asks nobody.
         let ctx = make_ctx();
         assert_eq!(name(&ctx).await, titled);
         settle().await;
-        assert_eq!(calls(), 3);
+        assert_eq!(calls(), 4);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
