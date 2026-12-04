@@ -18,7 +18,7 @@ function statsRenderer() {
     esc: s => s, fmtKb: String, fmtReset: String,
     runningCard: () => '', resumableCard: () => '',
     resLimit: 20, lastRes: [], lastPinned: [],
-    markChatCards: () => {}, retitleOverlays: () => {},
+    markChatCards: () => {}, retitleOverlays: () => {}, paintRemoteControl: () => {}, remoteControl: true,
   };
   runInNewContext(`${statTile}\n${render}; this.render = render;`, context);
   return stats => {
@@ -458,7 +458,7 @@ test('a newly running conversation leaves inactive sections without disturbing a
     lastPinned: [{ sid: 'one' }], lastRes: [],
     esc: String, fmtKb: String, runningCard: () => '',
     statTile: () => '', renderResumable: () => { painted = true; },
-    markChatCards: () => {}, retitleOverlays: () => {},
+    markChatCards: () => {}, retitleOverlays: () => {}, paintRemoteControl: () => {}, remoteControl: true,
   };
   let removed = false;
   const card = { parentElement: { id: 'pinned', querySelector: () => null }, remove: () => { removed = true; } };
@@ -1121,6 +1121,40 @@ test('running cards put Chat and Open in Claude on one row and the session tools
   assert.ok(!/data-term=|data-copy=|data-kill=/.test(full[0]));
   assert.ok(/data-term=/.test(full[1]) && /data-copy=/.test(full[1]) && /data-kill=/.test(full[1]));
   assert.equal(rows(card({ name: 'cdash-t', dir: '/p', provider: 'terminal' })).length, 1, 'a bare terminal has no empty row');
+});
+test('with Remote Control off a running card is one row without its Claude link or link statuses', () => {
+  const card = runningCardWith({ spinner: '' });
+  const rows = html => [...html.matchAll(/<div class="actions-row">(.*?)<\/div>/gs)].map(m => m[1]);
+  const base = { name: 'cdash-a', dir: '/p/proj', sid: 's1', chat: true, browser: true };
+  for (const r of [{ ...base, rcLink: 'https://claude.ai/code/x' }, base, { ...base, rcUnavailable: true }, { ...base, chat: false, external: true }]) {
+    const html = card(r, false);
+    assert.match(html, /class="actions actions-stack actions-one"/);
+    assert.equal(rows(html).length, 1);
+    assert.ok(!/Open in Claude|claude\.ai|Waiting for link|Claude link unavailable|No Claude link/.test(html), html);
+  }
+  assert.match(rows(card({ ...base, rcLink: 'https://claude.ai/code/x' }, false))[0], /data-chat=.*data-term=.*data-browser=.*data-copy=.*data-rename=.*data-kill=/s);
+  const legacy = card({ name: 'cdash-c', dir: '/p', sid: 's2', provider: 'codex', rcLink: 'https://claude.ai/code/y' }, false);
+  assert.match(legacy, /Open in Claude/, 'a Codex bridge from before native terminals is only reachable through claude.ai');
+  assert.ok(!legacy.includes('actions-one'));
+});
+test('the Remote Control switch shows the agent\'s setting and asks the agent to flip it', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('let remoteControl = true;'), src.indexOf('/* ---------- Notifications'));
+  const attrs = {}, posts = [];
+  const btn = { setAttribute: (k, v) => { attrs[k] = v; } };
+  const context = { $: () => btn, ICONS: { cloud: 'on-icon', cloudOff: 'off-icon' }, toast: () => {}, poll: () => {},
+    api: async (path, body) => { posts.push([path, body]); } };
+  runInNewContext(`${code}; this.paint = paintRemoteControl; this.on = () => remoteControl;`, context);
+  context.paint(false);
+  assert.deepEqual([btn.hidden, attrs['aria-checked'], btn.innerHTML, context.on()], [false, 'false', 'off-icon', false]);
+  assert.match(btn.title, /Remote Control is off/);
+  await btn.onclick();
+  assert.equal(JSON.stringify(posts), '[["/api/settings",{"remoteControl":true}]]');
+  assert.equal(context.on(), false, 'the switch moves when the agent reports it, not on the click');
+  context.paint(undefined);
+  assert.deepEqual([btn.hidden, context.on()], [true, true], 'an agent from before the switch: no button, Remote Control as before');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<button id="rc-toggle"[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Remote Control[^"]*"[^>]*hidden>/);
 });
 
 test('older history is asked for while the list cannot scroll, and Send again keeps its row offline', async () => {

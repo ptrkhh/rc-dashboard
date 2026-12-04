@@ -14,6 +14,8 @@ const CODEX_IMAGES_MAX = 24 * 1024 * 1024; // Codex's base64 image budget per me
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const args = process.argv.slice(2);
 const option = key => args[args.indexOf(key) + 1];
+// Remote Control switched off in the dashboard: this session runs without its claude.ai runner.
+const noRemote = args.includes('--no-remote-control');
 let rotateToken = () => {};
 const atomic = async (path, data) => {
   const tmp = `${path}.${process.pid}.tmp`;
@@ -1024,14 +1026,14 @@ async function nativeLauncher(statePath, state, script) {
       })().catch(e => { if (!closing) fatal(e); });
     });
   };
-  startRemote();
+  if (!noRemote) startRemote();
 }
 
 async function launcher() {
   const statePath = resolve(option('--state'));
   const state = JSON.parse(await readFile(statePath, 'utf8'));
   state.pid = process.pid;
-  state.rc_unavailable = false;
+  state.rc_unavailable = noRemote;
   await atomic(statePath, JSON.stringify(state));
   process.env.CDASH_CODEX_STATE = statePath;
   const script = fileURLToPath(import.meta.url);

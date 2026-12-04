@@ -177,7 +177,7 @@ else {
 
 // A supervisor over a fake OpenCode server that also serves the chat feed's
 // reads (messages, forms, permissions) and records prompts and interrupts.
-async function fixture(t, { flakyMessages = false, withFiles = '', mediaDir = null, rows: testRows = null, revert: startRevert = null, active = false } = {}) {
+async function fixture(t, { flakyMessages = false, withFiles = '', mediaDir = null, rows: testRows = null, revert: startRevert = null, active = false, args = [] } = {}) {
   const { readFileSync, existsSync } = await import('node:fs');
   const { rename } = await import('node:fs/promises');
   const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-chat-'));
@@ -223,8 +223,8 @@ else {
  process.stdin.resume();process.stdin.on('end',()=>server.closeAllConnections()||server.close());
 }
 `, { mode: 0o700 });
-  await writeFile(join(dir, 'claude'), `#!${process.execPath}\nprocess.exit(1);`, { mode: 0o700 });
-  const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--state', state, '--name', 'cdash-fixture'], {
+  await writeFile(join(dir, 'claude'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(process.env.CDASH_TEST_LOG,JSON.stringify({kind:'claude'})+'\\n');process.exit(1);`, { mode: 0o700 });
+  const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--state', state, '--name', 'cdash-fixture', ...args], {
     cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
@@ -246,6 +246,7 @@ else {
     posted: suffix => rows().filter(r => r.kind === 'api' && r.method === 'POST' && r.path.endsWith(suffix)).at(-1)?.body,
     reads: () => rows().filter(r => r.kind === 'api' && r.method === 'GET' && r.path.endsWith('/message')).length,
     aborted: () => rows().some(r => r.kind === 'aborted'),
+    runner: () => rows().some(r => r.kind === 'claude'),
     deleted: suffix => rows().some(r => r.kind === 'api' && r.method === 'DELETE' && r.path.endsWith(suffix)),
     emit: async event => {
       await wait(() => !existsSync(marker));
@@ -282,6 +283,16 @@ test('the supervisor serves chat: history, send as steering, and stop', { timeou
   await until(() => c.lines.some(l => l.t === 'state' && l.working === true));
   c.close();
   assert.ok(!String(f.output()).includes('"t":"'), 'no feed frame leaked onto the TUI');
+});
+
+test('with Remote Control switched off the supervisor serves chat without starting the claude.ai runner', { timeout: 30000 }, async t => {
+  const on = await fixture(t);
+  await on.wait(() => on.runner());                               // the default still starts it
+  const off = await fixture(t, { args: ['--no-remote-control'] });
+  await off.wait(() => off.native()?.chat_sock);
+  assert.equal(off.native().rc_unavailable, true, 'nothing waits for a link');
+  await new Promise(r => setTimeout(r, 500));                     // the runner used to start with the TUI
+  assert.equal(off.runner(), false, 'not registered with claude.ai');
 });
 
 test('a stop from any door reaches chat as interrupted, and a failed turn as an error', { timeout: 30000 }, async t => {

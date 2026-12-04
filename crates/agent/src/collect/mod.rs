@@ -5,6 +5,7 @@ pub mod ctx;
 pub mod lookup;
 pub mod places;
 pub mod pins;
+pub mod settings;
 pub mod browse;
 pub mod validate;
 pub mod term;

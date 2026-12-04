@@ -326,31 +326,16 @@ pub async fn launch(
     let agent = std::env::current_exe().map_err(|e| Refused::Failed(format!("agent executable: {e}")))?;
     let agent_env = format!("CDASH_CODEX_AGENT={}", agent.display());
     let media_env = format!("CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display());
-    ctx.runner
-        .run_checked(
-            "tmux",
-            &[
-                "new-session",
-                "-d",
-                "-e",
-                &agent_env,
-                "-e",
-                &media_env,
-                "-s",
-                &name,
-                "-c",
-                dir,
-                "node",
-                &script.to_string_lossy(),
-                "--state",
-                &state.to_string_lossy(),
-                "--name",
-                &name,
-            ],
-            "tmux new-session",
-        )
-        .await
-        .map_err(Refused::Failed)?;
+    let (script, state) = (script.to_string_lossy(), state.to_string_lossy());
+    let mut args = vec![
+        "new-session", "-d", "-e", &agent_env, "-e", &media_env, "-s", &name, "-c", dir,
+        "node", &script, "--state", &state, "--name", &name,
+    ];
+    // Switched off: the bridge runs the session without its claude.ai runner.
+    if !super::settings::remote_control(&ctx.claude_dir).await {
+        args.push("--no-remote-control");
+    }
+    ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;
     ctx.host.log.push(format!("launch Codex → {name}"));
     Ok(name)
 }
@@ -634,6 +619,18 @@ mod tests {
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         assert!(args.contains("CDASH_CODEX_AGENT="));
         assert!(args.contains(&format!("-e CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display())));
+    }
+
+    #[tokio::test]
+    async fn with_remote_control_off_the_bridge_is_told_to_run_without_its_runner() {
+        let (dir, ctx) = codex_ctx("rc-off");
+        resume(&ctx, SID, None, None).await.unwrap();
+        std::fs::create_dir_all(&ctx.claude_dir).unwrap();
+        crate::collect::settings::set_remote_control(&ctx.claude_dir, false).await.unwrap();
+        resume(&ctx, SID, None, None).await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
+        assert_eq!(flagged, [false, true], "{args}");
     }
 
     #[test]

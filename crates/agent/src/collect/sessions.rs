@@ -72,6 +72,9 @@ pub struct SessionsResponse {
     pub pinned: Vec<Resumable>,
     pub resumable: Vec<Resumable>,
     pub stats: Stats,
+    /// The dashboard-wide switch (`collect::settings`), so every device shows it.
+    #[serde(rename = "remoteControl")]
+    pub remote_control: bool,
 }
 
 fn now_ms() -> f64 {
@@ -272,6 +275,14 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
         row.browser = live.contains(row.name.as_str());
     }
 
+    // Switched off, no link is coming: nothing may report "waiting for a link".
+    let remote_control = super::settings::remote_control(&ctx.claude_dir).await;
+    if !remote_control {
+        for row in &mut running {
+            row.rc_unavailable |= row.rc_link.is_none();
+        }
+    }
+
     let pane_pids: HashSet<i32> = panes.iter().map(|p| p.pid).collect();
     running.extend(external_sessions(ctx, &rows, &pane_pids, now).await);
 
@@ -376,6 +387,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
         running,
         pinned,
         resumable,
+        remote_control,
         stats: Stats {
             cpu_pct: machine.cpu_pct,
             ram_used_kb: machine.ram_used_kb,
@@ -707,6 +719,20 @@ mod tests {
         let young = fake_tmux(&d, &format!("cdash-test-1200-abc|4242|{now}||/proj"));
         let r = collect_sessions(&ctx_with_path(d, young), RESUMABLE_MAX).await;
         assert!(!r.running[0].rc_unavailable, "still inside the window: keep waiting");
+    }
+
+    #[tokio::test]
+    async fn with_remote_control_off_no_session_is_reported_as_waiting_for_a_link() {
+        let d = tempdir("rc-off");
+        std::fs::write(d.join("history.jsonl"), "").unwrap();
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"s-9","cwd":"/proj"}"#).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let ctx = ctx_with_path(d.clone(), fake_tmux(&d, &format!("cdash-test-1200-abc|4242|{now}||/proj")));
+        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        assert!(r.remote_control && !r.running[0].rc_unavailable, "on by default: a new session waits");
+        crate::collect::settings::set_remote_control(&d, false).await.unwrap();
+        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        assert!(!r.remote_control && r.running[0].rc_unavailable && r.running[0].chat);
     }
 
     #[tokio::test]

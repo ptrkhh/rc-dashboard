@@ -389,29 +389,16 @@ pub async fn launch(
     .await
     .map_err(|e| Refused::Failed(format!("OpenCode runner trust write: {e}")))?;
     let media_env = format!("CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display());
-    ctx.runner
-        .run_checked(
-            "tmux",
-            &[
-                "new-session",
-                "-d",
-                "-e",
-                &media_env,
-                "-s",
-                &name,
-                "-c",
-                dir,
-                "node",
-                &script.to_string_lossy(),
-                "--state",
-                &state_path.to_string_lossy(),
-                "--name",
-                &name,
-            ],
-            "tmux new-session",
-        )
-        .await
-        .map_err(Refused::Failed)?;
+    let (script, state_path) = (script.to_string_lossy(), state_path.to_string_lossy());
+    let mut args = vec![
+        "new-session", "-d", "-e", &media_env, "-s", &name, "-c", dir,
+        "node", &script, "--state", &state_path, "--name", &name,
+    ];
+    // Switched off: the bridge runs the session without its claude.ai runner.
+    if !super::settings::remote_control(&ctx.claude_dir).await {
+        args.push("--no-remote-control");
+    }
+    ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;
     ctx.host.log.push(format!("launch OpenCode → {name}"));
     Ok(name)
 }
@@ -565,6 +552,19 @@ mod tests {
             std::fs::metadata(root(&ctx)).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[tokio::test]
+    async fn with_remote_control_off_the_bridge_is_told_to_run_without_its_runner() {
+        let (dir, ctx) = fixture("rc-off", true);
+        let model = "nvidia/deepseek-ai/deepseek-v4.1-flash";
+        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
+        std::fs::create_dir_all(&ctx.claude_dir).unwrap();
+        crate::collect::settings::set_remote_control(&ctx.claude_dir, false).await.unwrap();
+        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
+        assert_eq!(flagged, [false, true], "{args}");
     }
 
     #[tokio::test]
