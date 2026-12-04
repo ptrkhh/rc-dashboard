@@ -10,6 +10,11 @@
     toPage(x, y, shown, meta) {
       return [x / shown.w * meta.deviceWidth, y / shown.h * meta.deviceHeight];
     },
+    /* Two scrolls waiting to be sent become one: the distances add up and the
+       later point wins. `a` is null when nothing waits. */
+    mergeScroll(a, b) {
+      return a ? [b[0], b[1], a[2] + b[2], a[3] + b[3]] : b;
+    },
     /* Committed input only; partial composition (insertCompositionText) is
        handled at compositionend by the caller. */
     fromInput(inputType, data) {

@@ -127,6 +127,12 @@ const MAX_TEXT: usize = 4096;
 pub enum PhoneMsg {
     Tap(f64, f64),
     Scroll { x: f64, y: f64, dx: f64, dy: f64 },
+    /// Hold the left button down at a point, move with it held, let it go.
+    Press(f64, f64),
+    Move(f64, f64),
+    Release(f64, f64),
+    /// The numbered frame was shown or thrown away: the next may come.
+    Ack(u64),
     Text(String),
     Key(&'static str),
     Tab(String),
@@ -169,6 +175,10 @@ pub fn parse_phone(text: &str) -> Option<PhoneMsg> {
             let [x, y, dx, dy] = finite_nums(val)?;
             Some(PhoneMsg::Scroll { x, y, dx, dy })
         }
+        "press" => finite_nums(val).map(|[x, y]| PhoneMsg::Press(x, y)),
+        "move" => finite_nums(val).map(|[x, y]| PhoneMsg::Move(x, y)),
+        "release" => finite_nums(val).map(|[x, y]| PhoneMsg::Release(x, y)),
+        "ack" => val.as_u64().map(PhoneMsg::Ack),
         "text" => val.as_str().filter(|t| !t.is_empty() && t.len() <= MAX_TEXT).map(|t| PhoneMsg::Text(t.to_string())),
         "key" => KEYS.iter().find(|(n, _)| Some(*n) == val.as_str()).map(|(n, _)| PhoneMsg::Key(n)),
         "tab" => val.as_str().filter(|t| !t.is_empty()).map(|t| PhoneMsg::Tab(t.to_string())),
@@ -330,12 +340,17 @@ pub(crate) mod tests {
     fn phone_messages_are_validated() {
         assert_eq!(parse_phone(r#"{"tap":[10.5,20]}"#), Some(PhoneMsg::Tap(10.5, 20.0)));
         assert_eq!(parse_phone(r#"{"scroll":[1,2,3,-4]}"#), Some(PhoneMsg::Scroll { x: 1.0, y: 2.0, dx: 3.0, dy: -4.0 }));
+        assert_eq!(parse_phone(r#"{"press":[1,2]}"#), Some(PhoneMsg::Press(1.0, 2.0)));
+        assert_eq!(parse_phone(r#"{"move":[3,4.5]}"#), Some(PhoneMsg::Move(3.0, 4.5)));
+        assert_eq!(parse_phone(r#"{"release":[5,6]}"#), Some(PhoneMsg::Release(5.0, 6.0)));
+        assert_eq!(parse_phone(r#"{"ack":7}"#), Some(PhoneMsg::Ack(7)));
         assert_eq!(parse_phone(r#"{"text":"é"}"#), Some(PhoneMsg::Text("é".into())));
         assert_eq!(parse_phone(r#"{"key":"Backspace"}"#), Some(PhoneMsg::Key("Backspace")));
         assert_eq!(parse_phone(r#"{"tab":"P1"}"#), Some(PhoneMsg::Tab("P1".into())));
         assert_eq!(parse_phone(r#"{"nav":"back"}"#), Some(PhoneMsg::Back));
         assert_eq!(parse_phone(r#"{"nav":"reload"}"#), Some(PhoneMsg::Reload));
-        for bad in [r#"{"tap":[1]}"#, r#"{"tap":["a",1]}"#, r#"{"scroll":[1,2,3]}"#, r#"{"key":"F5"}"#, r#"{"nav":"forward"}"#,
+        for bad in [r#"{"tap":[1]}"#, r#"{"tap":["a",1]}"#, r#"{"scroll":[1,2,3]}"#,
+                    r#"{"press":[1]}"#, r#"{"move":[1,2,3]}"#, r#"{"release":"x"}"#, r#"{"ack":-1}"#, r#"{"ack":1.5}"#, r#"{"ack":"1"}"#, r#"{"key":"F5"}"#, r#"{"nav":"forward"}"#,
                     r#"{"text":""}"#, r#"{"tab":""}"#, r#"{"eval":"x"}"#, r#"{"tap":[1,2],"text":"x"}"#, "[]", "nope"] {
             assert_eq!(parse_phone(bad), None, "{bad}");
         }

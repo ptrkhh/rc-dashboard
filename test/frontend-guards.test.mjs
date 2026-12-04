@@ -555,7 +555,7 @@ function overlayHarness({ protocol = 'http:', tauri = false } = {}) {
   assert.ok(start !== -1 && end > start, 'the Terminal and Browser sections are found');
   const region = src.slice(start, end);
   const listeners = {};
-  const sockets = [], images = [], urls = [], revoked = [];
+  const sockets = [], images = [], urls = [], revoked = [], frames = [];
   const doc = { hidden: false, activeElement: null, documentElement: {}, addEventListener: (t, f) => (listeners[`doc:${t}`] ||= []).push(f) };
   function makeEl(tag) {
     const handlers = {};
@@ -621,28 +621,31 @@ function overlayHarness({ protocol = 'http:', tauri = false } = {}) {
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout,
+    requestAnimationFrame: f => frames.push(f),
     addEventListener: (t, f) => (listeners[t] ||= []).push(f),
   };
   for (const file of ['term/keys.js', 'browser/view.js']) runInNewContext(readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
   runInNewContext(`${region}\nthis.api = { openTerm, closeTerm, openBrowser, closeBrowser, isOpen: () => !!browserView, termOpen: () => !!term };`, context);
   const flush = () => new Promise(r => setImmediate(r));
   const live = () => sockets.filter(s => s.readyState === 0 || s.readyState === 1).length;
-  const meta = (w, h) => JSON.stringify({ frame: { deviceWidth: w, deviceHeight: h } });
-  /* Open the overlay, connect, list one tab and display one frame. */
-  async function ready(w = 1000, h = 500) {
+  const meta = (w, h, seq) => JSON.stringify({ frame: { deviceWidth: w, deviceHeight: h, seq } });
+  const paint = () => { for (const f of frames.splice(0)) f(); }; // one display frame passes
+  /* Open the overlay, connect, list one tab and display one frame. A `seq`
+     makes it an agent that numbers frames and can hold a button down. */
+  async function ready(w = 1000, h = 500, seq) {
     context.api.openBrowser('cdash-a', 'JOBS');
     await flush();
     const ws = sockets.at(-1);
     ws.open();
     ws.recv(JSON.stringify({ tabs: [{ id: 'T1', title: 'A', origin: 'https://a.example' }], active: 'T1' }));
-    ws.recv(meta(w, h));
+    ws.recv(meta(w, h, seq));
     ws.recv(new ArrayBuffer(4));
     images.at(-1).resolve();
     await flush();
     return ws;
   }
   const sent = ws => ws.sent.map(s => JSON.parse(s));
-  return { api: context.api, $, sockets, images, revoked, history, doc, listeners, flush, live, meta, ready, sent };
+  return { api: context.api, $, sockets, images, revoked, history, doc, listeners, flush, live, meta, paint, ready, sent };
 }
 
 test('desktop clicks focus remote typing, the wheel scrolls the tab, and keys accept keyboard activation', async () => {
@@ -656,8 +659,82 @@ test('desktop clicks focus remote typing, the wheel scrolls the tab, and keys ac
   assert.equal(h.doc.activeElement, h.$('#browser-input'));
   const wheel = stage.dispatch('wheel', { ...mouse, deltaMode: 1, deltaX: 0, deltaY: 3 });
   assert.ok(wheel.defaultPrevented, 'the dashboard must stay still');
+  stage.dispatch('wheel', { ...mouse, clientX: 260, deltaMode: 1, deltaX: 0, deltaY: 3 });
+  h.paint();
   h.$('#browser-keys').dispatch('click', { detail: 0, target: { closest: () => ({ dataset: { bkey: 'tab' } }) } });
-  assert.deepEqual(h.sent(ws), [{ tap: [500, 250] }, { scroll: [500, 250, 0, 96] }, { key: 'Tab' }]);
+  assert.deepEqual(h.sent(ws), [{ tap: [500, 250] }, { scroll: [520, 250, 0, 192] }, { key: 'Tab' }], 'two wheel steps in one display frame are one scroll');
+  assert.equal(h.$('#browser-drag').disabled, true, 'an agent that numbers no frames cannot drag');
+});
+
+test('a numbered frame is answered once shown or dropped, and not while the page is hidden', async () => {
+  const h = overlayHarness();
+  const ws = await h.ready(1000, 500, 1);
+  assert.deepEqual(h.sent(ws), [{ ack: 1 }]);
+
+  // A picture that fails to decode is answered too, or the stream would stop.
+  ws.recv(h.meta(1000, 500, 2));
+  ws.recv(new ArrayBuffer(4));
+  h.images.at(-1).reject(new Error('bad'));
+  await h.flush();
+  assert.deepEqual(h.sent(ws).at(-1), { ack: 2 });
+
+  // So is a frame of the old tab that arrives while a tab switch is pending.
+  h.$('#browser-tabs').dispatch('click', { target: { closest: () => ({ dataset: { tab: 'T2' } }) } });
+  ws.recv(h.meta(1000, 500, 3));
+  ws.recv(new ArrayBuffer(4));
+  assert.deepEqual(h.sent(ws).slice(-2), [{ tab: 'T2' }, { ack: 3 }]);
+  ws.recv(JSON.stringify({ tabs: [{ id: 'T2', title: 'B', origin: 'https://b.example' }], active: 'T2' }));
+
+  // Hidden: the answer waits, so the agent sends nothing more until someone looks.
+  h.doc.hidden = true;
+  ws.recv(h.meta(1000, 500, 4));
+  ws.recv(new ArrayBuffer(4));
+  h.images.at(-1).resolve();
+  await h.flush();
+  assert.deepEqual(h.sent(ws).at(-1), { ack: 3 });
+  h.doc.hidden = false;
+  for (const f of h.listeners['doc:visibilitychange'] || []) f();
+  for (const f of h.listeners['doc:visibilitychange'] || []) f();
+  assert.deepEqual(h.sent(ws).slice(-2), [{ ack: 3 }, { ack: 4 }], 'answered once');
+});
+
+test('a mouse holds its button, a finger does with Drag on, and moves merge per display frame', async () => {
+  const h = overlayHarness();
+  const ws = await h.ready(1000, 500, 1);
+  h.$('#browser-screen').rect = { left: 0, top: 0, width: 500, height: 250 };
+  const stage = h.$('#browser-stage'), drag = h.$('#browser-drag');
+  const at = (pointerType, clientX, clientY) => ({ pointerId: 1, pointerType, button: 0, clientX, clientY });
+  const since = n => h.sent(ws).slice(n);
+  assert.equal(drag.disabled, false);
+
+  let n = ws.sent.length;
+  stage.dispatch('pointerdown', at('mouse', 100, 100));
+  stage.dispatch('pointermove', at('mouse', 150, 100));
+  stage.dispatch('pointermove', at('mouse', 200, 100));
+  stage.dispatch('pointerdown', { ...at('touch', 10, 10), pointerId: 2 });
+  h.paint();
+  stage.dispatch('pointermove', at('mouse', 600, 100)); // right of the picture: the agent clamps
+  stage.dispatch('pointerup', at('mouse', 600, 100));
+  h.paint();
+  assert.deepEqual(since(n), [{ press: [200, 200] }, { move: [400, 200] }, { release: [1200, 200] }]);
+  assert.equal(h.doc.activeElement, h.$('#browser-input'), 'a mouse click still focuses remote typing');
+
+  // A finger scrolls until Drag is on.
+  n = ws.sent.length;
+  stage.dispatch('pointerdown', at('touch', 100, 100));
+  stage.dispatch('pointermove', at('touch', 100, 60));
+  stage.dispatch('pointermove', at('touch', 100, 40));
+  h.paint();
+  stage.dispatch('pointerup', at('touch', 100, 40));
+  assert.deepEqual(since(n), [{ scroll: [200, 80, 0, 120] }]);
+
+  n = ws.sent.length;
+  h.$('#browser-keys').dispatch('click', { target: { closest: () => ({ dataset: { bkey: 'drag' } }) } });
+  assert.equal(drag.attrs['aria-pressed'], 'true');
+  stage.dispatch('pointerdown', at('touch', 100, 100));
+  stage.dispatch('pointermove', at('touch', 120, 100));
+  stage.dispatch('pointercancel', at('touch', 0, 0));
+  assert.deepEqual(since(n), [{ press: [200, 200] }, { release: [240, 200] }], 'a cancel lets go at the last point');
 });
 
 test('composition_is_forwarded_once_on_commit', async () => {
@@ -836,7 +913,7 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
 
     h.api.openBrowser('cdash-a', 'JOBS');
     await h.flush();
-    assert.equal(h.sockets.at(-1).url, `${base}/api/browser?name=cdash-a`, label);
+    assert.equal(h.sockets.at(-1).url, `${base}/api/browser?name=cdash-a&ack=1`, label);
     assert.equal(h.live(), 1);
     h.sockets.at(-1).open();
     h.history.back(); // Android Back

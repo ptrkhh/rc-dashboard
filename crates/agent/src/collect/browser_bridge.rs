@@ -1,22 +1,27 @@
-//! `GET /api/browser`: stream one tab of a session's Chromium browser to the
-//! phone over a WebSocket. The phone gets JPEG frames and a tab list; this side
-//! speaks a narrow set of CDP methods and never relays raw CDP either way.
+//! `GET /api/browser`: stream one tab of a session's Chromium-based browser to
+//! the phone over a WebSocket. The phone gets JPEG frames and a tab list; this
+//! side speaks a narrow set of CDP methods and never relays raw CDP either way.
+//! Only the newest frame is ever sent, and no faster than the phone shows them.
 //! Nothing the browser or the phone sends may reach the log or a close reason:
 //! only the fixed categories below.
 
 use super::browser::{browser_ws_url, char_events, clamp_point, key_events, parse_phone, PhoneMsg, Viewport};
-use super::cdp::{page_order, Cdp, Event};
+use super::cdp::{page_order, Cdp, Event, Sent};
 use super::ctx::Ctx;
 use super::term::{close_and_drain, ping_interval, send_or_drop};
 use axum::extract::ws::{Message, WebSocket};
 use base64::Engine;
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Bound on the best-effort stop/detach when a view ends.
 const CLEANUP: Duration = Duration::from_secs(2);
+
+/// The least time between two frames sent to the phone: 15 a second.
+const FRAME_EVERY: Duration = Duration::from_millis(66);
 
 /// One page target. `origin` is a tuple origin or JSON null, never a URL.
 #[derive(PartialEq)]
@@ -33,6 +38,20 @@ struct View {
     target: String,
     session: String,
     viewport: Option<Viewport>,
+    /// The newest frame not sent yet: its page size and its JPEG, still base64.
+    /// A newer frame replaces it, so the phone never gets an old picture.
+    latest: Option<(Viewport, String)>,
+    /// The pointer's place while the phone holds the left button down.
+    held: Option<(f64, f64)>,
+}
+
+/// When the phone may have its next frame: `FRAME_EVERY` after the last one,
+/// and, for a phone that confirms frames (`ack=1`), once it confirmed that one.
+struct Pace {
+    acks: bool,
+    seq: u64,
+    confirmed: bool,
+    next: tokio::time::Instant,
 }
 
 enum Exit {
@@ -114,7 +133,7 @@ async fn start_view(cdp: &Cdp, target: &str) -> Result<View, &'static str> {
     let session = r["sessionId"].as_str().ok_or("protocol")?.to_string();
     cdp.call("Page.enable", json!({}), Some(&session)).await?;
     cdp.call("Page.startScreencast", json!({"format": "jpeg", "quality": 60, "maxWidth": 1280}), Some(&session)).await?;
-    Ok(View { target: target.to_string(), session, viewport: None })
+    Ok(View { target: target.to_string(), session, viewport: None, latest: None, held: None })
 }
 
 async fn list_tabs(cdp: &Cdp) -> Result<Vec<Tab>, &'static str> {
@@ -137,6 +156,11 @@ async fn select_view(cdp: &Cdp, tabs: &mut Vec<Tab>, id: &str) -> Result<Option<
 /// Best effort and bounded: the browser, its tab and Playwright stay untouched.
 async fn stop_view(cdp: &Cdp, view: &View) {
     let _ = tokio::time::timeout(CLEANUP, async {
+        // A page is never left in the middle of a drag.
+        if let Some((x, y)) = view.held {
+            let up = json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1});
+            let _ = cdp.call("Input.dispatchMouseEvent", up, Some(&view.session)).await;
+        }
         let _ = cdp.call("Page.stopScreencast", json!({}), Some(&view.session)).await;
         let _ = cdp.call("Target.detachFromTarget", json!({"sessionId": view.session}), None).await;
     })
@@ -149,23 +173,40 @@ fn frame_size(m: &Value) -> Option<Viewport> {
     Viewport::new(m["deviceWidth"].as_f64()?, m["deviceHeight"].as_f64()?)
 }
 
-/// Metadata text, then the JPEG, then the ack, so a slow link lowers the frame
-/// rate instead of queueing frames. A frame that cannot be shown is still
-/// acked or the browser stops sending.
-async fn relay_frame(cdp: &Cdp, ws: &mut WebSocket, view: &mut View, e: &Event) -> Option<Exit> {
-    let p = &e.params;
-    let jpeg = p["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok());
-    if let (Some(vp), Some(jpeg)) = (frame_size(&p["metadata"]), jpeg) {
-        let meta = json!({"frame": {"deviceWidth": vp.width, "deviceHeight": vp.height}});
-        if !send_or_drop(ws, Message::Text(meta.to_string().into())).await
-            || !send_or_drop(ws, Message::Binary(jpeg.into())).await
-        {
-            return Some(Exit::Failed("send"));
-        }
-        view.viewport = Some(vp);
+/// Keep the frame as the newest and answer the browser at once. A browser left
+/// waiting stops after three frames and never resends the ones it dropped,
+/// which is how the phone used to end on a stale picture. A frame that cannot
+/// be shown is still answered or the browser stops sending.
+async fn keep_frame(cdp: &Cdp, view: &mut View, mut e: Event) -> Option<Exit> {
+    let p = &mut e.params;
+    if let (Some(vp), Value::String(jpeg)) = (frame_size(&p["metadata"]), p["data"].take()) {
+        view.latest = Some((vp, jpeg));
     }
     let ack = p["sessionId"].as_u64()?;
     cdp.call("Page.screencastFrameAck", json!({"sessionId": ack}), e.session.as_deref()).await.err().map(failed)
+}
+
+/// Metadata text, then the JPEG. Only a phone that confirms frames gets `seq`,
+/// and it gets no further frame until its `ack`.
+// shortcut: the write is awaited in the pump loop, so input waits behind one frame; give the socket its own writer task if input lags on a slow direct link.
+async fn send_frame(ws: &mut WebSocket, view: &mut View, pace: &mut Pace) -> Option<Exit> {
+    let (vp, data) = view.latest.take()?;
+    // Not a JPEG the phone could show: the next frame replaces it.
+    let jpeg = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    pace.seq += 1;
+    let mut frame = json!({"deviceWidth": vp.width, "deviceHeight": vp.height});
+    if pace.acks {
+        frame["seq"] = pace.seq.into();
+    }
+    if !send_or_drop(ws, Message::Text(json!({"frame": frame}).to_string().into())).await
+        || !send_or_drop(ws, Message::Binary(jpeg.into())).await
+    {
+        return Some(Exit::Failed("send"));
+    }
+    view.viewport = Some(vp);
+    pace.confirmed = !pace.acks;
+    pace.next = tokio::time::Instant::now() + FRAME_EVERY;
+    None
 }
 
 async fn on_event(cdp: &Cdp, ws: &mut WebSocket, tabs: &mut Vec<Tab>, view: &mut Option<View>, e: Event) -> Option<Exit> {
@@ -173,7 +214,7 @@ async fn on_event(cdp: &Cdp, ws: &mut WebSocket, tabs: &mut Vec<Tab>, view: &mut
         "Page.screencastFrame" => {
             // A frame from a session that is no longer the viewed one is dropped.
             let v = view.as_mut().filter(|v| Some(v.session.as_str()) == e.session.as_deref())?;
-            relay_frame(cdp, ws, v, &e).await
+            keep_frame(cdp, v, e).await
         }
         "Target.targetCreated" | "Target.targetInfoChanged" => {
             if !upsert(tabs, tab_of(&e.params["targetInfo"])?) {
@@ -226,53 +267,84 @@ async fn back(cdp: &Cdp, session: Option<&str>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Points are clamped to the page; text is one key press per character, never
-/// one insert, so one-box-per-digit fields fill.
-async fn send_input(cdp: &Cdp, session: Option<&str>, vp: &Viewport, msg: PhoneMsg) -> Result<(), &'static str> {
-    let mouse = |p: Value| cdp.call("Input.dispatchMouseEvent", p, session);
-    let key = |p: Value| cdp.call("Input.dispatchKeyEvent", p, session);
+/// The CDP calls for one input. Points are clamped to the page; text is one
+/// key press per character, never one insert, so one-box-per-digit fields
+/// fill. `held` is the pointer's place while the left button is down: a press
+/// while held, or a move or release without it, does nothing.
+fn input_calls(vp: &Viewport, held: &mut Option<(f64, f64)>, msg: PhoneMsg) -> Vec<(&'static str, Value)> {
+    let mouse = |p: Value| ("Input.dispatchMouseEvent", p);
+    let key = |p: Value| ("Input.dispatchKeyEvent", p);
     match msg {
         PhoneMsg::Tap(x, y) => {
             let (x, y) = clamp_point(x, y, vp);
-            mouse(json!({"type": "mouseMoved", "x": x, "y": y})).await?;
-            for kind in ["mousePressed", "mouseReleased"] {
-                mouse(json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
-            }
+            let click = |kind: &str| mouse(json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}));
+            vec![mouse(json!({"type": "mouseMoved", "x": x, "y": y})), click("mousePressed"), click("mouseReleased")]
         }
         PhoneMsg::Scroll { x, y, dx, dy } => {
             let (x, y) = clamp_point(x, y, vp);
-            mouse(json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy})).await?;
+            vec![mouse(json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}))]
         }
-        PhoneMsg::Text(t) => {
-            for c in t.chars() {
-                for ev in char_events(c) {
-                    key(ev).await?;
-                }
+        PhoneMsg::Press(x, y) if held.is_none() => {
+            let (x, y) = clamp_point(x, y, vp);
+            *held = Some((x, y));
+            vec![
+                mouse(json!({"type": "mouseMoved", "x": x, "y": y})),
+                mouse(json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1})),
+            ]
+        }
+        PhoneMsg::Move(x, y) | PhoneMsg::Release(x, y) => {
+            let Some(from) = *held else { return Vec::new() };
+            let to = clamp_point(x, y, vp);
+            let mut calls = Vec::new();
+            // A release somewhere new is a move there first: pages read the drop point from the last move.
+            if to != from {
+                calls.push(mouse(json!({"type": "mouseMoved", "x": to.0, "y": to.1, "button": "left", "buttons": 1})));
             }
-        }
-        PhoneMsg::Key(k) => {
-            for ev in key_events(k).unwrap_or_default() {
-                key(ev).await?;
+            *held = Some(to);
+            if matches!(msg, PhoneMsg::Release(..)) {
+                *held = None;
+                calls.push(mouse(json!({"type": "mouseReleased", "x": to.0, "y": to.1, "button": "left", "clickCount": 1})));
             }
+            calls
         }
-        PhoneMsg::Tab(_) | PhoneMsg::Back | PhoneMsg::Reload => {}
+        PhoneMsg::Text(t) => t.chars().flat_map(char_events).map(key).collect(),
+        PhoneMsg::Key(k) => key_events(k).unwrap_or_default().into_iter().map(key).collect(),
+        PhoneMsg::Press(..) | PhoneMsg::Tab(_) | PhoneMsg::Back | PhoneMsg::Reload | PhoneMsg::Ack(_) => Vec::new(),
     }
-    Ok(())
 }
 
-async fn on_phone(cdp: &Cdp, ws: &mut WebSocket, tabs: &mut Vec<Tab>, view: &mut Option<View>, msg: PhoneMsg) -> Option<Exit> {
+/// Input written to the browser, oldest first, with the session it went to.
+type Inflight = VecDeque<(String, Sent)>;
+
+/// Input not yet answered by the browser. Past this the phone is not read, so
+/// a flood waits on the phone's side instead of piling up in the browser.
+const MAX_INFLIGHT: usize = 16;
+
+async fn on_phone(
+    cdp: &Cdp,
+    ws: &mut WebSocket,
+    tabs: &mut Vec<Tab>,
+    view: &mut Option<View>,
+    inflight: &mut Inflight,
+    msg: PhoneMsg,
+) -> Option<Exit> {
     if let PhoneMsg::Tab(id) = &msg {
         return switch_tab(cdp, ws, tabs, view, id).await;
     }
     // With no tab, navigation and input have nowhere to go.
-    let v = view.as_ref()?;
+    let v = view.as_mut()?;
     let session = Some(v.session.as_str());
     let done = match msg {
         PhoneMsg::Back => back(cdp, session).await,
         PhoneMsg::Reload => cdp.call("Page.reload", json!({}), session).await.map(drop),
-        // Input needs the page size of a frame the phone has been shown.
+        // Input needs the page size of a frame the phone has been shown. It is
+        // written at once and answered later: the browser answers each input
+        // only after its next paint, and waiting here held frames back.
         input => match &v.viewport {
-            Some(vp) => send_input(cdp, session, vp, input).await,
+            Some(vp) => input_calls(vp, &mut v.held, input).into_iter().try_for_each(|(method, params)| {
+                inflight.push_back((v.session.clone(), cdp.send(method, params, session)?));
+                Ok(())
+            }),
             None => Ok(()),
         },
     };
@@ -285,6 +357,7 @@ async fn pump(
     ws: &mut WebSocket,
     tabs: &mut Vec<Tab>,
     view: &mut Option<View>,
+    acks: bool,
 ) -> Exit {
     // The list goes first; frames queued while attaching follow it.
     if !send_or_drop(ws, tabs_msg(tabs, view.as_ref())).await {
@@ -292,8 +365,21 @@ async fn pump(
     }
     let mut ping = ping_interval();
     let mut heard = true;
+    let mut pace = Pace { acks, seq: 0, confirmed: true, next: tokio::time::Instant::now() };
+    let mut inflight = Inflight::new();
     loop {
+        let due = pace.confirmed && view.as_ref().is_some_and(|v| v.latest.is_some());
         tokio::select! {
+            _ = tokio::time::sleep_until(pace.next), if due => {
+                if let Some(exit) = send_frame(ws, view.as_mut().expect("due"), &mut pace).await { return exit }
+            }
+            r = async { inflight.front_mut().expect("guarded").1.reply().await }, if !inflight.is_empty() => {
+                let (session, _) = inflight.pop_front().expect("guarded");
+                // Input to a view that has since ended may fail; that view is gone anyway.
+                if let Err(e) = r {
+                    if view.as_ref().is_some_and(|v| v.session == session) { return failed(e) }
+                }
+            }
             _ = ping.tick() => {
                 if !std::mem::take(&mut heard) || !send_or_drop(ws, Message::Ping(axum::body::Bytes::new())).await {
                     return Exit::Phone;
@@ -303,14 +389,15 @@ async fn pump(
                 None => return Exit::Gone,
                 Some(e) => if let Some(exit) = on_event(cdp, ws, tabs, view, e).await { return exit },
             },
-            msg = ws.recv() => {
+            msg = ws.recv(), if inflight.len() < MAX_INFLIGHT => {
                 heard = true;
                 match msg {
-                    Some(Ok(Message::Text(t))) => {
-                        if let Some(m) = parse_phone(t.as_str()) {
-                            if let Some(exit) = on_phone(cdp, ws, tabs, view, m).await { return exit }
-                        }
-                    }
+                    Some(Ok(Message::Text(t))) => match parse_phone(t.as_str()) {
+                        // Only the frame last sent counts: an older number changes nothing.
+                        Some(PhoneMsg::Ack(n)) => pace.confirmed |= n == pace.seq,
+                        Some(m) => if let Some(exit) = on_phone(cdp, ws, tabs, view, &mut inflight, m).await { return exit },
+                        None => {}
+                    },
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Exit::Phone,
                     Some(Ok(_)) => {}
                 }
@@ -319,7 +406,7 @@ async fn pump(
     }
 }
 
-async fn run(port: u16, ws: &mut WebSocket) -> Exit {
+async fn run(port: u16, acks: bool, ws: &mut WebSocket) -> Exit {
     let url = match browser_ws_url(port).await {
         Ok(u) => u,
         Err(e) => return Exit::NotRunning(e),
@@ -344,7 +431,7 @@ async fn run(port: u16, ws: &mut WebSocket) -> Exit {
             Err(e) => return failed(e),
         }
     }
-    let exit = pump(&cdp, &mut events, ws, &mut tabs, &mut view).await;
+    let exit = pump(&cdp, &mut events, ws, &mut tabs, &mut view, acks).await;
     if let Some(v) = &view {
         stop_view(&cdp, v).await;
     }
@@ -352,9 +439,10 @@ async fn run(port: u16, ws: &mut WebSocket) -> Exit {
 }
 
 /// Run one browser connection to the end, then tell the phone why it ended.
-pub async fn bridge(ctx: Arc<Ctx>, name: String, port: u16, mut ws: WebSocket) {
+/// `acks`: the phone confirms each frame and is sent the next only after that.
+pub async fn bridge(ctx: Arc<Ctx>, name: String, port: u16, acks: bool, mut ws: WebSocket) {
     ctx.host.log.push(format!("browser open {name}"));
-    let close = match run(port, &mut ws).await {
+    let close = match run(port, acks, &mut ws).await {
         Exit::Phone => None,
         Exit::Gone => Some((4003, "Browser closed")),
         Exit::NotRunning(c) => {
@@ -544,8 +632,13 @@ mod tests {
         r.assert_no_canary();
     }
 
+    /// Nothing but pings reaches the phone for `dur`.
+    async fn quiet(ws: &mut Ws, dur: Duration) -> bool {
+        tokio::time::timeout(dur, next_msg(ws)).await.is_err()
+    }
+
     #[tokio::test]
-    async fn frame_is_relayed_then_acked() {
+    async fn frames_flow_unnumbered_to_a_phone_that_does_not_confirm() {
         let Some(mut r) = rig("frame", &[("P1", "https://a.example/login?x=1", "A")]).await else { return };
         let mut ws = r.open().await;
         let tabs = text(&mut ws).await;
@@ -560,6 +653,46 @@ mod tests {
         assert_eq!(next_msg(&mut ws).await, WsMsg::binary(b"JPEG".to_vec()));
         let (p, s) = call_until(&mut r.fake, "Page.screencastFrameAck").await;
         assert_eq!((p["sessionId"].as_u64(), s.as_deref()), (Some(7), Some("S-P1")));
+
+        // An older client never confirms: the next frame comes all the same.
+        r.fake.events.send(frame_event("S-P1", "Qg==", 8, 1000.0, 600.0)).unwrap();
+        assert_eq!(text(&mut ws).await, json!({"frame": {"deviceWidth": 1000.0, "deviceHeight": 600.0}}));
+        assert_eq!(next_msg(&mut ws).await, WsMsg::binary(b"B".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn the_browser_is_answered_at_once_and_the_phone_gets_only_the_newest_frame() {
+        let Some(mut r) = rig("pace", &[("P1", "https://a.example/", "A")]).await else { return };
+        let mut ws = connect(r.b.addr, &format!("name={}&ack=1", r.name), None).await.unwrap();
+        text(&mut ws).await;
+        call_until(&mut r.fake, "Page.startScreencast").await;
+        let frame = |data: &str, id: u64| frame_event("S-P1", data, id, 1000.0, 600.0);
+        let numbered = |seq: u64| json!({"frame": {"deviceWidth": 1000.0, "deviceHeight": 600.0, "seq": seq}});
+
+        r.fake.events.send(frame("QQ==", 1)).unwrap();
+        assert_eq!(text(&mut ws).await, numbered(1));
+        assert_eq!(next_msg(&mut ws).await, WsMsg::binary(b"A".to_vec()));
+
+        // The phone has not confirmed: the browser is answered anyway, the phone gets nothing.
+        r.fake.events.send(frame("Qg==", 2)).unwrap();
+        r.fake.events.send(frame("Qw==", 3)).unwrap();
+        let acks: Vec<u64> = drain_calls(&mut r.fake, SETTLE).await.into_iter()
+            .filter(|(m, ..)| m == "Page.screencastFrameAck").filter_map(|(_, p, _)| p["sessionId"].as_u64()).collect();
+        assert_eq!(acks, vec![1, 2, 3]);
+        assert!(quiet(&mut ws, SETTLE).await, "a frame was sent before the last one was confirmed");
+
+        // Confirmed: the newest waiting frame comes, the one before it never does.
+        send(&mut ws, json!({"ack": 1})).await;
+        assert_eq!(text(&mut ws).await, numbered(2));
+        assert_eq!(next_msg(&mut ws).await, WsMsg::binary(b"C".to_vec()));
+
+        // An old number confirms nothing.
+        r.fake.events.send(frame("RA==", 4)).unwrap();
+        send(&mut ws, json!({"ack": 1})).await;
+        assert!(quiet(&mut ws, SETTLE).await, "an old ack released a frame");
+        send(&mut ws, json!({"ack": 2})).await;
+        assert_eq!(text(&mut ws).await, numbered(3));
+        assert_eq!(next_msg(&mut ws).await, WsMsg::binary(b"D".to_vec()));
     }
 
     #[tokio::test]
@@ -766,6 +899,61 @@ mod tests {
         assert_eq!(wheel.len(), 1);
         let p = &wheel[0].1;
         assert_eq!((p["type"].as_str(), p["x"].as_f64(), p["y"].as_f64(), p["deltaX"].as_f64(), p["deltaY"].as_f64()), (Some("mouseWheel"), Some(0.0), Some(600.0), Some(4.0), Some(-25.0)));
+    }
+
+    /// Each mouse call as (type, x, y, buttons held).
+    fn mouse_calls(calls: &[Call]) -> Vec<(String, f64, f64, u64)> {
+        only(calls, "Input.dispatchMouseEvent").iter()
+            .map(|c| (c.1["type"].as_str().unwrap().to_string(), c.1["x"].as_f64().unwrap(), c.1["y"].as_f64().unwrap(), c.1["buttons"].as_u64().unwrap_or(0)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn press_move_release_hold_the_left_button() {
+        let Some((mut r, mut ws)) = viewing("drag", &[("P1", "https://a.example/", "A")]).await else { return };
+        let ev = |t: &str, x: f64, y: f64, b: u64| (t.to_string(), x, y, b);
+        for m in [json!({"press": [10, 20]}), json!({"move": [30, 40]}), json!({"release": [30, 40]})] {
+            send(&mut ws, m).await;
+        }
+        let calls = drain_calls(&mut r.fake, SETTLE).await;
+        assert_eq!(mouse_calls(&calls), [
+            ev("mouseMoved", 10.0, 20.0, 0), ev("mousePressed", 10.0, 20.0, 1),
+            ev("mouseMoved", 30.0, 40.0, 1), ev("mouseReleased", 30.0, 40.0, 0),
+        ]);
+        let mouse = only(&calls, "Input.dispatchMouseEvent");
+        for c in &mouse[1..] {
+            assert_eq!(c.1["button"], "left", "{c:?}");
+        }
+        assert_eq!((mouse[1].1["clickCount"].as_u64(), mouse[3].1["clickCount"].as_u64()), (Some(1), Some(1)));
+
+        // Nothing is held: a move or a release does nothing.
+        send(&mut ws, json!({"move": [1, 1]})).await;
+        send(&mut ws, json!({"release": [2, 2]})).await;
+        assert!(mouse_calls(&drain_calls(&mut r.fake, SETTLE).await).is_empty());
+
+        // A release somewhere new moves there first, clamped to the page.
+        send(&mut ws, json!({"press": [10, 20]})).await;
+        send(&mut ws, json!({"release": [2000, 50]})).await;
+        assert_eq!(mouse_calls(&drain_calls(&mut r.fake, SETTLE).await), [
+            ev("mouseMoved", 10.0, 20.0, 0), ev("mousePressed", 10.0, 20.0, 1),
+            ev("mouseMoved", 1000.0, 50.0, 1), ev("mouseReleased", 1000.0, 50.0, 0),
+        ]);
+    }
+
+    #[tokio::test]
+    async fn a_held_button_is_let_go_when_the_view_ends() {
+        let pages = [("P1", "https://a.example/", "A"), ("P2", "https://b.example/", "B")];
+        let Some((mut r, mut ws)) = viewing("held", &pages).await else { return };
+        send(&mut ws, json!({"press": [10, 20]})).await;
+        send(&mut ws, json!({"move": [30, 40]})).await;
+        drain_calls(&mut r.fake, SETTLE).await;
+        send(&mut ws, json!({"tab": "P2"})).await;
+        let calls = drain_calls(&mut r.fake, SETTLE).await;
+        let up = calls.iter().position(|c| c.0 == "Input.dispatchMouseEvent").expect("the button was left down");
+        let stop = calls.iter().position(|c| c.0 == "Page.stopScreencast").unwrap();
+        assert!(up < stop, "{calls:?}");
+        assert_eq!((calls[up].1["type"].as_str(), calls[up].1["x"].as_f64(), calls[up].1["y"].as_f64(), calls[up].2.as_deref()),
+            (Some("mouseReleased"), Some(30.0), Some(40.0), Some("S-P1")));
     }
 
     #[tokio::test]
