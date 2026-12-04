@@ -81,6 +81,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.1
+      # build-all.sh also builds the agent, whose SVT-AV1 build needs nasm.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
       - name: Install pinned Windows cross-build toolchain
         run: scripts/toolchain.sh --accept-licenses --skip-android
       - name: Build and check Windows clients
