@@ -260,7 +260,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 <details>
 <summary><b>Browser view setup</b></summary>
 
-**Browser** streams a session's tab in Chromium or a Chromium-based browser such as Chrome or Edge, and forwards clicks, taps, drags, typing and scrolling. Click the streamed field to type on desktop. On touchscreens, tap the field and then **Kbd**; a finger scrolls the page until you turn on **Drag**, then it drags (sliders, maps, drag and drop). On a slow connection you get fewer frames, never old ones. Switch between existing tabs or a sign-in popup using the tab strip.
+**Browser** streams a session's tab in Chromium or a Chromium-based browser such as Chrome or Edge, and forwards clicks, taps, drags, typing and scrolling. Click the streamed field to type on desktop. On touchscreens, tap the field and then **Kbd**; a finger scrolls the page until you turn on **Drag**, then it drags (sliders, maps, drag and drop). On a slow connection you get fewer frames, never old ones. Where the browser you watch from can decode H.264 (over HTTPS or on the same computer), the view streams as video and uses about a sixteenth of the data. Switch between existing tabs or a sign-in popup using the tab strip.
 
 1. Add `cdash-browsers.json` to `~/.claude` (or `CLAUDE_DIR`), mapping absolute session folders to debugging ports. The longest matching folder wins. Folders that share a browser profile share its port and tab list.
 

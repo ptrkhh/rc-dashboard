@@ -810,9 +810,10 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- Browser: a session's Chromium tab over a WebSocket ----------
-   The agent streams JPEG frames of one tab and forwards taps, drags, typing
-   and navigation; it never relays raw CDP. A frame's metadata arrives as text
-   just before its JPEG. That pair stays pending until the image has decoded,
+   The agent streams frames of one tab, as JPEG or, where WebCodecs can decode
+   it, H.264, and forwards taps, drags, typing and navigation; it never relays
+   raw CDP. A frame's metadata arrives as text just before its picture. That
+   pair stays pending until the picture has decoded,
    and only a displayed pair enables input, so a tap is always measured against
    the picture the user saw. A numbered frame is answered once it is shown or
    dropped, and the agent sends the next only then: a slow link gets fewer
@@ -826,6 +827,8 @@ const BROWSER_CLOSED = {
   4004: 'Browser view unsupported', 1011: 'Browser connection failed',
 };
 let browserView = null; // while the overlay is open: socket, tab, displayed/pending frame, input state
+const BROWSER_H264 = { codec: 'avc1.42c01f', optimizeForLatency: true };
+const BROWSER_VIDEO_WAIT = 1000; // ms a unit may take to become a picture before JPEG takes over
 
 const browserStatus = (text, reconnect) => {
   $('#browser-status').textContent = text;
@@ -855,8 +858,9 @@ function browserResetInput(v) {
 function browserClearFrame(v) {
   v.epoch++;
   v.pending = null;
-  if (v.shown) URL.revokeObjectURL(v.shown.url);
+  if (v.shown?.url) URL.revokeObjectURL(v.shown.url);
   v.shown = null;
+  browserEndVideo(v);
   v.scale = 1; v.tx = 0; v.ty = 0; v.multi = false;
   v.pointers.clear();
   v.hold = null; // the agent lets go itself when a view ends
@@ -864,6 +868,8 @@ function browserClearFrame(v) {
   const img = $('#browser-screen');
   img.removeAttribute('src');
   img.style.transform = '';
+  $('#browser-video').style.transform = '';
+  browserPicture(false);
   browserResetInput(v);
   browserSync();
 }
@@ -907,10 +913,81 @@ function browserShow(v, ws, meta, buf) {
     const stale = browserView !== v || v.ws !== ws || v.epoch !== frame.epoch || (v.shown && v.shown.seq > frame.seq);
     if (stale) { URL.revokeObjectURL(frame.url); return; }
     $('#browser-screen').src = frame.url;
-    if (v.shown) URL.revokeObjectURL(v.shown.url);
+    browserPicture(false);
+    if (v.shown?.url) URL.revokeObjectURL(v.shown.url);
     v.shown = frame;
     browserSync();
   }, () => URL.revokeObjectURL(frame.url)).finally(() => browserAck(v, ws, meta.seq));
+}
+
+/* H.264: one decoder per stream, drawing onto a canvas in the image's place.
+   The agent starts every stream with a key frame and never drops a coded one.
+   Units decode in order, so each picture's metadata is the oldest waiting. */
+const browserScreen = () => $(browserView?.shown && !browserView.shown.url ? '#browser-video' : '#browser-screen');
+
+function browserPicture(video) {
+  $('#browser-video').hidden = !video;
+  $('#browser-screen').hidden = video;
+}
+
+async function browserCanVideo() {
+  try { return typeof VideoDecoder !== 'undefined' && !!(await VideoDecoder.isConfigSupported(BROWSER_H264)).supported; }
+  catch { return false; }
+}
+
+function browserVideo(v, ws, meta, buf) {
+  let d = v.decoder;
+  if (!d) {
+    if (!meta.key) return browserAck(v, ws, meta.seq); // a stream never starts mid-way
+    d = { ws, metas: [], timer: 0, codec: null };
+    d.dec = new VideoDecoder({ output: f => browserDrawn(v, d, f), error: () => browserNoVideo(v, d) });
+    v.decoder = d;
+  }
+  if (meta.key && meta.codec !== d.codec) { d.codec = meta.codec; d.dec.configure({ ...BROWSER_H264, codec: meta.codec }); }
+  d.metas.push(meta);
+  d.timer ||= setTimeout(() => browserNoVideo(v, d), BROWSER_VIDEO_WAIT);
+  try { d.dec.decode(new EncodedVideoChunk({ type: meta.key ? 'key' : 'delta', timestamp: meta.seq ?? 0, data: buf })); }
+  catch { browserNoVideo(v, d); }
+}
+
+function browserDrawn(v, d, picture) {
+  const meta = d.metas.shift();
+  if (v.decoder !== d || !meta) { picture.close(); return; }
+  clearTimeout(d.timer);
+  d.timer = d.metas.length ? setTimeout(() => browserNoVideo(v, d), BROWSER_VIDEO_WAIT) : 0;
+  // While a tab switch is pending, the old tab's pictures decode but stay unseen.
+  if (!v.want) {
+    const c = $('#browser-video');
+    if (c.width !== picture.displayWidth) c.width = picture.displayWidth;
+    if (c.height !== picture.displayHeight) c.height = picture.displayHeight;
+    c.getContext('2d').drawImage(picture, 0, 0);
+    if (v.shown?.url) URL.revokeObjectURL(v.shown.url);
+    v.shown = { epoch: v.epoch, seq: ++v.seq, meta };
+    browserPicture(true);
+    browserSync();
+  }
+  picture.close();
+  browserAck(v, d.ws, meta.seq);
+}
+
+// Units still decoding are dropped, but the agent waits for the newest one's answer.
+function browserEndVideo(v) {
+  const d = v.decoder;
+  if (!d) return;
+  v.decoder = null;
+  clearTimeout(d.timer);
+  if (d.dec.state !== 'closed') d.dec.close();
+  browserAck(v, d.ws, d.metas.at(-1)?.seq);
+}
+
+// A decoder that fails or holds pictures back: JPEG for the rest of this overlay.
+function browserNoVideo(v, d) {
+  if (browserView !== v || v.decoder !== d) return;
+  v.noVideo = true;
+  const ws = v.ws;
+  v.ws = null; // its close is ours, not a dropped connection
+  ws?.close();
+  browserConnect();
 }
 
 function browserDrag(v, on) {
@@ -984,7 +1061,8 @@ function browserOnMessage(v, ws, data) {
   // pending, frames still on the wire belong to the old tab.
   const meta = v.pending;
   v.pending = null;
-  if (meta && !v.want) browserShow(v, ws, meta, data);
+  if (meta?.codec) browserVideo(v, ws, meta, data); // every unit decodes: later ones build on it
+  else if (meta && !v.want) browserShow(v, ws, meta, data);
   else browserAck(v, ws, meta?.seq);
 }
 
@@ -1000,7 +1078,9 @@ async function browserConnect() {
   browserStatus('Connecting…', false);
   let url;
   // ack=1: this client answers each frame, and the agent may wait for that from the first one.
-  try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1`); }
+  // video=h264: an agent that can encode sends H.264; any other sends JPEG.
+  const video = !v.noVideo && await browserCanVideo();
+  try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1${video ? '&video=h264' : ''}`); }
   catch (e) { browserStatus(String(e?.message ?? e), true); return; }
   if (browserView !== v) return; // closed while resolving the URL
   const ws = new WebSocket(url);
@@ -1029,7 +1109,7 @@ function openBrowser(name, title) {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
     scale: 1, tx: 0, ty: 0, pointers: new Map(), multi: false,
-    paced: false, owed: null, hold: null, queue: {}, raf: 0,
+    paced: false, owed: null, hold: null, queue: {}, raf: 0, decoder: null, noVideo: false,
   };
   browserDrag(browserView, false);
   $('#browser-title').textContent = `Browser · ${title}`;
@@ -1057,7 +1137,7 @@ function closeBrowser() {
    dropped. A drag may leave the picture (`outside`): the agent clamps it. */
 function browserPoint(clientX, clientY, outside = false) {
   if (!browserReady()) return null;
-  const r = $('#browser-screen').getBoundingClientRect();
+  const r = browserScreen().getBoundingClientRect();
   if (!(r.width > 0 && r.height > 0)) return null;
   const x = clientX - r.left, y = clientY - r.top;
   if (!outside && (x < 0 || y < 0 || x > r.width || y > r.height)) return null;
@@ -1065,7 +1145,7 @@ function browserPoint(clientX, clientY, outside = false) {
 }
 
 function browserTransform(v) {
-  const img = $('#browser-screen'), stage = $('#browser-stage');
+  const img = browserScreen(), stage = $('#browser-stage');
   v.tx = Math.min(0, Math.max(v.tx, stage.clientWidth - img.offsetWidth * v.scale));
   v.ty = Math.min(0, Math.max(v.ty, stage.clientHeight - img.offsetHeight * v.scale));
   img.style.transform = `translate(${v.tx}px, ${v.ty}px) scale(${v.scale})`;
@@ -1077,7 +1157,7 @@ $('#browser-stage').addEventListener('wheel', e => {
   const pt = browserPoint(e.clientX, e.clientY);
   if (!pt) return;
   const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? e.currentTarget.clientHeight : 1;
-  const scale = browserView.shown.meta.deviceWidth / $('#browser-screen').getBoundingClientRect().width;
+  const scale = browserView.shown.meta.deviceWidth / browserScreen().getBoundingClientRect().width;
   browserQueue(browserView, 'scroll', [pt[0], pt[1], e.deltaX * unit * scale, e.deltaY * unit * scale]);
 }, { passive: false });
 $('#browser-stage').addEventListener('pointerdown', e => {
@@ -1124,7 +1204,7 @@ $('#browser-stage').addEventListener('pointermove', e => {
     // At fit width a drag scrolls the page: dragging up scrolls down.
     const pt = browserPoint(p.x, p.y);
     if (!pt) return;
-    const k = v.shown.meta.deviceWidth / $('#browser-screen').getBoundingClientRect().width;
+    const k = v.shown.meta.deviceWidth / browserScreen().getBoundingClientRect().width;
     browserQueue(v, 'scroll', [pt[0], pt[1], -dx * k, -dy * k]);
   }
 });
