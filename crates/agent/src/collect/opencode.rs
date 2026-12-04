@@ -519,19 +519,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_remote_control_off_the_bridge_is_told_to_run_without_its_runner() {
-        let (dir, ctx) = fixture("rc-off", true);
-        let model = "nvidia/deepseek-ai/deepseek-v4.1-flash";
-        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
-        std::fs::create_dir_all(&ctx.claude_dir).unwrap();
-        crate::collect::settings::set_remote_control(&ctx.claude_dir, false).await.unwrap();
-        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
-        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
-        let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
-        assert_eq!(flagged, [false, true], "{args}");
-    }
-
-    #[tokio::test]
     async fn opencode_launch_keeps_full_model_identity_and_validates_variant() {
         let (dir, ctx) = fixture("launch", true);
         let model = "nvidia/deepseek-ai/deepseek-v4.1-flash";
@@ -565,6 +552,19 @@ mod tests {
             std::fs::metadata(root(&ctx)).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[tokio::test]
+    async fn with_remote_control_off_the_bridge_is_told_to_run_without_its_runner() {
+        let (dir, ctx) = fixture("rc-off", true);
+        let model = "nvidia/deepseek-ai/deepseek-v4.1-flash";
+        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
+        std::fs::create_dir_all(&ctx.claude_dir).unwrap();
+        crate::collect::settings::set_remote_control(&ctx.claude_dir, false).await.unwrap();
+        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
+        assert_eq!(flagged, [false, true], "{args}");
     }
 
     #[tokio::test]
