@@ -1045,7 +1045,7 @@ test('chat scripts load before app.js and the chat markup exists', () => {
   for (const f of ['chat/highlight.js', 'chat/md.js', 'chat/store.js', 'chat/cards.js', 'chat/menu.js', 'chat/sheets.js', 'chat/attach.js', 'chat/view.js']) {
     assert.ok(at(`<script src="${f}"></script>`) > 0 && at(`<script src="${f}"></script>`) < at('<script src="app.js"></script>'), f);
   }
-  for (const id of ['chat', 'chat-log', 'chat-cards', 'chat-held', 'chat-form', 'chat-input', 'chat-go', 'chat-banner', 'chat-jump', 'chat-sheet', 'chat-chip', 'chat-menu', 'chat-settings', 'notify-toggle', 'chat-attach', 'chat-file', 'chat-atts', 'chat-viewer', 'chat-viewer-img', 'chat-todo', 'chat-hint', 'chat-changes', 'chat-usage', 'chat-running'])
+  for (const id of ['chat', 'chat-log', 'chat-cards', 'chat-held', 'chat-form', 'chat-input', 'chat-go', 'chat-banner', 'chat-jump', 'chat-sheet', 'chat-chip', 'chat-menu', 'chat-settings', 'notify-toggle', 'chat-attach', 'chat-file', 'chat-atts', 'chat-viewer', 'chat-viewer-img', 'chat-todo', 'chat-hint', 'chat-changes', 'chat-running', 'chat-discard', 'chat-settings-apply'])
     assert.ok(html.includes(`id="${id}"`), id);
   assert.ok(/id="chat"[^>]*\shidden/.test(html), 'chat starts hidden');
   assert.ok(at('<script src="chat/attach.js"></script>') < at('<script src="chat/view.js"></script>'));

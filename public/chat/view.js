@@ -76,7 +76,7 @@
     cdashMenu.wire(sendFrame, () => c?.state ?? null);
     $('#chat-sheet-close').addEventListener('click', () => $('#chat-sheet').close());
     $('#chat-changes').addEventListener('click', () => { if (c) cdashSheets.openDiff(c); });
-    $('#chat-usage').addEventListener('click', () => { if (c) cdashSheets.openUsage(c); });
+    $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
     $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c); });
     log.addEventListener('click', e => {
       const b = e.target.closest('[data-edit],[data-again],[data-dismiss]');
@@ -239,6 +239,7 @@
       x.uploads.lost();
       if (x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }  // the reply went with the socket
       cdashSheets.lost(x);
+      cdashMenu.lost();
       if (e.code === 4000) { x.done = true; x.link = ''; schedule(); return; }
       if (e.code === 4002) { connect(); return; } // fell behind: catch up from the last position now
       retry(x);
