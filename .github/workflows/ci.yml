@@ -114,3 +114,24 @@ jobs:
         with:
           name: cdash-agent-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/cdash-agent
+
+  # Not gated on test, like the native bundles: a flaky test must not leave a
+  # published release without its agents. The release must already exist.
+  release-assets:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Attach the agents to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for arch in x86_64 aarch64; do
+            mv "cdash-agent-$arch-unknown-linux-musl/cdash-agent" "cdash-agent-linux-$arch"
+          done
+          gh release upload "$GITHUB_REF_NAME" cdash-agent-linux-x86_64 cdash-agent-linux-aarch64 --clobber

@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [master]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -163,3 +164,22 @@ jobs:
           name: cdash-dashboard-android-arm64-test
           path: crates/tauri-app/gen/android/app/build/outputs/apk/universal/release/cdash-dashboard-android-arm64.apk
           if-no-files-found: error
+
+  # The release must already exist; `gh release create` makes it with the tag.
+  release-assets:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-appimage, macos-dmg, windows-clients, android-test-apk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach the bundles to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
