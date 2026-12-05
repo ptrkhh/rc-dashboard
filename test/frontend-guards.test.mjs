@@ -624,6 +624,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     TextEncoder, setTimeout, clearTimeout,
     requestAnimationFrame: f => frames.push(f),
     addEventListener: (t, f) => (listeners[t] ||= []).push(f),
+    store: { get: () => null, set() {}, remove() {} },
     ...globals,
   };
   for (const file of ['term/keys.js', 'browser/view.js']) runInNewContext(readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
@@ -700,6 +701,33 @@ test('a numbered frame is answered once shown or dropped, and not while the page
   assert.deepEqual(h.sent(ws).slice(-2), [{ ack: 3 }, { ack: 4 }], 'answered once');
 });
 
+test('the top-bar codec choice narrows what the browser view asks for, and is kept on this device', async () => {
+  const saved = { 'cdash-codec': 'h264' };
+  const store = { get: k => saved[k] ?? null, set: (k, v) => { saved[k] = v; }, remove: k => { delete saved[k]; } };
+  const h = overlayHarness({
+    store,
+    VideoDecoder: class { static async isConfigSupported() { return { supported: true }; } },
+  });
+  const btn = h.$('#codec-toggle');
+  assert.equal(btn.textContent, 'H.264');
+  const urls = [];
+  for (const want of ['JPEG', 'Auto', 'AV1', 'H.264']) {
+    h.api.openBrowser('cdash-a', 'JOBS');
+    await h.flush();
+    urls.push(h.sockets.at(-1).url.replace(/^.*ack=1/, ''));
+    h.api.closeBrowser();
+    btn.onclick();
+    assert.equal(btn.textContent, want);
+  }
+  assert.deepEqual(urls, ['&video=h264', '', '&video=av1,h264', '&video=av1']);
+  assert.deepEqual(saved, { 'cdash-codec': 'h264' });
+  btn.onclick(); // JPEG
+  btn.onclick();
+  assert.deepEqual([btn.textContent, saved], ['Auto', {}], 'Auto is the default, so nothing is stored');
+  await h.ready();
+  assert.equal(h.$('#browser-codec').textContent, 'JPEG', 'the bar says what is on screen');
+});
+
 test('a video stream draws on the canvas, and a failing decoder falls back to the next codec, then JPEG', async () => {
   const decoders = [];
   const h = overlayHarness({
@@ -737,6 +765,7 @@ test('a video stream draws on the canvas, and a failing decoder falls back to th
   assert.equal(canvas.drawn, picture);
   assert.ok(picture.closed);
   assert.deepEqual([canvas.width, canvas.hidden, h.$('#browser-screen').hidden], [1000, false, true]);
+  assert.equal(h.$('#browser-codec').textContent, 'AV1');
   assert.deepEqual(h.sent(ws).at(-1), { ack: 2 });
   canvas.rect = { left: 0, top: 0, width: 500, height: 250 };
   const mouse = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 250, clientY: 125 };
@@ -750,6 +779,7 @@ test('a video stream draws on the canvas, and a failing decoder falls back to th
   assert.equal(ws.readyState, 3);
   const ws2 = h.sockets.at(-1);
   assert.match(ws2.url, /ack=1&video=h264$/, 'AV1 failed: H.264 next');
+  assert.equal(h.$('#browser-codec').textContent, '', 'no picture, no label');
   ws2.open();
   ws2.recv(JSON.stringify({ tabs: [{ id: 'T1', title: 'A', origin: 'https://a.example' }], active: 'T1' }));
   unit(1, true, 'avc1.42c01f', ws2);
