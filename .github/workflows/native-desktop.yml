@@ -25,6 +25,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/stamp-version.sh
       - uses: dtolnay/rust-toolchain@1.94.1
       - name: Install Tauri Linux dependencies
         run: |
@@ -56,6 +57,7 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/stamp-version.sh
       - uses: dtolnay/rust-toolchain@1.94.1
       - name: Install Rust target and Tauri CLI
         run: |
@@ -81,6 +83,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/stamp-version.sh
       - uses: dtolnay/rust-toolchain@1.94.1
       # build-all.sh also builds the agent, whose SVT-AV1 build needs nasm.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
@@ -102,6 +105,7 @@ jobs:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/stamp-version.sh
       - uses: dtolnay/rust-toolchain@1.94.1
         with:
           targets: aarch64-linux-android
@@ -134,14 +138,26 @@ jobs:
           grep -A1 'getByName("release")' gen/android/app/build.gradle.kts | grep -q usesCleartextTraffic
           CDASH_AGENT_BIN="$GITHUB_WORKSPACE/target/aarch64-unknown-linux-musl/release/cdash-agent" \
             cargo tauri android build --apk --target aarch64
-      - name: Sign and verify installable test APK
+      # Android installs an update only over an APK signed with the same key, so
+      # every build signs with the one kept in this secret. Forks lack it and
+      # sign with a throwaway key; a release must not.
+      - name: Sign and verify installable APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           out=crates/tauri-app/gen/android/app/build/outputs/apk/universal/release
           build_tools="$ANDROID_HOME/build-tools/37.0.0"
-          key="$RUNNER_TEMP/android-test.keystore"
-          keytool -genkeypair -noprompt -dname 'CN=Android Debug,O=Android,C=US' \
-            -alias androiddebugkey -keypass android -keystore "$key" -storepass android \
-            -validity 10000 -keyalg RSA -keysize 2048
+          key="$RUNNER_TEMP/android.keystore"
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$key"
+          elif [[ $GITHUB_REF == refs/tags/* ]]; then
+            echo "::error::secret ANDROID_KEYSTORE_B64 is missing; a release APK would not update the installed app"
+            exit 1
+          else
+            keytool -genkeypair -noprompt -dname 'CN=Android Debug,O=Android,C=US' \
+              -alias androiddebugkey -keypass android -keystore "$key" -storepass android \
+              -validity 10000 -keyalg RSA -keysize 2048
+          fi
           "$build_tools/zipalign" -p -f 4 "$out/app-universal-release-unsigned.apk" \
             "$out/cdash-dashboard-android-arm64.apk"
           "$build_tools/apksigner" sign --ks "$key" --ks-pass pass:android \

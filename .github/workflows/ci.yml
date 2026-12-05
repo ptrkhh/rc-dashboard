@@ -69,6 +69,7 @@ jobs:
       VERSION: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/stamp-version.sh
       - name: Build release image
         run: docker build -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
       - name: Smoke-test the image about to be pushed
@@ -90,6 +91,7 @@ jobs:
         target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/stamp-version.sh
       - uses: dtolnay/rust-toolchain@1.94.1
       # aws-lc-sys needs a musl C cross-compiler, which Ubuntu does not package.
       # This action supplies one and registers a qemu-user runner, replacing a

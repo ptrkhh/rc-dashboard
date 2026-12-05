@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RC Dashboard",
-  "version": "0.9.0",
   "identifier": "dev.cdash.app",
   "build": {
     "frontendDist": "../../public"

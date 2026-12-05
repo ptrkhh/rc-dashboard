@@ -84,6 +84,10 @@ RC Dashboard has two parts. **`cdash-agent`** runs on the computer where your pr
 
 1. Install **tmux** and at least one agent CLI (Claude Code, Codex or OpenCode), and sign in to it.
 2. [Download RC Dashboard](https://github.com/ptrkhh/rc-dashboard/releases/latest) for Windows, macOS, Linux or Android.
+   The Windows and macOS apps are not code-signed, so the first launch shows a warning:
+   - **Windows** says *Windows protected your PC*: choose **More info**, then **Run anyway**.
+   - **macOS** says the app *is damaged* or *cannot be verified*: move it to Applications, run `xattr -dr com.apple.quarantine "/Applications/RC Dashboard.app"` in Terminal once, and open it again.
+   - **Android** installs each new release over the last. Releases up to v0.12.0 were signed with a different key each time, so uninstall one of those once before installing a newer one.
 3. Open it. On Linux and macOS the agent starts with the app. On Windows (WSL 2) and Android (F-Droid Termux), the app shows a setup command to paste once.
 4. Pick a project and tap **Launch**, or tap **Resume** on an earlier session. Then open it with **Chat**, **Terminal** or **Open in Claude**.
 
@@ -322,7 +326,7 @@ scripts/toolchain.sh --accept-licenses
 scripts/build-all.sh
 ```
 
-The toolchain is pinned in **scripts/toolchain-env.sh**. Use **scripts/build-all.sh --no-apk** when Android tools are not installed. The native desktop workflow builds Linux AppImages and a macOS DMG. Publishing a release (`gh release create v1.2.3 --generate-notes`) makes CI build the artifacts below and attach them to it, which takes about half an hour.
+The toolchain is pinned in **scripts/toolchain-env.sh**. Use **scripts/build-all.sh --no-apk** when Android tools are not installed. The native desktop workflow builds Linux AppImages and a macOS DMG. Publishing a release (`gh release create v1.2.3 --generate-notes`) makes CI build the artifacts below, stamped with the tag's version by **scripts/stamp-version.sh**, and attach them to it, which takes about half an hour.
 
 | Artifact | Target |
 |---|---|
@@ -330,14 +334,19 @@ The toolchain is pinned in **scripts/toolchain-env.sh**. Use **scripts/build-all
 | cdash-agent-linux-aarch64 | Standalone agent, Linux ARM64 |
 | cdash-tauri-linux-x64.AppImage | Linux desktop, x64 |
 | cdash-tauri-linux-arm64.AppImage | Linux desktop, ARM64 |
-| cdash-tauri.exe | Windows desktop, x64 or ARM64 |
+| cdash-tauri-windows-x64.exe | Windows desktop, x64 |
+| cdash-tauri-windows-arm64.exe | Windows desktop, ARM64 |
 | cdash-tauri-macos-arm64.dmg | macOS, Apple Silicon |
 | cdash-dashboard-android-arm64.apk | Android, ARM64 |
 
-The macOS DMG is unsigned, so Gatekeeper may require allowing it in Privacy & Security. The Android build is release-compiled and signed with the local SDK debug key; it is suitable for testing, not store distribution.
+The macOS DMG and the Windows installers are unsigned; [On your own device](#on-your-own-device) gives the first-launch steps. CI signs the Android APK with the key in the `ANDROID_KEYSTORE_B64` repository secret, so each release installs over the last. Builds without the secret, such as from forks, sign with a throwaway key, and a release build fails instead.
 
 **Branding.** RC Dashboard uses the pixel Clawd mascot and S2 broadcast signal. Launcher icons use the fixed ink-and-apricot palette; the header and favicon follow the selected light or dark theme. The editable web sources are **public/icon.svg** and **public/icon-light.svg**. The Tauri icon manifest is **crates/tauri-app/icons/source.json**. Regenerate native assets with the pinned Tauri CLI 2.12.1. Keep the PWA maskable artwork and Android foreground inside their safe regions.
 
 **Screenshots.** `node scripts/screenshots.mjs` regenerates every image in **docs/screenshots** from the real dashboard fed sample data; nothing touches a running agent. It needs Playwright (`npm i --no-save playwright && npx playwright install chromium`).
 
 </details>
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
