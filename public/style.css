@@ -226,6 +226,7 @@ button, input, select, textarea { font: inherit; }
 .dot.bad { background: var(--danger); }
 #notify-toggle[aria-checked="true"] { color: var(--accent-text); }
 #notify-toggle:disabled { cursor: not-allowed; }
+#codec-toggle { padding: 0 8px; font-size: var(--fs-sm); } /* a word, not an icon */
 @media (max-width: 560px) {
   .brand-sub { display: none; }
   .dot.ok + #health-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -629,6 +630,8 @@ body:has(#health.bad) #running:empty::before {
 .term-bar { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 6px 8px 6px 16px; }
 .term-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-status { flex: 1; color: var(--text-muted); font-size: var(--fs-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-codec { flex: none; padding: 1px 6px; font-size: var(--fs-xs); color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
+.browser-codec:empty { display: none; }
 .term-reconnect { background: transparent; }
 .term-screen { flex: 1; min-height: 0; padding: 0 4px; }
 .term-keys {

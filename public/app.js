@@ -849,6 +849,28 @@ let browserView = null; // while the overlay is open: socket, tab, displayed/pen
 // What the view may stream as, best first: the agent sends the first it can encode.
 const BROWSER_CODECS = { av1: 'av01.0.04M.08', h264: 'avc1.42c01f' };
 const BROWSER_VIDEO_WAIT = 1000; // ms a unit may take to become a picture before the next codec takes over
+// This device's stream choice, cycled from the top bar; it applies the next time the overlay opens.
+const CODEC_KEY = 'cdash-codec';
+const CODEC_MODES = {
+  auto: ['Auto', 'the best this device plays: AV1, then H.264, then JPEG'],
+  av1: ['AV1', 'AV1, or JPEG where it cannot play'],
+  h264: ['H.264', 'H.264, or JPEG where it cannot play'],
+  jpeg: ['JPEG', 'JPEG pictures only'],
+};
+let codecPick = Object.hasOwn(CODEC_MODES, store.get(CODEC_KEY)) ? store.get(CODEC_KEY) : 'auto';
+function paintCodec() {
+  const [label, what] = CODEC_MODES[codecPick], b = $('#codec-toggle');
+  b.textContent = label;
+  b.title = `Browser stream: ${what}. Click to change.`;
+  b.setAttribute('aria-label', b.title);
+}
+$('#codec-toggle').onclick = () => {
+  const modes = Object.keys(CODEC_MODES);
+  codecPick = modes[(modes.indexOf(codecPick) + 1) % modes.length];
+  if (codecPick === 'auto') store.remove(CODEC_KEY); else store.set(CODEC_KEY, codecPick);
+  paintCodec();
+};
+paintCodec();
 
 const browserStatus = (text, reconnect) => {
   $('#browser-status').textContent = text;
@@ -933,7 +955,7 @@ function browserShow(v, ws, meta, buf) {
     const stale = browserView !== v || v.ws !== ws || v.epoch !== frame.epoch || (v.shown && v.shown.seq > frame.seq);
     if (stale) { URL.revokeObjectURL(frame.url); return; }
     $('#browser-screen').src = frame.url;
-    browserPicture(false);
+    browserPicture(false, 'JPEG');
     if (v.shown?.url) URL.revokeObjectURL(v.shown.url);
     v.shown = frame;
     browserSync();
@@ -945,9 +967,12 @@ function browserShow(v, ws, meta, buf) {
    Units decode in order, so each picture's metadata is the oldest waiting. */
 const browserScreen = () => $(browserView?.shown && !browserView.shown.url ? '#browser-video' : '#browser-screen');
 
-function browserPicture(video) {
+// The codec label tracks what is on screen, so it also shows a fallback.
+function browserPicture(video, codec = '') {
   $('#browser-video').hidden = !video;
   $('#browser-screen').hidden = video;
+  const label = $('#browser-codec');
+  if (label.textContent !== codec) label.textContent = codec;
 }
 
 // The codecs this browser decodes, less those that already failed in this overlay.
@@ -988,7 +1013,7 @@ function browserDrawn(v, d, picture) {
     c.getContext('2d').drawImage(picture, 0, 0);
     if (v.shown?.url) URL.revokeObjectURL(v.shown.url);
     v.shown = { epoch: v.epoch, seq: ++v.seq, meta };
-    browserPicture(true);
+    browserPicture(true, d.codec.startsWith('av01') ? 'AV1' : 'H.264');
     browserSync();
   }
   picture.close();
@@ -1104,7 +1129,8 @@ async function browserConnect() {
   let url;
   // ack=1: this client answers each frame, and the agent may wait for that from the first one.
   // video=av1,h264: an agent that can encode one of these sends the first it can; any other sends JPEG.
-  const video = (await browserCanVideo(v.noVideo)).join(',');
+  // A codec picked in the top bar narrows the list to that one; JPEG empties it.
+  const video = (await browserCanVideo(v.noVideo)).filter(c => codecPick === 'auto' || c === codecPick).join(',');
   try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1${video ? `&video=${video}` : ''}`); }
   catch (e) { browserStatus(String(e?.message ?? e), true); return; }
   if (browserView !== v) return; // closed while resolving the URL
