@@ -138,6 +138,12 @@ async fn start_view(cdp: &Cdp, target: &str, codecs: &str) -> Result<View, &'sta
     let video = Video::new(codecs);
     // A JPEG the encoder reads only crosses loopback, so it can be a good one.
     let quality = if video.is_some() { 90 } else { 60 };
+    // A hidden page paints nothing, so its screencast stops. A minimised window's
+    // page is hidden, and on Windows so is a covered window's: the view froze
+    // whenever the browser lost the foreground. Focus emulation keeps the page
+    // shown until this session detaches. Best effort: without it a browser still
+    // streams while its window is visible.
+    let _ = cdp.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true}), Some(&session)).await;
     cdp.call("Page.enable", json!({}), Some(&session)).await?;
     cdp.call("Page.startScreencast", json!({"format": "jpeg", "quality": quality, "maxWidth": 1280}), Some(&session)).await?;
     Ok(View { target: target.to_string(), session, viewport: None, latest: None, held: None, video })
@@ -499,11 +505,11 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
     const CANARIES: [&str; 2] = ["CANARY", "typed-text"];
     /// The only CDP methods cdash-agent may call.
-    const ALLOWED: [&str; 13] = [
+    const ALLOWED: [&str; 14] = [
         "Target.getTargets", "Target.setDiscoverTargets", "Target.attachToTarget", "Target.detachFromTarget",
         "Page.enable", "Page.startScreencast", "Page.stopScreencast", "Page.screencastFrameAck",
         "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.reload",
-        "Input.dispatchMouseEvent", "Input.dispatchKeyEvent",
+        "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Emulation.setFocusEmulationEnabled",
     ];
 
     struct Rig {
@@ -819,6 +825,27 @@ mod tests {
         assert_eq!(close_of(&mut r.open().await).await, (1011, "Browser connection failed".to_string()));
         eventually("failure is logged", || r.log().contains(&format!("browser failed {}: protocol", r.name))).await;
         r.assert_no_canary();
+    }
+
+    #[tokio::test]
+    async fn the_viewed_page_paints_while_its_window_is_covered() {
+        // Windows Chrome hides the page of a covered window and its screencast
+        // stops; focus emulation keeps it shown. A browser without it still streams.
+        let missing = json!({"error": {"code": -32601, "message": "URL_CANARY"}});
+        for (tag, reply) in [("focus", None), ("focus-missing", Some(missing))] {
+            let Some(mut r) = rig(tag, &[("P1", "https://a.example/", "A")]).await else { return };
+            if reply.is_some() {
+                r.fake.replies.lock().unwrap().insert("Emulation.setFocusEmulationEnabled".into(), reply);
+            }
+            let mut ws = r.open().await;
+            assert_eq!(text(&mut ws).await["active"], "P1", "{tag}");
+            let (p, s) = call_until(&mut r.fake, "Emulation.setFocusEmulationEnabled").await;
+            assert_eq!((p, s.as_deref()), (json!({"enabled": true}), Some("S-P1")), "{tag}");
+            call_until(&mut r.fake, "Page.startScreencast").await; // after it: the first frame is a painted one
+            r.fake.events.send(frame_event("S-P1", "SlBFRw==", 1, 1000.0, 600.0)).unwrap();
+            assert_eq!(text(&mut ws).await["frame"]["deviceWidth"], 1000.0, "{tag}");
+            r.assert_no_canary();
+        }
     }
 
     #[tokio::test]
