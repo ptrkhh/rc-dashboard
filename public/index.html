@@ -42,6 +42,7 @@
       <span class="health"><span id="health" class="dot"></span><span id="health-label">Connecting…</span></span>
       <button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>
       <button id="rc-toggle" class="icon-btn" type="button" role="switch" aria-checked="true" aria-label="Remote Control: register sessions with claude.ai" hidden></button>
+      <button id="codec-toggle" class="icon-btn" type="button" aria-label="Browser stream codec"></button>
       <button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>
     </div>
@@ -168,6 +169,7 @@
   <div class="term-bar">
     <span id="browser-title" class="term-title"></span>
     <span id="browser-status" class="term-status" role="status" aria-live="polite"></span>
+    <span id="browser-codec" class="browser-codec" title="What the picture streams as"></span>
     <button id="browser-reconnect" class="btn btn-sm term-reconnect" type="button" hidden>Reconnect</button>
     <button id="browser-back" class="icon-btn" type="button" aria-label="Back" disabled></button>
     <button id="browser-reload" class="icon-btn" type="button" aria-label="Reload" disabled></button>
