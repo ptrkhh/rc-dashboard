@@ -198,7 +198,6 @@
     </div>
     <button id="chat-running" class="chat-bar-btn chat-running" type="button" hidden></button>
     <button id="chat-changes" class="chat-bar-btn" type="button" aria-label="Changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M12 9v6M9 12h6M9 18h6"/></svg><span class="chat-bar-label">Changes</span></button>
-    <button id="chat-usage" class="chat-bar-btn" type="button" aria-label="Usage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"/><path d="M6 16v-5M11 16V5M16 16v-8"/></svg><span class="chat-bar-label">Usage</span></button>
     <button id="chat-term" class="chat-bar-btn" type="button" aria-label="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg><span class="chat-bar-label">Terminal</span></button>
     <a id="chat-rc" class="chat-bar-btn" target="_blank" rel="noopener noreferrer" aria-label="Open in Claude" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg><span class="chat-bar-label">Open in Claude</span></a>
   </div>
@@ -224,7 +223,31 @@
       <span class="dialog-title">Session settings</span>
       <button id="chat-settings-close" class="icon-btn" type="button" aria-label="Close settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
     </div>
-    <div id="chat-settings-body" class="chat-sheet-body"></div>
+    <div class="chat-sheet-body">
+      <p id="chat-set-loading" class="chat-set-note">Loading…</p>
+      <div id="chat-set-form" class="chat-set-form" hidden>
+        <div class="chat-set-picks">
+          <div class="cb-select" id="chat-set-model"></div>
+          <div class="cb-select" id="chat-set-effort"></div>
+          <div class="cb-select" id="chat-set-agent"></div>
+        </div>
+        <label id="chat-set-plan-row" class="chat-set-row"><span class="chat-set-label">Plan</span><input id="chat-set-plan" type="checkbox" role="switch"></label>
+        <div id="chat-set-notes" class="chat-set-notes" hidden></div>
+      </div>
+      <div id="chat-set-usage" class="chat-set-usage"></div>
+    </div>
+    <div class="dialog-foot">
+      <button id="chat-settings-apply" class="btn btn-primary" type="button" disabled>Apply</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="chat-discard" class="dialog" aria-label="Discard unsaved changes?">
+  <div class="dialog-body">
+    <div class="dialog-head"><h2 class="dialog-title">Discard unsaved changes?</h2></div>
+    <div class="dialog-foot">
+      <button id="chat-discard-keep" class="btn" type="button">Keep editing</button>
+      <button id="chat-discard-go" class="btn btn-danger" type="button">Discard</button>
+    </div>
   </div>
 </dialog>
 <dialog id="chat-sheet" class="dialog" aria-label="Tool details">

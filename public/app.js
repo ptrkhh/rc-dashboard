@@ -170,6 +170,8 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
   const setLabel = label => { trigger.setAttribute('aria-label', label); el.querySelector('.cb-lead').textContent = label; };
   return { get value() { return value; }, setItems, setLabel };
 }
+// The chat's session settings use the same dropdown (chat/menu.js).
+globalThis.cdashDropdown = { build: buildDropdown, effortLabel };
 function latestModels(models) {
   const families = new Map();
   for (const model of models) {

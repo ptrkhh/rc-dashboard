@@ -52,14 +52,14 @@ function fakeDom() {
     showModal() { this.open = true; },
     close() { if (!this.open) return; this.open = false; this.onclose?.(); },
   });
-  const ids = { '#chat-sheet': node('dialog'), '#chat-sheet-title': node('span'), '#chat-sheet-body': node('div'), '#chat-running': node('button') };
+  const ids = { '#chat-sheet': node('dialog'), '#chat-sheet-title': node('span'), '#chat-sheet-body': node('div'), '#chat-running': node('button'), '#chat-settings': node('dialog'), '#chat-set-usage': node('div') };
   globalThis.document = { querySelector: s => ids[s] ?? null, createElement: node };
   const frames = [];
   globalThis.requestAnimationFrame = fn => frames.push(fn);
   const all = n => [n, ...(n.kids || []).flatMap(all)];
   return {
     frames, flush: () => { for (const fn of frames.splice(0)) fn(); },
-    sheet: ids['#chat-sheet'], body: ids['#chat-sheet-body'], running: ids['#chat-running'],
+    sheet: ids['#chat-sheet'], body: ids['#chat-sheet-body'], running: ids['#chat-running'], settings: ids['#chat-settings'], usage: ids['#chat-set-usage'],
     find: pred => all(ids['#chat-sheet-body']).find(pred),
     button: text => all(ids['#chat-sheet-body']).find(n => n.tag === 'button' && n.textContent === text),
   };
@@ -217,12 +217,13 @@ test('the running list reads each task, odd starts included', () => {
   assert.match(t, /Agent.*Review/);
 });
 
-test('usage reads context, session tokens and the tool\'s plan limits', () => {
+test('usage, in the open settings, reads context, session tokens and the tool\'s plan limits', () => {
   const dom = fakeDom();
   const { c } = chat({ tool: 'claude', usage: { model: 'claude-opus-5-5', context: { used: 50000, window: 200000 }, tokens: { input: 1, output: 2, cache_read: 3, cache_write: 4 }, cost: null } },
     { limits: () => ({ claude: [{ short: '5h', pct: 25, resetsAt: null }], codex: [{ short: 'Codex 5h', pct: 9 }] }) });
-  C.openUsage(c);
-  const t = dom.body.textContent;
+  dom.settings.showModal();
+  C.refresh(c);
+  const t = dom.usage.textContent;
   assert.ok(t.includes((50000).toLocaleString() + ' of ' + (200000).toLocaleString() + ' tokens (25%)'), t);
   assert.ok(t.includes('claude-opus-5-5'), t);
   assert.ok(t.includes('5h: 25% used'), t);
@@ -234,8 +235,9 @@ test('usage shows a dash for a missing count and a raw reset time it cannot read
   const dom = fakeDom();
   const { c } = chat({ tool: 'codex', usage: { context: { used: 5, window: null }, tokens: { input: 1 }, cost: null } },
     { limits: () => ({ codex: [{ short: 'Codex 5h', pct: 9, resetsAt: 'soon' }] }) });
-  C.openUsage(c);
-  const t = dom.body.textContent;
+  dom.settings.showModal();
+  C.refresh(c);
+  const t = dom.usage.textContent;
   assert.ok(t.includes('\u2014') && !t.includes('NaN'), t);
   assert.ok(t.includes('resets soon'), t);
 });

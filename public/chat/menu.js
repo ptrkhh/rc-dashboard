@@ -1,14 +1,18 @@
-/* The slash menu, the header chip and the session pickers. Command names,
+/* The slash menu, the header chip and the session settings. Command names,
    descriptions, hints, model labels and agent names come from tools, so they
-   reach the page only through textContent (cdashCards.el). document is touched
-   only inside functions so node --test can import filter. */
+   reach the page only through textContent (cdashCards.el) or app.js's
+   dropdown, which escapes them. document is touched only inside functions so
+   node --test can import filter and changes. */
 (function (g) {
   const $ = s => document.querySelector(s);
   const el = (...a) => g.cdashCards.el(...a);
   const MAX = 50;
   // Every tool gets it: chat answers it in the side sheet (cdashSheets), never in the session.
   const BTW = { name: 'btw', description: 'Ask aside: answered in a side sheet, never added to the conversation', hint: '<question>' };
-  const ui = { send: null, get: null, asked: false, sel: 0, closed: false, list: [], saving: false, sentReply: null, sheetSig: '' };
+  // A model goes first: the agent checks an effort or variant against the model it has by then.
+  const ORDER = ['model', 'effort', 'variant', 'agent', 'plan'];
+  // draft: the settings edited since the dialog opened; queue: what Apply still has to send.
+  const ui = { send: null, get: null, asked: false, sel: 0, closed: false, list: [], draft: {}, queue: null, failed: '', sentReply: null, sheetSig: '', dd: null };
 
   // "/co" lists commands starting with "co"; once arguments start the menu closes.
   function filter(commands, text) {
@@ -19,10 +23,6 @@
   }
 
   const askMenu = () => { if (ui.send({ t: 'menu' })) ui.asked = true; };
-
-  // A value the list lacks (a fresh Claude session has no model yet) shows as a disabled dash, not as the first option.
-  const withPlaceholder = (options, current) =>
-    options.some(([v]) => v === current) ? options : [['', '—', true], ...options];
 
   function complete(c) {
     const input = $('#chat-input');
@@ -56,80 +56,124 @@
     box.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
   }
 
-  function select(label, options, current, onchange, disabled) {
-    const s = el('select');
-    s.setAttribute('aria-label', label);
-    for (const [value, text, ph] of withPlaceholder(options, current)) {
-      const o = el('option', '', text);
-      o.value = value;
-      o.selected = ph || value === current;
-      o.disabled = !!ph;
-      s.append(o);
-    }
-    s.disabled = disabled;
-    s.onchange = () => onchange(s.value);
-    return s;
+  // The session's settings as the pickers name them: Claude reports a model by its ID, its menu lists aliases.
+  function current(s) {
+    const cur = s.settings || {};
+    const model = s.menu?.models.find(x => x.value === cur.model || x.model === cur.model);
+    return { model: model ? model.value : cur.model ?? null, effort: cur.effort ?? null, variant: cur.variant ?? '', agent: cur.agent ?? null, plan: cur.plan === true };
   }
 
-  function change(what, value) {
-    if (!ui.send({ t: 'set', what, value })) return;
-    ui.saving = true;
-    ui.sentReply = ui.get()?.setReply ?? null;
+  // What Apply sends, in ORDER: the edits that differ from the session.
+  function changes(s, draft) {
+    const cur = current(s);
+    return ORDER.filter(k => k in draft && draft[k] !== cur[k]).map(k => [k, draft[k]]);
+  }
+
+  const dirty = () => { const s = ui.get(); return !!s && changes(s, ui.draft).length > 0; };
+  const levelKey = s => s?.tool === 'opencode' ? 'variant' : 'effort';
+  // The efforts, or OpenCode's variants, a model offers.
+  function levels(s, value) {
+    const m = s.menu.models.find(x => x.value === value);
+    return s.tool === 'opencode' ? m?.variants || [] : m?.efforts || s.menu.efforts;
+  }
+
+  function edit(k, v) {
+    const s = ui.get();
+    if (!s?.menu) return;
+    ui.draft[k] = v;
+    ui.failed = '';
+    // An edited effort or variant the new model lacks goes: the agent would refuse it.
+    const lk = levelKey(s);
+    if (k === 'model' && ui.draft[lk] && !levels(s, v).includes(ui.draft[lk])) delete ui.draft[lk];
+    render(s);
+  }
+
+  function apply() {
+    const s = ui.get();
+    if (!s || ui.queue) return;
+    ui.queue = changes(s, ui.draft);
+    ui.failed = '';
+    if (ui.queue.length) next(s); else ui.queue = null;
+    render(s);
+  }
+
+  // One change at a time: the next goes once the agent answered the last.
+  function next(s) {
+    const [what, value] = ui.queue[0];
+    ui.sentReply = s.setReply;
+    if (!ui.send({ t: 'set', what, value })) { ui.queue = null; ui.failed = 'Offline: apply again once connected.'; }
+  }
+
+  function step(s) {
+    if (!ui.queue || s.setReply === ui.sentReply) return;
+    const r = ui.sentReply = s.setReply;
+    const [what, value] = ui.queue.shift();
+    if (!r?.ok) { ui.failed = r?.error || 'Not saved'; ui.queue = null; return; }
+    if (ui.draft[what] === value) delete ui.draft[what];  // unless it was edited again meanwhile
+    if (ui.queue.length) next(s); else ui.queue = null;
+  }
+
+  // The socket went: the answer to the change in flight went with it.
+  function lost() {
+    if (!ui.queue) return;
+    ui.queue = null;
+    ui.failed = 'Connection lost: apply again.';
     render(ui.get());
   }
 
-  function renderSheet(s) {
-    const dlg = $('#chat-settings');
-    if (!dlg.open || !s) return;
-    if (ui.saving && s.setReply !== ui.sentReply) ui.saving = false;
-    const failed = !ui.saving && s.setReply && s.setReply !== ui.sentReply && !s.setReply.ok ? s.setReply.error || 'Not saved' : '';
-    const m = s.menu;
-    const sig = JSON.stringify([m, s.settings, s.tool, s.working, s.waiting, ui.saving, failed]);
-    if (sig === ui.sheetSig) return; // a rebuild would close a picker the user has open
-    ui.sheetSig = sig;
-    const body = $('#chat-settings-body');
-    body.textContent = '';
-    if (!m) { body.append(el('p', 'chat-set-note', 'Loading…')); return; }
-    const claude = s.tool === 'claude';
-    const busy = claude && (s.working || s.waiting);
-    const cur = s.settings || {};
-    const row = (label, control, note) => {
-      const r = el('div', 'chat-set-row');
-      r.append(el('span', 'chat-set-label', label), control);
-      if (note) r.append(el('p', 'chat-set-note', note));
-      body.append(r);
+  // The home screen's dropdowns (app.js), built on first use: app.js loads after this file.
+  function pickers() {
+    if (ui.dd) return ui.dd;
+    const build = (id, label, onChange) => g.cdashDropdown.build($(id), label, [], '', onChange);
+    ui.dd = {
+      model: build('#chat-set-model', 'Model', v => edit('model', v)),
+      level: build('#chat-set-effort', 'Effort', v => edit(levelKey(ui.get()), v)),
+      agent: build('#chat-set-agent', 'Agent', v => edit('agent', v)),
     };
-    const dflt = claude ? 'Also becomes your default for new Claude sessions' : '';
-    const model = m.models.find(x => x.value === cur.model || x.model === cur.model);
-    row('Model', select('Model', m.models.map(x => [x.value, x.label || x.value]), model?.value, v => change('model', v), busy), dflt);
-    if (s.tool === 'opencode') {
-      const variants = model?.variants || [];
-      row('Variant', select('Variant', [['', 'default'], ...variants.map(v => [v, v])], cur.variant ?? '', v => change('variant', v), busy));
-    } else {
-      const efforts = model?.efforts || m.efforts;
-      row('Effort', select('Effort', efforts.map(e => [e, e]), cur.effort, v => change('effort', v), busy), dflt);
-    }
-    if (claude || s.tool === 'codex') {
-      const sw = el('input');
-      sw.type = 'checkbox';
-      sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-label', 'Plan');
-      sw.checked = cur.plan === true;
-      sw.disabled = busy;
-      sw.onchange = () => change('plan', sw.checked);
-      row('Plan', sw);
-    }
-    if (s.tool === 'opencode')
-      row('Agent', select('Agent', m.agents.map(a => [a.value, a.label || a.value]), cur.agent, v => change('agent', v), busy));
-    if (s.tool === 'codex') body.append(el('p', 'chat-set-note', 'Changes apply from the next turn.'));
-    if (busy) body.append(el('p', 'chat-set-note', 'Stop the turn or wait for it to finish'));
-    if (ui.saving) body.append(el('p', 'chat-set-note', 'Saving…'));
-    if (failed) body.append(el('p', 'chat-set-error', failed));
+    $('#chat-set-plan').addEventListener('change', e => edit('plan', e.target.checked));
+    return ui.dd;
+  }
+
+  function renderSheet(s) {
+    if (!$('#chat-settings').open || !s) return;
+    step(s);
+    const m = s.menu;
+    const sig = JSON.stringify([m && [m.models, m.efforts, m.agents], s.settings, s.tool, s.working, s.waiting, ui.draft, ui.queue, ui.failed]);
+    if (sig === ui.sheetSig) return;
+    ui.sheetSig = sig;
+    $('#chat-set-loading').hidden = !!m;
+    $('#chat-set-form').hidden = !m;
+    const claude = s.tool === 'claude', opencode = s.tool === 'opencode';
+    const busy = claude && (s.working || s.waiting);
+    $('#chat-settings-apply').disabled = !m || busy || !!ui.queue || !changes(s, ui.draft).length;
+    if (!m) return;
+    const dd = pickers();
+    const shown = { ...current(s), ...ui.draft };
+    // A value the list lacks (a fresh Claude session has no model yet) shows as a dash.
+    const fill = (d, items, v) => d.setItems(items, items.some(i => i.value === v) ? v : '—', true);
+    fill(dd.model, m.models.map(x => ({ value: x.value, label: x.label || x.value })), shown.model);
+    const list = levels(s, shown.model);
+    $('#chat-set-effort').hidden = !list.length;
+    dd.level.setLabel(opencode ? 'Variant' : 'Effort');
+    fill(dd.level, opencode ? [{ value: '', label: 'Default' }, ...list.map(v => ({ value: v, label: v }))]
+      : list.map(v => ({ value: v, label: g.cdashDropdown.effortLabel(v) })), shown[levelKey(s)]);
+    $('#chat-set-agent').hidden = !opencode;
+    if (opencode) fill(dd.agent, m.agents.map(a => ({ value: a.value, label: a.label || a.value })), shown.agent);
+    $('#chat-set-plan-row').hidden = !(claude || s.tool === 'codex');
+    $('#chat-set-plan').checked = shown.plan;
+    const notes = $('#chat-set-notes');
+    notes.textContent = '';
+    for (const n of [claude && 'Model and effort also become your default for new Claude sessions.', s.tool === 'codex' && 'Changes apply from the next turn.',
+      busy && 'Stop the turn or wait for it to finish to apply.', ui.queue && 'Saving…'])
+      if (n) notes.append(el('p', 'chat-set-note', n));
+    if (ui.failed) notes.append(el('p', 'chat-set-error', ui.failed));
+    notes.hidden = !notes.firstChild;
   }
 
   function render(s) {
     const chip = $('#chat-chip');
-    const text = s ? cdashChatStore.chipText(s) : '';
+    // Shown for every chat: the dialog also holds Usage, which a session has before any setting.
+    const text = s ? cdashChatStore.chipText(s) || 'Settings' : '';
     chip.textContent = text;
     chip.hidden = !text;
     renderList(s);
@@ -137,11 +181,11 @@
   }
 
   function reset() {
-    Object.assign(ui, { asked: false, closed: false, sel: 0, saving: false, sheetSig: '', list: [] });
+    Object.assign(ui, { asked: false, closed: false, sel: 0, sheetSig: '', list: [], draft: {}, queue: null, failed: '' });
     $('#chat-menu').hidden = true;
     $('#chat-menu').textContent = '';
     $('#chat-input').setAttribute('aria-expanded', 'false');
-    if ($('#chat-settings').open) $('#chat-settings').close();
+    for (const id of ['#chat-discard', '#chat-settings']) if ($(id).open) $(id).close();
   }
 
   function wire(send, getState) {
@@ -167,15 +211,35 @@
       else { ui.sel = (ui.sel + (k === 'ArrowDown' ? 1 : -1) + ui.list.length) % ui.list.length; renderList(getState()); }
     }, true);
     input.addEventListener('blur', () => { ui.closed = true; renderList(getState()); });
+    const dlg = $('#chat-settings'), discard = $('#chat-discard');
     $('#chat-chip').addEventListener('click', () => {
-      ui.sheetSig = '';
-      ui.sentReply = getState()?.setReply ?? null;
-      $('#chat-settings').showModal();
+      Object.assign(ui, { draft: {}, queue: null, failed: '', sheetSig: '', sentReply: getState()?.setReply ?? null });
+      dlg.showModal();
+      history.pushState({ ...history.state, settings: true }, ''); // Android back closes the dialog, not the chat
       askMenu();
       render(getState());
     });
-    $('#chat-settings-close').addEventListener('click', () => $('#chat-settings').close());
+    // Every way out asks first while an edit is not applied: the X, Escape, back.
+    const ask = () => { if (!discard.open) discard.showModal(); };
+    $('#chat-settings-close').addEventListener('click', () => dirty() ? ask() : dlg.close());
+    $('#chat-settings-apply').addEventListener('click', apply);
+    // Prevented, Escape leaves the dialog open: an open menu closes on its own (app.js), or the question shows.
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || !dlg.open || discard.open) return;
+      if (dlg.querySelector('.cb-menu:not([hidden])')) e.preventDefault();
+      else if (dirty()) { e.preventDefault(); ask(); }
+    }, true);
+    dlg.addEventListener('cancel', e => { if (dirty()) { e.preventDefault(); ask(); } });
+    dlg.addEventListener('close', () => { if (history.state?.settings) history.back(); });
+    addEventListener('popstate', () => {
+      if (!dlg.open || history.state?.settings) return;
+      if (!dirty()) { dlg.close(); return; }
+      history.pushState({ ...history.state, settings: true }, '');
+      if (discard.open) discard.close(); else ask();  // back on the question keeps editing
+    });
+    $('#chat-discard-keep').addEventListener('click', () => discard.close());
+    $('#chat-discard-go').addEventListener('click', () => { ui.draft = {}; ui.queue = null; discard.close(); dlg.close(); });
   }
 
-  g.cdashMenu = { wire, render, reset, filter, withPlaceholder };
+  g.cdashMenu = { wire, render, reset, lost, filter, changes };
 })(typeof globalThis === 'undefined' ? this : globalThis);

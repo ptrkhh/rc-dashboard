@@ -1,6 +1,6 @@
-/* The chat's sheets: Changes, Usage, the running list and side questions.
-   They render into #chat-sheet with textContent only; a side answer is the one
-   thing that goes through cdashMd.render. Diff lines, paths, task titles and
+/* The chat's sheets: Changes, the running list and side questions, in
+   #chat-sheet, and Usage, in the settings dialog. They render with textContent
+   only; a side answer is the one thing that goes through cdashMd.render. Diff lines, paths, task titles and
    model names come from the session, so they stay text. document is touched
    only inside functions so node --test can import the pure helpers. */
 (function (g) {
@@ -96,13 +96,7 @@
     }
   }
 
-  /* ---------- Usage ---------- */
-
-  function openUsage(c) {
-    sheet(c, 'usage', 'Usage');
-    S.usageSig = '';
-    renderUsage(c);
-  }
+  /* ---------- Usage, in the settings dialog ---------- */
 
   function renderUsage(c) {
     const u = c.state.usage;
@@ -111,7 +105,7 @@
     const sig = JSON.stringify([u, limits]);
     if (sig === S.usageSig) return;
     S.usageSig = sig;
-    const body = $('#chat-sheet-body');
+    const body = $('#chat-set-usage');
     body.textContent = '';
     const num = n => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString() : '\u2014';
     const section = (title, rows) => {
@@ -238,9 +232,9 @@
     const was = S.working;
     S.working = !!c.state.working;
     if (showing('diff') && was && !S.working) loadDiff(c);  // a turn ended: its edits are in
-    else if (showing('usage')) renderUsage(c);
     else if (showing('running')) renderRunning(c);
+    if ($('#chat-settings').open) renderUsage(c);
   }
 
-  g.cdashSheets = { diffLines, elapsed, asideConfirm, btw, openDiff, openUsage, openRunning, openAside, onFrame, lost, refresh };
+  g.cdashSheets = { diffLines, elapsed, asideConfirm, btw, openDiff, openRunning, openAside, onFrame, lost, refresh };
 })(typeof globalThis === 'undefined' ? this : globalThis);

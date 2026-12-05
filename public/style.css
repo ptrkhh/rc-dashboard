@@ -233,13 +233,13 @@ button, input, select, textarea { font: inherit; }
 }
 
 /* ---------- Fields ---------- */
-.cb-dir, .cb-trigger, .chat-form textarea, .chat-card-other, .chat-aside-q, .chat-set-row select {
+.cb-dir, .cb-trigger, .chat-form textarea, .chat-card-other, .chat-aside-q {
   color: var(--text); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: var(--r-md);
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
 :is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q)::placeholder { color: var(--text-faint); }
-:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q, .chat-set-row select):focus,
+:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q):focus,
 .cb-trigger:focus-visible, .cb-trigger[aria-expanded="true"] {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -918,7 +918,14 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-menu-note { padding: 8px 10px; }
 .chat-menu-desc { flex-basis: 100%; }
 .chat-set-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: var(--fs-base); }
-.chat-set-row select { min-width: 0; max-width: 60%; min-height: var(--h-sm); padding: 0 8px; border-radius: var(--r-sm); }
+/* Settings: the launcher's dropdowns, sharing a row. */
+.chat-set-form { display: flex; flex-direction: column; gap: 12px; }
+.chat-set-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-set-picks .cb-select { flex: 1 1 auto; min-width: 0; }
+.chat-set-picks .cb-lead { flex: none; }
+.chat-set-picks .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-set-notes { display: flex; flex-direction: column; gap: 4px; }
+.chat-set-usage { display: flex; flex-direction: column; gap: 16px; }
 .chat-set-label { font-weight: 600; }
 .chat-set-note { flex-basis: 100%; margin: 0; font-size: var(--fs-sm); color: var(--text-muted); }
 .chat-set-error { margin: 0; font-size: var(--fs-md); color: var(--danger); }
@@ -1026,7 +1033,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 
 /* iOS zooms the page when a field under 16px takes focus. */
 @media (pointer: coarse) {
-  .cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q, .chat-set-row select { font-size: 16px; }
+  .cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
 
 /* Wide windows: the dashboard folds into a narrow left column and chat sits on
