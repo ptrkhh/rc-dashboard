@@ -85,4 +85,36 @@ docker exec "$container" sh -ec '
     test "$(cat /home/node/projects/smoke-repo/write-check)" = writable
     git -C /home/node/projects/smoke-repo status --porcelain
 '
+
+# The browser view is ready on the recreated container: Chromium got past the
+# old container's profile lock, every CLI drives it, and it streams as video.
+docker exec "$container" sh -ec '
+    for attempt in $(seq 1 30); do
+        curl -fsS --max-time 2 http://127.0.0.1:9222/json/version >/dev/null 2>&1 && break
+        sleep 1
+    done
+    curl -fsS --max-time 2 http://127.0.0.1:9222/json/version >/dev/null
+    grep -q 9222 /home/node/.claude/cdash-browsers.json
+    claude mcp get playwright | grep -q cdp-endpoint
+    codex mcp get playwright | grep -q cdp-endpoint
+    grep -q cdp-endpoint /home/node/.config/opencode/opencode.json
+    tmux new-session -d -s cdash-smoke -c /home/node/projects
+'
+for want in av1,h264:av01 h264:avc1; do
+    docker exec -i "$container" node - "${want%%:*}" "${want#*:}" <<'EOF'
+// The first frame of the session's browser view must use the codec asked for.
+const [video, prefix] = process.argv.slice(2);
+const ws = new WebSocket(`ws://127.0.0.1:23274/api/browser?name=cdash-smoke&video=${video}`,
+    { headers: { Authorization: 'Bearer smoke-token' } });
+const fail = (m) => { console.error(`browser view (${video}): ${m}`); process.exit(1); };
+setTimeout(() => fail('no frame in 20s'), 20000);
+ws.onerror = () => fail('the WebSocket was refused');
+ws.onmessage = (m) => {
+    const frame = typeof m.data === 'string' && JSON.parse(m.data).frame;
+    if (!frame) return;
+    if (!String(frame.codec).startsWith(prefix)) fail(`got ${frame.codec ?? 'jpeg'}`);
+    process.exit(0);
+};
+EOF
+done
 printf 'Container smoke checks passed.\n'

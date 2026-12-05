@@ -61,7 +61,7 @@ Coding agents do their best work while you are away from the keyboard, until the
 
 <p align="center"><img src="docs/screenshots/resumable.png" alt="Resumable sessions from Claude Code, Codex and OpenCode, each card showing a four-sentence summary of the goal, work, status and next step" width="880"></p>
 
-**See what your agent sees.** The Browser button streams the tab your agent is driving. Switch tabs, click, drag, type and scroll, from a desk or a phone. It takes a [one-time setup](#more-details).
+**See what your agent sees.** The Browser button streams the tab your agent is driving. Switch tabs, click, drag, type and scroll, from a desk or a phone. It takes a [one-time setup](#more-details), or none in Docker.
 
 <p align="center"><img src="docs/screenshots/browser-view.png" alt="Browser view streaming a checkout page the agent is testing, with a postcode error shown under the field" width="880"></p>
 
@@ -95,7 +95,7 @@ To sign in to an agent on the host, choose **Terminal** in the Model menu and ta
 
 Run the agent on a VPS, a home server or a container. Sessions keep running while your laptop sleeps.
 
-**Docker.** The image bundles the agent, Claude Code and tmux. A second container runs cloudflared, so the dashboard is reachable only through a Cloudflare Tunnel guarded by Cloudflare Access.
+**Docker.** The image bundles the agent, Claude Code, Codex, OpenCode, tmux and a Chromium for the Browser view. A second container runs cloudflared, so the dashboard is reachable only through a Cloudflare Tunnel guarded by Cloudflare Access.
 
 1. Copy `.env.example` to `.env`.
 2. In Cloudflare Zero Trust, create a tunnel with a public hostname that points at `http://tools:23274`, and an Access application for that hostname whose policy allows you. Put the tunnel token, team domain and audience tag in `.env`. **`CF_TEAM_DOMAIN` must be the full HTTPS issuer URL**, such as `https://example.cloudflareaccess.com`, with no trailing slash.
@@ -271,6 +271,8 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 2. Keep your existing Chromium channel or executable and its dedicated automation profile. Add `--remote-debugging-port=9301` to its launcher. For Playwright MCP, use `--config=<file>` and append that flag to `browser.launchOptions.args`. The Browser button appears when the port answers.
 
 Keep the debugging port on `127.0.0.1`. Local processes can control logged-in tabs through it, so use a dedicated profile and keep the browser sandbox enabled. For a Windows browser viewed by a WSL agent, mirrored networking lets WSL reach the Windows loopback port. Chrome 136 and later ignores debugging switches on its default profile.
+
+**In Docker** none of this is needed. The container starts Chromium on a virtual display at `127.0.0.1:9222`, maps every folder to it, and registers Playwright MCP (named `playwright`) attached to it in Claude Code, Codex and OpenCode, so every session drives and streams the same browser. A `playwright` server you already configured in a CLI is left alone, and an existing `cdash-browsers.json` is kept. Its profile lives in the `home` volume, so sites you sign in to through the Browser view stay signed in. Docker's default seccomp profile leaves Chromium no sandbox, so it runs with `--no-sandbox` and the container is the boundary.
 
 The stream shows page content. Browser dialogs, saved-password menus and operating-system prompts stay on the browser host. The dashboard logs connection status and error categories without page addresses or typed input.
 
