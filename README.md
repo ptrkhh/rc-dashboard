@@ -87,7 +87,7 @@ RC Dashboard has two parts. **`cdash-agent`** runs on the computer where your pr
    The Windows and macOS apps are not code-signed, so the first launch shows a warning:
    - **Windows** says *Windows protected your PC*: choose **More info**, then **Run anyway**.
    - **macOS** says the app *is damaged* or *cannot be verified*: move it to Applications, run `xattr -dr com.apple.quarantine "/Applications/RC Dashboard.app"` in Terminal once, and open it again.
-   - **Android** installs each new release over the last. Releases up to v0.12.0 were signed with a different key each time, so uninstall one of those once before installing a newer one.
+   - **Android** installs each new release over the last. Releases v0.9.1 to v0.12.0 were each signed with a different key, so uninstall one of those once before installing a newer one.
 3. Open it. On Linux and macOS the agent starts with the app. On Windows (WSL 2) and Android (F-Droid Termux), the app shows a setup command to paste once.
 4. Pick a project and tap **Launch**, or tap **Resume** on an earlier session. Then open it with **Chat**, **Terminal** or **Open in Claude**.
 
