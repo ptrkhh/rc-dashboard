@@ -320,7 +320,7 @@ scripts/toolchain.sh --accept-licenses
 scripts/build-all.sh
 ```
 
-The toolchain is pinned in **scripts/toolchain-env.sh**. Use **scripts/build-all.sh --no-apk** when Android tools are not installed. The native desktop workflow builds Linux AppImages and a macOS DMG.
+The toolchain is pinned in **scripts/toolchain-env.sh**. Use **scripts/build-all.sh --no-apk** when Android tools are not installed. The native desktop workflow builds Linux AppImages and a macOS DMG. Publishing a release (`gh release create v1.2.3 --generate-notes`) makes CI build the artifacts below and attach them to it, which takes about half an hour.
 
 | Artifact | Target |
 |---|---|
