@@ -2,6 +2,11 @@
 members = ["crates/agent", "crates/tauri-app", "crates/tauri-plugin-cdash-watch"]
 resolver = "2"
 
+# Release builds replace this with the tag's version (scripts/stamp-version.sh).
+[workspace.package]
+version = "0.12.0"
+license = "Apache-2.0"
+
 # The KDF is unusably slow unoptimised — 1.08s per verify, measured — which
 # would make the throttle tests crawl. This optimises the KDF only; it does not
 # change N, r or p.
