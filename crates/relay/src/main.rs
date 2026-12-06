@@ -39,7 +39,8 @@ fn refuse_secret_key(key: &str) -> Result<(), String> {
 fn config() -> Result<(RelayConfig, SocketAddr), String> {
     let domain = required("RELAY_DOMAIN")?;
     let account_url = required("ACCOUNT_URL")?;
-    let account_key = required("ACCOUNT_KEY")?;
+    // A quoted `.env` line can leave spaces; HTTP drops them, so the check and `/config.json` must too.
+    let account_key = required("ACCOUNT_KEY")?.trim().to_string();
     refuse_secret_key(&account_key)?;
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listen = listen.parse().map_err(|_| "LISTEN is not an address like 0.0.0.0:8080".to_string())?;
@@ -78,7 +79,7 @@ async fn main() -> ExitCode {
 mod tests {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
-    use super::refuse_secret_key;
+    use super::{config, refuse_secret_key};
 
     fn jwt(claims: &str) -> String {
         let part = |text: &str| URL_SAFE_NO_PAD.encode(text);
@@ -96,5 +97,20 @@ mod tests {
         assert!(refuse_secret_key("a.b").is_ok());
         assert!(refuse_secret_key("a.!!.c").is_ok());
         assert!(refuse_secret_key(&format!("a.{}.c", URL_SAFE_NO_PAD.encode("not json"))).is_ok());
+    }
+
+    /// The only test that touches the environment.
+    #[test]
+    fn the_account_key_is_trimmed_before_it_is_checked_and_published() {
+        std::env::set_var("RELAY_DOMAIN", "relay.test");
+        std::env::set_var("ACCOUNT_URL", "https://project.supabase.co");
+        std::env::set_var("LISTEN", "127.0.0.1:0");
+        let key = |value: &str| {
+            std::env::set_var("ACCOUNT_KEY", value);
+            config().map(|(cfg, _)| cfg.account_key)
+        };
+        assert!(key(" sb_secret_x").unwrap_err().contains("is a secret key"));
+        assert!(key(&format!(" {}\n", jwt(r#"{"iss":"supabase","role":"service_role"}"#))).is_err());
+        assert_eq!(key("\tsb_publishable_x \n"), Ok("sb_publishable_x".to_string()));
     }
 }

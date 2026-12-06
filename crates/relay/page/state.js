@@ -20,7 +20,8 @@
   function stateLabel(c, reachable, nowMs) {
     if (reachable) return 'Online';
     const seen = Date.parse(c.last_seen);
-    if (Number.isNaN(seen)) return 'Offline, not seen yet';
+    // Just linked: the tunnel is not up yet, so there is no last_seen.
+    if (Number.isNaN(seen)) return nowMs - Date.parse(c.created_at) <= TEN_MINUTES ? 'Connecting' : 'Offline, not seen yet';
     if (nowMs - seen <= TEN_MINUTES) return 'Connecting';
     return `Offline, last seen ${ago(nowMs - seen)} ago`;
   }

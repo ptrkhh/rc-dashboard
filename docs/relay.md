@@ -20,8 +20,8 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
 
 ## The tunnel
 
-- Make a new tunnel for the relay alone and put its token in `.env` as
-  `TUNNEL_TOKEN`.
+- Make a new tunnel for the relay alone and note its token; it goes in `.env` as
+  `TUNNEL_TOKEN` in a later step.
 - Public hostnames `<relay-domain>` and `*.<relay-domain>`, both to
   `http://relay:8080`.
 - If the dashboard refuses the wildcard name: add the DNS record by hand (`*`

@@ -206,7 +206,7 @@
 
   /* Reads the list and draws it if it changed. True when the list was read. */
   async function refresh() {
-    const res = await ask(db.from('computers').select('id,name,address,last_seen'));
+    const res = await ask(db.from('computers').select('id,name,address,created_at,last_seen'));
     if (explain(res)) { stale = true; await failed(res); return false; }
     if (stale) { stale = false; say(''); }
     const list = [...(res.data || [])].sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));

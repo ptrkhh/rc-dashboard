@@ -31,8 +31,17 @@ test('an offline computer says when it was last seen', () => {
   assert.equal(at(5 * 3600e3), 'Offline, last seen 5 hours ago');
   assert.equal(at(24 * 3600e3), 'Offline, last seen 1 day ago');
   assert.equal(at(3 * 86400e3), 'Offline, last seen 3 days ago');
-  assert.equal(P.stateLabel({ last_seen: null }, false, now), 'Offline, not seen yet');
   assert.equal(P.stateLabel({ last_seen: null }, true, now), 'Online', 'a computer that answers is online');
+});
+
+test('a computer never seen reads Connecting for 10 minutes after it linked, then Offline', () => {
+  const now = Date.parse('2026-12-05T12:00:00Z');
+  const linked = ago => P.stateLabel({ last_seen: null, created_at: new Date(now - ago).toISOString() }, false, now);
+  assert.equal(linked(0), 'Connecting');
+  assert.equal(linked(10 * 60e3), 'Connecting');
+  assert.equal(linked(10 * 60e3 + 1000), 'Offline, not seen yet');
+  assert.equal(linked(3 * 86400e3), 'Offline, not seen yet');
+  assert.equal(P.stateLabel({ last_seen: null }, false, now), 'Offline, not seen yet', 'no link time at all');
 });
 
 test('pending open takes a uuid host and a path, nothing else', () => {
@@ -129,7 +138,7 @@ test('app.js asks only for columns the owner may read, and writes nothing back',
   assert.ok(!/\.(update|delete)\([^;]*?\.select\(/.test(app), 'a .select() after update or delete asks for every column');
   const lists = [...app.matchAll(/\.select\(([^)]*)\)/g)].map(m => m[1].trim());
   assert.ok(lists.length >= 1);
-  assert.ok(lists.every(l => l === "'id,name,address,last_seen'"), lists.join(' | '));
+  assert.ok(lists.every(l => l === "'id,name,address,created_at,last_seen'"), lists.join(' | '));
   assert.ok(/\.update\(\{ name \}\)\.eq\('id', /.test(app), 'rename sends the name and nothing else');
   assert.ok(/\.delete\(\)\.eq\('id', /.test(app));
 });
@@ -155,7 +164,7 @@ test('no origin is named except its own: every host is built from location.host'
 
 // ------------------------------------------------ app.js against fakes (no network)
 
-const COLUMNS = 'id,name,address,last_seen';
+const COLUMNS = 'id,name,address,created_at,last_seen';
 const A = () => ({ id: H, name: 'Laptop', address: 'abcdefghij', last_seen: new Date(Date.now() - 60e3).toISOString() });
 const B = () => ({ id: '11111111-2222-4333-8444-555555555555', name: '<img src=x onerror=alert(1)>',
   address: 'klmnopqrst', last_seen: new Date(Date.now() - 3 * 3600e3).toISOString() });
