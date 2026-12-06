@@ -15,7 +15,8 @@ main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
 h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 h2 { font-size: 1.1rem; margin: 2rem 0 .25rem; }
 .who, .account p { color: var(--muted); margin: .25rem 0 .75rem; }
-.notice { min-height: 1.5em; margin: .75rem 0; font-weight: 600; }
+.notice { margin: .75rem 0; font-weight: 600; }
+.notice:empty { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 button {
   font: inherit; min-height: 2.5rem; padding: .35rem .9rem; border-radius: .4rem; cursor: pointer;

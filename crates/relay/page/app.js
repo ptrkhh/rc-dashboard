@@ -2,19 +2,21 @@
    add, sign out. What others chose (names, addresses, emails) goes in as text and nothing else.
    A classic script, loaded after the vendored supabase-js and state.js. */
 (function (g) {
-  const { stateLabel, pendingOpen, renderName, openUrl, healthUrl, explain, GENERIC } = g.cdashPage;
+  const { stateLabel, pendingOpen, renderName, computerUrl, openUrl, healthUrl, explain, GENERIC, DOWN } = g.cdashPage;
   const app = document.querySelector('#app');
   const PENDING = 'cdash-open'; // sessionStorage: an open that waits for a sign-in
   const REFRESH = 5000; // ms between list reads while "Add a computer" is open
-  const PROBE = 5000; // ms a computer has to answer before it counts as not reachable
+  const PROBE = 5000; // ms a computer, or the account service, has to answer before it counts as not reachable
+  const CODE_LIFE = 10 * 60 * 1000; // a pairing code works for 10 minutes (the account service does not say when)
 
+  let config; // /config.json: the account service's address and public key
   let db; // the account service
-  let notice; // where the current view says what went wrong
   let timer = null; // the list refresh, running only while "Add a computer" is open
   let stale = false; // the last refresh failed, so the next good one clears its message
   let holder; // the signed-in view's list, add panel and add button
   let addBox;
   let addButton;
+  let pairing = null; // the last pairing code and when it stops working, shown again until then
 
   // What the list shows, so a refresh that finds nothing new leaves the buttons alone.
   let shown = '';
@@ -28,12 +30,24 @@
     if (text != null) e.textContent = text;
     return Object.assign(e, props);
   };
-  const say = text => { notice.textContent = text; };
-  const makeNotice = () => {
-    notice = el('p', '', { className: 'notice' });
-    notice.setAttribute('role', 'status');
-    return notice;
+
+  /* Two message regions, made once and never re-rendered, so a screen reader announces what is put
+     into them: errors in the alert, plain news (a sign-out, an open under way) in the status. */
+  const region = role => {
+    const r = el('p', '', { className: 'notice' });
+    r.setAttribute('role', role);
+    return r;
   };
+  const alertBox = region('alert');
+  const statusBox = region('status');
+  const view = el('div'); // the part that is drawn again for each view
+  view.append(el('p', 'Loading…'));
+  app.textContent = '';
+  app.append(el('h1', 'My computers'), alertBox, statusBox, view);
+  const put = (box, other, text) => { box.textContent = text; other.textContent = ''; };
+  const say = text => put(alertBox, statusBox, text);
+  const tell = text => put(statusBox, alertBox, text);
+
   /* A supabase-js call, whatever happens to it, as `{ data, error, status }`. */
   async function ask(call) {
     try { return await call; } catch (e) { return { data: null, error: e || {}, status: 0 }; }
@@ -45,7 +59,8 @@
     if (!why) return false;
     if (why.signedOut) {
       await ask(db.auth.signOut({ scope: 'local' }));
-      signedOut('You were signed out. Sign in again to carry on.');
+      signedOut();
+      tell('You were signed out. Sign in again to carry on.');
     } else say(why.text);
     return true;
   }
@@ -53,12 +68,13 @@
     const b = el('button', label, { type: 'button', ...props });
     b.addEventListener('click', async () => {
       b.disabled = true;
-      notice.textContent = '';
+      say('');
       try { await action(); } finally { b.disabled = false; }
     });
     return b;
   }
   const group = (...kids) => { const d = el('div', null, { className: 'actions' }); d.append(...kids); return d; };
+  const show = (...kids) => { view.textContent = ''; view.append(...kids); };
 
   function stopRefresh() {
     if (timer !== null) clearInterval(timer);
@@ -67,43 +83,50 @@
 
   // ---------------------------------------------------------------- signed out
 
-  function signedOut(message) {
+  /* Is the account service answering? Any answer, even a refusal, says it is. */
+  async function serviceUp() {
+    try {
+      const res = await fetch(`${config.url}/auth/v1/settings`, { headers: { apikey: config.key }, signal: AbortSignal.timeout(PROBE) });
+      return res.status < 500;
+    } catch { return false; }
+  }
+
+  function signedOut() {
     stopRefresh();
     shown = '';
+    pairing = null; // a code belongs to the account that asked for it
     for (const m of [byId, stateEls, reach, probing]) m.clear();
+    say('');
     const waiting = pendingOpen(sessionStorage.getItem(PENDING) || '');
     const signIn = (provider, label) => button(label, async () => {
+      // signInWithOAuth only builds a link and sends the browser there, so with the service down the
+      // person would land on a browser error page. Ask first, to say so here instead.
+      if (!(await serviceUp())) return say(DOWN);
       // Back to exactly `/`: the account service accepts only exact return addresses.
       await failed(await ask(db.auth.signInWithOAuth({ provider, options: { redirectTo: `https://${location.host}/` } })));
     });
-    app.textContent = '';
-    app.append(
-      el('h1', 'My computers'),
+    show(
       el('p', waiting ? 'Sign in to open your computer.' : 'Sign in to see your computers and open them from anywhere.'),
       group(signIn('google', 'Sign in with Google'), signIn('github', 'Sign in with GitHub')),
-      makeNotice(),
     );
-    say(message || '');
   }
 
   // ----------------------------------------------------------------- signed in
 
   function signedIn(email) {
-    const head = el('header');
-    head.append(el('h1', 'My computers'), el('p', `Signed in as ${email}`, { className: 'who' }));
+    say('');
     holder = el('div');
     addBox = el('section', null, { className: 'add', hidden: true });
     addButton = button('Add a computer', toggleAdd);
     const account = el('section', null, { className: 'account' });
     account.append(
       el('h2', 'Sign out'),
-      el('p', 'Signing out closes the sessions it opened on your computers within 5 minutes.'),
+      el('p', 'Signing out closes the sessions it opened on your computers in up to 5 minutes.'),
       group(button('Sign out', () => leave(false))),
-      el('p', 'Signing out everywhere signs you out on every device. Every computer ends its sessions within 5 minutes.'),
+      el('p', 'Signing out everywhere signs you out on every device. Every computer ends its sessions in up to 5 minutes.'),
       group(button('Sign out everywhere', () => leave(true))),
     );
-    app.textContent = '';
-    app.append(head, makeNotice(), holder, group(addButton), addBox, account);
+    show(el('p', `Signed in as ${email}`, { className: 'who' }), holder, group(addButton), addBox, account);
   }
 
   /* Both sign-outs tell the computers first: only a sign-in that is marked ended makes them
@@ -113,9 +136,10 @@
     if (await failed(await ask(db.rpc(everywhere ? 'sign_out_everywhere' : 'sign_out')))) return;
     if (await failed(await ask(db.auth.signOut({ scope: everywhere ? 'global' : 'local' })))) return;
     sessionStorage.removeItem(PENDING);
-    signedOut(everywhere
-      ? 'You are signed out everywhere. Your computers end all their sessions within 5 minutes.'
-      : 'You are signed out. Your computers close the sessions this sign-in opened within 5 minutes.');
+    signedOut();
+    tell(everywhere
+      ? 'You are signed out everywhere. Your computers end all their sessions in up to 5 minutes.'
+      : 'You are signed out. Your computers close the sessions this sign-in opened in up to 5 minutes.');
   }
 
   // ------------------------------------------------------------------ the list
@@ -143,6 +167,14 @@
     reachable(c).then(ok => { probing.delete(c.id); reach.set(c.id, ok); paint(c.id); });
   }
 
+  /* A tap on a computer: its own address, where it signs the person in or sends them to `/open`.
+     The code is not asked for here, so a tap on a computer that is already signed in costs none. */
+  function goTo(c) {
+    const url = computerUrl(c.address, location.host);
+    if (!url) return say(GENERIC);
+    location.assign(url);
+  }
+
   function draw(list) {
     byId.clear();
     stateEls.clear();
@@ -162,7 +194,7 @@
       };
       const li = el('li');
       li.append(name, state, group(
-        act('Open', () => open(c.id, '/', 'assign')),
+        act('Open', () => goTo(c)),
         act('Rename', () => rename(c)),
         act('Remove', () => remove(c)),
       ));
@@ -177,6 +209,8 @@
     if (explain(res)) { stale = true; await failed(res); return; }
     if (stale) { stale = false; say(''); }
     const list = [...(res.data || [])].sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
+    // A computer that has just linked used its code up.
+    if (pairing && list.some(c => !byId.has(c.id))) pairing = null;
     const now = JSON.stringify(list);
     if (now !== shown) { shown = now; draw(list); }
     list.forEach(probe);
@@ -189,7 +223,7 @@
   }
 
   async function remove(c) {
-    if (!confirm(`Remove "${c.name}" from your account? It can no longer be opened from anywhere. You can add it again later.`)) return;
+    if (!confirm(`Remove "${c.name}" from your account? It can no longer be opened from anywhere. Sessions already open on it keep working for up to 5 minutes. You can add it again later.`)) return;
     if (!(await failed(await ask(db.from('computers').delete().eq('id', c.id))))) await refresh();
   }
 
@@ -203,10 +237,16 @@
   }
   async function toggleAdd() {
     if (timer !== null) return closeAdd();
-    const res = await ask(db.rpc('new_pairing_code'));
-    if (await failed(res)) return;
-    const code = res.data && res.data.code;
-    if (typeof code !== 'string') return say(GENERIC);
+    // Each code counts against the account's five unused ones, so one still good is shown again.
+    if (!pairing || pairing.expires <= Date.now()) {
+      const asked = Date.now(); // the code is made after this moment, so it lasts at least this long
+      const res = await ask(db.rpc('new_pairing_code'));
+      if (await failed(res)) return;
+      const fresh = res.data && res.data.code;
+      if (typeof fresh !== 'string') return say(GENERIC);
+      pairing = { code: fresh, expires: asked + CODE_LIFE };
+    }
+    const { code } = pairing;
     addBox.textContent = '';
     addBox.append(
       el('p', 'On the computer you want to add, run this in a terminal:'),
@@ -222,30 +262,31 @@
 
   // ---------------------------------------------------------------------- open
 
-  /* Asks for a one-time code and sends the browser to the computer. The address comes from the
-     account service, never from the page's own address. */
-  async function open(id, next, how) {
+  /* An open that waited for a sign-in (`/open?host=`): asks for a one-time code and sends the
+     browser to the computer. The address comes from the account service, never from the page's
+     own address. */
+  async function open(id, next) {
     const res = await ask(db.rpc('issue_signin_code', { computer: id }));
     if (await failed(res)) return;
     const url = res.data && openUrl(res.data.address, res.data.code, next, location.host);
     if (!url) return say(GENERIC);
-    location[how](url);
+    // `replace`: the page that only forwards should not be in the history behind the computer.
+    location.replace(url);
   }
 
-  /* An open that waited for a sign-in. It is used up here, so a reload does not open again. */
+  /* It is used up here, so a reload does not open again. */
   async function resume() {
     const wanted = pendingOpen(sessionStorage.getItem(PENDING) || '');
     sessionStorage.removeItem(PENDING);
     if (!wanted) return;
-    say('Opening your computer…');
-    // `replace`: the page that only forwards should not be in the history behind the computer.
-    await open(wanted.host, wanted.next, 'replace');
+    tell('Opening your computer…');
+    await open(wanted.host, wanted.next);
   }
 
   async function start() {
-    let config;
     try { config = await (await fetch('/config.json')).json(); } catch {
-      app.textContent = "This page couldn't load its settings. Reload to try again.";
+      show();
+      say("This page couldn't load its settings. Reload to try again.");
       return;
     }
     db = supabase.createClient(config.url, config.key, { auth: { flowType: 'pkce', storage: localStorage } });
@@ -257,11 +298,13 @@
     const session = got.data && got.data.session;
     if (!session) {
       const why = got.error && explain(got);
-      return signedOut(why && why.down ? why.text : '');
+      signedOut();
+      if (why && why.down) say(why.text);
+      return;
     }
     signedIn(session.user.email || 'your account');
     await Promise.all([resume(), refresh()]);
   }
 
-  start().catch(() => { app.textContent = GENERIC; });
+  start().catch(() => { show(); say(GENERIC); });
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -47,6 +47,12 @@
     return LABEL.test(address) ? `https://${address}.${host}/api/health` : null;
   }
 
+  /* Where a tap on a computer in the list goes: its own front door. With no session there, the
+     computer sends the browser to `/open`. null when the address is not an address. */
+  function computerUrl(address, host) {
+    return LABEL.test(address) ? `https://${address}.${host}/` : null;
+  }
+
   /* A name is text somebody else chose. */
   function renderName(el, name) {
     el.textContent = String(name);
@@ -77,5 +83,5 @@
     return { text: GENERIC };
   }
 
-  g.cdashPage = { stateLabel, pendingOpen, renderName, openUrl, healthUrl, explain, GENERIC };
+  g.cdashPage = { stateLabel, pendingOpen, renderName, openUrl, healthUrl, computerUrl, explain, GENERIC, DOWN };
 })(typeof globalThis === 'undefined' ? this : globalThis);

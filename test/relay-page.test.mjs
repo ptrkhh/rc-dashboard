@@ -77,7 +77,12 @@ test('the way into a computer is built from its address and encoded', () => {
   for (const bad of ['', 'evil.test', 'abcdefghij.evil.test', 'abcdefghij/', 'ABCDEFGHIJ', 'abcdefghi', 'abcdefghijk', 'a@evil.test#xxxxx', undefined]) {
     assert.equal(P.openUrl(bad, 'c', '/', 'relay.test'), null, String(bad));
     assert.equal(P.healthUrl(bad, 'relay.test'), null, String(bad));
+    assert.equal(P.computerUrl(bad, 'relay.test'), null, String(bad));
   }
+  // A tap on a computer in the list goes to its front door, nothing more.
+  assert.equal(P.computerUrl('abcdefghij', 'relay.test'), 'https://abcdefghij.relay.test/');
+  assert.equal(P.computerUrl('abcdefghij', 'relay.test:8443'), 'https://abcdefghij.relay.test:8443/');
+  assert.equal(P.computerUrl('abcdefghij\n', 'relay.test'), null);
   assert.equal(P.healthUrl('abcdefghij', 'relay.test'), 'https://abcdefghij.relay.test/api/health');
 });
 
@@ -185,9 +190,10 @@ const storage = () => {
 
 let runs = 0;
 /* Runs app.js once against a page `at` (path and search), `session` (null: signed out), and the
-   account service's answers `rpc` by function name, `computers`, `health` per address. */
+   account service's answers `rpc` by function name, `computers`, `health` per address, and `service`
+   (the status its own address answers with, or an Error). */
 async function visit(opts, body) {
-  const { at = ['/', ''], session = { user }, rpc = {}, computers = [A()], health = () => true,
+  const { at = ['/', ''], session = { user }, rpc = {}, computers = [A()], health = () => true, service = () => 200,
     sessionStorage: ss = storage(), confirm = () => true, prompt = () => null,
     writes = {}, selectResult = () => ok(computers.map(c => ({ ...c }))) } = opts;
   const root = el('main');
@@ -235,10 +241,16 @@ async function visit(opts, body) {
     supabase: { createClient: (url, key, o) => { lastCreate.push([url, key, o]); return db; } },
     fetch: async (url, o) => {
       if (url === '/config.json') return { ok: true, json: async () => ({ url: 'https://acct.example.test', key: 'public-key' }) };
+      if (url.endsWith('/auth/v1/settings')) {
+        log('probe', url, o);
+        const status = await service(url, o);
+        if (status instanceof Error) throw status;
+        return { ok: status < 400, status };
+      }
       log('fetch', url, o);
       const r = await health(url, o);
       if (r instanceof Error) throw r;
-      return { ok: r };
+      return { ok: r, status: r ? 200 : 502 };
     },
     confirm: msg => { log('confirm', msg); return confirm(msg); },
     prompt: (msg, v) => { log('prompt', msg, v); return prompt(msg, v); },
@@ -264,7 +276,7 @@ async function visit(opts, body) {
       navigations: () => calls.filter(c => c[0] === 'navigate'),
       until, tick,
     };
-    await until(() => w.text() !== '', 'the page draws');
+    await until(() => root.textContent !== '' && !root.textContent.includes('Loading…'), 'the page draws');
     await body(w);
     assert.deepEqual(unexpected, [], 'rpc calls nobody planned for');
   } finally {
@@ -294,11 +306,36 @@ test('signed out: both providers, and the return address is exactly /', async ()
   });
 });
 
-test('signed out: a sign-in that cannot start says so in plain words', async () => {
-  await visit({ session: null, writes: { oauth: { data: {}, error: { message: 'TypeError: Failed to fetch', status: 0 } } } }, async w => {
-    await w.button('Sign in with GitHub').click();
-    assert.match(w.text(), /The account service can't be reached\./);
-    assert.ok(!w.text().includes('TypeError'));
+const alertText = w => w.all().filter(e => e.attrs.role === 'alert').map(e => e.textContent).join('');
+
+test('signed out: a service that is down is said so, and the sign-in does not start', async () => {
+  for (const service of [() => new TypeError('Failed to fetch'), () => 500, () => 503]) {
+    await visit({ session: null, service }, async w => {
+      await w.button('Sign in with GitHub').click();
+      assert.deepEqual(w.did('probe').map(c => [c[1], c[2].headers]), [['https://acct.example.test/auth/v1/settings', { apikey: 'public-key' }]]);
+      assert.deepEqual(w.timeouts, [5000], 'a silent service is given up on after 5 s');
+      assert.equal(alertText(w), "The account service can't be reached.");
+      assert.ok(!w.text().includes('TypeError'));
+      assert.equal(w.did('oauth').length, 0, 'the browser is not sent anywhere');
+      assert.equal(w.navigations().length, 0);
+      assert.equal(w.button('Sign in with GitHub').disabled, false, 'can try again');
+    });
+  }
+});
+
+test('signed out: any answer from the service means it is up, and the sign-in starts', async () => {
+  for (const status of [200, 401, 404]) {
+    await visit({ session: null, service: () => status }, async w => {
+      await w.button('Sign in with Google').click();
+      // The library sends the browser on itself; nothing is asked of it but the provider and the return address.
+      assert.deepEqual(w.did('oauth').map(c => c[1]), [{ provider: 'google', options: { redirectTo: 'https://relay.test/' } }]);
+      assert.equal(alertText(w), '');
+    });
+  }
+  // A sign-in the library itself refuses is said in plain words too.
+  await visit({ session: null, writes: { oauth: { data: null, error: { message: 'nope', status: 400 } } } }, async w => {
+    await w.button('Sign in with Google').click();
+    assert.match(alertText(w), /Something went wrong/);
   });
 });
 
@@ -384,12 +421,11 @@ test('the account service being down reads as one sentence, never the raw error'
 });
 
 test('a sign-in that has ended goes back to the signed-out view and clears the stale one', async () => {
-  await visit({ rpc: { issue_signin_code: ok({ error: 'signed_out' }) } }, async w => {
-    await w.until(() => w.row('Laptop'), 'the list');
-    await w.button('Open', w.row('Laptop')).click();
+  await visit({ at: ['/open', `?host=${H}`], rpc: { issue_signin_code: ok({ error: 'signed_out' }) } }, async w => {
     await w.until(() => w.button('Sign in with Google'), 'the signed-out view');
     assert.deepEqual(w.did('signOut'), [['signOut', { scope: 'local' }]]);
     assert.equal(w.navigations().length, 0);
+    assert.match(w.text(), /You were signed out\./);
   });
   await visit({ selectResult: () => ({ data: null, error: { message: 'JWT expired', code: 'PGRST301' }, status: 401 }) }, async w => {
     await w.until(() => w.button('Sign in with Google'), 'the signed-out view');
@@ -430,18 +466,24 @@ test('state: a failed probe is connecting when it checked in lately; a refused o
   });
 });
 
-test('Open on a row asks for a code for that computer and goes to its address', async () => {
-  const rpc = { issue_signin_code: ok({ code: 'x y&z', address: 'klmnopqrst' }) };
-  await visit({ computers: [A(), B()], rpc }, async w => {
+test("Open on a row goes to the computer's own address and asks for no code", async () => {
+  await visit({ computers: [A(), B()] }, async w => {
     await w.until(() => w.row('<img'), 'the list');
     await w.button('Open', w.row('<img')).click();
-    assert.deepEqual(w.did('rpc'), [['rpc', 'issue_signin_code', { computer: B().id }]]);
-    const [, how, url] = w.navigations()[0];
-    assert.equal(how, 'assign', 'Back returns to the list');
-    const u = new URL(url);
-    assert.equal(u.host, 'klmnopqrst.relay.test');
-    assert.deepEqual([u.searchParams.get('code'), u.searchParams.get('next')], ['x y&z', '/']);
+    assert.deepEqual(w.navigations(), [['navigate', 'assign', 'https://klmnopqrst.relay.test/']], 'assign: Back returns to the list');
+    assert.equal(w.did('rpc').length, 0, 'the computer signs the person in, or sends them to /open');
   });
+});
+
+test('Open on a row whose address is not an address goes nowhere', async () => {
+  for (const address of ['evil.test/#', 'abcdefghij.evil.test', 'ABCDEFGHIJ', 'abc', '', null]) {
+    await visit({ computers: [{ ...A(), address }] }, async w => {
+      await w.until(() => w.row('Laptop'), 'the list');
+      await w.button('Open', w.row('Laptop')).click();
+      assert.equal(w.navigations().length, 0, String(address));
+      assert.match(alertText(w), /Something went wrong/);
+    });
+  }
 });
 
 test('rename sends the name alone; remove asks first', async () => {
@@ -457,6 +499,7 @@ test('rename sends the name alone; remove asks first', async () => {
     assert.equal(w.did('update').length, 1);
     await w.button('Remove', w.row('Laptop')).click();
     assert.match(w.did('confirm')[0][1], /Remove "Laptop" from your account\?/);
+    assert.match(w.did('confirm')[0][1], /Sessions already open on it keep working for up to 5 minutes\./);
     assert.equal(w.did('delete').length, 0, 'declined');
   });
   await visit({ confirm: () => true }, async w => {
@@ -499,11 +542,62 @@ test('Add a computer: the code, the command, and a list refresh every 5 s only w
     await w.button('Close').click();
     assert.equal(w.timers[0].cleared, true, 'closing stops it');
     assert.ok(!w.text().includes('ABCD-EFGH-JKMN'));
-    // Opened again: a fresh code, a fresh timer.
+    // Opened again: the same code (it still works) and a fresh timer; no second code is spent.
     await w.button('Add a computer').click();
     assert.equal(w.timers.length, 2);
-    assert.equal(w.did('rpc').filter(c => c[1] === 'new_pairing_code').length, 2);
+    assert.equal(w.did('rpc').filter(c => c[1] === 'new_pairing_code').length, 1);
+    assert.ok(w.find('code', 'cdash-agent link ABCD-EFGH-JKMN').length === 1);
     assert.equal(w.timers[1].cleared, false);
+  });
+});
+
+test('a pairing code is asked for again only when it ran out or a computer used it up', async () => {
+  let n = 0;
+  const rows = [A()];
+  const rpc = { new_pairing_code: () => ok({ code: `CODE-000${++n}-XXXX` }) };
+  const real = Date.now;
+  let later = 0;
+  Date.now = () => real() + later;
+  try {
+    await visit({ rpc, selectResult: () => ok(rows.map(c => ({ ...c }))) }, async w => {
+      await w.until(() => w.row('Laptop'), 'the list');
+      const open = async () => { await w.button('Add a computer').click(); return w.text(); };
+      const close = () => w.button('Close').click();
+      assert.match(await open(), /CODE-0001-XXXX/);
+      await close();
+      later = 9 * 60e3;
+      assert.match(await open(), /CODE-0001-XXXX/, 'nine minutes on, it still works');
+      await close();
+      assert.equal(n, 1);
+      later = 11 * 60e3;
+      assert.match(await open(), /CODE-0002-XXXX/, 'eleven minutes on, it has run out');
+      // A computer appears in the list: it linked, so it used the code up.
+      rows.push(B());
+      await w.timers[w.timers.length - 1].fn();
+      await close();
+      assert.match(await open(), /CODE-0003-XXXX/);
+      assert.equal(w.did('rpc').filter(c => c[1] === 'new_pairing_code').length, 3);
+    });
+  } finally { Date.now = real; }
+});
+
+test('messages go to two regions made once: errors to the alert, plain news to the status', async () => {
+  await visit({ rpc: { new_pairing_code: ok({ error: 'cap_codes' }), sign_out: ok({ ok: true }) } }, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    const regions = role => w.all().filter(e => e.attrs.role === role);
+    assert.equal(regions('alert').length, 1);
+    assert.equal(regions('status').length, 1);
+    const [alertEl] = regions('alert');
+    const [statusEl] = regions('status');
+    assert.ok(w.root.children.includes(alertEl) && w.root.children.includes(statusEl), 'outside what is drawn again');
+    await w.button('Add a computer').click();
+    assert.match(alertEl.textContent, /already has 5 unused codes/);
+    assert.equal(statusEl.textContent, '');
+    await w.button('Sign out').click();
+    assert.equal(regions('alert')[0], alertEl, 'the same element after the view changed');
+    assert.equal(regions('status')[0], statusEl);
+    assert.match(statusEl.textContent, /^You are signed out\./);
+    assert.equal(alertEl.textContent, '');
   });
 });
 
@@ -540,15 +634,16 @@ test('the cap on codes and on computers is named', async () => {
   }
 });
 
-test('Sign out: tells the computers first, then this browser; says "within 5 minutes"', async () => {
+test('Sign out: tells the computers first, then this browser; says "up to 5 minutes"', async () => {
   const rpc = { sign_out: ok({ ok: true }) };
   await visit({ rpc }, async w => {
     await w.until(() => w.row('Laptop'), 'the list');
-    assert.match(w.text(), /within 5 minutes/);
+    assert.match(w.text(), /up to 5 minutes/);
     await w.button('Sign out').click();
     assert.deepEqual(w.calls.filter(c => c[0] === 'rpc' || c[0] === 'signOut'), [['rpc', 'sign_out'], ['signOut', { scope: 'local' }]]);
     await w.until(() => w.button('Sign in with Google'), 'signed out');
-    assert.match(w.text(), /within 5 minutes/, 'still said after signing out');
+    assert.match(w.text(), /up to 5 minutes/, 'still said after signing out');
+    assert.ok(!/within/.test(w.text()));
   });
 });
 
