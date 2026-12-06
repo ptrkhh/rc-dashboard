@@ -39,7 +39,7 @@ pub fn origin_allowed(origin: Option<&str>, host: Option<&str>, public_url: Opti
 }
 
 /// `host[:port]` of an absolute URL: what follows `://`, up to the first `/`.
-fn authority(url: &str) -> Option<&str> {
+pub(crate) fn authority(url: &str) -> Option<&str> {
     let rest = url.split_once("://")?.1;
     let a = rest.split('/').next().unwrap_or_default();
     (!a.is_empty()).then_some(a)

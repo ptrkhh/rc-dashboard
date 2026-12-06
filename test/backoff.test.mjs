@@ -57,3 +57,11 @@ test('only 401 and 403 halt; throttling and transport failures back off', () => 
   assert.equal(b.next(b.initial(), b.outcomeFor(429)).halted, false);
   assert.equal(b.next(b.initial(), b.outcomeFor(401)).halted, true);
 });
+
+test('a 401 reloads once, then gives up for 60 s', () => {
+  assert.equal(b.reloadFor(401, null, 1e6), 'reload');
+  assert.equal(b.reloadFor(401, 1e6 - 59_000, 1e6), 'refused');
+  assert.equal(b.reloadFor(401, 1e6 - 61_000, 1e6), 'reload');
+  assert.equal(b.reloadFor(500, null, 1e6), null);
+  assert.equal(b.reloadFor(403, null, 1e6), null);  // a refusal, not a lost session
+});

@@ -56,6 +56,10 @@ pub struct Account {
     pub use_here: Notify,
     /// Wakes the supervisor to check in at once, not at the next interval.
     pub check_now: Notify,
+    /// Held across all of a link or an unlink from the dashboard, so two at once
+    /// cannot both find the computer unlinked. A `cdash-agent link` in another
+    /// process does not take it.
+    pub link_lock: tokio::sync::Mutex<()>,
 }
 
 impl Account {
@@ -69,6 +73,7 @@ impl Account {
             status: watch::channel(RemoteStatus::NotLinked).0,
             use_here: Notify::new(),
             check_now: Notify::new(),
+            link_lock: tokio::sync::Mutex::new(()),
         })
     }
 

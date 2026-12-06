@@ -618,17 +618,18 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     WebSocket: FakeWS, Image: FakeImage, Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
-    cdashChat: { watchFocus: () => () => {} },
+    cdashChat: { watchFocus: () => () => {}, focusNow: () => false },
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
     requestAnimationFrame: f => frames.push(f),
     addEventListener: (t, f) => (listeners[t] ||= []).push(f),
     store: { get: () => null, set() {}, remove() {} },
+    api: async () => ({}),
     ...globals,
   };
   for (const file of ['term/keys.js', 'browser/view.js']) runInNewContext(readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
-  runInNewContext(`${region}\nthis.api = { openTerm, closeTerm, openBrowser, closeBrowser, isOpen: () => !!browserView, termOpen: () => !!term };`, context);
+  runInNewContext(`${region}\nthis.overlay = { openTerm, closeTerm, openBrowser, closeBrowser, isOpen: () => !!browserView, termOpen: () => !!term };`, context);
   const flush = () => new Promise(r => setImmediate(r));
   const live = () => sockets.filter(s => s.readyState === 0 || s.readyState === 1).length;
   const meta = (w, h, seq) => JSON.stringify({ frame: { deviceWidth: w, deviceHeight: h, seq } });
@@ -636,7 +637,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
   /* Open the overlay, connect, list one tab and display one frame. A `seq`
      makes it an agent that numbers frames and can hold a button down. */
   async function ready(w = 1000, h = 500, seq) {
-    context.api.openBrowser('cdash-a', 'JOBS');
+    context.overlay.openBrowser('cdash-a', 'JOBS');
     await flush();
     const ws = sockets.at(-1);
     ws.open();
@@ -648,7 +649,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     return ws;
   }
   const sent = ws => ws.sent.map(s => JSON.parse(s));
-  return { api: context.api, $, sockets, images, revoked, history, doc, listeners, flush, live, meta, paint, ready, sent };
+  return { api: context.overlay, $, sockets, images, revoked, history, doc, listeners, flush, live, meta, paint, ready, sent };
 }
 
 test('desktop clicks focus remote typing, the wheel scrolls the tab, and keys accept keyboard activation', async () => {
@@ -1067,6 +1068,47 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
     assert.equal(h.api.isOpen(), false);
     assert.equal(h.live(), 0);
   }
+});
+
+test('a terminal or browser socket that never opened asks over fetch whether the session is gone', async () => {
+  // Polling pauses while an overlay is open, and a refused upgrade says nothing but 1006.
+  const asked = [];
+  const h = overlayHarness({ api: async path => { asked.push(path); return {}; } });
+  h.api.openTerm('cdash-a', 'JOBS');
+  await h.flush();
+  h.sockets.at(-1).serverClose(1006);
+  assert.deepEqual(asked, ['/api/hostinfo'], 'the terminal, once');
+  h.history.back();
+  h.api.openBrowser('cdash-a', 'JOBS');
+  await h.flush();
+  h.sockets.at(-1).serverClose(1006);
+  assert.deepEqual(asked, ['/api/hostinfo', '/api/hostinfo'], 'the browser, once');
+  h.history.back();
+  // One that was open and dropped is the network, not the session: polling answers for that.
+  h.api.openTerm('cdash-a', 'JOBS');
+  await h.flush();
+  h.sockets.at(-1).open();
+  h.sockets.at(-1).serverClose(1006);
+  h.history.back();
+  h.api.openBrowser('cdash-a', 'JOBS');
+  await h.flush();
+  h.sockets.at(-1).open();
+  h.sockets.at(-1).serverClose(1006);
+  assert.equal(asked.length, 2);
+  // A failing question is not an error of the overlay's.
+  const f = overlayHarness({ api: async () => { throw new Error('x'); } });
+  f.api.openTerm('cdash-a', 'JOBS');
+  await f.flush();
+  f.sockets.at(-1).serverClose(1006);
+  await f.flush();
+});
+
+test('the chat socket asks the same when it closes without having opened', () => {
+  const view = readFileSync(new URL('../public/chat/view.js', import.meta.url), 'utf8');
+  const close = view.slice(view.indexOf('ws.onclose ='), view.indexOf('function needPage'));
+  assert.match(close, /!opened[^;\n]*x\.opts\.api\?\.\('\/api\/hostinfo'\)/);
+  assert.ok(close.indexOf('/api/hostinfo') < close.indexOf('retry(x)'), 'before its usual retry');
+  assert.match(view.slice(view.indexOf('const ws = new WebSocket(url)'), view.indexOf('ws.onclose =')), /ws\.onopen = \(\) => \{ opened = true; \}/);
 });
 
 test('chat scripts load before app.js and the chat markup exists', () => {

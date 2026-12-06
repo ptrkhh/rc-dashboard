@@ -69,6 +69,11 @@ crate::guarded_routes! {
     post "/api/kill" => routes::post_kill,
     post "/api/purge" => routes::post_purge,
     post "/api/logout" => routes::post_logout,
+    get "/api/remote" => routes::get_remote,
+    post "/api/remote/code" => routes::post_remote_code,
+    post "/api/remote/link" => routes::post_remote_link,
+    post "/api/remote/unlink" => routes::post_remote_unlink,
+    post "/api/remote/use-here" => routes::post_remote_use_here,
 }
 
 impl Config {
@@ -184,6 +189,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
         "icon-maskable.png" => (
             "image/png",
             include_bytes!("../../../../public/icon-maskable.png"),
+        ),
+        "remote.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/remote.js"),
         ),
         "transport/backoff.js" => (
             "text/javascript; charset=utf-8",
@@ -306,10 +315,12 @@ pub fn router(
     password: Option<crate::auth::login::PasswordState>,
     cf: Option<Arc<crate::auth::cfaccess::CfState>>,
 ) -> Router {
-    let st = GuardState { auth, log: Arc::clone(&ctx.host.log), password: password.clone(), cf };
+    let st = GuardState { auth: Arc::clone(&auth), log: Arc::clone(&ctx.host.log), password: password.clone(), cf };
 
+    // The guard is the outer layer: a request it refuses never reaches `remote_posts`.
     let guarded = guarded_router()
         .fallback_service(Router::new().fallback(get(embedded_asset)))
+        .layer(axum::middleware::from_fn_with_state(auth, routes::remote_posts))
         .layer(axum::middleware::from_fn_with_state(st, guard_mw))
         .with_state(ctx);
 
@@ -413,7 +424,8 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
     }
     // The notify streams end on this signal; see `routes::get_notify`.
     let app = router(Arc::clone(&ctx), Arc::clone(&cfg.auth), cfg.password.clone(), cf)
-        .layer(axum::Extension(stop_rx.clone()));
+        .layer(axum::Extension(stop_rx.clone()))
+        .layer(axum::Extension(routes::LocalPort(addr.port())));
     crate::chat::notify::spawn(Arc::clone(&ctx), stop_rx.clone());
     // ponytail: one sweeper per serve() call; an embedder that restarts the server in-process starts a second one, which is harmless.
     tokio::spawn(crate::chat::media::sweep_daily());

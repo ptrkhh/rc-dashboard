@@ -115,7 +115,8 @@ fn key_err<E>(_: E) -> LinkError {
     LinkError::Io(std::io::Error::other("tunnel key generation failed"))
 }
 
-fn explain(e: &LinkError, domain: &str) -> String {
+/// What to tell the person, for the terminal and the dashboard alike.
+pub fn explain(e: &LinkError, domain: &str) -> String {
     match e {
         LinkError::AlreadyLinked => "This computer is already linked. Unlink it from the dashboard first.".to_string(),
         LinkError::BadCode => format!(
