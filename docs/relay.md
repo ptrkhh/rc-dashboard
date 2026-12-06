@@ -1,0 +1,97 @@
+# Running the relay
+
+The relay lets a computer running `cdash-agent` be reached from any browser at
+`https://<label>.<relay-domain>/`, and serves the "My computers" page at
+`https://<relay-domain>/`. It runs as a container on the operator's own machine,
+beside its own `cloudflared`, with no published port. Accounts live in a Supabase
+project; the relay holds nothing secret and keeps nothing on disk.
+
+Everything below is set up once. `<relay-domain>` is the domain you chose for it.
+
+## Cloudflare
+
+- Add `<relay-domain>` as a zone of its own, used for nothing else. Universal SSL
+  then covers `<relay-domain>` and `*.<relay-domain>`; a name inside another zone
+  would need a paid certificate for the addresses two levels down.
+- Always Use HTTPS: on.
+- WebSockets: on.
+- Bot Fight Mode: **off**. It would challenge the agents' tunnel connection.
+- No Access application on either name.
+
+## The tunnel
+
+- Make a new tunnel for the relay alone and put its token in `.env` as
+  `TUNNEL_TOKEN`.
+- Public hostnames `<relay-domain>` and `*.<relay-domain>`, both to
+  `http://relay:8080`.
+- If the dashboard refuses the wildcard name: add the DNS record by hand (`*`
+  CNAME `<tunnel-id>.cfargotunnel.com`, proxied) and run a locally managed tunnel
+  with the same two ingress rules.
+
+## Supabase
+
+- Providers Google and GitHub, each with its own OAuth client. Both return to
+  `https://<project>.supabase.co/auth/v1/callback`.
+- Open sign-up.
+- Site URL and the redirect allow list: exactly `https://<relay-domain>/`, no
+  pattern.
+- Apply `supabase/migrations/20261205000000_remote_access.sql`.
+
+## The stack
+
+```sh
+cd deploy/relay
+cp .env.example .env     # fill in the four values
+docker compose up -d     # add --build from a checkout
+docker compose logs -f relay
+```
+
+`.env` holds:
+
+| Variable | What |
+|---|---|
+| `RELAY_DOMAIN` | the relay's zone, e.g. `relay.example` |
+| `ACCOUNT_URL` | the Supabase project URL |
+| `ACCOUNT_KEY` | the project's **publishable** key (`sb_publishable_...`) or the legacy **anon** key |
+| `TUNNEL_TOKEN` | the relay tunnel's token |
+
+**`ACCOUNT_KEY` must be the publishable or anon key, never the secret or
+`service_role` key.** The relay hands it to every browser (`/config.json`), and
+that is what it is for. The relay refuses to start, with a message on stderr and
+exit code 2, when the key starts with `sb_secret_` or is a JWT whose role is
+`service_role`.
+
+When the relay cannot reach the account service, or the service answers with
+something other than HTTP 200 (a wrong key shows up as 401 or 403), the relay
+prints one line to stderr naming which it was, with the status if there is one.
+Without it the only sign is agents being closed with code 4003. Read it with
+`docker compose logs relay`.
+
+After the first release, make the `rc-dashboard-relay` package public on GitHub,
+or pulls need a login.
+
+## Agents
+
+An agent is built with `CDASH_RELAY_DOMAIN`, `CDASH_ACCOUNT_URL` and
+`CDASH_ACCOUNT_KEY` compiled in, or is given them at run time. Until all three are
+set it offers no remote access.
+
+- A Docker agent keeps `claude_dir` on a volume: the state file holds the host
+  secret and the tunnel key, and without the volume every new container is a new
+  computer.
+- An agent on the same machine as the relay may join the `cdash-relay_relay`
+  network (declared `external` in its own Compose file) and set
+  `CDASH_RELAY_URL=ws://relay:8080/tunnel/1`, skipping the trip out to Cloudflare
+  and back. Its visitors still come through Cloudflare.
+
+## Bandwidth
+
+Every visit crosses the operator's connection in and out, the remote browser's
+video included. Visitors share its upload speed.
+
+## Checks at deployment
+
+- `https://<relay-domain>/healthz` says `ok`.
+- A random name under the domain, such as `https://abcdefghij.<relay-domain>/`,
+  shows the relay's "This computer isn't connected" page, not Cloudflare's.
+- A linked computer left alone stays Online for an hour.

@@ -1,0 +1,25 @@
+name: cdash-relay
+services:
+  relay:
+    image: ghcr.io/ptrkhh/rc-dashboard-relay:latest
+    build:
+      context: ../..
+      dockerfile: crates/relay/Dockerfile
+    # The relay is PID 1 and handles no SIGTERM; a tiny init makes `docker stop` immediate.
+    init: true
+    restart: unless-stopped
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?set RELAY_DOMAIN in .env}
+      ACCOUNT_URL: ${ACCOUNT_URL:?set ACCOUNT_URL in .env}
+      ACCOUNT_KEY: ${ACCOUNT_KEY:?set ACCOUNT_KEY in .env}
+    networks: [relay]
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.7
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}
+    depends_on: [relay]
+    networks: [relay]
+
+networks:
+  relay:

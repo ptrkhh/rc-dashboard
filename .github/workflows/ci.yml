@@ -39,6 +39,27 @@ jobs:
           CF_AUD: smoke-audience
           TUNNEL_TOKEN: smoke-token
         run: docker compose config --quiet
+      - name: Validate the relay Compose file
+        env:
+          RELAY_DOMAIN: relay.example
+          ACCOUNT_URL: https://example.supabase.co
+          ACCOUNT_KEY: smoke-key
+          TUNNEL_TOKEN: smoke-token
+        run: docker compose -f deploy/relay/compose.yml config --quiet
+      - name: Build and boot the relay image
+        run: |
+          docker build -f crates/relay/Dockerfile -t rc-dashboard-relay:ci .
+          set +e; out=$(docker run --rm rc-dashboard-relay:ci 2>&1); code=$?; set -e
+          test "$code" = 2
+          grep -q 'RELAY_DOMAIN is not set' <<<"$out"
+          docker run -d --name relay-smoke -p 127.0.0.1:18080:8080 \
+            -e RELAY_DOMAIN=relay.example -e ACCOUNT_URL=https://example.supabase.co \
+            -e ACCOUNT_KEY=smoke-key rc-dashboard-relay:ci
+          for i in $(seq 20); do
+            curl -fsS -H 'Host: relay.example' http://127.0.0.1:18080/healthz && break
+            sleep 0.5
+          done | grep -qx ok || { docker logs relay-smoke; exit 1; }
+          docker rm -f relay-smoke
       - name: Build agent and check project-data exclusion
         run: |
           mkdir -p projects
@@ -67,12 +88,15 @@ jobs:
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository }}
+      RELAY_IMAGE: ghcr.io/${{ github.repository }}-relay
       VERSION: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - run: scripts/stamp-version.sh
       - name: Build release image
         run: docker build -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+      - name: Build release relay image
+        run: docker build -f crates/relay/Dockerfile -t "$RELAY_IMAGE:$VERSION" -t "$RELAY_IMAGE:latest" .
       - name: Smoke-test the image about to be pushed
         run: bash scripts/test-docker.sh "$IMAGE:$VERSION"
       - name: Push to GHCR
@@ -83,6 +107,8 @@ jobs:
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:latest"
+          docker push "$RELAY_IMAGE:$VERSION"
+          docker push "$RELAY_IMAGE:latest"
 
   release-matrix:
     runs-on: ubuntu-latest

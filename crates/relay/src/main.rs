@@ -3,6 +3,7 @@
 
 use std::{io::Write, net::SocketAddr, process::ExitCode, sync::Arc};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cdash_relay::{run, Limits, RelayConfig};
 use tokio::net::TcpListener;
 
@@ -16,10 +17,30 @@ fn required(name: &str) -> Result<String, String> {
     std::env::var(name).ok().filter(|v| !v.is_empty()).ok_or_else(|| format!("{name} is not set"))
 }
 
+/// `/config.json` hands `ACCOUNT_KEY` to every visitor, so it must be the public key:
+/// refuses a `sb_secret_` key and a JWT whose role is `service_role`. Any other text passes.
+fn refuse_secret_key(key: &str) -> Result<(), String> {
+    let service_role = match key.split('.').collect::<Vec<_>>()[..] {
+        [_, claims, _] => URL_SAFE_NO_PAD
+            .decode(claims.trim_end_matches('='))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .is_some_and(|claims| claims["role"] == "service_role"),
+        _ => false,
+    };
+    if key.starts_with("sb_secret_") || service_role {
+        return Err("ACCOUNT_KEY is a secret key; the relay publishes it to every visitor. \
+                    Use the project's publishable (or anon) key."
+            .into());
+    }
+    Ok(())
+}
+
 fn config() -> Result<(RelayConfig, SocketAddr), String> {
     let domain = required("RELAY_DOMAIN")?;
     let account_url = required("ACCOUNT_URL")?;
     let account_key = required("ACCOUNT_KEY")?;
+    refuse_secret_key(&account_key)?;
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listen = listen.parse().map_err(|_| "LISTEN is not an address like 0.0.0.0:8080".to_string())?;
     let cfg = RelayConfig { domain, account_url, account_key, limits: Limits::default(), log: Arc::new(out) };
@@ -50,5 +71,30 @@ async fn main() -> ExitCode {
             eprintln!("the relay stopped: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    use super::refuse_secret_key;
+
+    fn jwt(claims: &str) -> String {
+        let part = |text: &str| URL_SAFE_NO_PAD.encode(text);
+        format!("{}.{}.{}", part(r#"{"alg":"HS256","typ":"JWT"}"#), part(claims), "c2ln")
+    }
+
+    #[test]
+    fn only_a_public_key_is_accepted() {
+        assert!(refuse_secret_key("sb_secret_x").unwrap_err().contains("is a secret key"));
+        assert!(refuse_secret_key(&jwt(r#"{"iss":"supabase","role":"service_role"}"#)).is_err());
+        assert!(refuse_secret_key("sb_publishable_x").is_ok());
+        assert!(refuse_secret_key(&jwt(r#"{"iss":"supabase","role":"anon"}"#)).is_ok());
+        assert!(refuse_secret_key("smoke-key").is_ok());
+        // Not a JWT after all: two parts, or a middle that is not base64url JSON.
+        assert!(refuse_secret_key("a.b").is_ok());
+        assert!(refuse_secret_key("a.!!.c").is_ok());
+        assert!(refuse_secret_key(&format!("a.{}.c", URL_SAFE_NO_PAD.encode("not json"))).is_ok());
     }
 }
