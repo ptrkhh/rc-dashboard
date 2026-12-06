@@ -132,7 +132,7 @@ impl Config {
 /// ETag makes every cache in between (browser, Cloudflare) ask before reusing
 /// a copy, so a page from a new build never runs with an old stylesheet, and
 /// an unchanged asset costs a 304.
-async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap) -> Response {
+pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap) -> Response {
     let path = uri.0.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     // ponytail: fixed asset list must track public/; generate it in build.rs if it grows.
@@ -335,7 +335,17 @@ pub fn router(
         };
     }
 
-    unauth.merge(guarded)
+    // Outermost, so that no answer of the merged router (a 404, the guard's
+    // 302, a refused extractor) leaves without it.
+    unauth.merge(guarded).layer(axum::middleware::from_fn(frame_deny))
+}
+
+/// `X-Frame-Options: DENY` on every answer: nothing frames the dashboard, and
+/// a frame on a neighbouring address would arrive signed in.
+pub async fn frame_deny(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut().insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+    res
 }
 
 /// Bind, start serving on a background task, and return the bound address.

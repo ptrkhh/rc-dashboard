@@ -1,11 +1,14 @@
 //! Remote access: this computer's account. `config` says whether the build has
 //! one, `state` is what linking leaves on disk, `service` talks to the account
-//! service, `link` joins and leaves an account.
+//! service, `link` joins and leaves an account, `sessions` and `web` serve the
+//! dashboard to visitors who arrive through the relay.
 
 pub mod config;
 pub mod link;
 pub mod service;
+pub mod sessions;
 pub mod state;
+pub mod web;
 
 use config::AccountConfig;
 use sha2::{Digest, Sha256};
@@ -16,6 +19,8 @@ pub struct Account {
     pub cfg: AccountConfig,
     pub claude_dir: PathBuf,
     pub service: service::Service,
+    /// Visitors who opened this computer through the relay.
+    pub sessions: Arc<sessions::AccountSessions>,
 }
 
 impl Account {
@@ -25,6 +30,7 @@ impl Account {
             cfg,
             claude_dir,
             service,
+            sessions: Arc::default(),
         })
     }
 }

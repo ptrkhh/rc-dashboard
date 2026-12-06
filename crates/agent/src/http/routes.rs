@@ -517,11 +517,28 @@ pub async fn post_purge(
 /// The unused `Json` extractor is the CSRF control, not decoration: it is what
 /// answers 415 to the three CORS-simple content types, so a sibling origin's
 /// auto-submitting form cannot revoke a live session. Callers send `{}`.
+///
+/// Through the relay (`RelayVisit` is on that router only) the session is the
+/// account one: revoked, its cookie cleared, and the answer says where "My
+/// computers" is.
 pub async fn post_logout(
     State(ctx): State<Arc<Ctx>>,
     headers: axum::http::HeaderMap,
+    relay: Option<axum::Extension<crate::account::web::RelayVisit>>,
     Json(_body): Json<serde_json::Value>,
 ) -> Response {
+    if let Some(axum::Extension(visit)) = relay {
+        use crate::auth::cookie::{clear_cookie, read_cookie, COOKIE_NAME_SECURE};
+        let cookie = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok());
+        if let Some(sid) = read_cookie(cookie, COOKIE_NAME_SECURE) {
+            visit.sessions.revoke(&sid);
+        }
+        return (
+            [(axum::http::header::SET_COOKIE, clear_cookie(COOKIE_NAME_SECURE, true))],
+            Json(serde_json::json!({ "ok": true, "home": visit.home })),
+        )
+            .into_response();
+    }
     match ctx.password.get() {
         Some(pw) => crate::auth::login::post_logout(pw, &headers).await,
         // Reachable only under a chain without `password`, where there is no

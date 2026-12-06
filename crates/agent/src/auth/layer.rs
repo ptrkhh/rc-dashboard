@@ -18,7 +18,7 @@ pub struct GuardState {
 
 /// A rejected request says only this. Which leg failed goes to the log buffer,
 /// which sits behind the guard.
-fn unauthorized() -> Response {
+pub(crate) fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "unauthorized" }))).into_response()
 }
 
