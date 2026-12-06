@@ -316,6 +316,22 @@ test('sign out everywhere refuses older tokens and older codes', async () => {
   assert.match((await issue(db, me(w, 's1'), cw.id)).code, /^[A-Za-z0-9_-]{43}$/);
 });
 
+test('sign out everywhere also ends every open sign-in, so a refreshed token cannot ask', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test');
+  const c = await pair(db, u, S1, K1);
+  const signIn = async () => (await rows(db,
+    'insert into auth.sessions (id, user_id) values (gen_random_uuid(), $1) returning id::text as id', [u]))[0].id;
+  const s = await signIn();
+  assert.match((await issue(db, me(u, s, now()), c.id)).code, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(await rpc(db, me(u, s, now()), 'sign_out_everywhere'), { ok: true });
+  // The refreshed token keeps its sign-in but is issued after the cut-off.
+  const from = (await checkIn(db, S1)).sessions_valid_from;
+  assert.deepEqual(await issue(db, me(u, s, from + 3), c.id), { error: 'signed_out' });
+  assert.deepEqual((await checkIn(db, S1, [s])).ended, [s]);
+  // Not the time: a token issued at that moment from a new sign-in still asks.
+  assert.match((await issue(db, me(u, await signIn(), from + 3), c.id)).code, /^[A-Za-z0-9_-]{43}$/);
+});
+
 test('ended sign-ins older than 30 days are pruned', async () => {
   const db = await freshDb(); const u = await user(db, 'a@x.test');
   await pair(db, u, S1, K1);

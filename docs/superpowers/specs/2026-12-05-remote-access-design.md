@@ -661,7 +661,9 @@ session starts. It must be anyway, to sign in.
   days. The page says "up to 5 minutes". *My call.*
 - **"Sign out everywhere"** signs the account out on all devices and sets a
   time before which every computer discards its sessions at its next
-  check-in. This is the answer to a lost phone.
+  check-in. It also marks every open sign-in of the account as ended,
+  because a refreshed token keeps its sign-in but gets a new issue time.
+  This is the answer to a lost phone.
 - An account token stays usable for up to an hour after either sign-out, so
   issuing and redeeming a sign-in code both check that its sign-in still
   stands. Otherwise a lost phone could open a computer again within that

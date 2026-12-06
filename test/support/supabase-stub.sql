@@ -10,6 +10,8 @@ create schema extensions;
 create extension pgcrypto with schema extensions;
 
 create table auth.users (id uuid primary key, email text);
+-- One row per sign-in; a refreshed token keeps its sign-in's id.
+create table auth.sessions (id uuid primary key, user_id uuid not null references auth.users on delete cascade);
 
 create function auth.jwt() returns jsonb language sql stable as $$
   select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb

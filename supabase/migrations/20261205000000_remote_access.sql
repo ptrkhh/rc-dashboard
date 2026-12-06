@@ -342,10 +342,16 @@ end $$;
 revoke execute on function public.sign_out() from public, anon, authenticated;
 grant execute on function public.sign_out() to authenticated;
 
--- Signed-in user: every computer drops the sessions it opened before now.
+-- Signed-in user: every computer drops the sessions it opened before now, and
+-- every current sign-in ends too, because a refreshed token keeps its session_id
+-- but gets a new iat, which the time alone would not catch.
 create function public.sign_out_everywhere() returns jsonb
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 begin
+  delete from public.ended_signins where ended_at < now() - interval '30 days';
+  insert into public.ended_signins (account, session_id)
+    select auth.uid(), s.id::text from auth.sessions s where s.user_id = auth.uid()
+    on conflict do nothing;
   insert into public.accounts (id, sessions_valid_from) values (auth.uid(), now())
     on conflict (id) do update set sessions_valid_from = excluded.sessions_valid_from;
   return jsonb_build_object('ok', true);
