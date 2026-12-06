@@ -9,9 +9,10 @@ use axum::{
     middleware::{from_fn, from_fn_with_state, Next},
     response::Response,
     routing::{any, get},
-    Router,
+    Router, ServiceExt,
 };
 use tokio::net::TcpListener;
+use tower_layer::Layer;
 
 pub mod directory;
 pub mod route;
@@ -71,13 +72,14 @@ pub async fn run(cfg: RelayConfig, listener: TcpListener) -> std::io::Result<()>
         cfg: Arc::new(cfg),
         tunnels: Arc::default(),
     };
-    let app = Router::new()
+    let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route(cdash_tunnel::PATH, any(tunnel::handler))
         .layer(from_fn(frame_deny))
-        .with_state(relay.clone())
-        // Last, so it wraps the routes and the fallback alike: a computer's name takes
-        // every path, whatever the relay has under it.
-        .layer(from_fn_with_state(relay, route::by_host));
-    axum::serve(listener, app).await
+        .with_state(relay.clone());
+    // Wrapped around the finished router, not added with `Router::layer`: a computer's
+    // name takes every path and method before any route runs, and its answer comes back
+    // as it sent it (a method router would add `Allow` to the answer to a POST).
+    let app = from_fn_with_state(relay, route::by_host).layer(router);
+    axum::serve(listener, ServiceExt::<Request>::into_make_service(app)).await
 }

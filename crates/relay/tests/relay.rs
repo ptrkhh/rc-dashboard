@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
 use cdash_relay::Limits;
-use cdash_tunnel::{connect, sign, DialError, Nonce, BAD_OPENING, MAX_TEXT, REPLACED, SERVICE_DOWN, UNKNOWN_KEY};
+use cdash_tunnel::{connect, sign, Assigned, DialError, Nonce, BAD_OPENING, MAX_TEXT, REPLACED, SERVICE_DOWN, UNKNOWN_KEY};
 use common::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpStream, time::timeout};
@@ -97,6 +97,24 @@ async fn the_relays_own_names_get_its_own_routes() {
     }
     // Under a computer's name the same path goes to the computer.
     assert_eq!(v.get(HOST_A, "/healthz").await.2, "host-1");
+}
+
+#[tokio::test]
+async fn a_computers_answer_gets_nothing_added_by_the_relays_router() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut v = Visitor::open(&relay).await;
+    // `/healthz` is GET-only among the relay's own routes; a method router would add
+    // `Allow: GET,HEAD` to the answer to this POST. The computer's answer is its own.
+    let (status, headers, body) = v.post(HOST_A, "/healthz", "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
+    assert!(headers.get("allow").is_none(), "{headers:?}");
+    assert!(headers.get("x-frame-options").is_none(), "{headers:?}");
+    // The relay's own name still answers that POST as the relay would.
+    let (status, headers, _) = v.post("relay.test", "/healthz", "").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers["allow"], "GET,HEAD");
+    assert_eq!(headers["x-frame-options"], "DENY");
 }
 
 /// Waits for the log to hold a line that starts with `prefix`.
@@ -213,17 +231,36 @@ async fn a_bad_signature_or_an_unknown_key_is_refused() {
 
 #[tokio::test]
 async fn slow_and_oversized_openings_are_cut_off() {
+    // Nothing after the nonce: the opening timeout closes it, long before the test's own bound.
     let limits = Limits { opening_timeout: Duration::from_millis(200), ..Limits::default() };
     let relay = start_relay(limits).await;
-
-    // Nothing after the nonce: closed by the timeout, well inside the generous bound.
     let (mut ws, _) = raw_opening(&relay).await;
+    let started = Instant::now();
     assert_eq!(close_code(&mut ws).await, Some(BAD_OPENING));
+    assert!(started.elapsed() < Duration::from_secs(5), "closed after {:?}", started.elapsed());
 
-    // One byte over the cap.
-    let (mut ws, _) = raw_opening(&relay).await;
-    ws.send(Message::text("x".repeat(MAX_TEXT + 1))).await.unwrap();
-    assert_eq!(close_code(&mut ws).await, Some(BAD_OPENING));
+    // The default 10 s timeout, so only the cap can end these openings. The proof is
+    // valid, padded with JSON whitespace: one byte over is refused, exactly MAX_TEXT is not.
+    let relay = start_relay(Limits::default()).await;
+    let (pkcs8, identity) = new_key();
+    relay.dir.set(&identity, A);
+    let padded = |nonce: &str, len: usize| {
+        let json = serde_json::to_string(&sign(&pkcs8, DOMAIN, nonce).unwrap()).unwrap();
+        assert!(json.len() < len);
+        format!("{json}{}", " ".repeat(len - json.len()))
+    };
+
+    let (mut ws, nonce) = raw_opening(&relay).await;
+    ws.send(Message::text(padded(&nonce, MAX_TEXT + 1))).await.unwrap();
+    match timeout(BOUND, ws.next()).await.unwrap() {
+        Some(Ok(Message::Close(Some(frame)))) => assert_eq!(u16::from(frame.code), BAD_OPENING),
+        other => panic!("expected the 4000 close, got {other:?}"),
+    }
+
+    let (mut ws, nonce) = raw_opening(&relay).await;
+    ws.send(Message::text(padded(&nonce, MAX_TEXT))).await.unwrap();
+    let Some(Ok(Message::Text(text))) = timeout(BOUND, ws.next()).await.unwrap() else { panic!("no address") };
+    assert_eq!(serde_json::from_str::<Assigned>(text.as_str()).unwrap().address, HOST_A);
 }
 
 #[tokio::test]
