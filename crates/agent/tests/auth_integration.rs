@@ -24,6 +24,7 @@ fn cfg(dir: PathBuf, auth: AuthConfig) -> Config {
         auth: Arc::new(auth),
         password: None,
         hook_port: None,
+        account: None,
     }
 }
 

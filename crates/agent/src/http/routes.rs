@@ -517,16 +517,199 @@ pub async fn post_purge(
 /// The unused `Json` extractor is the CSRF control, not decoration: it is what
 /// answers 415 to the three CORS-simple content types, so a sibling origin's
 /// auto-submitting form cannot revoke a live session. Callers send `{}`.
+///
+/// Through the relay (`RelayVisit` is on that router only) the session is the
+/// account one: revoked, its cookie cleared, and the answer says where "My
+/// computers" is.
 pub async fn post_logout(
     State(ctx): State<Arc<Ctx>>,
     headers: axum::http::HeaderMap,
+    relay: Option<axum::Extension<crate::account::web::RelayVisit>>,
     Json(_body): Json<serde_json::Value>,
 ) -> Response {
+    if let Some(axum::Extension(visit)) = relay {
+        use crate::auth::cookie::{clear_cookie, read_cookie, COOKIE_NAME_SECURE};
+        let cookie = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok());
+        if let Some(sid) = read_cookie(cookie, COOKIE_NAME_SECURE) {
+            visit.sessions.revoke(&sid);
+        }
+        return (
+            [(axum::http::header::SET_COOKIE, clear_cookie(COOKIE_NAME_SECURE, true))],
+            Json(serde_json::json!({ "ok": true, "home": visit.home })),
+        )
+            .into_response();
+    }
     match ctx.password.get() {
         Some(pw) => crate::auth::login::post_logout(pw, &headers).await,
         // Reachable only under a chain without `password`, where there is no
         // session to revoke.
         None => Json(serde_json::json!({ "ok": true })).into_response(),
+    }
+}
+
+/// The port `serve` listens on, for the one message that names it.
+#[derive(Clone, Copy)]
+pub struct LocalPort(pub u16);
+
+/// `Host` names this computer itself: an IP literal, `localhost`, a name under
+/// `.localhost`, or the authority of `CDASH_PUBLIC_URL`. A name a stranger
+/// controls is none of these, which is what a rebound page arrives with.
+fn host_is_local(host: Option<&str>, public_url: Option<&str>) -> bool {
+    let Some(host) = host else { return false };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    }
+    .to_ascii_lowercase();
+    name.parse::<std::net::IpAddr>().is_ok()
+        || name == "localhost"
+        || name.ends_with(".localhost")
+        || public_url.and_then(crate::collect::term::authority).is_some_and(|p| p.eq_ignore_ascii_case(host))
+}
+
+/// The four `/api/remote/*` POSTs on the local router. They change what can reach
+/// this computer from outside, so only the dashboard's own page may send them: the
+/// `Origin` must be the page's (the `Json` extractor already turns away a form
+/// post). On a chain with no secret in it (`none`, `trusted-proxy`) the `Host`
+/// must also name this computer, or a page on a rebound name could link it to
+/// someone else's account. A chain with a bearer token, a Cloudflare assertion or
+/// a password already stops that page: it holds none. The relay-facing router has
+/// its own session and `Origin` checks and does not come through here.
+pub async fn remote_posts(
+    State(auth): State<Arc<crate::auth::config::AuthConfig>>,
+    port: Option<axum::Extension<LocalPort>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    // Decided before the await: a borrow of the request must not live across it.
+    match remote_refusal(&auth, port.map(|p| p.0 .0), &req) {
+        Some(e) => e.into_response(),
+        None => next.run(req).await,
+    }
+}
+
+fn remote_refusal(auth: &crate::auth::config::AuthConfig, port: Option<u16>, req: &axum::extract::Request) -> Option<ApiError> {
+    use crate::auth::config::GuardKind;
+    if req.method() != axum::http::Method::POST || !req.uri().path().starts_with("/api/remote/") {
+        return None;
+    }
+    let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok());
+    let (origin, host) = (header(axum::http::header::ORIGIN), header(axum::http::header::HOST));
+    let public = std::env::var("CDASH_PUBLIC_URL").ok();
+    if !origin_allowed(origin, host, public.as_deref()) {
+        return Some(ApiError { status: StatusCode::FORBIDDEN, message: "This request did not come from the dashboard's own page.".into() });
+    }
+    let has_secret = auth.guards.iter().any(|g| matches!(g, GuardKind::Bearer | GuardKind::CfAccess | GuardKind::Password));
+    if !has_secret && !host_is_local(host, public.as_deref()) {
+        let port = port.unwrap_or(super::serve::DEFAULT_PORT);
+        return Some(ApiError {
+            status: StatusCode::FORBIDDEN,
+            message: format!("Open the dashboard at http://127.0.0.1:{port}, or run cdash-agent link <code>."),
+        });
+    }
+    None
+}
+
+fn remote_account(ctx: &Ctx) -> Result<&Arc<crate::account::Account>, ApiError> {
+    ctx.account.get().ok_or(ApiError {
+        status: StatusCode::NOT_FOUND,
+        message: crate::account::config::UNAVAILABLE.into(),
+    })
+}
+
+fn link_error(a: &crate::account::Account, e: crate::account::link::LinkError) -> ApiError {
+    use crate::account::link::LinkError::*;
+    let status = match &e {
+        AlreadyLinked | Cap(_) => StatusCode::CONFLICT,
+        BadCode => StatusCode::BAD_REQUEST,
+        Unreachable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError { status, message: crate::account::link::explain(&e, &a.cfg.relay_domain) }
+}
+
+/// Where remote access stands, for the dialog. Never a secret: the link's
+/// `host_secret` and tunnel key stay in `cdash-remote.json`. `home` (where "My
+/// computers" is) is there only through the relay, whose router adds `RelayVisit`.
+pub async fn get_remote(
+    State(ctx): State<Arc<Ctx>>,
+    relay: Option<axum::Extension<crate::account::web::RelayVisit>>,
+) -> Response {
+    let Some(a) = ctx.account.get() else {
+        return Json(serde_json::json!({ "available": false })).into_response();
+    };
+    let mut v = serde_json::json!({ "available": true, "status": *a.status.borrow(), "via_relay": relay.is_some() });
+    if let Ok(Some(st)) = crate::account::state::load(&a.claude_dir) {
+        v["address"] = st.address.into();
+        v["owner_email"] = st.owner_email.into();
+    }
+    if let Some(axum::Extension(visit)) = relay {
+        v["home"] = visit.home.into();
+    }
+    Json(v).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct CodeBody {
+    code: String,
+}
+
+/// Whose account a pairing code belongs to; nothing is linked or used up.
+pub async fn post_remote_code(State(ctx): State<Arc<Ctx>>, Json(body): Json<CodeBody>) -> Result<Response, ApiError> {
+    let a = remote_account(&ctx)?;
+    let email = crate::account::link::whose(a, &body.code).await.map_err(|e| link_error(a, e))?;
+    Ok(Json(serde_json::json!({ "email": email })).into_response())
+}
+
+pub async fn post_remote_link(State(ctx): State<Arc<Ctx>>, Json(body): Json<CodeBody>) -> Result<Response, ApiError> {
+    use crate::account::{link, RemoteStatus};
+    let a = remote_account(&ctx)?;
+    let st = {
+        let _one_at_a_time = a.link_lock.lock().await;
+        link::link(a, &body.code, &link::hostname()).await.map_err(|e| link_error(a, e))?
+    };
+    a.check_now.notify_one();
+    // The answer waits for the supervisor to take the link up, so that the status the
+    // dialog reads next is the new one. Nothing hangs on it: it only ever gives up.
+    let mut seen = a.status.subscribe();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), seen.wait_for(|s| *s != RemoteStatus::NotLinked)).await;
+    Ok(Json(serde_json::json!({ "ok": true, "address": st.address })).into_response())
+}
+
+/// Through the relay this ends the very connection that asks; the page asks first.
+pub async fn post_remote_unlink(State(ctx): State<Arc<Ctx>>, Json(_body): Json<serde_json::Value>) -> Result<Response, ApiError> {
+    let a = remote_account(&ctx)?;
+    {
+        let _one_at_a_time = a.link_lock.lock().await;
+        crate::account::link::unlink(a).await.map_err(|e| link_error(a, e))?;
+    }
+    a.check_now.notify_one();
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
+}
+
+/// "Use this computer" after another copy took over the address.
+pub async fn post_remote_use_here(State(ctx): State<Arc<Ctx>>, Json(_body): Json<serde_json::Value>) -> Result<Response, ApiError> {
+    remote_account(&ctx)?.use_here.notify_one();
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::host_is_local;
+
+    #[test]
+    fn only_this_computers_own_names_are_local() {
+        for h in ["127.0.0.1:23274", "127.0.0.1", "[::1]:23274", "192.168.1.5:80", "localhost:23274", "LOCALHOST", "pc.localhost:1"] {
+            assert!(host_is_local(Some(h), None), "{h}");
+        }
+        for h in ["evil.test:23274", "evil.test", "localhost.evil.test", "127.0.0.1.evil.test:1", "notlocalhost", "::1", ""] {
+            assert!(!host_is_local(Some(h), None), "{h}");
+        }
+        assert!(!host_is_local(None, None));
+        // `CDASH_PUBLIC_URL`'s authority is the owner's own name for it.
+        assert!(host_is_local(Some("dash.example.com"), Some("https://dash.example.com/")));
+        assert!(host_is_local(Some("Dash.Example.com:8443"), Some("https://dash.example.com:8443")));
+        assert!(!host_is_local(Some("evil.test"), Some("https://dash.example.com")));
     }
 }
 

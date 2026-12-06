@@ -33,6 +33,15 @@ pub struct Config {
     pub password: Option<crate::auth::login::PasswordState>,
     /// Where the hook listener binds on 127.0.0.1; `None` runs none.
     pub hook_port: Option<u16>,
+    /// `None` when this build has no account service: remote access is off.
+    pub account: Option<crate::account::config::AccountConfig>,
+}
+
+/// `CLAUDE_DIR`, else `~/.claude`.
+pub fn claude_dir_from_env() -> PathBuf {
+    std::env::var("CLAUDE_DIR").map(PathBuf::from).unwrap_or_else(|_| {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string())).join(".claude")
+    })
 }
 
 crate::guarded_routes! {
@@ -60,6 +69,11 @@ crate::guarded_routes! {
     post "/api/kill" => routes::post_kill,
     post "/api/purge" => routes::post_purge,
     post "/api/logout" => routes::post_logout,
+    get "/api/remote" => routes::get_remote,
+    post "/api/remote/code" => routes::post_remote_code,
+    post "/api/remote/link" => routes::post_remote_link,
+    post "/api/remote/unlink" => routes::post_remote_unlink,
+    post "/api/remote/use-here" => routes::post_remote_use_here,
 }
 
 impl Config {
@@ -71,7 +85,6 @@ impl Config {
     /// origin.
     pub fn from_env() -> Result<Self, String> {
         let auth = crate::auth::config::config_from_env()?;
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
         // Same principle as CDASH_AUTH below: a typo is refused, not defaulted.
         // `CDASH_BIND=0.0.0..1` silently becoming loopback also flips the
         // cookie policy `boot::decide` derives from this value.
@@ -108,15 +121,14 @@ impl Config {
                 Err(_) => DEFAULT_PORT,
                 Ok(p) => p.parse().map_err(|_| format!("PORT: not a port number: {p:?}"))?,
             },
-            claude_dir: std::env::var("CLAUDE_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from(&home).join(".claude")),
+            claude_dir: claude_dir_from_env(),
             disk_extra: std::env::var("DISK_EXTRA").ok().filter(|s| !s.is_empty()),
             auth: Arc::new(auth),
             hook_port: match std::env::var("CDASH_HOOK_PORT") {
                 Err(_) => Some(DEFAULT_HOOK_PORT),
                 Ok(p) => Some(p.parse().map_err(|_| format!("CDASH_HOOK_PORT: not a port number: {p:?}"))?),
             },
+            account: crate::account::config::AccountConfig::from_env(),
         })
     }
 }
@@ -125,7 +137,7 @@ impl Config {
 /// ETag makes every cache in between (browser, Cloudflare) ask before reusing
 /// a copy, so a page from a new build never runs with an old stylesheet, and
 /// an unchanged asset costs a 304.
-async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap) -> Response {
+pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap) -> Response {
     let path = uri.0.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     // ponytail: fixed asset list must track public/; generate it in build.rs if it grows.
@@ -177,6 +189,10 @@ async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap) -> Respons
         "icon-maskable.png" => (
             "image/png",
             include_bytes!("../../../../public/icon-maskable.png"),
+        ),
+        "remote.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/remote.js"),
         ),
         "transport/backoff.js" => (
             "text/javascript; charset=utf-8",
@@ -299,10 +315,12 @@ pub fn router(
     password: Option<crate::auth::login::PasswordState>,
     cf: Option<Arc<crate::auth::cfaccess::CfState>>,
 ) -> Router {
-    let st = GuardState { auth, log: Arc::clone(&ctx.host.log), password: password.clone(), cf };
+    let st = GuardState { auth: Arc::clone(&auth), log: Arc::clone(&ctx.host.log), password: password.clone(), cf };
 
+    // The guard is the outer layer: a request it refuses never reaches `remote_posts`.
     let guarded = guarded_router()
         .fallback_service(Router::new().fallback(get(embedded_asset)))
+        .layer(axum::middleware::from_fn_with_state(auth, routes::remote_posts))
         .layer(axum::middleware::from_fn_with_state(st, guard_mw))
         .with_state(ctx);
 
@@ -328,7 +346,17 @@ pub fn router(
         };
     }
 
-    unauth.merge(guarded)
+    // Outermost, so that no answer of the merged router (a 404, the guard's
+    // 302, a refused extractor) leaves without it.
+    unauth.merge(guarded).layer(axum::middleware::from_fn(frame_deny))
+}
+
+/// `X-Frame-Options: DENY` on every answer: nothing frames the dashboard, and
+/// a frame on a neighbouring address would arrive signed in.
+pub async fn frame_deny(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut().insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+    res
 }
 
 /// Bind, start serving on a background task, and return the bound address.
@@ -389,9 +417,15 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
         crate::auth::cfaccess::spawn_refresh(cf, Arc::clone(&ctx.host.log));
     }
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    if let Some(acfg) = cfg.account {
+        let account = crate::account::Account::new(acfg, ctx.claude_dir.clone());
+        let _ = ctx.account.set(Arc::clone(&account));
+        crate::account::spawn(account, Arc::clone(&ctx), stop_rx.clone());
+    }
     // The notify streams end on this signal; see `routes::get_notify`.
     let app = router(Arc::clone(&ctx), Arc::clone(&cfg.auth), cfg.password.clone(), cf)
-        .layer(axum::Extension(stop_rx.clone()));
+        .layer(axum::Extension(stop_rx.clone()))
+        .layer(axum::Extension(routes::LocalPort(addr.port())));
     crate::chat::notify::spawn(Arc::clone(&ctx), stop_rx.clone());
     // ponytail: one sweeper per serve() call; an embedder that restarts the server in-process starts a second one, which is harmless.
     tokio::spawn(crate::chat::media::sweep_daily());
@@ -470,6 +504,7 @@ pub(crate) mod tests {
             ),
             password: None,
             hook_port: None,
+            account: None,
         }
     }
 

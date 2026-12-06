@@ -214,6 +214,8 @@
     x.base = httpBase(url);
     const ws = new WebSocket(url);
     x.ws = ws;
+    let opened = false;
+    ws.onopen = () => { opened = true; };
     ws.onmessage = e => {
       if (c !== x || x.ws !== ws) return;
       let f;
@@ -242,6 +244,7 @@
       cdashMenu.lost();
       if (e.code === 4000) { x.done = true; x.link = ''; schedule(); return; }
       if (e.code === 4002) { connect(); return; } // fell behind: catch up from the last position now
+      if (!opened) x.opts.api?.('/api/hostinfo')?.catch(() => {}); // a refused upgrade says only 1006: ask over fetch, which 401s into a reload
       retry(x);
     };
   }

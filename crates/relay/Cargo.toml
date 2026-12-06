@@ -1,0 +1,30 @@
+[package]
+name = "cdash-relay"
+version.workspace = true
+license.workspace = true
+edition = "2021"
+rust-version = "1.94.1"
+
+[lib]
+name = "cdash_relay"
+path = "src/lib.rs"
+
+[dependencies]
+cdash-tunnel = { path = "../tunnel" }
+axum = "0.8.9"
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros"] }
+tokio-tungstenite = "0.29"
+tokio-yamux = "0.3.21"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json"] }
+serde_json = "1"
+base64 = "0.22"
+ring = "0.17.14"
+futures-util = "0.3"
+tower-layer = "0.3"
+
+[dev-dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+http-body-util = "0.1"
+serde_json = "1"

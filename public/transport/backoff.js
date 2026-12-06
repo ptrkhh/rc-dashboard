@@ -16,5 +16,10 @@
        401/403 are terminal — the user must act. Throttling (429) and every
        other failure are transient and must back off, never halt. */
     outcomeFor: status => (status === 401 || status === 403 ? 'auth' : 'fail'),
+    /* A 401 means the account session behind the relay ended: one reload lets the
+       relay ask for a new sign-in. A second 401 within a minute of that reload means
+       signing in did not help, and another reload would only loop. */
+    reloadFor: (status, lastReloadAt, now) =>
+      status !== 401 ? null : lastReloadAt != null && now - lastReloadAt < 60000 ? 'refused' : 'reload',
   };
 })(typeof globalThis === 'undefined' ? this : globalThis);

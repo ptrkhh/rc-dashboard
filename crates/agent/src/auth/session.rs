@@ -9,6 +9,14 @@ use std::time::{Duration, Instant};
 pub const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 pub const SID_BYTES: usize = 32;
 
+/// A session id: `SID_BYTES` of CSPRNG output, base64url unpadded. Account
+/// sessions use the same format.
+pub fn new_sid() -> String {
+    let mut raw = [0u8; SID_BYTES];
+    getrandom::fill(&mut raw).expect("the OS CSPRNG must be available");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+}
+
 /// An opaque id in a map. A stateless token would need a signature, a pinned
 /// algorithm, and a re-checked expiry, and still could not be revoked.
 #[derive(Default)]
@@ -26,9 +34,7 @@ impl Sessions {
     }
 
     pub fn mint_with_expiry(&self, expires_at: Instant) -> String {
-        let mut raw = [0u8; SID_BYTES];
-        getrandom::fill(&mut raw).expect("the OS CSPRNG must be available");
-        let sid = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        let sid = new_sid();
         self.map.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), expires_at);
         sid
     }

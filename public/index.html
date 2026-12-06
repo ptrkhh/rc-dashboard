@@ -43,6 +43,8 @@
       <button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>
       <button id="rc-toggle" class="icon-btn" type="button" role="switch" aria-checked="true" aria-label="Remote Control: register sessions with claude.ai" hidden></button>
       <button id="codec-toggle" class="icon-btn" type="button" aria-label="Browser stream codec"></button>
+      <button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>
+      <button id="relay-signout" class="icon-btn" type="button" aria-label="Sign out" title="Sign out" hidden></button>
       <button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>
     </div>
@@ -96,6 +98,16 @@
       <div class="picker-current"><span class="picker-current-label">Selected</span><span id="picker-current" class="picker-current-path">/</span></div>
       <button id="picker-select" class="btn btn-primary" type="button">Use this folder</button>
     </div>
+  </div>
+</dialog>
+
+<dialog id="remote" class="dialog" aria-label="Remote access">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 class="dialog-title">Remote access</h2>
+      <button id="remote-close" class="icon-btn" type="button" aria-label="Close"></button>
+    </div>
+    <div id="remote-body"></div>
   </div>
 </dialog>
 
@@ -300,6 +312,7 @@
 <script src="chat/sheets.js"></script>
 <script src="chat/attach.js"></script>
 <script src="chat/view.js"></script>
+<script src="remote.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

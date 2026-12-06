@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff; --fg: #1b1f24; --muted: #57606a; --line: #d0d7de; --accent: #0b5cad;
+  --online: #1a7f37; --connecting: #9a6700; --offline: #57606a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --fg: #e6edf3; --muted: #9da7b3; --line: #30363d; --accent: #4493f8;
+    --online: #3fb950; --connecting: #d29922; --offline: #9da7b3;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.1rem; margin: 2rem 0 .25rem; }
+.who, .account p { color: var(--muted); margin: .25rem 0 .75rem; }
+.notice { margin: .75rem 0; font-weight: 600; }
+.notice:empty { margin: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+button {
+  font: inherit; min-height: 2.5rem; padding: .35rem .9rem; border-radius: .4rem; cursor: pointer;
+  color: var(--fg); background: transparent; border: 1px solid var(--line);
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: .6; cursor: default; }
+.computers { list-style: none; margin: 1rem 0; padding: 0; border-top: 1px solid var(--line); }
+.computers li {
+  display: grid; grid-template-columns: 1fr auto; gap: .25rem .75rem; align-items: center;
+  padding: .75rem 0; border-bottom: 1px solid var(--line);
+}
+.name { font-weight: 600; overflow-wrap: anywhere; }
+.state { grid-column: 1; color: var(--muted); }
+.state.online { color: var(--online); }
+.state.connecting { color: var(--connecting); }
+.computers .actions { grid-column: 2; grid-row: 1 / span 2; justify-content: flex-end; }
+.add { margin: 1rem 0; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: .4rem; }
+.command {
+  display: block; margin: .5rem 0; padding: .5rem .75rem; border-radius: .4rem; border: 1px solid var(--line);
+  font: 1rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: all;
+}
+@media (max-width: 30rem) {
+  .computers li { grid-template-columns: 1fr; }
+  .computers .actions { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+}

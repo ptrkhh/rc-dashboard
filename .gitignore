@@ -8,6 +8,7 @@ target/
 # re-include anything under an excluded parent directory.
 docs/*
 !docs/screenshots/
+!docs/relay.md
 !docs/superpowers/
 docs/superpowers/*
 !docs/superpowers/specs/

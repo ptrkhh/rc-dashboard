@@ -48,6 +48,8 @@ const ICONS = {
   bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
   bellOff: svg('<path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M18.6 13A17 17 0 0 1 18 8a6 6 0 0 0-9.3-5"/><path d="M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M2 2l20 20"/>'),
   cloud: svg('<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>'),
+  link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
+  logout: svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>'),
   cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
 };
@@ -296,6 +298,22 @@ const invoke = (...a) => {
   return f(...a);
 };
 
+/* Through the relay, a 401 means the account session ended. One reload lets the relay ask
+   for a new sign-in; a 401 straight after that reload says so instead of looping. */
+let reloading = false;
+const RELOAD_KEY = 'cdash-reload-at';
+function sessionLost() {
+  if (reloading) return;
+  let last = null, kept = true;
+  try { last = sessionStorage.getItem(RELOAD_KEY); last = last == null ? null : Number(last); } catch { kept = false; }
+  const now = Date.now();
+  if (kept && cdashBackoff.reloadFor(401, last, now) === 'reload') {
+    try { sessionStorage.setItem(RELOAD_KEY, String(now)); } catch { kept = false; }
+  } else kept = false; // refused, or no way to remember it: a reload could loop
+  if (kept) { reloading = true; location.reload(); return; }
+  toast('The server still refuses after signing in', { label: 'Sign in again', run: () => location.reload() });
+}
+
 async function api(path, body) {
   if (isTauri) {
     let res;
@@ -320,6 +338,7 @@ async function api(path, body) {
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401) sessionLost();
     const err = new Error(data.error || res.statusText);
     err.status = res.status;
     throw err;
@@ -723,6 +742,8 @@ async function termConnect() {
   ws.onmessage = e => { if (typeof e.data !== 'string') t.xterm.write(new Uint8Array(e.data)); };
   ws.onclose = e => {
     if (term !== t || t.ws !== ws) return; // the UI closed it, or a newer socket replaced it
+    // A refused upgrade says nothing but 1006, and polling pauses under an overlay: ask over fetch, which 401s into a reload.
+    if (!opened) api('/api/hostinfo').catch(() => {});
     t.ws = null;
     if (e.code === 4000) return termStatus('Session ended', false);
     if (e.code === 4001) return termStatus('Disconnected', true);
@@ -1144,6 +1165,7 @@ async function browserConnect() {
   ws.onmessage = e => browserOnMessage(v, ws, e.data);
   ws.onclose = e => {
     if (browserView !== v || v.ws !== ws) return; // the UI closed it, or a newer socket replaced it
+    if (!opened) api('/api/hostinfo').catch(() => {}); // as for the terminal
     v.ws = null;
     v.active = null;
     v.want = null;
@@ -1425,6 +1447,16 @@ wide.addEventListener('change', () => {
   chatFull = !wide.matches;
   if (!chatFull) poll();
 });
+
+/* Remote access: the dialog lives in remote.js and talks through api(). Through the relay a visitor also gets Sign out. */
+cdashRemote.api = api;
+$('#remote-toggle').innerHTML = ICONS.link;
+$('#remote-toggle').onclick = () => cdashRemote.open();
+$('#remote-close').innerHTML = ICONS.x;
+$('#remote-close').onclick = () => $('#remote').close();
+$('#relay-signout').innerHTML = ICONS.logout;
+$('#relay-signout').onclick = () => cdashRemote.signOut().catch(e => toast(e.message));
+api('/api/remote').then(r => { $('#relay-signout').hidden = !r.via_relay; }).catch(() => {});
 
 /* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */
 let remoteControl = true;
