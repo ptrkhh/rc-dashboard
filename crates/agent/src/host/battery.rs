@@ -21,7 +21,7 @@ pub async fn battery_status(runner: &Runner) -> Option<Battery> {
                 .await,
         );
     }
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
         let wsl = std::env::var_os("WSL_INTEROP").is_some()
             || std::fs::read_to_string("/proc/sys/kernel/osrelease")
                 .unwrap_or_default()
@@ -103,11 +103,11 @@ fn parse_pmset(out: &str) -> Option<Battery> {
 }
 
 fn linux_battery(root: &Path) -> Option<Battery> {
-    let supplies: Vec<_> = std::fs::read_dir(root)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
+    let supplies: Vec<_> = match std::fs::read_dir(root) {
+        Ok(dir) => dir.filter_map(Result::ok).map(|e| e.path()).collect(),
+        // Android's SELinux denies listing this directory but allows reading its standard entries.
+        Err(_) => ["battery", "ac", "usb", "wireless"].map(|n| root.join(n)).into(),
+    };
     let text = |path: &Path, field: &str| {
         std::fs::read_to_string(path.join(field))
             .ok()
@@ -213,6 +213,30 @@ mod tests {
         write(&bat, "present", "1\n");
         write(&bat, "scope", "Device\n");
         assert_eq!(linux_battery(&root), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn android_reads_standard_entries_when_listing_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cdash-battery-android-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, field, value) in [
+            ("battery", "type", "Battery"),
+            ("battery", "capacity", "11"),
+            ("battery", "status", "Discharging"),
+            ("usb", "type", "USB"),
+            ("usb", "online", "0"),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(field), value).unwrap();
+        }
+        // Search-only: the entries resolve by name but read_dir fails (except as root).
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o311)).unwrap();
+        assert_eq!(linux_battery(&root), reading(11, false));
+        std::fs::write(root.join("usb/online"), "1").unwrap();
+        assert_eq!(linux_battery(&root), reading(11, true));
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }
