@@ -72,9 +72,13 @@ impl AccountSessions {
     /// before `valid_from` ("sign out everywhere"). Both times are whole
     /// seconds from the database clock, so `<=` is deliberate: a sign-in made
     /// in the same second as the sign-out cannot be told from one before it.
-    /// Returns how many went.
+    /// Returns how many live sessions went: the expired are swept first and not
+    /// counted, as the caller restarts the tunnel on a count above 0 and
+    /// nothing that was already closed to visitors is worth that.
     pub fn drop_ended(&self, ended: &[String], valid_from: i64) -> usize {
         let mut map = self.lock();
+        let now = Instant::now();
+        map.retain(|_, g| g.expires > now);
         let before = map.len();
         map.retain(|_, g| !ended.contains(&g.signin) && g.issued_at > valid_from);
         before - map.len()
@@ -156,5 +160,23 @@ mod tests {
         assert_eq!(s.drop_ended(&["nobody".to_string()], 0), 0);
         assert_eq!(s.drop_ended(&["s1".to_string()], 0), 2);
         assert!(s.signins().is_empty());
+    }
+
+    #[test]
+    fn drop_ended_sweeps_the_expired_without_counting_them() {
+        let s = AccountSessions::default();
+        let past = Instant::now() - Duration::from_secs(1);
+        // Expired, and its sign-in ended and its time is before the cutoff: still not counted.
+        let gone = s.mint_until("s1", 1, past);
+        // Expired and unrelated to the answer: swept all the same.
+        let idle = s.mint_until("s2", 500, past);
+        let live = s.mint("s3", 500);
+        assert_eq!(s.drop_ended(&["s1".to_string()], 100), 0);
+        assert!(!s.is_valid(&gone) && !s.is_valid(&idle));
+        assert!(s.is_valid(&live));
+        assert_eq!(s.lock().len(), 1, "the expired entries are out of the map");
+        // A live session in the same answer still counts.
+        s.mint("s1", 500);
+        assert_eq!(s.drop_ended(&["s1".to_string()], 100), 1);
     }
 }

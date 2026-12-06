@@ -136,19 +136,32 @@ impl Service {
         struct R {
             linked: bool,
             name: Option<String>,
-            #[serde(default)]
-            sessions_valid_from: i64,
-            #[serde(default)]
-            ended: Vec<String>,
+            sessions_valid_from: Option<i64>,
+            ended: Option<Vec<String>>,
         }
         let r: R = self
             .call("check_in", json!({"secret": secret, "signins": signins}))
             .await?;
+        if !r.linked {
+            return Ok(CheckIn {
+                linked: false,
+                name: None,
+                sessions_valid_from: 0,
+                ended: Vec::new(),
+            });
+        }
+        // The SQL always gives both. Read as 0 or empty, a missing one would keep
+        // every session open: a malformed answer is no answer, and changes nothing.
+        let (Some(sessions_valid_from), Some(ended)) = (r.sessions_valid_from, r.ended) else {
+            return Err(unreachable(
+                "the account service's answer is not what was expected",
+            ));
+        };
         Ok(CheckIn {
-            linked: r.linked,
+            linked: true,
             name: r.name,
-            sessions_valid_from: r.sessions_valid_from,
-            ended: r.ended,
+            sessions_valid_from,
+            ended,
         })
     }
 

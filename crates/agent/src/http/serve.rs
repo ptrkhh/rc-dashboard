@@ -406,6 +406,11 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
         crate::auth::cfaccess::spawn_refresh(cf, Arc::clone(&ctx.host.log));
     }
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    if let Some(acfg) = cfg.account {
+        let account = crate::account::Account::new(acfg, ctx.claude_dir.clone());
+        let _ = ctx.account.set(Arc::clone(&account));
+        crate::account::spawn(account, Arc::clone(&ctx), stop_rx.clone());
+    }
     // The notify streams end on this signal; see `routes::get_notify`.
     let app = router(Arc::clone(&ctx), Arc::clone(&cfg.auth), cfg.password.clone(), cf)
         .layer(axum::Extension(stop_rx.clone()));

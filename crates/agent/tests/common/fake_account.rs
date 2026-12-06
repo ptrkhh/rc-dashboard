@@ -57,6 +57,8 @@ struct Inner {
     ended: Vec<String>,
     valid_from: i64,
     down: bool,
+    /// Said to every `check_in`, whatever the computer, in place of the real answer.
+    check_in_answer: Option<Value>,
     last_link: Option<LinkCall>,
     seq: usize,
 }
@@ -144,6 +146,11 @@ impl FakeAccount {
         self.shared.inner.lock().unwrap().down = down;
     }
 
+    /// Every `check_in` answers `answer` as it is, until `None`: for answers the SQL never gives.
+    pub fn set_check_in_answer(&self, answer: Option<Value>) {
+        self.shared.inner.lock().unwrap().check_in_answer = answer;
+    }
+
     pub fn last_link(&self) -> Option<LinkCall> {
         self.shared.inner.lock().unwrap().last_link.clone()
     }
@@ -229,6 +236,9 @@ fn answer(g: &mut Inner, function: &str, body: &[u8]) -> Option<Value> {
         "link_computer" => link_computer(g, serde_json::from_slice(body).ok()?),
         "check_in" => {
             let a: CheckIn = serde_json::from_slice(body).ok()?;
+            if let Some(v) = &g.check_in_answer {
+                return Some(v.clone());
+            }
             let Some(c) = g
                 .computers
                 .iter()
