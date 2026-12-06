@@ -16,7 +16,7 @@
   let holder; // the signed-in view's list, add panel and add button
   let addBox;
   let addButton;
-  let pairing = null; // the last pairing code and when it stops working, shown again until then
+  let pairing = null; // the last pairing code, when it stops working and the computers that existed when it was made
 
   // What the list shows, so a refresh that finds nothing new leaves the buttons alone.
   let shown = '';
@@ -204,16 +204,24 @@
     holder.append(ul);
   }
 
+  /* Reads the list and draws it if it changed. True when the list was read. */
   async function refresh() {
     const res = await ask(db.from('computers').select('id,name,address,last_seen'));
-    if (explain(res)) { stale = true; await failed(res); return; }
+    if (explain(res)) { stale = true; await failed(res); return false; }
     if (stale) { stale = false; say(''); }
     const list = [...(res.data || [])].sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
-    // A computer that has just linked used its code up.
-    if (pairing && list.some(c => !byId.has(c.id))) pairing = null;
+    // A computer that was not there when the code was made has linked, and may have used it up.
+    if (pairing && list.some(c => !pairing.ids.has(c.id))) {
+      pairing = null;
+      if (timer !== null) {
+        closeAdd(); // the panel must not go on showing a code that no longer works
+        tell('A new computer appeared in your list. Choose "Add a computer" for a fresh code.');
+      }
+    }
     const now = JSON.stringify(list);
     if (now !== shown) { shown = now; draw(list); }
     list.forEach(probe);
+    return true;
   }
 
   async function rename(c) {
@@ -237,14 +245,18 @@
   }
   async function toggleAdd() {
     if (timer !== null) return closeAdd();
+    // Nothing reads the list while this panel is shut, so a computer may have linked with the code
+    // since: read it now, before deciding whether the code can be shown again.
+    if (!(await refresh())) return;
     // Each code counts against the account's five unused ones, so one still good is shown again.
     if (!pairing || pairing.expires <= Date.now()) {
       const asked = Date.now(); // the code is made after this moment, so it lasts at least this long
+      const ids = new Set(byId.keys()); // the computers there before it: any other has linked since
       const res = await ask(db.rpc('new_pairing_code'));
       if (await failed(res)) return;
       const fresh = res.data && res.data.code;
       if (typeof fresh !== 'string') return say(GENERIC);
-      pairing = { code: fresh, expires: asked + CODE_LIFE };
+      pairing = { code: fresh, expires: asked + CODE_LIFE, ids };
     }
     const { code } = pairing;
     addBox.textContent = '';

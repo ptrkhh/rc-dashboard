@@ -551,34 +551,148 @@ test('Add a computer: the code, the command, and a list refresh every 5 s only w
   });
 });
 
-test('a pairing code is asked for again only when it ran out or a computer used it up', async () => {
-  let n = 0;
+// What the pairing tests share: codes numbered in the order they are made, and a list the service
+// answers from `rows`, which a test changes to make a computer "link".
+function pairingHarness() {
+  const made = { n: 0 };
   const rows = [A()];
-  const rpc = { new_pairing_code: () => ok({ code: `CODE-000${++n}-XXXX` }) };
+  return {
+    made, rows,
+    opts: {
+      rpc: { new_pairing_code: () => ok({ code: `CODE-000${++made.n}-XXXX` }) },
+      selectResult: () => ok(rows.map(c => ({ ...c }))),
+    },
+  };
+}
+const openAdd = async w => { await w.button('Add a computer').click(); return w.text(); };
+const closeAdd = w => w.button('Close').click();
+
+test('a pairing code is shown again while it is good, and replaced once it has run out', async () => {
+  const { made, opts } = pairingHarness();
   const real = Date.now;
   let later = 0;
   Date.now = () => real() + later;
   try {
-    await visit({ rpc, selectResult: () => ok(rows.map(c => ({ ...c }))) }, async w => {
+    await visit(opts, async w => {
       await w.until(() => w.row('Laptop'), 'the list');
-      const open = async () => { await w.button('Add a computer').click(); return w.text(); };
-      const close = () => w.button('Close').click();
-      assert.match(await open(), /CODE-0001-XXXX/);
-      await close();
+      assert.match(await openAdd(w), /CODE-0001-XXXX/);
+      await closeAdd(w);
       later = 9 * 60e3;
-      assert.match(await open(), /CODE-0001-XXXX/, 'nine minutes on, it still works');
-      await close();
-      assert.equal(n, 1);
+      assert.match(await openAdd(w), /CODE-0001-XXXX/, 'nine minutes on, it still works');
+      await closeAdd(w);
+      assert.equal(made.n, 1);
       later = 11 * 60e3;
-      assert.match(await open(), /CODE-0002-XXXX/, 'eleven minutes on, it has run out');
-      // A computer appears in the list: it linked, so it used the code up.
-      rows.push(B());
-      await w.timers[w.timers.length - 1].fn();
-      await close();
-      assert.match(await open(), /CODE-0003-XXXX/);
-      assert.equal(w.did('rpc').filter(c => c[1] === 'new_pairing_code').length, 3);
+      assert.match(await openAdd(w), /CODE-0002-XXXX/, 'eleven minutes on, it has run out');
+      assert.equal(made.n, 2);
     });
   } finally { Date.now = real; }
+});
+
+test('open, close, reopen with nothing new in the list: the same code, no second one made', async () => {
+  const { made, opts } = pairingHarness();
+  await visit(opts, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    await closeAdd(w);
+    const text = await openAdd(w);
+    assert.match(text, /CODE-0001-XXXX/);
+    assert.equal(made.n, 1);
+    assert.ok(w.find('code', 'cdash-agent link CODE-0001-XXXX').length === 1);
+  });
+});
+
+test('a computer linked while the panel was shut: reopening makes a new code and never shows the old one', async () => {
+  const { made, rows, opts } = pairingHarness();
+  await visit(opts, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    await closeAdd(w);
+    assert.equal(w.timers[0].cleared, true, 'nothing reads the list while the panel is shut');
+    rows.push(B()); // `cdash-agent link CODE-0001-XXXX` ran, and used the code up
+    const text = await openAdd(w);
+    assert.equal(made.n, 2);
+    assert.ok(!text.includes('CODE-0001-XXXX'), 'a used code is not shown');
+    assert.match(text, /CODE-0002-XXXX/);
+    assert.ok(w.row('<img'), 'the list shows the new computer');
+    // That code is shown again from now on, since nothing new has linked since it was made.
+    await closeAdd(w);
+    assert.match(await openAdd(w), /CODE-0002-XXXX/);
+    assert.equal(made.n, 2);
+  });
+});
+
+test('a computer linking while the panel is open: the old code stops being shown', async () => {
+  const { made, rows, opts } = pairingHarness();
+  await visit(opts, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    rows.push(B());
+    await w.timers[0].fn(); // the 5 s tick
+    assert.ok(!w.text().includes('CODE-0001-XXXX'), 'the used code is gone from the panel');
+    assert.equal(w.timers[0].cleared, true);
+    assert.ok(w.button('Add a computer'), 'the panel is shut');
+    assert.match(w.text(), /A new computer appeared in your list\./);
+    assert.ok(w.row('<img'));
+    assert.equal(made.n, 1, 'no code is made without being asked for');
+    assert.match(await openAdd(w), /CODE-0002-XXXX/);
+  });
+});
+
+test('a computer that was in the list when the code was made never makes it look used', async () => {
+  const { made, rows, opts } = pairingHarness();
+  rows.push(B());
+  await visit(opts, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    rows.pop(); // a computer was removed
+    rows[0].name = 'Desk'; // another was renamed
+    await w.timers[0].fn();
+    assert.match(w.text(), /CODE-0001-XXXX/, 'the panel still shows it');
+    assert.equal(w.timers[0].cleared, false);
+    // ...and a read that has it back again is not a computer that has just linked.
+    rows.push(B());
+    await w.timers[0].fn();
+    assert.match(w.text(), /CODE-0001-XXXX/);
+    assert.equal(w.timers[0].cleared, false);
+    await closeAdd(w);
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    assert.equal(made.n, 1);
+  });
+});
+
+test('"Add a computer" clicked before the first list has loaded does not lose the code when it does', async () => {
+  const { made, rows, opts } = pairingHarness();
+  let first = null;
+  let reads = 0;
+  const selectResult = () => {
+    if (reads++ > 0) return opts.selectResult();
+    return new Promise(resolve => { first = () => resolve(opts.selectResult()); }); // the page's own first read, held back
+  };
+  await visit({ ...opts, selectResult }, async w => {
+    await w.until(() => w.button('Add a computer') && first, 'the first read is out');
+    assert.equal(w.row('Laptop'), undefined, 'the list has not loaded');
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    first(); // the first read comes back now
+    await w.until(() => w.row('Laptop'), 'the list');
+    for (let i = 0; i < 5; i++) await w.tick();
+    assert.match(w.text(), /CODE-0001-XXXX/, 'still shown');
+    assert.equal(w.timers[0].cleared, false, 'the panel stays open');
+    await closeAdd(w);
+    assert.match(await openAdd(w), /CODE-0001-XXXX/);
+    assert.equal(made.n, 1);
+    assert.deepEqual(rows.map(c => c.id), [H]);
+  });
+});
+
+test('"Add a computer" does not open when the list cannot be read, and says why', async () => {
+  const { made, opts } = pairingHarness();
+  await visit({ ...opts, selectResult: () => gone }, async w => {
+    await w.until(() => /can't be reached/.test(w.text()), 'the list failed');
+    await w.button('Add a computer').click();
+    assert.equal(made.n, 0);
+    assert.equal(w.timers.length, 0);
+    assert.match(alertText(w), /The account service can't be reached\./);
+  });
 });
 
 test('messages go to two regions made once: errors to the alert, plain news to the status', async () => {
