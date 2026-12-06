@@ -65,9 +65,25 @@ async fn run_agent() {
                 std::process::exit(2);
             }
         },
+        Some("link") => {
+            let Some(code) = std::env::args().nth(2) else {
+                eprintln!("usage: cdash-agent link <code>");
+                std::process::exit(2);
+            };
+            std::process::exit(
+                cdash_agent::account::link::cli_link(
+                    cdash_agent::account::config::AccountConfig::from_env(),
+                    cdash_agent::http::serve::claude_dir_from_env(),
+                    &code,
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stdout(),
+                )
+                .await,
+            );
+        }
         // Without this, `cdash-agent --version` binds a port and parks forever.
         Some(other) => {
-            eprintln!("unknown argument: {other}\nusage: cdash-agent [set-password]");
+            eprintln!("unknown argument: {other}\nusage: cdash-agent [set-password | link <code>]");
             std::process::exit(2);
         }
     }

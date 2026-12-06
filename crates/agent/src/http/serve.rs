@@ -33,6 +33,15 @@ pub struct Config {
     pub password: Option<crate::auth::login::PasswordState>,
     /// Where the hook listener binds on 127.0.0.1; `None` runs none.
     pub hook_port: Option<u16>,
+    /// `None` when this build has no account service: remote access is off.
+    pub account: Option<crate::account::config::AccountConfig>,
+}
+
+/// `CLAUDE_DIR`, else `~/.claude`.
+pub fn claude_dir_from_env() -> PathBuf {
+    std::env::var("CLAUDE_DIR").map(PathBuf::from).unwrap_or_else(|_| {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string())).join(".claude")
+    })
 }
 
 crate::guarded_routes! {
@@ -71,7 +80,6 @@ impl Config {
     /// origin.
     pub fn from_env() -> Result<Self, String> {
         let auth = crate::auth::config::config_from_env()?;
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
         // Same principle as CDASH_AUTH below: a typo is refused, not defaulted.
         // `CDASH_BIND=0.0.0..1` silently becoming loopback also flips the
         // cookie policy `boot::decide` derives from this value.
@@ -108,15 +116,14 @@ impl Config {
                 Err(_) => DEFAULT_PORT,
                 Ok(p) => p.parse().map_err(|_| format!("PORT: not a port number: {p:?}"))?,
             },
-            claude_dir: std::env::var("CLAUDE_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from(&home).join(".claude")),
+            claude_dir: claude_dir_from_env(),
             disk_extra: std::env::var("DISK_EXTRA").ok().filter(|s| !s.is_empty()),
             auth: Arc::new(auth),
             hook_port: match std::env::var("CDASH_HOOK_PORT") {
                 Err(_) => Some(DEFAULT_HOOK_PORT),
                 Ok(p) => Some(p.parse().map_err(|_| format!("CDASH_HOOK_PORT: not a port number: {p:?}"))?),
             },
+            account: crate::account::config::AccountConfig::from_env(),
         })
     }
 }
@@ -470,6 +477,7 @@ pub(crate) mod tests {
             ),
             password: None,
             hook_port: None,
+            account: None,
         }
     }
 
