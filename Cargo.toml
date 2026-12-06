@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agent", "crates/tauri-app", "crates/tauri-plugin-cdash-watch"]
+members = ["crates/agent", "crates/tunnel", "crates/relay", "crates/tauri-app", "crates/tauri-plugin-cdash-watch"]
 resolver = "2"
 
 # Release builds replace this with the tag's version (scripts/stamp-version.sh).
