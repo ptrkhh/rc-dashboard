@@ -46,7 +46,7 @@ function page(routes) {
       tag, children: [], attrs: {}, open: false, disabled: false, value: '',
       append(...cs) { e.children.push(...cs); },
       setAttribute(k, v) { e.attrs[k] = String(v); },
-      showModal() { e.open = true; }, close() { e.open = false; }, focus() {},
+      showModal() { e.open = true; }, close() { e.open = false; }, focus() { globalThis.document.activeElement = e; },
     };
     let own = '';
     Object.defineProperty(e, 'textContent', {
@@ -67,6 +67,9 @@ function page(routes) {
   const all = (n = nodes['#remote-body']) => [n, ...n.children.filter(c => typeof c !== 'string').flatMap(c => all(c))];
   return {
     calls, dialog: nodes['#remote'], text: () => nodes['#remote-body'].textContent,
+    /* Where focus is, and whether that element is still on the page. */
+    focused: () => globalThis.document.activeElement,
+    onPage: e => all().includes(e),
     find: tag => all().find(e => e.tag === tag),
     button: label => all().find(e => e.tag === 'button' && e.textContent === label),
   };
@@ -164,25 +167,71 @@ test('through the relay, Unlink asks first and then leaves for the relay', async
   assert.equal(globalThis.location, 'https://relay.test/');
 });
 
-test('through the relay, an unlink whose answer was cut off still leaves; a refusal does not', async () => {
-  const routes = {
-    '/api/remote': linked({ state: 'online' }, { via_relay: true, home: 'https://relay.test/' }),
-    '/api/remote/unlink': new TypeError('Failed to fetch'),   // the tunnel went down under the answer
-  };
+test('through the relay, an unlink whose answer was lost still leaves; a refusal does not', async () => {
+  const routes = { '/api/remote': linked({ state: 'online' }, { via_relay: true, home: 'https://relay.test/' }) };
   const p = page(routes);
-  globalThis.location = 'https://abcdefghij.relay.test/';
-  await R.open();
-  await p.button('Unlink').onclick();
-  await p.button('Unlink').onclick();
-  assert.equal(globalThis.location, 'https://relay.test/');
+  const unlink = async () => {
+    globalThis.location = 'https://abcdefghij.relay.test/';
+    await R.open();
+    await p.button('Unlink').onclick();
+    await p.button('Unlink').onclick();
+  };
+  // The tunnel went down under the answer: the fetch fails, or the relay answers its own 502 first.
+  for (const lost of [new TypeError('Failed to fetch'), Object.assign(new Error('Bad Gateway'), { status: 502 })]) {
+    routes['/api/remote/unlink'] = lost;
+    await unlink();
+    assert.equal(globalThis.location, 'https://relay.test/', String(lost.status ?? lost.name));
+    assert.doesNotMatch(p.text(), /Bad Gateway/);
+  }
 
-  globalThis.location = 'https://abcdefghij.relay.test/';
   routes['/api/remote/unlink'] = Object.assign(new Error('The account service is down. Nothing was changed.'), { status: 503 });
-  await R.open();
-  await p.button('Unlink').onclick();
-  await p.button('Unlink').onclick();
+  await unlink();
   assert.equal(globalThis.location, 'https://abcdefghij.relay.test/', 'it did not unlink: stay');
   assert.match(p.text(), /Nothing was changed/);
+});
+
+test('a 502 is only taken for a lost answer through the relay', async () => {
+  const p = page({
+    '/api/remote': linked({ state: 'online' }),
+    '/api/remote/unlink': Object.assign(new Error('Bad Gateway'), { status: 502 }),
+  });
+  globalThis.location = 'http://127.0.0.1:23274/';
+  await R.open();
+  await p.button('Unlink').onclick();
+  assert.equal(globalThis.location, 'http://127.0.0.1:23274/');
+  assert.match(p.text(), /Bad Gateway/);
+});
+
+test('after a view changes, focus is in the new view, never on the button that left', async () => {
+  const routes = {
+    '/api/remote': { available: true, via_relay: false, status: { state: 'not_linked' } },
+    '/api/remote/code': { email: 'owner@example.test' },
+    '/api/remote/link': { ok: true },
+    '/api/remote/use-here': { ok: true },
+  };
+  const p = page(routes);
+  await R.open();
+  assert.equal(p.focused(), p.find('input'), 'the code field');
+
+  p.find('input').value = 'ABCD';
+  await p.find('form').onsubmit({ preventDefault() {} });
+  assert.equal(p.focused(), p.button('Cancel'), 'the safe button, not Link');
+
+  // Link -> linked view. Its only button is Unlink: focus goes to the view, so a second Enter cannot unlink.
+  routes['/api/remote'] = linked({ state: 'connecting' });
+  await p.button('Link').onclick();
+  assert.ok(p.onPage(p.focused()), 'in the new view');
+  assert.notEqual(p.focused(), p.button('Unlink'));
+  assert.equal(p.focused().className, 'setup-body');
+  assert.equal(p.focused().tabIndex, -1, 'a view that can hold focus');
+
+  // Replaced: the way back is the first button.
+  routes['/api/remote'] = linked({ state: 'replaced_elsewhere' });
+  await R.open();
+  assert.equal(p.focused(), p.button('Use this computer'));
+  routes['/api/remote'] = linked({ state: 'connecting' });
+  await p.button('Use this computer').onclick();
+  assert.ok(p.onPage(p.focused()) && !p.button('Use this computer'));
 });
 
 test('without an account service the dialog says so and offers nothing', async () => {

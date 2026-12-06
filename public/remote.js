@@ -39,13 +39,16 @@
 
   /* A page of the dialog: what is said, then the buttons. `root` is the form, if it is one. */
   function render(said, buttons, root = el('div')) {
-    const main = el('div', null, { className: 'setup-body' });
+    const main = el('div', null, { className: 'setup-body', tabIndex: -1 });
     const foot = el('div', null, { className: 'dialog-foot' });
     main.append(...said);
     foot.append(...buttons);
     root.append(main, foot);
     $('#remote-body').textContent = '';
     $('#remote-body').append(root);
+    // The button that was pressed is gone with the old view. Focus goes to the first button that
+    // is no danger, else to the view itself, so that a second Enter cannot unlink.
+    (buttons.find(b => !/btn-danger/.test(b.className)) ?? main).focus();
   }
   const lede = t => el('p', t, { className: 'setup-lede' });
 
@@ -79,8 +82,9 @@
     const replaced = st.status?.state === 'replaced_elsewhere';
     const leave = async () => {
       try { await api('/api/remote/unlink', {}); }
-      // Through the relay the answer travels the connection that was just ended.
-      catch (e) { if (!(st.via_relay && e.status === undefined)) throw e; }
+      // Through the relay the answer travels the connection that was just ended: it is lost
+      // (no status), or the relay answers its own 502 first. Either way the unlink happened.
+      catch (e) { if (!(st.via_relay && (e.status === undefined || e.status === 502))) throw e; }
       if (st.via_relay) g.location = st.home;
       else await show();
     };

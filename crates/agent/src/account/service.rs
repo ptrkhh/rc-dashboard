@@ -74,7 +74,7 @@ impl Service {
             .await
             .map_err(|e| {
                 unreachable(format!(
-                    "cannot reach the account service: {}",
+                    "The account service can't be reached: {}",
                     e.without_url()
                 ))
             })?;

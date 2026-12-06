@@ -236,6 +236,21 @@ async fn a_bad_code_names_what_is_wrong() {
     assert_eq!(s, 503);
     assert!(v["error"].as_str().unwrap().contains("Nothing was changed"), "{v}");
     assert!(state::load(&h.dir).unwrap().is_none());
+
+    // A service nothing answers for at all is said in plain words, the cause after the colon.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let mut cfg = config(&h.fake);
+    cfg.service_url = format!("http://{closed}");
+    let (b, _dir) = serve_with("nodial", GuardKind::None, Some(cfg)).await;
+    let addr = b.addr.to_string();
+    let origin = format!("Origin: http://{addr}");
+    let body = Some(("application/json", r#"{"code":"ABCD-EFGH-0001"}"#));
+    let r = send(&addr, "POST", "/api/remote/code", &[&origin], body).await;
+    assert_eq!(r.status(), 503);
+    let v: Value = r.json().await.unwrap();
+    let said = v["error"].as_str().unwrap();
+    assert!(said.starts_with("The account service can't be reached: "), "{v}");
+    assert!(said.ends_with("Nothing was changed; try again in a moment."), "{v}");
 }
 
 #[tokio::test]
@@ -279,25 +294,29 @@ async fn unlink_forgets_the_link_and_use_here_answers() {
     assert_eq!(s, 200);
 }
 
+/// The relay-facing router on a plain listener, and the cookie of a browser that
+/// opened this computer through the relay.
+async fn through_relay(h: &H, st: &state::LinkState) -> (String, String) {
+    let app = relay_router(Arc::clone(&h.local.ctx), Arc::clone(&h.account), st);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = l.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let _ = axum::serve(l, app).await;
+    });
+    let code = h.fake.issue_signin_code(&st.computer_id, "s1");
+    let r = send(&relay, "GET", &format!("/auth/account?code={code}"), &[], None).await;
+    assert_eq!(r.status(), 302);
+    let set = r.headers()["set-cookie"].to_str().unwrap();
+    (relay, format!("Cookie: {}", set.split(';').next().unwrap()))
+}
+
 #[tokio::test]
 async fn through_the_relay_get_remote_says_via_relay_with_home() {
     let h = setup("relay").await;
     let st = link::link(&h.account, &h.fake.pairing_code(OWNER), "pc")
         .await
         .unwrap();
-    let app = relay_router(Arc::clone(&h.local.ctx), Arc::clone(&h.account), &st);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let relay = l.local_addr().unwrap().to_string();
-    tokio::spawn(async move {
-        let _ = axum::serve(l, app).await;
-    });
-
-    // A browser that opened the computer through the relay holds this cookie.
-    let code = h.fake.issue_signin_code(&st.computer_id, "s1");
-    let r = send(&relay, "GET", &format!("/auth/account?code={code}"), &[], None).await;
-    assert_eq!(r.status(), 302);
-    let set = r.headers()["set-cookie"].to_str().unwrap();
-    let cookie = format!("Cookie: {}", set.split(';').next().unwrap());
+    let (relay, cookie) = through_relay(&h, &st).await;
 
     let r = send(&relay, "GET", "/api/remote", &[&cookie], None).await;
     assert_eq!(r.status(), 200);
@@ -317,6 +336,33 @@ async fn through_the_relay_get_remote_says_via_relay_with_home() {
     let (_, v) = h.call("GET", "/api/remote", None).await;
     assert_eq!(v["via_relay"], false);
     assert!(v.get("home").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn unlinking_through_the_relay_leaves_the_computer_unlinked() {
+    let h = setup("relay-unlink").await;
+    h.call("POST", "/api/remote/link", Some(json!({ "code": h.fake.pairing_code(OWNER) }))).await;
+    let st = state::load(&h.dir).unwrap().expect("linked");
+    let (relay, cookie) = through_relay(&h, &st).await;
+    let own = format!("Origin: https://{}", st.address);
+    let body = Some(("application/json", "{}"));
+
+    // A page of another origin cannot unlink, however good the session.
+    let r = send(&relay, "POST", "/api/remote/unlink", &[&cookie, "Origin: https://evil.test"], body).await;
+    assert_eq!(r.status(), 403);
+    assert!(state::load(&h.dir).unwrap().is_some());
+    // Neither can a request with no session.
+    let r = send(&relay, "POST", "/api/remote/unlink", &[&own], body).await;
+    assert_eq!(r.status(), 401);
+    assert!(state::load(&h.dir).unwrap().is_some());
+
+    // The dashboard's own page, through the relay: unlinked, and the supervisor stands down.
+    let r = send(&relay, "POST", "/api/remote/unlink", &[&cookie, &own], body).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap(), json!({ "ok": true }));
+    assert!(state::load(&h.dir).unwrap().is_none());
+    let v = remote_until(&h, |v| v["status"]["state"] == "not_linked").await;
+    assert!(v.get("address").is_none(), "{v}");
 }
 
 #[tokio::test]
