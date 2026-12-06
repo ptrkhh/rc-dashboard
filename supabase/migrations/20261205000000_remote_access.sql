@@ -53,6 +53,31 @@ create table public.pairing_codes (
 alter table public.pairing_codes enable row level security;
 revoke all on public.pairing_codes from anon, authenticated;
 
+-- A code the page opens a computer with: one computer, one use, a minute. It
+-- remembers the sign-in that asked (`session_id`) and when, so redeeming it can
+-- tell whether that sign-in has since ended.
+create table public.signin_codes (
+  hash text primary key,
+  computer uuid not null references public.computers on delete cascade,
+  account uuid not null,
+  session_id text not null,
+  issued_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+alter table public.signin_codes enable row level security;
+revoke all on public.signin_codes from anon, authenticated;
+
+-- Sign-ins that signed out, kept 30 days (`sign_out` prunes them). No link to
+-- `auth.users`: a signed-out token must not fail because its account is gone.
+create table public.ended_signins (
+  account uuid not null,
+  session_id text not null,
+  ended_at timestamptz not null default now(),
+  primary key (account, session_id)
+);
+alter table public.ended_signins enable row level security;
+revoke all on public.ended_signins from anon, authenticated;
+
 -- --------------------------------------------------------------- helpers
 -- Called only by the functions below, which run as the table owner. Nobody
 -- else may call them.
@@ -200,8 +225,8 @@ revoke execute on function public.link_computer(text, text, text, text) from pub
 grant execute on function public.link_computer(text, text, text, text) to anon, authenticated;
 
 -- Agent: still linked? Stamps last_seen. `signins` are the sign-ins behind the
--- agent's sessions; `ended` stays empty until sign-outs are recorded.
--- `sessions_valid_from` is whole unix seconds.
+-- agent's sessions; `ended` is those of them the owner's account has signed
+-- out. `sessions_valid_from` is whole unix seconds.
 create function public.check_in(secret text, signins text[]) returns jsonb
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 declare
@@ -216,7 +241,9 @@ begin
     'name', c.name,
     'sessions_valid_from', coalesce((select floor(extract(epoch from a.sessions_valid_from))
                                        from public.accounts a where a.id = c.owner), 0)::bigint,
-    'ended', '[]'::jsonb);
+    'ended', coalesce((select jsonb_agg(e.session_id order by e.session_id)
+                         from public.ended_signins e
+                        where e.account = c.owner and e.session_id = any (check_in.signins)), '[]'::jsonb));
 end $$;
 revoke execute on function public.check_in(text, text[]) from public, anon, authenticated;
 grant execute on function public.check_in(text, text[]) to anon, authenticated;
@@ -240,3 +267,88 @@ language sql security definer set search_path = public, extensions, pg_temp as $
 $$;
 revoke execute on function public.address_for_key(text) from public, anon, authenticated;
 grant execute on function public.address_for_key(text) to anon, authenticated;
+
+-- Signed-in owner: a code that opens one of their computers. Refused when the
+-- asking sign-in has signed out or its token was issued before "sessions valid
+-- from": a token stays good for an hour after a sign-out, and must not buy a
+-- 30-day session in that hour. The code is returned once; only its hash is kept.
+create function public.issue_signin_code(computer uuid) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare
+  acct uuid := auth.uid();
+  sid text := nullif(auth.jwt() ->> 'session_id', '');
+  iat numeric := case when jsonb_typeof(auth.jwt() -> 'iat') = 'number'
+                      then (auth.jwt() ->> 'iat')::numeric end;
+  addr text;
+  raw text;
+begin
+  if sid is null or iat is null
+     or exists (select 1 from public.ended_signins e where e.account = acct and e.session_id = sid)
+     or iat < coalesce((select extract(epoch from a.sessions_valid_from)
+                          from public.accounts a where a.id = acct), 0) then
+    return jsonb_build_object('error', 'signed_out');
+  end if;
+  select c.address into addr from public.computers c
+   where c.id = issue_signin_code.computer and c.owner = acct;
+  if addr is null then return jsonb_build_object('error', 'not_yours'); end if;
+  delete from public.signin_codes where expires_at <= now();
+  raw := rtrim(translate(encode(extensions.gen_random_bytes(32), 'base64'), '+/', '-_'), '=');
+  insert into public.signin_codes (hash, computer, account, session_id, expires_at)
+    values (public._sha256(raw), issue_signin_code.computer, acct, sid, now() + interval '60 seconds');
+  return jsonb_build_object('code', raw, 'address', addr);
+end $$;
+revoke execute on function public.issue_signin_code(uuid) from public, anon, authenticated;
+grant execute on function public.issue_signin_code(uuid) to authenticated;
+
+-- Agent: trade a sign-in code for the sign-in behind it. Only that computer's
+-- own secret finds the code; a wrong secret or another computer's code touches
+-- nothing. Once the secret and code match the row is deleted, whatever comes
+-- next, so a code is tried once. `issued_at` is whole unix seconds.
+create function public.redeem_signin_code(secret text, code text) returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare
+  cid uuid;
+  r record;
+begin
+  select c.id into cid from public.computers c where c.secret_hash = public._sha256(secret);
+  if cid is null then return jsonb_build_object('error', 'bad_code'); end if;
+  delete from public.signin_codes s
+   where s.hash = public._sha256(code) and s.computer = cid
+   returning s.account, s.session_id, s.issued_at, s.expires_at into r;
+  if not found or r.expires_at <= now() then return jsonb_build_object('error', 'bad_code'); end if;
+  if exists (select 1 from public.ended_signins e where e.account = r.account and e.session_id = r.session_id)
+     or r.issued_at < coalesce((select a.sessions_valid_from from public.accounts a where a.id = r.account), 'epoch') then
+    return jsonb_build_object('error', 'signed_out');
+  end if;
+  return jsonb_build_object('signin', r.session_id, 'issued_at', floor(extract(epoch from r.issued_at))::bigint);
+end $$;
+revoke execute on function public.redeem_signin_code(text, text) from public, anon, authenticated;
+grant execute on function public.redeem_signin_code(text, text) to anon, authenticated;
+
+-- Signed-in user: this sign-in is over. Old records go first, so signing out a
+-- sign-in whose record has aged out starts a new one instead of losing it.
+create function public.sign_out() returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare
+  acct uuid := auth.uid();
+  sid text := nullif(auth.jwt() ->> 'session_id', '');
+begin
+  delete from public.ended_signins where ended_at < now() - interval '30 days';
+  if acct is not null and sid is not null then
+    insert into public.ended_signins (account, session_id) values (acct, sid) on conflict do nothing;
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke execute on function public.sign_out() from public, anon, authenticated;
+grant execute on function public.sign_out() to authenticated;
+
+-- Signed-in user: every computer drops the sessions it opened before now.
+create function public.sign_out_everywhere() returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+begin
+  insert into public.accounts (id, sessions_valid_from) values (auth.uid(), now())
+    on conflict (id) do update set sessions_valid_from = excluded.sessions_valid_from;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke execute on function public.sign_out_everywhere() from public, anon, authenticated;
+grant execute on function public.sign_out_everywhere() to authenticated;

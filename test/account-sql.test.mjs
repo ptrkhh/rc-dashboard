@@ -21,6 +21,10 @@ async function pair(db, u, secret, key, hostname) {
   return rpc(db, 'anon', 'link_computer', linkArgs(code, secret, key, hostname));
 }
 const rows = async (db, sql, params) => (await db.query(sql, params)).rows;
+const now = () => Math.floor(Date.now() / 1000);
+const issue = (db, who, computer) => rpc(db, who, 'issue_signin_code', { computer });
+const redeem = (db, secret, code, who = 'anon') => rpc(db, who, 'redeem_signin_code', { secret, code });
+const checkIn = (db, secret, signins = []) => rpc(db, 'anon', 'check_in', { secret, signins });
 
 test('a signed-in user gets a pairing code; anon does not', async () => {
   const db = await freshDb(); const u = await user(db, 'a@x.test');
@@ -200,13 +204,151 @@ test('a_name_is_trimmed_capped_and_free_of_control_characters', async () => {
   assert.deepEqual(await rows(db, 'select distinct name from computers'), [{ name: 'kitchen PC' }]);
 });
 
+test('an owner gets a sign-in code for own computer only', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test'); const other = await user(db, 'b@x.test');
+  const { id, address } = await pair(db, u, S1, K1);
+  assert.deepEqual(await issue(db, me(other), id), { error: 'not_yours' });
+  assert.deepEqual(await issue(db, me(u), '00000000-0000-0000-0000-000000000000'), { error: 'not_yours' });
+  assert.deepEqual(await rows(db, 'select 1 from signin_codes'), []);
+  await assert.rejects(issue(db, 'anon', id), /permission denied/);
+
+  const r = await issue(db, me(u, 's1'), id);
+  assert.deepEqual(Object.keys(r).sort(), ['address', 'code']);
+  assert.equal(r.address, address);
+  // 32 random bytes as base64url, no padding.
+  assert.match(r.code, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(Buffer.from(r.code, 'base64url').length, 32);
+  // Only a hash is kept, with the computer, the account, the sign-in that asked
+  // and a minute to live.
+  assert.deepEqual(await rows(db, `select hash, computer, account, session_id,
+      extract(epoch from expires_at - issued_at)::int as life from signin_codes`),
+    [{ hash: sha(r.code), computer: id, account: u, session_id: 's1', life: 60 }]);
+  assert.notEqual((await issue(db, me(u), id)).code, r.code);
+});
+
+test('redeem works once, only with that computer secret, within 60 s', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test');
+  const c1 = await pair(db, u, S1, K1); await pair(db, u, S2, K2);
+  const { code } = await issue(db, me(u, 's1'), c1.id);
+  const left = async () => (await rows(db, 'select 1 from signin_codes')).length;
+  // Another computer (of the same account too), an unknown secret, a wrong or
+  // empty code, and the code's own hash all fail, and the code survives them.
+  for (const [secret, c] of [[S2, code], ['nobody', code], ['', code], [H1, code], [S1, 'nope'], [S1, ''], [S1, sha(code)]]) {
+    assert.deepEqual(await redeem(db, secret, c), { error: 'bad_code' }, `${secret} / ${c}`);
+  }
+  assert.equal(await left(), 1);
+
+  const stored = (await rows(db, 'select floor(extract(epoch from issued_at))::int as t from signin_codes'))[0].t;
+  const ok = await redeem(db, S1, code);
+  assert.deepEqual(ok, { signin: 's1', issued_at: stored });
+  assert.ok(Math.abs(ok.issued_at - now()) <= 2);
+  assert.equal(await left(), 0);
+  assert.deepEqual(await redeem(db, S1, code), { error: 'bad_code' });
+
+  // The 60 s are real: 55 s in a code still works (for a signed-in caller too);
+  // after 61 s it is refused, and the refusal uses it up.
+  const age = (secs) => db.query(`update signin_codes set expires_at = expires_at - interval '${secs} seconds'`);
+  const a = await issue(db, me(u, 's2'), c1.id); await age(55);
+  assert.equal((await redeem(db, S1, a.code, me(u))).signin, 's2');
+  const b = await issue(db, me(u, 's2'), c1.id); await age(61);
+  assert.deepEqual(await redeem(db, S1, b.code), { error: 'bad_code' });
+  assert.equal(await left(), 0);
+});
+
+test('a signed-out sign-in can neither issue nor redeem', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test'); const w = await user(db, 'b@x.test');
+  const c = await pair(db, u, S1, K1); const cw = await pair(db, w, S2, K2);
+  const a = await issue(db, me(u, 's1'), c.id); const b = await issue(db, me(u, 's2'), c.id);
+  assert.deepEqual(await rpc(db, me(u, 's1'), 'sign_out'), { ok: true });
+  await assert.rejects(rpc(db, 'anon', 'sign_out'), /permission denied/);
+  // Its code is refused and used up; the other sign-in's code is untouched.
+  assert.deepEqual(await redeem(db, S1, a.code), { error: 'signed_out' });
+  assert.deepEqual(await rows(db, 'select session_id from signin_codes'), [{ session_id: 's2' }]);
+  assert.deepEqual(await issue(db, me(u, 's1'), c.id), { error: 'signed_out' });
+  assert.equal((await rows(db, 'select 1 from signin_codes')).length, 1);
+  assert.equal((await redeem(db, S1, b.code)).signin, 's2');
+
+  // The computer hears of it at its next check-in, for this account's sign-ins only.
+  assert.deepEqual((await checkIn(db, S1, ['s1', 's2'])).ended, ['s1']);
+  assert.deepEqual((await checkIn(db, S1, ['s2', 's3'])).ended, []);
+  assert.deepEqual((await checkIn(db, S1)).ended, []);
+  await rpc(db, me(w, 's2'), 'sign_out');
+  assert.deepEqual((await checkIn(db, S1, ['s1', 's2'])).ended, ['s1']);
+  assert.deepEqual((await checkIn(db, S2, ['s1', 's2'])).ended, ['s2']);
+  assert.match((await issue(db, me(w, 's1'), cw.id)).code, /^[A-Za-z0-9_-]{43}$/);
+
+  // Signing out twice is one record.
+  await rpc(db, me(u, 's1'), 'sign_out');
+  assert.deepEqual(await rows(db, 'select account, session_id from ended_signins where account = $1', [u]),
+    [{ account: u, session_id: 's1' }]);
+
+  // A token with no sign-in id, no issue time, or neither as a number can't ask,
+  // and signing it out records nothing.
+  const bare = { sub: u, role: 'authenticated' };
+  for (const t of [{ ...bare, iat: now() }, { ...bare, session_id: 's9' }, { ...bare, session_id: '', iat: now() },
+    { ...bare, session_id: 's9', iat: 'soon' }]) {
+    assert.deepEqual(await issue(db, t, c.id), { error: 'signed_out' }, JSON.stringify(t));
+  }
+  assert.deepEqual(await rpc(db, { ...bare, iat: now() }, 'sign_out'), { ok: true });
+  assert.equal((await rows(db, 'select 1 from ended_signins')).length, 2);
+});
+
+test('sign out everywhere refuses older tokens and older codes', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test'); const w = await user(db, 'b@x.test');
+  const c = await pair(db, u, S1, K1); const cw = await pair(db, w, S2, K2);
+  const old = await issue(db, me(u, 's1'), c.id); const oldW = await issue(db, me(w, 's1'), cw.id);
+  await assert.rejects(rpc(db, 'anon', 'sign_out_everywhere'), /permission denied/);
+  const before = now();
+  assert.deepEqual(await rpc(db, me(u, 's2'), 'sign_out_everywhere'), { ok: true });
+  // The database's clock, in whole seconds.
+  const from = (await checkIn(db, S1)).sessions_valid_from;
+  assert.ok(Number.isInteger(from) && from >= before && from <= now(), String(from));
+  // The code was asked for before: refused and used up.
+  assert.deepEqual(await redeem(db, S1, old.code), { error: 'signed_out' });
+  assert.deepEqual(await rows(db, 'select 1 from signin_codes where account = $1', [u]), []);
+  // A token from before can't ask; one from after can, and its code works.
+  assert.deepEqual(await issue(db, me(u, 's1', from - 1), c.id), { error: 'signed_out' });
+  const fresh = await issue(db, me(u, 's3', from + 1), c.id);
+  assert.equal((await redeem(db, S1, fresh.code)).signin, 's3');
+  // Nothing changes for another account.
+  assert.equal((await checkIn(db, S2)).sessions_valid_from, 0);
+  assert.equal((await redeem(db, S2, oldW.code)).signin, 's1');
+  assert.match((await issue(db, me(w, 's1'), cw.id)).code, /^[A-Za-z0-9_-]{43}$/);
+});
+
+test('ended sign-ins older than 30 days are pruned', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test');
+  await pair(db, u, S1, K1);
+  for (const s of ['s1', 's2']) await rpc(db, me(u, s), 'sign_out');
+  const age = (s, days) => db.query(`update ended_signins set ended_at = now() - interval '${days} days' where session_id = $1`, [s]);
+  await age('s1', 31); await age('s2', 29);
+  const ids = async () => (await rows(db, 'select session_id from ended_signins order by session_id')).map((r) => r.session_id);
+  assert.deepEqual(await ids(), ['s1', 's2']); // nothing prunes until the next sign-out
+  await rpc(db, me(u, 's3'), 'sign_out');
+  assert.deepEqual(await ids(), ['s2', 's3']);
+  // A sign-in that ended long ago and signs out again is ended again.
+  await age('s2', 31);
+  await rpc(db, me(u, 's2'), 'sign_out');
+  assert.deepEqual(await ids(), ['s2', 's3']);
+  assert.deepEqual((await checkIn(db, S1, ['s1', 's2', 's3'])).ended, ['s2', 's3']);
+});
+
+test('removing a computer removes its sign-in codes', async () => {
+  const db = await freshDb(); const u = await user(db, 'a@x.test');
+  const a = await pair(db, u, S1, K1); const b = await pair(db, u, S2, K2);
+  await issue(db, me(u), a.id); await issue(db, me(u), b.id);
+  await as(db, me(u), 'delete from computers where id = $1', [a.id]);
+  assert.deepEqual(await rows(db, 'select computer from signin_codes'), [{ computer: b.id }]);
+});
+
 test('nothing_internal_is_reachable_with_the_public_key', async () => {
   const db = await freshDb();
   // Tables: row level security on, and no privilege for anyone but the one
   // delete and the column grants an owner has on its own computers.
   const tables = await rows(db, `select oid, relname, relrowsecurity from pg_class
     where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v', 'm', 'f') order by relname`);
-  assert.deepEqual(tables.map((t) => t.relname), ['accounts', 'computers', 'pairing_codes']);
+  assert.deepEqual(tables.map((t) => t.relname),
+    ['accounts', 'computers', 'ended_signins', 'pairing_codes', 'signin_codes']);
   for (const t of tables) assert.ok(t.relrowsecurity, `${t.relname}: row level security`);
 
   const granted = [];
@@ -243,7 +385,7 @@ test('nothing_internal_is_reachable_with_the_public_key', async () => {
   }
 
   // Functions: callable only as intended; helpers by nobody.
-  const anon = ['address_for_key', 'check_in', 'link_computer', 'pairing_code_owner', 'unlink_computer'];
+  const anon = ['address_for_key', 'check_in', 'link_computer', 'pairing_code_owner', 'redeem_signin_code', 'unlink_computer'];
   const fns = await rows(db, `select oid, proname, prosecdef, proconfig from pg_proc
     where pronamespace = 'public'::regnamespace order by proname`);
   const callable = { anon: [], authenticated: [] };
@@ -256,5 +398,6 @@ test('nothing_internal_is_reachable_with_the_public_key', async () => {
     if (r.a || r.b) assert.ok(f.prosecdef, `${f.proname}: security definer`);
   }
   assert.deepEqual(callable.anon, anon);
-  assert.deepEqual(callable.authenticated, [...anon, 'new_pairing_code'].sort());
+  assert.deepEqual(callable.authenticated,
+    [...anon, 'issue_signin_code', 'new_pairing_code', 'sign_out', 'sign_out_everywhere'].sort());
 });
