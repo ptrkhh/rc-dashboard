@@ -666,7 +666,7 @@ async fn an_account_service_that_is_down_is_reported_and_the_tunnel_follows_it_b
 }
 
 #[tokio::test]
-async fn a_check_in_on_demand_ends_sessions_and_restarts_the_tunnel() {
+async fn a_check_in_on_demand_ends_sessions_without_waiting_for_the_interval() {
     let fake = fake_account::start().await;
     let relay = start_relay(&fake, Limits::default()).await;
     // An hour between check-ins: only `check_now` can make one in time.
@@ -682,13 +682,27 @@ async fn a_check_in_on_demand_ends_sessions_and_restarts_the_tunnel() {
     assert_eq!(v.get("/api/sessions", Some(&cookie)).await.status(), 200);
 
     fake.end_signin("s1");
+    let asked = Instant::now();
     a.account.check_now.notify_one();
-    assert_eq!(
-        v.status_once_connected("/api/sessions", Some(&cookie))
-            .await,
-        401
-    );
-    online(&a.account).await;
+    // The check-in the notify wakes races this request: until it is done the session is
+    // still good (200), and while the tunnel restarts the relay says 502. Both are waited out.
+    let end = asked + DEADLINE;
+    loop {
+        let status = v
+            .get("/api/sessions", Some(&cookie))
+            .await
+            .status()
+            .as_u16();
+        if status == 401 {
+            break;
+        }
+        assert!(matches!(status, 200 | 502), "unexpected answer {status}");
+        assert!(Instant::now() < end, "still {status} after {DEADLINE:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Far below the hour: nothing but `check_now` explains it. (The restart that cuts open
+    // streams is covered by `dropping_a_session_closes_connections_already_open_through_the_relay`.)
+    assert!(asked.elapsed() < SOON, "ended after {:?}", asked.elapsed());
     a.bound.stop().await;
 }
 
