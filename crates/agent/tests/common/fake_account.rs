@@ -35,6 +35,8 @@ pub struct LinkCall {
 
 struct Computer {
     id: String,
+    /// What `computers.address` holds: the label, without the relay's domain.
+    label: String,
     owner: String,
     name: String,
     secret_hash: String,
@@ -220,6 +222,11 @@ struct RedeemSigninCode {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AddressForKey {
+    tunnel_key: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UnlinkComputer {
     secret: String,
 }
@@ -277,6 +284,12 @@ fn answer(g: &mut Inner, function: &str, body: &[u8]) -> Option<Value> {
                 json!({"signin": s.session, "issued_at": s.issued_at})
             }
         }
+        // The relay's question, answered from the same computers the agent linked.
+        "address_for_key" => {
+            let a: AddressForKey = serde_json::from_slice(body).ok()?;
+            let label = g.computers.iter().find(|c| c.tunnel_key == a.tunnel_key);
+            json!({"address": label.map(|c| c.label.clone())})
+        }
         "unlink_computer" => {
             let a: UnlinkComputer = serde_json::from_slice(body).ok()?;
             let before = g.computers.len();
@@ -322,6 +335,7 @@ fn link_computer(g: &mut Inner, a: LinkComputer) -> Value {
     let label = format!("fake{:06}", g.seq);
     g.computers.push(Computer {
         id: id.clone(),
+        label: label.clone(),
         owner,
         name: name.chars().take(64).collect(),
         secret_hash: a.secret_hash,

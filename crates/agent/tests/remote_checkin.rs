@@ -5,6 +5,8 @@
 //! bounded waits for the status it expects.
 #[path = "common/fake_account.rs"]
 mod fake_account;
+#[path = "common/tcp_proxy.rs"]
+mod tcp_proxy;
 
 use cdash_agent::account::checkin::{check_in_once, CheckOutcome};
 use cdash_agent::account::config::AccountConfig;
@@ -34,9 +36,14 @@ fn tempdir(tag: &str) -> PathBuf {
     dir
 }
 
-/// The fake's config with a poll and a check-in interval fit for a test.
+/// The fake's config with a poll and a check-in interval fit for a test. The relay it
+/// dials never answers, so a linked agent stays `Connecting` and these tests are about
+/// the supervisor alone; `remote_tunnel.rs` has the real relay.
 fn config(fake: &fake_account::FakeAccount, poll_ms: u64, check_in: Duration) -> AccountConfig {
+    static HOLE: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+    let hole = HOLE.get_or_init(|| tcp_proxy::black_hole().0);
     let mut cfg = fake.config(RELAY);
+    cfg.relay_url = format!("ws://{hole}/tunnel/1");
     cfg.timing.poll = Duration::from_millis(poll_ms);
     cfg.timing.check_in = check_in;
     cfg

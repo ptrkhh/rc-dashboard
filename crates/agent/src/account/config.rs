@@ -21,6 +21,9 @@ pub struct Timing {
     /// Redial backoff cap.
     pub redial_max: Duration,
     pub keepalive: Duration,
+    /// The longest one dial of the relay may take: the relay's own opening allows
+    /// 10 s, then it asks the account service for up to 10 s more.
+    pub dial: Duration,
 }
 
 impl Default for Timing {
@@ -30,6 +33,7 @@ impl Default for Timing {
             check_in: Duration::from_secs(300),
             redial_max: Duration::from_secs(60),
             keepalive: Duration::from_secs(20),
+            dial: Duration::from_secs(30),
         }
     }
 }

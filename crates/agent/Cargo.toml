@@ -31,8 +31,10 @@ base64 = "0.22"
 jsonwebtoken = "9"
 ring = "0.17.14"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json", "http2"] }
+cdash-tunnel = { path = "../tunnel" }
+tokio-yamux = "0.3.21"
 
-tokio-tungstenite = "0.29"
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 # The browser view as H.264. openh264 builds C++ from source; a target that
 # cannot builds with --no-default-features and streams JPEG only.
@@ -53,5 +55,6 @@ h264 = ["dep:openh264", "dep:zune-jpeg"]
 av1 = ["h264", "dep:cmake", "dep:cc", "dep:hwcodec-svt-av1-src"]
 
 [dev-dependencies]
+cdash-relay = { path = "../relay" }
 # Paused clock for the chat hub timing tests; no new crate.
 tokio = { version = "1", features = ["test-util"] }
