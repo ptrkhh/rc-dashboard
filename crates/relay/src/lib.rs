@@ -1,11 +1,11 @@
 //! The relay: routes every request by its own `Host` into the tunnel of the computer
 //! that name belongs to. It keeps nothing on disk and repeats no path, header or body.
 
-use std::{sync::Arc, time::Duration};
+use std::{future::IntoFuture, sync::Arc, time::Duration};
 
 use axum::{
     extract::Request,
-    http::HeaderValue,
+    http::{header::CACHE_CONTROL, HeaderValue},
     middleware::{from_fn, from_fn_with_state, Next},
     response::Response,
     routing::{any, get},
@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tower_layer::Layer;
 
 pub mod directory;
+pub mod page;
 pub mod route;
 mod tunnel;
 pub mod tunnels;
@@ -66,7 +67,18 @@ async fn frame_deny(req: Request, next: Next) -> Response {
     res
 }
 
+/// Cloudflare keeps an answer with no `Cache-Control` for a file-like path at its edge,
+/// for every visitor. Every answer the relay makes itself says not to.
+async fn no_store(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// Serves until the listener fails. Every `limits.recheck` the live tunnels are asked
+/// about again; that stops when this future is dropped.
 pub async fn run(cfg: RelayConfig, listener: TcpListener) -> std::io::Result<()> {
+    let pages = page::page_router(&cfg.account_url, &cfg.account_key);
     let relay = Relay {
         directory: Arc::new(Directory::new(&cfg.account_url, &cfg.account_key)),
         cfg: Arc::new(cfg),
@@ -75,11 +87,24 @@ pub async fn run(cfg: RelayConfig, listener: TcpListener) -> std::io::Result<()>
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route(cdash_tunnel::PATH, any(tunnel::handler))
+        .with_state(relay.clone())
+        .merge(pages)
         .layer(from_fn(frame_deny))
-        .with_state(relay.clone());
+        .layer(from_fn(no_store));
     // Wrapped around the finished router, not added with `Router::layer`: a computer's
     // name takes every path and method before any route runs, and its answer comes back
     // as it sent it (a method router would add `Allow` to the answer to a POST).
+    let (tunnels, directory, every) = (relay.tunnels.clone(), relay.directory.clone(), relay.cfg.limits.recheck);
     let app = from_fn_with_state(relay, route::by_host).layer(router);
-    axum::serve(listener, ServiceExt::<Request>::into_make_service(app)).await
+    let serve = axum::serve(listener, ServiceExt::<Request>::into_make_service(app)).into_future();
+    let recheck = async move {
+        loop {
+            tokio::time::sleep(every).await;
+            tunnels.recheck(&directory).await;
+        }
+    };
+    tokio::select! {
+        served = serve => served,
+        () = recheck => Ok(()),
+    }
 }

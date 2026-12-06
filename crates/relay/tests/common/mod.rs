@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -22,6 +22,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use cdash_relay::{run, Limits, RelayConfig};
 use cdash_tunnel::{connect, pump, serve_streams};
+use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
@@ -50,6 +51,7 @@ pub struct FakeDirectory {
     pub url: String,
     labels: Arc<Mutex<HashMap<String, String>>>,
     down: Arc<AtomicBool>,
+    lookups: Arc<AtomicUsize>,
 }
 
 impl FakeDirectory {
@@ -58,6 +60,7 @@ impl FakeDirectory {
             url: String::new(),
             labels: Arc::default(),
             down: Arc::default(),
+            lookups: Arc::default(),
         };
         let app = Router::new()
             .route("/rest/v1/rpc/address_for_key", post(address_for_key))
@@ -78,6 +81,19 @@ impl FakeDirectory {
     pub fn set_down(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
     }
+    /// Lookups that got past the `apikey` check, counted before the outage check: a
+    /// lookup counted after `set_down(true)` and a read of this was refused.
+    pub fn lookups(&self) -> usize {
+        self.lookups.load(Ordering::SeqCst)
+    }
+    /// Waits until the relay has made `n` more lookups than `since`.
+    pub async fn lookups_after(&self, since: usize, n: usize) {
+        let deadline = std::time::Instant::now() + BOUND;
+        while self.lookups() < since + n {
+            assert!(std::time::Instant::now() < deadline, "the relay made fewer than {n} lookups in {BOUND:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 async fn address_for_key(
@@ -88,6 +104,7 @@ async fn address_for_key(
     if headers.get("apikey").and_then(|v| v.to_str().ok()) != Some(ACCOUNT_KEY) {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    dir.lookups.fetch_add(1, Ordering::SeqCst);
     if dir.down.load(Ordering::SeqCst) {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -165,8 +182,15 @@ fn agent_router(n: u32) -> Router {
             }
         })
     }
+    // One chunk, then nothing for as long as the visitor stays: a long download, or an event stream.
+    async fn hold() -> Response {
+        let chunks = futures_util::stream::once(async { Ok::<_, std::convert::Infallible>(Bytes::from("first")) })
+            .chain(futures_util::stream::pending());
+        Response::new(axum::body::Body::from_stream(chunks))
+    }
     Router::new()
         .route("/echo", post(echo))
+        .route("/hold", get(hold))
         .route("/ws", get(ws_echo))
         .fallback(move || async move { format!("host-{n}") })
 }

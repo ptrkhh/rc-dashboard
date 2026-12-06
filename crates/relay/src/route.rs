@@ -1,4 +1,6 @@
-//! Per-request routing by `Host`, the proxy into a computer's tunnel and the 502 page.
+//! Per-request routing by `Host`, the proxy into a computer's tunnel and the 502 and 503 pages.
+
+use std::sync::Arc;
 
 use axum::{
     body::Body,
@@ -15,7 +17,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::OwnedSemaphorePermit,
+};
 use tokio_yamux::Control;
 
 use crate::Relay;
@@ -63,7 +68,13 @@ pub(crate) async fn by_host(State(relay): State<Relay>, req: Request, next: Next
     match route(domain, host_of(&req).as_deref()) {
         Route::Own => next.run(req).await,
         Route::Computer(label) => match relay.tunnels.get(&label) {
-            Some(control) => proxy(&relay, &label, control, req).await,
+            Some((control, streams)) => match streams.try_acquire_owned() {
+                Ok(permit) => proxy(&relay, &label, control, permit, req).await,
+                Err(_) => {
+                    (relay.cfg.log)(&format!("{label} {} 503 -", req.method()));
+                    too_many()
+                }
+            },
             None => {
                 (relay.cfg.log)(&format!("{label} {} 502 -", req.method()));
                 not_connected(domain)
@@ -73,19 +84,37 @@ pub(crate) async fn by_host(State(relay): State<Relay>, req: Request, next: Next
     }
 }
 
-/// The same bytes for every address, whether or not it exists. No
-/// `Access-Control-Allow-Origin`: the page reads this answer as "offline".
-fn not_connected(domain: &str) -> Response {
-    let page = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Not connected</title>\
-         <p>This computer isn't connected.</p><p><a href=\"https://{domain}/\">{domain}</a></p>"
-    );
+/// A page the relay makes itself. These answers skip the router's layers (`by_host`
+/// runs first), so they carry their own headers; none has `Access-Control-Allow-Origin`.
+fn own_page(status: StatusCode, page: String) -> Response {
     let headers = [
         (CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8")),
         (X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
     ];
-    (StatusCode::BAD_GATEWAY, headers, page).into_response()
+    (status, headers, page).into_response()
+}
+
+/// The same bytes for every address, whether or not it exists. No
+/// `Access-Control-Allow-Origin`: the page reads this answer as "offline".
+fn not_connected(domain: &str) -> Response {
+    own_page(
+        StatusCode::BAD_GATEWAY,
+        format!(
+            "<!doctype html><meta charset=\"utf-8\"><title>Not connected</title>\
+             <p>This computer isn't connected.</p><p><a href=\"https://{domain}/\">{domain}</a></p>"
+        ),
+    )
+}
+
+/// The computer already has as many streams open as one tunnel may carry.
+fn too_many() -> Response {
+    own_page(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "<!doctype html><meta charset=\"utf-8\"><title>Too busy</title>\
+         <p>Too many connections to this computer.</p>"
+            .to_string(),
+    )
 }
 
 /// Whether any value of `name` lists `token` (comma-separated, case-insensitive).
@@ -163,7 +192,10 @@ async fn pipe(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin,
 /// Every failure is the 502 page. One log line per request: address, method, status
 /// and the answer's `Content-Length` (shortcut: streamed bodies log "-"; count them
 /// with a body wrapper if totals matter); an upgrade logs when its pipe ends.
-async fn proxy(relay: &Relay, label: &str, mut control: Control, mut req: Request) -> Response {
+/// `permit` is this request's place among the computer's streams: the connection task
+/// holds it until the request is done, and an upgrade's pipe task until the pipe ends.
+async fn proxy(relay: &Relay, label: &str, mut control: Control, permit: OwnedSemaphorePermit, mut req: Request) -> Response {
+    let permit = Arc::new(permit);
     let method = req.method().clone();
     let log = |status: u16, bytes: &str| (relay.cfg.log)(&format!("{label} {method} {status} {bytes}"));
     let upgrade = req.headers().contains_key(UPGRADE) && has_token(req.headers(), CONNECTION, "upgrade");
@@ -174,7 +206,12 @@ async fn proxy(relay: &Relay, label: &str, mut control: Control, mut req: Reques
     let answer = async {
         let stream = control.open_stream().await.ok()?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Body>(TokioIo::new(stream)).await.ok()?;
-        tokio::spawn(conn.with_upgrades());
+        // An upgrade ends this task when the pipe takes over, so the pipe task holds the permit too.
+        let held = permit.clone();
+        tokio::spawn(async move {
+            let _held = held;
+            let _ = conn.with_upgrades().await;
+        });
         sender.send_request(req).await.ok()
     }
     .await;
@@ -193,6 +230,7 @@ async fn proxy(relay: &Relay, label: &str, mut control: Control, mut req: Reques
         strip_hop_by_hop(resp.headers_mut(), true);
         let (log, label, method) = (relay.cfg.log.clone(), label.to_string(), method.clone());
         tokio::spawn(async move {
+            let _held = permit;
             let totals = match tokio::join!(visitor, computer) {
                 (Ok(visitor), Ok(computer)) => {
                     let (from_visitor, to_visitor) = tokio::io::split(TokioIo::new(visitor));

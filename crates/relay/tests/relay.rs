@@ -2,12 +2,17 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use cdash_relay::Limits;
 use cdash_tunnel::{connect, sign, Assigned, DialError, Nonce, BAD_OPENING, MAX_TEXT, REPLACED, SERVICE_DOWN, UNKNOWN_KEY};
 use common::*;
 use futures_util::{SinkExt, StreamExt};
-use tokio::{net::TcpStream, time::timeout};
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
 use tokio_tungstenite::tungstenite::Message;
 
 const A: &str = "abcdefghij";
@@ -15,10 +20,19 @@ const B: &str = "klmnopqrst";
 const HOST_A: &str = "abcdefghij.relay.test";
 const HOST_B: &str = "klmnopqrst.relay.test";
 
+/// Where the brief says "within 1 s" the test allows this: it is there to tell a 100 ms
+/// re-check from the 600 s default or the 10 s bound, and a slow CI machine must not fail it.
+const SOON: Duration = Duration::from_secs(5);
+
 async fn linked(relay: &TestRelay, label: &str, n: u32) -> FakeAgent {
+    linked_with_key(relay, label, n).await.0
+}
+
+/// The agent, its PKCS#8 key and its identity.
+async fn linked_with_key(relay: &TestRelay, label: &str, n: u32) -> (FakeAgent, String, String) {
     let (pkcs8, identity) = new_key();
     relay.dir.set(&identity, label);
-    fake_agent(relay, &pkcs8, n).await
+    (fake_agent(relay, &pkcs8, n).await, pkcs8, identity)
 }
 
 fn assert_no_cors(headers: &HeaderMap) {
@@ -110,11 +124,13 @@ async fn a_computers_answer_gets_nothing_added_by_the_relays_router() {
     assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
     assert!(headers.get("allow").is_none(), "{headers:?}");
     assert!(headers.get("x-frame-options").is_none(), "{headers:?}");
+    assert!(headers.get("cache-control").is_none(), "{headers:?}");
     // The relay's own name still answers that POST as the relay would.
     let (status, headers, _) = v.post("relay.test", "/healthz", "").await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(headers["allow"], "GET,HEAD");
     assert_eq!(headers["x-frame-options"], "DENY");
+    assert_eq!(headers["cache-control"], "no-store");
 }
 
 /// Waits for the log to hold a line that starts with `prefix`.
@@ -303,5 +319,261 @@ async fn the_newest_tunnel_wins_and_the_old_one_is_told_why() {
         }
         assert!(Instant::now() < deadline, "the ended tunnel is still registered");
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The close code the relay ended the agent's tunnel with, waiting for the tunnel to end.
+async fn ended_with(agent: FakeAgent) -> Option<u16> {
+    timeout(BOUND, agent.ended).await.expect("the tunnel ends within the bound").unwrap()
+}
+
+fn recheck_every_100ms() -> Limits {
+    Limits { recheck: Duration::from_millis(100), ..Limits::default() }
+}
+
+#[tokio::test]
+async fn a_removed_computer_is_dropped_at_the_recheck() {
+    let relay = start_relay(recheck_every_100ms()).await;
+    let (agent, pkcs8, identity) = linked_with_key(&relay, A, 1).await;
+    let mut v = Visitor::open(&relay).await;
+    assert_eq!(v.get(HOST_A, "/").await.2, "host-1");
+
+    let removed = Instant::now();
+    relay.dir.remove(&identity);
+    assert_eq!(ended_with(agent).await, Some(UNKNOWN_KEY));
+    assert!(removed.elapsed() < SOON, "dropped after {:?}", removed.elapsed());
+
+    // The tunnel is gone at once, and the key is refused when it dials again.
+    let (status, _, body) = v.get(HOST_A, "/").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("This computer isn't connected"));
+    let err = connect(&relay.tunnel_url(), DOMAIN, &pkcs8, "cdash-agent/test").await.unwrap_err();
+    assert!(matches!(err, DialError::Closed(Some(UNKNOWN_KEY))), "{err:?}");
+}
+
+#[tokio::test]
+async fn the_recheck_keeps_an_unchanged_label_and_drops_a_changed_one() {
+    let relay = start_relay(recheck_every_100ms()).await;
+    let (_b, _, _) = linked_with_key(&relay, B, 2).await;
+    let (a, _, a_identity) = linked_with_key(&relay, A, 1).await;
+
+    // The same key, now owning another address: the old one is no longer this computer's.
+    relay.dir.set(&a_identity, "uvwxyz0123");
+    assert_eq!(ended_with(a).await, Some(UNKNOWN_KEY));
+
+    // Only B is live now, so two more lookups are two more checks of B, which says the same.
+    let seen = relay.dir.lookups();
+    relay.dir.lookups_after(seen, 2).await;
+    let mut v = Visitor::open(&relay).await;
+    assert_eq!(v.get(HOST_B, "/").await.2, "host-2");
+    assert_eq!(v.get(HOST_A, "/").await.0, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn an_unreachable_account_service_drops_nothing_and_lets_a_known_key_back() {
+    let relay = start_relay(recheck_every_100ms()).await;
+    let (mut agent, pkcs8, _) = linked_with_key(&relay, A, 1).await;
+    let mut v = Visitor::open(&relay).await;
+
+    // Two re-checks run into the outage, then nothing may have happened for a while:
+    // the wait is a fixed 300 ms because the point is that nothing changes in it.
+    relay.dir.set_down(true);
+    let seen = relay.dir.lookups();
+    tokio::select! {
+        () = relay.dir.lookups_after(seen, 2) => {}
+        ended = &mut agent.ended => panic!("the outage dropped a live tunnel: {ended:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(v.get(HOST_A, "/").await.2, "host-1");
+    assert!(!agent.ended.is_finished(), "the outage dropped a live tunnel");
+
+    // The agent closes its own tunnel and dials again: the relay remembers the key.
+    agent.close.send(1000).unwrap();
+    timeout(BOUND, agent.ended).await.unwrap().unwrap();
+    let again = fake_agent(&relay, &pkcs8, 2).await;
+    assert_eq!(again.address, HOST_A);
+    assert_eq!(v.get(HOST_A, "/").await.2, "host-2", "the new tunnel answers");
+
+    // A key the relay never saw gets nothing from an outage.
+    let (stranger, stranger_identity) = new_key();
+    relay.dir.set(&stranger_identity, B);
+    let err = connect(&relay.tunnel_url(), DOMAIN, &stranger, "cdash-agent/test").await.unwrap_err();
+    assert!(matches!(err, DialError::Closed(Some(SERVICE_DOWN))), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_key_the_service_says_is_gone_is_forgotten() {
+    let relay = start_relay(recheck_every_100ms()).await;
+    let (agent, pkcs8, identity) = linked_with_key(&relay, A, 1).await;
+    relay.dir.remove(&identity);
+    assert_eq!(ended_with(agent).await, Some(UNKNOWN_KEY), "the re-check drops it");
+
+    // With the service down, a key it said is gone is not let back on memory.
+    relay.dir.set_down(true);
+    let err = connect(&relay.tunnel_url(), DOMAIN, &pkcs8, "cdash-agent/test").await.unwrap_err();
+    assert!(matches!(err, DialError::Closed(Some(SERVICE_DOWN))), "{err:?}");
+}
+
+async fn open_ws(relay: &TestRelay) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    let tcp = TcpStream::connect(relay.addr).await.unwrap();
+    let (ws, resp) = timeout(BOUND, tokio_tungstenite::client_async(format!("ws://{HOST_A}/ws"), tcp))
+        .await
+        .unwrap()
+        .expect("the upgrade goes through");
+    assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+    ws
+}
+
+/// A GET to computer A, repeated while it is turned away with 503, for at most `SOON`:
+/// a permit is freed a moment after the answer ends, not before it.
+async fn visit_when_free(v: &mut Visitor) -> common::Answer {
+    let deadline = Instant::now() + SOON;
+    loop {
+        let answer = v.get(HOST_A, "/").await;
+        if answer.0 != StatusCode::SERVICE_UNAVAILABLE || Instant::now() > deadline {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn streams_per_computer_are_capped() {
+    let relay = start_relay(Limits { streams_per_computer: 2, ..Limits::default() }).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut first = open_ws(&relay).await;
+    let _second = open_ws(&relay).await;
+
+    let mut v = Visitor::open(&relay).await;
+    let (status, headers, body) = v.get(HOST_A, "/").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("Too many connections to this computer."), "{body}");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_no_cors(&headers);
+    // A third WebSocket is turned away the same way, and the cap is only for this computer.
+    let tcp = TcpStream::connect(relay.addr).await.unwrap();
+    let refused = timeout(BOUND, tokio_tungstenite::client_async(format!("ws://{HOST_A}/ws"), tcp))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&refused, tokio_tungstenite::tungstenite::Error::Http(r) if r.status().as_u16() == 503),
+        "{refused:?}"
+    );
+    assert_eq!(v.get("relay.test", "/healthz").await.2, "ok");
+    assert!(log_line(&relay, "abcdefghij GET 503 ").await.ends_with(" -"));
+
+    // Closing one WebSocket frees its place.
+    first.close(None).await.unwrap();
+    while let Ok(Some(Ok(_))) = timeout(BOUND, first.next()).await {}
+    drop(first);
+    let (status, _, body) = visit_when_free(&mut v).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
+
+    // So does a request that has been answered: with a WebSocket still open, the one place
+    // left serves any number of requests one after another.
+    for _ in 0..5 {
+        assert_eq!(visit_when_free(&mut v).await.0, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_request_keeps_its_place_until_its_answer_is_over() {
+    let relay = start_relay(Limits { streams_per_computer: 1, ..Limits::default() }).await;
+    let _a = linked(&relay, A, 1).await;
+
+    // An answer that never ends: read its first chunk, then hold on to the connection.
+    let mut held = TcpStream::connect(relay.addr).await.unwrap();
+    held.write_all(format!("GET /hold HTTP/1.1\r\nHost: {HOST_A}\r\n\r\n").as_bytes()).await.unwrap();
+    let mut seen = Vec::new();
+    while !String::from_utf8_lossy(&seen).contains("first") {
+        let mut buf = [0u8; 1024];
+        let n = timeout(BOUND, held.read(&mut buf)).await.unwrap().unwrap();
+        assert!(n > 0, "the answer ended: {:?}", String::from_utf8_lossy(&seen));
+        seen.extend_from_slice(&buf[..n]);
+    }
+    let mut v = Visitor::open(&relay).await;
+    assert_eq!(v.get(HOST_A, "/").await.0, StatusCode::SERVICE_UNAVAILABLE, "its place is taken");
+
+    // The visitor goes away: the place is free again.
+    drop(held);
+    let (status, _, body) = visit_when_free(&mut v).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
+}
+
+#[tokio::test]
+async fn the_page_is_served_on_the_relays_own_name() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut v = Visitor::open(&relay).await;
+
+    for path in ["/", "/open", "/open?host=x"] {
+        let (status, headers, body) = v.get("relay.test", path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
+        assert_eq!(headers["x-frame-options"], "DENY", "{path}");
+        assert_eq!(headers["cache-control"], "no-store", "{path}");
+        assert_no_cors(&headers);
+        assert!(body.contains("/vendor/supabase.js") && body.contains("/app.js"), "{path}");
+    }
+    for (path, kind) in [
+        ("/app.js", "javascript"),
+        ("/state.js", "javascript"),
+        ("/vendor/supabase.js", "javascript"),
+        ("/style.css", "text/css"),
+    ] {
+        let (status, headers, body) = v.get("relay.test", path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(headers["content-type"].to_str().unwrap().contains(kind), "{path}: {headers:?}");
+        assert_eq!(headers["x-frame-options"], "DENY", "{path}");
+        assert_eq!(headers["cache-control"], "no-store", "{path}");
+        assert!(!body.is_empty(), "{path}");
+    }
+    let (_, _, library) = v.get("relay.test", "/vendor/supabase.js").await;
+    assert!(library == include_str!("../page/vendor/supabase.js"), "the vendored file is served whole");
+
+    let (status, headers, body) = v.get("relay.test", "/config.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("application/json"));
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    let config: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(config, json!({ "url": relay.dir.url, "key": ACCOUNT_KEY }));
+
+    let (status, headers, _) = v.get("relay.test", "/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers["cache-control"], "no-store");
+
+    // Under a computer's name the same paths are the computer's.
+    for path in ["/config.json", "/", "/app.js"] {
+        let (status, headers, body) = v.get(HOST_A, path).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"), "{path}");
+        assert!(headers.get("cache-control").is_none(), "{path}: {headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_answer_the_relay_makes_itself_is_no_store() {
+    let relay = start_relay(Limits::default()).await;
+    let mut v = Visitor::open(&relay).await;
+    for (method, host, path, want) in [
+        (Method::GET, "relay.test", "/healthz", StatusCode::OK),
+        (Method::HEAD, "relay.test", "/", StatusCode::OK),
+        // The tunnel endpoint without an upgrade.
+        (Method::GET, "relay.test", "/tunnel/1", StatusCode::BAD_REQUEST),
+        (Method::POST, "relay.test", "/", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::POST, "relay.test", "/config.json", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::GET, "relay.test", "/nope", StatusCode::NOT_FOUND),
+        (Method::GET, "relay:8080", "/app.js", StatusCode::OK),
+        // The not-connected page, for an address that is no computer and one that is offline.
+        (Method::GET, "zzzzzzzzzz.relay.test", "/app.js", StatusCode::BAD_GATEWAY),
+        (Method::GET, "abc.relay.test", "/", StatusCode::BAD_GATEWAY),
+    ] {
+        let (status, headers, _) = v.send(method.clone(), host, path, &[], "").await;
+        assert_eq!(status, want, "{method} {host}{path}");
+        assert_eq!(headers["cache-control"], "no-store", "{method} {host}{path}: {headers:?}");
+        assert_eq!(headers["x-frame-options"], "DENY", "{method} {host}{path}");
+        assert_eq!(headers.get_all("cache-control").iter().count(), 1, "{method} {host}{path}");
     }
 }

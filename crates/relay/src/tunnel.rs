@@ -85,15 +85,24 @@ async fn open(relay: Relay, mut ws: Ws) {
     };
     // Outside the opening's timeout: the account service has its own.
     let label = match relay.directory.address_for(&proof.key).await {
-        Ok(Some(label)) => label,
+        Ok(Some(label)) => {
+            relay.tunnels.remember(&proof.key, &label);
+            label
+        }
         Ok(None) => {
+            // Also ends a live tunnel of this key, if there is one.
+            relay.tunnels.forget(&proof.key);
             close_with(ws, UNKNOWN_KEY).await;
             return;
         }
-        Err(_) => {
-            close_with(ws, SERVICE_DOWN).await;
-            return;
-        }
+        // An outage lets back only a key the relay has already seen.
+        Err(_) => match relay.tunnels.remembered(&proof.key) {
+            Some(label) => label,
+            None => {
+                close_with(ws, SERVICE_DOWN).await;
+                return;
+            }
+        },
     };
 
     let (ours, theirs) = duplex(64 << 10);
@@ -105,7 +114,7 @@ async fn open(relay: Relay, mut ws: Ws) {
     let polling = tokio::spawn(async move { while let Some(Ok(_stream)) = session.next().await {} });
     // Registered before the agent hears its address, so a request sent the moment
     // it knows the address finds the tunnel.
-    let gen = relay.tunnels.insert(&label, &proof.key, control, close);
+    let gen = relay.tunnels.insert(&label, &proof.key, control, close, limits.streams_per_computer);
     let assigned = Assigned { address: format!("{label}.{}", relay.cfg.domain) };
     let told = ws.send(Message::text(serde_json::to_string(&assigned).unwrap_or_default())).await;
     if told.is_ok() {
