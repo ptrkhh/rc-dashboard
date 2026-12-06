@@ -517,21 +517,21 @@ async fn the_page_is_served_on_the_relays_own_name() {
         assert_no_cors(&headers);
         assert!(body.contains("/vendor/supabase.js") && body.contains("/app.js"), "{path}");
     }
-    for (path, kind) in [
-        ("/app.js", "javascript"),
-        ("/state.js", "javascript"),
-        ("/vendor/supabase.js", "javascript"),
-        ("/style.css", "text/css"),
+    for (path, kind, file) in [
+        ("/app.js", "javascript", include_str!("../page/app.js")),
+        ("/state.js", "javascript", include_str!("../page/state.js")),
+        ("/vendor/supabase.js", "javascript", include_str!("../page/vendor/supabase.js")),
+        ("/style.css", "text/css", include_str!("../page/style.css")),
     ] {
         let (status, headers, body) = v.get("relay.test", path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert!(headers["content-type"].to_str().unwrap().contains(kind), "{path}: {headers:?}");
         assert_eq!(headers["x-frame-options"], "DENY", "{path}");
         assert_eq!(headers["cache-control"], "no-store", "{path}");
-        assert!(!body.is_empty(), "{path}");
+        assert!(!body.is_empty() && body == file, "{path} is served whole, and is its own file");
     }
-    let (_, _, library) = v.get("relay.test", "/vendor/supabase.js").await;
-    assert!(library == include_str!("../page/vendor/supabase.js"), "the vendored file is served whole");
+    let (_, _, index) = v.get("relay.test", "/").await;
+    assert!(index == include_str!("../page/index.html"), "/ is index.html");
 
     let (status, headers, body) = v.get("relay.test", "/config.json").await;
     assert_eq!(status, StatusCode::OK);
