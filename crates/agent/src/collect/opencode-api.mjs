@@ -142,3 +142,11 @@ export function normalizeModels(payload) {
     return { value: `opencode:${canonical}`, model: canonical, label: `OpenCode: ${model.name || canonical}`, provider: 'opencode', variants: Array.isArray(model.variants) ? model.variants.map(variant => variant.id).filter(id => typeof id === 'string') : [], defaultVariant: typeof model.defaultVariant === 'string' ? model.defaultVariant : null };
   });
 }
+
+// OpenCode 2.4.3 answers an empty catalog for a second or two after readiness, until its providers load.
+export async function listModels(client) {
+  const deadline = Date.now() + 5000;
+  let payload;
+  while (!(payload = await client.request('/api/model')).data?.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 250));
+  return normalizeModels(payload);
+}
