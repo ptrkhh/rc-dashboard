@@ -4,7 +4,7 @@ import { stat, readFile, writeFile, rename, readdir, mkdir, open, rm, mkdtemp } 
 import { tmpdir } from 'node:os';
 import { isAbsolute, resolve, join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { OpenCode, startServer, normalizeModels } from './opencode-api.mjs';
+import { OpenCode, startServer, listModels } from './opencode-api.mjs';
 
 function inputID() {
   const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -277,7 +277,7 @@ const nativeEnv = () => Object.fromEntries(Object.entries(process.env).filter(([
 async function models(dir) {
   if (!dir || !isAbsolute(dir) || !(await stat(dir)).isDirectory()) throw new Error('OpenCode project directory must exist and be absolute');
   const client = await startServer({ cwd: dir, env: nativeEnv(), metadataOnly: true });
-  try { return normalizeModels(await client.request('/api/model')); }
+  try { return await listModels(client); }
   finally { await client.close(); }
 }
 
@@ -463,7 +463,7 @@ async function supervise(statePath, name, remote) {
     const list = async path => { const data = (await client.request(path)).data; if (!Array.isArray(data)) throw new Error('Invalid OpenCode list'); return data; };
     // The agents the TUI's Tab cycle keeps.
     const agents = async () => (await list('/api/agent')).filter(a => a.mode !== 'subagent' && !a.hidden);
-    const models = async () => normalizeModels(await client.request('/api/model'));
+    const models = () => listModels(client);
     const promptRows = new Map(); // chat row uuid -> {id, text}, the prompts a rewind can stage
     const sides = new Map(); // side question id -> AbortController of its generate call
     const ops = {
