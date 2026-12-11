@@ -299,6 +299,26 @@ Enter submitted it.
     uncompacted conversation (asked afterwards, it recalled a word given
     before the compaction). A Claude resumed after a compaction lists only
     the rows from the last compaction on (`/compact`, then later prompts).
+  - **Compaction on 2.1.333** (2026-12-11, haiku, auto-compaction forced with
+    `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` and
+    `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50`). An auto-compaction keeps the last
+    messages: the boundary's `compactMetadata.preservedSegment` names the
+    first (`headUuid`, an assistant message in every transcript checked) and
+    last kept message, and `preservedMessages.allUuids` lists them all. The
+    Claude that compacted still lists every prompt since it started. A Claude
+    resumed since lists the kept prompts too, then the later ones, so
+    `Tap::listed` flags the first kept prompt rather than the first one after
+    the boundary.
+  - **Unwritten parents (2.1.333).** Tool hooks can leave messages in the
+    conversation that the transcript never gets: with `sleep 0.3` hooks
+    (no output) on PreToolUse and PostToolUse, one sat before and one after
+    each tool result, named only in `allUuids`. `true` hooks left none and
+    `echo ok` hooks were written as hook attachments. A compaction that lands
+    right after a tool call names such a message as its `logicalParentUuid`
+    (7 of 11 auto-compactions in one long session with the user's hooks), so
+    the tap continues the branch from the record written before the
+    boundary. A rewind row's detail line can also read `Code changes
+    unknown`; the selector parser reads such rows as before.
   - **Dim text in the empty box.** A fresh session shows a placeholder and,
     after a turn, often a suggestion, both SGR 2 (`capture-pane -e`:
     `❯`, a no-break space, `ESC[2madd "two" to a.txtESC[0m`). Esc Esc still opens the

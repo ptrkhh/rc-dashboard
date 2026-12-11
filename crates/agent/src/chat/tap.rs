@@ -22,6 +22,9 @@ struct Rec {
     /// A compact boundary's `null` parent hides the record it follows; this names it.
     #[serde(rename = "logicalParentUuid")]
     logical_parent: Option<String>,
+    /// A compact boundary's details: `preservedSegment.headUuid` names the first message it kept.
+    #[serde(rename = "compactMetadata")]
+    compact_metadata: Option<Value>,
     #[serde(rename = "isSidechain", default)]
     sidechain: Option<bool>,
     #[serde(rename = "isMeta", default)]
@@ -52,7 +55,7 @@ struct Rec {
 struct Node {
     parent: Option<String>,
     anchor: Option<String>,
-    /// A compact boundary: a Claude resumed since loaded nothing before it.
+    /// Where a Claude resumed after a compaction starts: its boundary, or the first message it kept.
     boundary: bool,
 }
 
@@ -69,7 +72,7 @@ pub struct Listed {
     pub raw: String,
     pub pasted: bool,
     pub images: bool,
-    /// The first row after a compaction: a Claude resumed since lists nothing before it.
+    /// The first row a Claude resumed after a compaction lists: it lists nothing before it.
     pub after_compact: bool,
 }
 
@@ -301,7 +304,7 @@ impl Tap {
         let mut seen = std::collections::HashSet::new();
         for u in chain.take_while(|u| seen.insert(*u)) {
             out.extend(self.prompts.get(u).cloned());
-            // Walking back, the row pushed last is the first after the boundary.
+            // Walking back, the row pushed last is the first from here on.
             if let Some(p) = out.last_mut().filter(|_| self.nodes.get(u).is_some_and(|n| n.boundary)) {
                 p.after_compact = true;
             }
@@ -388,8 +391,16 @@ impl Tap {
             self.anchor = Some(u.to_string());
         }
         if let Some(u) = &r.uuid {
-            let parent = r.parent.clone().or_else(|| r.logical_parent.clone());
-            let boundary = r.subtype.as_deref() == Some("compact_boundary");
+            // 2.1.333 can name a logical parent it never wrote (a tool hook's message); the record written before stands in.
+            let logical = r.logical_parent.clone().map(|p| if self.nodes.contains_key(&p) { p } else { self.last_main.clone().unwrap_or(p) });
+            let parent = r.parent.clone().or(logical);
+            let mut boundary = r.subtype.as_deref() == Some("compact_boundary");
+            // A compaction that kept the last messages: a Claude resumed since loads them too.
+            let kept = r.compact_metadata.as_ref().and_then(|m| m["preservedSegment"]["headUuid"].as_str());
+            if let Some(head) = kept.and_then(|h| self.nodes.get_mut(h)).filter(|_| boundary) {
+                head.boundary = true;
+                boundary = false;
+            }
             self.nodes.insert(u.clone(), Node { parent, anchor: self.anchor.clone(), boundary });
             self.last_main = Some(u.clone());
         }
@@ -833,6 +844,39 @@ mod tests {
         let listed: Vec<_> = tap.listed().into_iter().map(|p| (p.uuid, p.text, p.after_compact)).collect();
         let row = |u: &str, t: &str, after| (u.to_string(), t.to_string(), after);
         assert_eq!(listed, [row("p1", "Reply with only: g1", false), row("cc", "/compact", true), row("h1", "Reply with only: h1", false)], "a resumed Claude lists from `/compact` on");
+    }
+    #[test]
+    fn the_branch_runs_on_across_a_compaction_whose_logical_parent_was_never_written() {
+        // As 2.1.333 writes an auto-compaction that follows a tool hook's message, which the transcript never gets.
+        let lines = [
+            r#"{"type":"user","uuid":"p1","parentUuid":null,"promptSource":"typed","message":{"role":"user","content":"Reply with only: g1"}}"#,
+            r#"{"type":"system","subtype":"turn_duration","uuid":"t1","parentUuid":"p1"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"unwritten"}"#,
+            r#"{"type":"user","uuid":"cs","parentUuid":"cb","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued"}}"#,
+            r#"{"type":"user","uuid":"h1","parentUuid":"cs","promptSource":"typed","message":{"role":"user","content":"Reply with only: h1"}}"#,
+        ];
+        let mut tap = Tap::default();
+        lines.iter().for_each(|l| drop(tap.feed(l)));
+        let listed: Vec<_> = tap.listed().into_iter().map(|p| (p.uuid, p.after_compact)).collect();
+        assert_eq!(listed, [("p1".to_string(), false), ("h1".to_string(), true)], "the Claude that compacted still lists p1");
+    }
+    #[test]
+    fn a_claude_resumed_after_a_compaction_lists_from_the_first_prompt_it_kept() {
+        // As 2.1.333 writes an auto-compaction that keeps the last messages, from t1 on.
+        let lines = [
+            r#"{"type":"user","uuid":"p1","parentUuid":null,"promptSource":"typed","message":{"role":"user","content":"one"}}"#,
+            r#"{"type":"system","subtype":"turn_duration","uuid":"t1","parentUuid":"p1"}"#,
+            r#"{"type":"user","uuid":"p2","parentUuid":"t1","promptSource":"typed","message":{"role":"user","content":"two"}}"#,
+            r#"{"type":"system","subtype":"turn_duration","uuid":"t2","parentUuid":"p2"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"t2","compactMetadata":{"preservedSegment":{"headUuid":"t1","anchorUuid":"cs","tailUuid":"t2"}}}"#,
+            r#"{"type":"user","uuid":"cs","parentUuid":"cb","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued"}}"#,
+            r#"{"type":"user","uuid":"h1","parentUuid":"cs","promptSource":"typed","message":{"role":"user","content":"three"}}"#,
+        ];
+        let mut tap = Tap::default();
+        lines.iter().for_each(|l| drop(tap.feed(l)));
+        let listed: Vec<_> = tap.listed().into_iter().map(|p| (p.uuid, p.after_compact)).collect();
+        let row = |u: &str, after| (u.to_string(), after);
+        assert_eq!(listed, [row("p1", false), row("p2", true), row("h1", false)]);
     }
     #[test]
     fn a_parent_cycle_lists_each_prompt_once() {
