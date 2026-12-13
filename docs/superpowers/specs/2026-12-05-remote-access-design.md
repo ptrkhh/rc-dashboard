@@ -256,6 +256,28 @@ Stated plainly, because the relay is open:
 - **The self-hosted Docker server's Cloudflare Access login offers only an emailed
   code** (page fetched 2026-12-05). That works inside an app window.
 
+### Checked on a real Supabase project, 2026-12-13
+
+A new free project, with the migration applied and a throwaway probe
+(since removed). Signed in with GitHub.
+
+- **Headers:** a function call works with `apikey: <publishable key>`
+  alone, as `anon`. Adding `Authorization: Bearer <publishable key>` gives
+  the same answer. Signed-in calls send `apikey` plus
+  `Authorization: Bearer <access token>`. Keys are the `sb_publishable_`
+  kind; Supabase retires the old JWT keys in early 2027.
+- **Default privileges:** `anon` can read new tables and run new functions
+  in `public`, as the PGlite stub assumes. That is why the migration revokes
+  on every object.
+- **Tokens:** `auth.jwt()` sees `session_id` and a numeric `iat`, and
+  `session_id` equals the `auth.sessions` row id as text.
+- **Signed-in-only functions:** an anonymous call gets 401 (`42501`).
+- **CORS:** `/auth/v1/settings` answers a preflight from another origin
+  carrying `apikey` with `Access-Control-Allow-Origin: *`.
+- **`sign_out_everywhere`** reads `auth.sessions`, and a computer's next
+  `check_in` lists the ended sign-in.
+- The PKCE return carried `?code=`.
+
 ### From the Tauri 2.12.5 source (carried from the remote-servers draft)
 
 - A remote page is refused every app command unless a capability grants it.
