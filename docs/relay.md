@@ -16,6 +16,13 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
 - Always Use HTTPS: on.
 - WebSockets: on.
 - Bot Fight Mode: **off**. It would challenge the agents' tunnel connection.
+- Email Obfuscation: **off**. It rewrites the pages of every computer passing
+  through and adds a script of its own.
+- Web Analytics: **disabled** for the zone (Web Analytics, Manage RUM Settings,
+  Disable). Cloudflare turns it on for free zones and adds its script to every
+  page, the computers' dashboards included.
+- Some DNS filters, home routers' among them, block whole free-domain suffixes.
+  Check that the domain resolves on the networks you will use.
 - No Access application on either name.
 
 ## The tunnel
@@ -32,6 +39,9 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
 
 - Providers Google and GitHub, each with its own OAuth client. Both return to
   `https://<project>.supabase.co/auth/v1/callback`.
+- Google's consent screen starts in Testing: only the test users listed on it
+  can sign in. Publishing it needs a home page and a privacy policy link on
+  its Branding page.
 - Open sign-up.
 - Site URL and the redirect allow list: exactly `https://<relay-domain>/`, no
   pattern.
@@ -94,4 +104,5 @@ video included. Visitors share its upload speed.
 - `https://<relay-domain>/healthz` says `ok`.
 - A random name under the domain, such as `https://abcdefghij.<relay-domain>/`,
   shows the relay's "This computer isn't connected" page, not Cloudflare's.
+- That page's source has no `cloudflareinsights` script.
 - A linked computer left alone stays Online for an hour.

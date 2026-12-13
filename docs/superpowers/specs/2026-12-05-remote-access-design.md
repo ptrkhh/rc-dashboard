@@ -278,6 +278,31 @@ A new free project, with the migration applied and a throwaway probe
   `check_in` lists the ended sign-in.
 - The PKCE return carried `?code=`.
 
+### Checked on the first deployment, 2026-12-13
+
+A free Cloudflare zone, a dashboard-managed tunnel, the relay stack and one
+agent in a container.
+
+- **Wildcard:** the dashboard took `*.<relay-domain>` as a public hostname, so
+  the fallback was not needed.
+- **Error pages:** Cloudflare put its own "error code: 502" in place of the
+  relay's 502 page. Its documentation says its error pages leave 500, 501,
+  503 and 505 alone, so "not connected" is a 503.
+- **Added scripts:** on a free zone Cloudflare adds its Web Analytics script
+  to every HTML page (on by default since October 2025), and Email
+  Obfuscation rewrites pages. `docs/relay.md` turns both off.
+- **A zone added through the API** stayed "initializing" until the
+  dashboard's own setup steps (plan, then "I updated my nameservers") were
+  done.
+- **DNS filters:** a home router's filter answered NXDOMAIN for the whole free
+  suffix the domain sits under, while public resolvers answered.
+- **Opening a computer** worked end to end: the page, the address, `/open`,
+  then the computer's own dashboard.
+- **Left alone for an hour,** the computer answered every check, one every
+  5 minutes. A drop and redial between two checks would not show.
+- **Google sign-in** worked with the consent screen in Testing, for a listed
+  test user.
+
 ### From the Tauri 2.12.5 source (carried from the remote-servers draft)
 
 - A remote page is refused every app command unless a capability grants it.
