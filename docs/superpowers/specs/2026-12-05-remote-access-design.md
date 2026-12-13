@@ -609,7 +609,7 @@ session starts. It must be anyway, to sign in.
     stream to that computer, sends the request with `Host` unchanged, and
     streams both bodies. A WebSocket upgrade becomes a byte pipe through the
     same stream.
-  - **Any other name ending in `.<relay-domain>`:** a 502 page, "This
+  - **Any other name ending in `.<relay-domain>`:** a 503 page, "This
     computer isn't connected", with a link to "My computers". It reads the
     same whether or not the address exists.
   - **Anything else** (the domain itself, or a request from inside the

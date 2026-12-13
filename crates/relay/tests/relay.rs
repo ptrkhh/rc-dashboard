@@ -86,7 +86,7 @@ async fn an_unknown_or_offline_address_gets_the_not_connected_page() {
     let mut bodies = Vec::new();
     for host in ["zzzzzzzzzz.relay.test", "abc.relay.test", "a.b.relay.test", "abcdefghi_.relay.test"] {
         let (status, headers, body) = v.get(host, "/").await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{host}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{host}");
         assert!(body.contains("This computer isn't connected"), "{host}");
         assert!(body.contains("https://relay.test/"), "{host}");
         assert_eq!(headers["x-frame-options"], "DENY", "{host}");
@@ -314,7 +314,7 @@ async fn the_newest_tunnel_wins_and_the_old_one_is_told_why() {
     let deadline = Instant::now() + BOUND;
     loop {
         let (status, _, _) = Visitor::open(&relay).await.get(HOST_A, "/").await;
-        if status == StatusCode::BAD_GATEWAY {
+        if status == StatusCode::SERVICE_UNAVAILABLE {
             break;
         }
         assert!(Instant::now() < deadline, "the ended tunnel is still registered");
@@ -345,7 +345,7 @@ async fn a_removed_computer_is_dropped_at_the_recheck() {
 
     // The tunnel is gone at once, and the key is refused when it dials again.
     let (status, _, body) = v.get(HOST_A, "/").await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("This computer isn't connected"));
     let err = connect(&relay.tunnel_url(), DOMAIN, &pkcs8, "cdash-agent/test").await.unwrap_err();
     assert!(matches!(err, DialError::Closed(Some(UNKNOWN_KEY))), "{err:?}");
@@ -366,7 +366,7 @@ async fn the_recheck_keeps_an_unchanged_label_and_drops_a_changed_one() {
     relay.dir.lookups_after(seen, 2).await;
     let mut v = Visitor::open(&relay).await;
     assert_eq!(v.get(HOST_B, "/").await.2, "host-2");
-    assert_eq!(v.get(HOST_A, "/").await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(v.get(HOST_A, "/").await.0, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
@@ -567,8 +567,8 @@ async fn every_answer_the_relay_makes_itself_is_no_store() {
         (Method::GET, "relay.test", "/nope", StatusCode::NOT_FOUND),
         (Method::GET, "relay:8080", "/app.js", StatusCode::OK),
         // The not-connected page, for an address that is no computer and one that is offline.
-        (Method::GET, "zzzzzzzzzz.relay.test", "/app.js", StatusCode::BAD_GATEWAY),
-        (Method::GET, "abc.relay.test", "/", StatusCode::BAD_GATEWAY),
+        (Method::GET, "zzzzzzzzzz.relay.test", "/app.js", StatusCode::SERVICE_UNAVAILABLE),
+        (Method::GET, "abc.relay.test", "/", StatusCode::SERVICE_UNAVAILABLE),
     ] {
         let (status, headers, _) = v.send(method.clone(), host, path, &[], "").await;
         assert_eq!(status, want, "{method} {host}{path}");

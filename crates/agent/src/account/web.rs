@@ -128,7 +128,7 @@ async fn origin_check(State(w): State<Arc<Web>>, req: Request, next: Next) -> Re
 }
 
 /// Lets the relay's "My computers" page tell a live computer from the relay's
-/// own 502, which has no such header. On this route only.
+/// own 503, which has no such header. On this route only.
 async fn get_health(State(w): State<Arc<Web>>) -> Response {
     (
         [(ACCESS_CONTROL_ALLOW_ORIGIN, w.relay_origin.clone())],

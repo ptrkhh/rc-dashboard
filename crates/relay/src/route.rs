@@ -1,4 +1,4 @@
-//! Per-request routing by `Host`, the proxy into a computer's tunnel and the 502 and 503 pages.
+//! Per-request routing by `Host`, the proxy into a computer's tunnel and the two 503 pages.
 
 use std::sync::Arc;
 
@@ -76,7 +76,7 @@ pub(crate) async fn by_host(State(relay): State<Relay>, req: Request, next: Next
                 }
             },
             None => {
-                (relay.cfg.log)(&format!("{label} {} 502 -", req.method()));
+                (relay.cfg.log)(&format!("{label} {} 503 -", req.method()));
                 not_connected(domain)
             }
         },
@@ -99,7 +99,8 @@ fn own_page(status: StatusCode, page: String) -> Response {
 /// `Access-Control-Allow-Origin`: the page reads this answer as "offline".
 fn not_connected(domain: &str) -> Response {
     own_page(
-        StatusCode::BAD_GATEWAY,
+        // 503, not 502: Cloudflare puts its own page in place of an origin's 502 or 504.
+        StatusCode::SERVICE_UNAVAILABLE,
         format!(
             "<!doctype html><meta charset=\"utf-8\"><title>Not connected</title>\
              <p>This computer isn't connected.</p><p><a href=\"https://{domain}/\">{domain}</a></p>"
@@ -189,7 +190,7 @@ async fn pipe(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin,
 }
 
 /// Sends `req` down a new stream of the computer's tunnel and relays the answer.
-/// Every failure is the 502 page. One log line per request: address, method, status
+/// Every failure is the "not connected" page. One log line per request: address, method, status
 /// and the answer's `Content-Length` (shortcut: streamed bodies log "-"; count them
 /// with a body wrapper if totals matter); an upgrade logs when its pipe ends.
 /// `permit` is this request's place among the computer's streams: the connection task
@@ -216,14 +217,14 @@ async fn proxy(relay: &Relay, label: &str, mut control: Control, permit: OwnedSe
     }
     .await;
     let Some(mut resp) = answer else {
-        log(502, "-");
+        log(503, "-");
         return not_connected(&relay.cfg.domain);
     };
 
     if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
         // A 101 nobody asked for is not something to pass on.
         let Some(visitor) = visitor else {
-            log(502, "-");
+            log(503, "-");
             return not_connected(&relay.cfg.domain);
         };
         let computer = hyper::upgrade::on(&mut resp);

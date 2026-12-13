@@ -199,12 +199,12 @@ impl Visitor {
     }
 
     /// The status of `path`, asked again for as long as the relay says the computer is not
-    /// connected (502): the tunnel is between two dials.
+    /// connected (503): the tunnel is between two dials.
     async fn status_once_connected(&self, path: &str, cookie: Option<&str>) -> u16 {
         let end = Instant::now() + DEADLINE;
         loop {
             let status = self.get(path, cookie).await.status().as_u16();
-            if status != 502 {
+            if status != 503 {
                 return status;
             }
             assert!(
@@ -685,7 +685,7 @@ async fn a_check_in_on_demand_ends_sessions_without_waiting_for_the_interval() {
     let asked = Instant::now();
     a.account.check_now.notify_one();
     // The check-in the notify wakes races this request: until it is done the session is
-    // still good (200), and while the tunnel restarts the relay says 502. Both are waited out.
+    // still good (200), and while the tunnel restarts the relay says 503. Both are waited out.
     let end = asked + DEADLINE;
     loop {
         let status = v
@@ -696,7 +696,7 @@ async fn a_check_in_on_demand_ends_sessions_without_waiting_for_the_interval() {
         if status == 401 {
             break;
         }
-        assert!(matches!(status, 200 | 502), "unexpected answer {status}");
+        assert!(matches!(status, 200 | 503), "unexpected answer {status}");
         assert!(Instant::now() < end, "still {status} after {DEADLINE:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -726,7 +726,7 @@ async fn a_changed_link_gets_a_fresh_tunnel_and_the_old_one_goes() {
     assert_eq!(new.status_once_connected("/api/health", None).await, 200);
     let old = Visitor::new(&a.st.address, relay);
     let end = Instant::now() + DEADLINE;
-    while old.get("/api/health", None).await.status() != 502 {
+    while old.get("/api/health", None).await.status() != 503 {
         assert!(Instant::now() < end, "the old address is still served");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
