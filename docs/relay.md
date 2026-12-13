@@ -40,8 +40,9 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
 - Providers Google and GitHub, each with its own OAuth client. Both return to
   `https://<project>.supabase.co/auth/v1/callback`.
 - Google's consent screen starts in Testing: only the test users listed on it
-  can sign in. Publishing it needs a home page and a privacy policy link on
-  its Branding page.
+  can sign in. To let anyone sign in, fill in its Branding page (home page
+  `https://<relay-domain>/`, privacy policy `https://<relay-domain>/privacy`,
+  authorized domain `<relay-domain>`), then publish it.
 - Open sign-up.
 - Site URL and the redirect allow list: exactly `https://<relay-domain>/`, no
   pattern.
@@ -51,7 +52,7 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
 
 ```sh
 cd deploy/relay
-cp .env.example .env     # fill in the four values
+cp .env.example .env     # fill in the values
 docker compose up -d     # add --build from a checkout
 docker compose logs -f relay
 ```
@@ -64,6 +65,7 @@ docker compose logs -f relay
 | `ACCOUNT_URL` | the Supabase project URL |
 | `ACCOUNT_KEY` | the project's **publishable** key (`sb_publishable_...`) or the legacy **anon** key |
 | `TUNNEL_TOKEN` | the relay tunnel's token |
+| `CONTACT` | optional: the email address the privacy page gives for questions and account deletion |
 
 **`ACCOUNT_KEY` must be the publishable or anon key, never the secret or
 `service_role` key.** The relay hands it to every browser (`/config.json`), and
@@ -105,4 +107,5 @@ video included. Visitors share its upload speed.
 - A random name under the domain, such as `https://abcdefghij.<relay-domain>/`,
   shows the relay's "This computer isn't connected" page, not Cloudflare's.
 - That page's source has no `cloudflareinsights` script.
+- `https://<relay-domain>/privacy` names your `CONTACT` address.
 - A linked computer left alone stays Online for an hour.

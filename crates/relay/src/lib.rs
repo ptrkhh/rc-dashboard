@@ -31,6 +31,8 @@ pub struct RelayConfig {
     pub domain: String,
     pub account_url: String,
     pub account_key: String,
+    /// The email address the privacy page gives for questions, if any.
+    pub contact: Option<String>,
     pub limits: Limits,
     pub log: Log,
 }
@@ -78,7 +80,7 @@ async fn no_store(req: Request, next: Next) -> Response {
 /// Serves until the listener fails. Every `limits.recheck` the live tunnels are asked
 /// about again; that stops when this future is dropped.
 pub async fn run(cfg: RelayConfig, listener: TcpListener) -> std::io::Result<()> {
-    let pages = page::page_router(&cfg.account_url, &cfg.account_key);
+    let pages = page::page_router(&cfg.account_url, &cfg.account_key, cfg.contact.as_deref());
     let relay = Relay {
         directory: Arc::new(Directory::new(&cfg.account_url, &cfg.account_key)),
         cfg: Arc::new(cfg),

@@ -301,7 +301,9 @@ agent in a container.
 - **Left alone for an hour,** the computer answered every check, one every
   5 minutes. A drop and redial between two checks would not show.
 - **Google sign-in** worked with the consent screen in Testing, for a listed
-  test user.
+  test user. Opening it to anyone needs a home page and a privacy policy
+  link on the consent screen, so the relay serves `/privacy`. With no logo
+  and only the basic scopes, publishing needed no verification.
 
 ### From the Tauri 2.12.5 source (carried from the remote-servers draft)
 
@@ -681,7 +683,8 @@ session starts. It must be anyway, to sign in.
   handles sign-ins. *My call.*
 - Shows: sign in (Google, GitHub) and sign out; the list with name and
   state; open; rename; remove (with a confirm); "Add a computer"; "Sign out
-  everywhere".
+  everywhere"; a link to `/privacy`, which says what is kept and names the
+  operator's `CONTACT` address if it is set.
 - It keeps the account sign-in in the browser's per-origin storage, never in
   a cookie (see the "one site" constraint). Its pages carry
   `X-Frame-Options: DENY`, so a neighbouring address cannot frame its

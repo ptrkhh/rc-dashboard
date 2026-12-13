@@ -532,6 +532,14 @@ async fn the_page_is_served_on_the_relays_own_name() {
     }
     let (_, _, index) = v.get("relay.test", "/").await;
     assert!(index == include_str!("../page/index.html"), "/ is index.html");
+    assert!(index.contains(r#"<a href="/privacy">"#), "the page links its privacy page");
+
+    let (status, headers, body) = v.get("relay.test", "/privacy").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert!(body.contains(&format!(r#"<a href="mailto:{CONTACT}">{CONTACT}</a>"#)), "{body}");
 
     let (status, headers, body) = v.get("relay.test", "/config.json").await;
     assert_eq!(status, StatusCode::OK);

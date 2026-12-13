@@ -72,6 +72,7 @@ async fn start_relay(fake: &FakeAccount, limits: Limits) -> SocketAddr {
         domain: RELAY.into(),
         account_url: service.service_url,
         account_key: service.service_key,
+        contact: None,
         limits,
         log: Arc::new(|_| {}),
     };

@@ -12,6 +12,7 @@ services:
       RELAY_DOMAIN: ${RELAY_DOMAIN:?set RELAY_DOMAIN in .env}
       ACCOUNT_URL: ${ACCOUNT_URL:?set ACCOUNT_URL in .env}
       ACCOUNT_KEY: ${ACCOUNT_KEY:?set ACCOUNT_KEY in .env}
+      CONTACT: ${CONTACT:-}
     networks: [relay]
 
   cloudflared:

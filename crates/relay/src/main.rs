@@ -1,5 +1,6 @@
 //! The relay binary: settings from the environment, logs to stdout.
-//! `RELAY_DOMAIN`, `ACCOUNT_URL` and `ACCOUNT_KEY` have no default; `LISTEN` does.
+//! `RELAY_DOMAIN`, `ACCOUNT_URL` and `ACCOUNT_KEY` have no default; `LISTEN` does;
+//! `CONTACT` may be left out.
 
 use std::{io::Write, net::SocketAddr, process::ExitCode, sync::Arc};
 
@@ -36,15 +37,31 @@ fn refuse_secret_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `CONTACT` goes into the privacy page as a mailto link, so it must be one plain
+/// email address: nothing HTML or a mailto URL would read as more than that.
+fn check_contact(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(contact) = raw.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    let plain = !contact.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\"'&?,;:/\\".contains(c));
+    match contact.split_once('@') {
+        Some((user, host)) if plain && !user.is_empty() && host.contains('.') && !host.contains('@') => {
+            Ok(Some(contact))
+        }
+        _ => Err(format!("CONTACT is not one plain email address: {contact:?}")),
+    }
+}
+
 fn config() -> Result<(RelayConfig, SocketAddr), String> {
     let domain = required("RELAY_DOMAIN")?;
     let account_url = required("ACCOUNT_URL")?;
     // A quoted `.env` line can leave spaces; HTTP drops them, so the check and `/config.json` must too.
     let account_key = required("ACCOUNT_KEY")?.trim().to_string();
     refuse_secret_key(&account_key)?;
+    let contact = check_contact(std::env::var("CONTACT").ok())?;
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listen = listen.parse().map_err(|_| "LISTEN is not an address like 0.0.0.0:8080".to_string())?;
-    let cfg = RelayConfig { domain, account_url, account_key, limits: Limits::default(), log: Arc::new(out) };
+    let cfg = RelayConfig { domain, account_url, account_key, contact, limits: Limits::default(), log: Arc::new(out) };
     Ok((cfg, listen))
 }
 
@@ -79,7 +96,7 @@ async fn main() -> ExitCode {
 mod tests {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
-    use super::{config, refuse_secret_key};
+    use super::{check_contact, config, refuse_secret_key};
 
     fn jwt(claims: &str) -> String {
         let part = |text: &str| URL_SAFE_NO_PAD.encode(text);
@@ -97,6 +114,18 @@ mod tests {
         assert!(refuse_secret_key("a.b").is_ok());
         assert!(refuse_secret_key("a.!!.c").is_ok());
         assert!(refuse_secret_key(&format!("a.{}.c", URL_SAFE_NO_PAD.encode("not json"))).is_ok());
+    }
+
+    #[test]
+    fn contact_is_one_plain_email_address_or_nothing() {
+        let check = |raw: Option<&str>| check_contact(raw.map(String::from));
+        assert_eq!(check(None), Ok(None));
+        assert_eq!(check(Some(" \n")), Ok(None));
+        assert_eq!(check(Some(" ops@relay.example\n")), Ok(Some("ops@relay.example".into())));
+        for bad in ["ops", "@relay.example", "ops@relay", "a@b@relay.example", "ops@relay.example?cc=x",
+                    "o ps@relay.example", "\"><script>@relay.example", "a@relay.example,b@relay.example"] {
+            assert!(check(Some(bad)).unwrap_err().contains("CONTACT"), "{bad}");
+        }
     }
 
     /// The only test that touches the environment.

@@ -41,6 +41,7 @@ use tokio_yamux::{Config, Session};
 
 pub const DOMAIN: &str = "relay.test";
 pub const ACCOUNT_KEY: &str = "test-public-key";
+pub const CONTACT: &str = "privacy@relay.test";
 /// Every wait in the rig is bounded, so a bug fails a test instead of hanging it.
 pub const BOUND: Duration = Duration::from_secs(10);
 
@@ -129,6 +130,7 @@ pub async fn start_relay(limits: Limits) -> TestRelay {
         domain: DOMAIN.into(),
         account_url: dir.url.clone(),
         account_key: ACCOUNT_KEY.into(),
+        contact: Some(CONTACT.into()),
         limits,
         log: Arc::new(move |line| sink.lock().unwrap().push(line.to_string())),
     };
