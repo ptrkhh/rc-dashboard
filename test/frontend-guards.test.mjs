@@ -41,6 +41,12 @@ test('battery tile shows percentage, meter and connection only with both reading
   assert.ok(!show(undefined).includes('Battery'), 'tile disappears if a later poll loses readings');
 });
 
+test('CPU tile is hidden when the server cannot read a load average', () => {
+  const render = statsRenderer();
+  assert.match(render({ cpuPct: 0 }), /CPU/);
+  assert.ok(!render({ cpuPct: null }).includes('CPU'));
+});
+
 test('hardware and usage tiles stay in separate rows as optional readings disappear', () => {
   const show = statsRenderer();
   const stats = {

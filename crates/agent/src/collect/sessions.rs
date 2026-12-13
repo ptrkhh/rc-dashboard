@@ -50,7 +50,7 @@ pub struct Resumable {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Stats {
     #[serde(rename = "cpuPct")]
-    pub cpu_pct: u32,
+    pub cpu_pct: Option<u32>,
     #[serde(rename = "ramUsedKb")]
     pub ram_used_kb: u64,
     #[serde(rename = "ramTotalKb")]
@@ -390,7 +390,8 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
         s.machine_stats()
     };
     let mut disks: Vec<DiskUsage> = Vec::new();
-    if let Some(d) = disk_usage("/") {
+    // Android's / is the full, read-only system image; user data lives on /data.
+    if let Some(d) = disk_usage(if cfg!(target_os = "android") { "/data" } else { "/" }) {
         disks.push(d);
     }
     if let Some(extra) = ctx.disk_extra.as_deref() {
@@ -667,7 +668,7 @@ mod tests {
         let d = tempdir("disks");
         std::fs::write(d.join("history.jsonl"), "").unwrap();
         let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
-        assert_eq!(r.stats.disks[0].mount, "/");
+        assert_eq!(r.stats.disks[0].mount, if cfg!(target_os = "android") { "/data" } else { "/" });
         assert!(r.stats.disks[0].total_kb > 0);
     }
 

@@ -5,8 +5,9 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MachineStats {
+    /// `None` where the load average is unreadable (Android blocks `/proc/loadavg`).
     #[serde(rename = "cpuPct")]
-    pub cpu_pct: u32,
+    pub cpu_pct: Option<u32>,
     #[serde(rename = "ramUsedKb")]
     pub ram_used_kb: u64,
     #[serde(rename = "ramTotalKb")]
@@ -96,9 +97,12 @@ impl Sampler {
         let pct = ((load / cores) * 100.0).round();
         let to_kb = |bytes: u64| (bytes as f64 / 1024.0).round() as u64;
         let total = self.sys.total_memory();
+        // sysinfo reports a blocked /proc/loadavg as 0.0, indistinguishable from idle.
+        let blocked = cfg!(target_os = "android") && std::fs::File::open("/proc/loadavg").is_err();
         MachineStats {
-            cpu_pct: pct.clamp(0.0, 100.0) as u32,
-            ram_used_kb: to_kb(total.saturating_sub(self.sys.free_memory())),
+            cpu_pct: (!blocked).then(|| pct.clamp(0.0, 100.0) as u32),
+            // MemAvailable, like Node's os.freemem(); MemFree ignores reclaimable cache.
+            ram_used_kb: to_kb(total.saturating_sub(self.sys.available_memory())),
             ram_total_kb: to_kb(total),
         }
     }
@@ -169,12 +173,12 @@ mod tests {
         assert!(m.ram_used_kb <= m.ram_total_kb);
         // Node: Math.min(100, ...) — a load average above core count must not
         // render a 340% CPU bar.
-        assert!(m.cpu_pct <= 100);
+        assert!(m.cpu_pct.is_none_or(|c| c <= 100));
     }
 
     #[test]
     fn machine_stats_serializes_with_nodes_field_names() {
-        let m = MachineStats { cpu_pct: 12, ram_used_kb: 3, ram_total_kb: 4 };
+        let m = MachineStats { cpu_pct: Some(12), ram_used_kb: 3, ram_total_kb: 4 };
         let j = serde_json::to_string(&m).unwrap();
         assert!(j.contains("\"cpuPct\":12"));
         assert!(j.contains("\"ramUsedKb\":3"));
