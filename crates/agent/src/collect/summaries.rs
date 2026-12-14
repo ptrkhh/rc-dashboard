@@ -276,6 +276,12 @@ async fn fill_job(ctx: &Arc<Ctx>, candidate: Candidate) -> Option<Job> {
     }
     // Checked and marked in one lock: a card that queued this job meanwhile must not run it twice.
     let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
+    // A card's job queued while this one was prepared goes first; the candidate waits at the front.
+    if !state.queue.is_empty() {
+        state.tried.remove(&source);
+        state.fill.push_front(Candidate { source, claude });
+        return None;
+    }
     let entry = state
         .entries
         .entry((source.clone(), Kind::Summary))
@@ -695,6 +701,32 @@ mod tests {
         std::fs::write(dir.join("go"), "").unwrap();
         idle(&ctx).await;
         assert_eq!(logged(&dir, "summary"), ["f1.jsonl", "s.jsonl", "f2.jsonl"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_fill_in_job_gives_way_to_a_card_job_queued_while_it_was_prepared() {
+        let dir = scratch("summary-recheck");
+        let ctx = ctx_on(&dir, dir.join("bin").to_string_lossy().into_owned());
+        let (a, card) = (dir.join("a.jsonl"), dir.join("card.jsonl"));
+        std::fs::write(&a, "history").unwrap();
+        let candidate = Candidate { source: a.clone(), claude: false };
+        let key = (a.clone(), Kind::Summary);
+        {
+            let mut state = ctx.summaries.0.lock().unwrap();
+            state.queue.push_back(Job { cache: dir.join("card.json"), source: card, kind: Kind::Summary });
+            state.tried.insert(a.clone()); // `next_job` marks it before `fill_job` runs
+        }
+        assert!(fill_job(&ctx, candidate.clone()).await.is_none());
+        {
+            let mut state = ctx.summaries.0.lock().unwrap();
+            assert_eq!(state.fill.front(), Some(&candidate));
+            assert!(!state.tried.contains(&a));
+            // `lookup` has made an entry by now; what must not happen is that it is marked busy.
+            assert!(state.entries.get(&key).is_none_or(|e| !e.busy));
+            state.queue.clear();
+        }
+        assert!(fill_job(&ctx, candidate).await.is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
