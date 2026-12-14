@@ -67,7 +67,7 @@ impl TranscriptCache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
 
@@ -87,7 +87,7 @@ mod tests {
     /// `utimensat` via std is not exposed, and `filetime` is a dependency this
     /// crate does not need in production. `rustix` is already a dependency and
     /// has the syscall.
-    fn filetime_set(p: &Path, t: SystemTime) {
+    pub(crate) fn filetime_set(p: &Path, t: SystemTime) {
         let d = t.duration_since(SystemTime::UNIX_EPOCH).unwrap();
         let stamp = rustix::fs::Timespec {
             tv_sec: d.as_secs() as _,

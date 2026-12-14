@@ -30,6 +30,7 @@ pub struct Ctx {
     pub purged: Mutex<HashSet<String>>,
     pub pin_lock: tokio::sync::Mutex<()>,
     pub transcripts: TranscriptCache,
+    pub search: super::search::SearchCache,
     pub summaries: super::summaries::SummaryCache,
     pub git: Arc<GitCache>,
     /// Claude subscription limits, refreshed off the poll path.
@@ -78,6 +79,7 @@ impl Ctx {
             purged: Mutex::new(HashSet::new()),
             pin_lock: tokio::sync::Mutex::new(()),
             transcripts: TranscriptCache::new(),
+            search: super::search::SearchCache::default(),
             summaries: super::summaries::SummaryCache::default(),
             git: Arc::new(GitCache::new()),
             usage: Arc::new(UsageCache::new()),
