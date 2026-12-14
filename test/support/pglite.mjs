@@ -1,6 +1,6 @@
-// A PGlite database with the Supabase stub and the account-service migration
+// A PGlite database with the Supabase stub and the account-service migrations
 // applied, and helpers to call it as a signed-in user or as the public key.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { after } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
@@ -18,7 +18,10 @@ export async function freshDb() {
   if (current) await closeCurrent(); else after(closeCurrent);
   const db = current = new PGlite({ extensions: { pgcrypto } });
   await db.exec(read('./supabase-stub.sql'));
-  await db.exec(read('../../supabase/migrations/20261205000000_remote_access.sql'));
+  const dir = '../../supabase/migrations/';
+  for (const f of readdirSync(new URL(dir, import.meta.url)).filter((f) => f.endsWith('.sql')).sort()) {
+    await db.exec(read(dir + f));
+  }
   return db;
 }
 

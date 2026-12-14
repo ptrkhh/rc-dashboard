@@ -48,7 +48,7 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
   no pattern, and `http://127.0.0.1:*/callback` for the apps, which sign in
   through the system browser and come back to a listener on a random port on
   the device.
-- Apply `supabase/migrations/20261205000000_remote_access.sql`.
+- Apply every file in `supabase/migrations`, in name order.
 
 ## The stack
 

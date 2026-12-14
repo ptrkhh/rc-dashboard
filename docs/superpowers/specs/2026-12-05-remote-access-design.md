@@ -437,7 +437,7 @@ once they exist. *My call.*
   replayed. Whoever holds a computer's tunnel receives its visitors, cookies
   included, so the key never leaves the computer. The relay never sees a
   host secret.
-- **Pairing code:** 12 letters and digits in three groups, made by the
+- **Pairing code:** 8 letters and digits in two groups (`K7QM-4XPA`; 12 in three groups until 2026-12-14), made by the
   account service for a signed-in user. Valid 10 minutes, one use.
 - **Sign-in code:** 32 random bytes, valid 60 seconds, one use, good for one
   computer. Useless to anyone but that computer, because redeeming it needs
