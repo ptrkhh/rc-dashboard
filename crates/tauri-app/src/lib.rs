@@ -310,11 +310,50 @@ async fn on_watch<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || f(app.watch())).await.map_err(|e| e.to_string())?
 }
 
+/// Where notifications come from: the computer being viewed (its origin and
+/// name), else this device's agent (no name).
+#[cfg(any(desktop, target_os = "android"))]
+fn notify_target(app: &tauri::AppHandle) -> Result<(String, Option<String>), String> {
+    use tauri::Manager;
+    match servers::viewed(app) {
+        Some((origin, name)) => Ok((origin, Some(name))),
+        None => Ok((device_base(&app.state::<ServerState>())?, None)),
+    }
+}
+
+/// Points notifications that are on at the server now being viewed.
+pub fn notify_follow(app: &tauri::AppHandle) {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        app.state::<notify::NotifyState>().restart(app.clone());
+    }
+    #[cfg(target_os = "android")]
+    if let Ok((base, name)) = notify_target(app) {
+        let home = servers::bundled(app).to_string();
+        drop(tauri::async_runtime::spawn(on_watch(app.clone(), move |w| w.retarget(&base, name.as_deref(), &home))));
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
+    let _ = app;
+}
+
+/// Whether notifications are on, for every server's page alike; `None` until
+/// the page first sets them.
+#[tauri::command]
+fn notify_get(app: tauri::AppHandle) -> Option<bool> {
+    servers::get(&app, servers::NOTIFY)
+}
+
 /// System notifications for agent notes: a watcher task on desktop, a
 /// foreground service on Android. Elsewhere the commands exist (the page calls
-/// them) but do nothing.
+/// them) but do nothing. The switch is kept only once it took effect.
 #[tauri::command]
 async fn notify_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    notify_turn(app.clone(), on).await?;
+    servers::set(&app, servers::NOTIFY, Some(&on))
+}
+
+async fn notify_turn(app: tauri::AppHandle, on: bool) -> Result<(), String> {
     #[cfg(desktop)]
     {
         use tauri::Manager;
@@ -337,12 +376,12 @@ async fn notify_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
     }
     #[cfg(target_os = "android")]
     {
-        use tauri::Manager;
         if !on {
             return on_watch(app, |w| w.stop()).await;
         }
-        let base = device_base(&app.state::<ServerState>())?;
-        on_watch(app, move |w| w.start(&base)).await
+        let (base, name) = notify_target(&app)?;
+        let home = servers::bundled(&app).to_string();
+        on_watch(app, move |w| w.start(&base, name.as_deref(), &home)).await
     }
     #[cfg(not(any(desktop, target_os = "android")))]
     {
@@ -701,6 +740,7 @@ pub fn run() {
             agent_build,
             host_platform,
             open_external,
+            notify_get,
             notify_set,
             notify_clear,
             system_bars,

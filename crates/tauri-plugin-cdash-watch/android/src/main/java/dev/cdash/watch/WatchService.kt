@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -16,17 +17,21 @@ import java.net.URL
 
 /** The service's own notification uses id 1 with no tag; each note uses id 1 tagged with its session. */
 const val NOTE_ID = 1
+/** The tag of "Open <name> to reconnect". */
+private const val RECONNECT = "reconnect"
 private const val CHANNEL_BACKGROUND = "background"
 
 /**
- * Holds `<base>/api/notify` open and posts each note. Started by the switch,
- * never at boot; Android restarts it (START_STICKY) with a null intent, so the
- * base also lives in the preferences.
+ * Holds `<base>/api/notify` open and posts each note. The base is this device's
+ * agent, or the computer being viewed when there is a name. Started by the
+ * switch, never at boot; Android restarts it (START_STICKY) with a null intent,
+ * so the base and name also live in the preferences.
  */
 class WatchService : Service() {
     @Volatile private var reader: Thread? = null
     @Volatile private var conn: HttpURLConnection? = null
     private var base: String? = null
+    private var name: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,17 +54,20 @@ class WatchService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val next = intent?.getStringExtra(PREF_BASE)
-            ?: getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_BASE, null)
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val next = intent?.getStringExtra(PREF_BASE) ?: prefs.getString(PREF_BASE, null)
+        // The plugin writes both before it starts the service, so a missing extra is a missing name.
+        val nextName = intent?.getStringExtra(PREF_NAME) ?: prefs.getString(PREF_NAME, null)
         if (next == null) {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (next != base || reader == null) {
+        if (next != base || nextName != name || reader == null) {
             halt()
             base = next
+            name = nextName
             // Assigned before it runs: `watch` loops only while it is the current reader.
-            Thread({ watch(next) }, "cdash-watch").also { reader = it }.start()
+            Thread({ watch(next, nextName) }, "cdash-watch").also { reader = it }.start()
         }
         return START_STICKY
     }
@@ -70,9 +78,11 @@ class WatchService : Service() {
     }
 
     // ponytail: no wake lock; incoming data wakes the phone — add a partial wake lock if notes arrive late with the screen off.
-    private fun watch(base: String) {
+    private fun watch(base: String, name: String?) {
         val me = Thread.currentThread()
         var delay = FIRST_DELAY_MS
+        // Answered 200 since this watch began; before that, "ended" is the sign-in that opening the computer starts.
+        var live = false
         while (reader === me) {
             var c: HttpURLConnection? = null
             try {
@@ -81,11 +91,22 @@ class WatchService : Service() {
                 if (reader !== me) break // halted while connecting; finally disconnects
                 c.connectTimeout = 10_000
                 c.readTimeout = 60_000 // the agent sends a comment every 25 s
-                if (c.responseCode == 200) {
-                    delay = FIRST_DELAY_MS
-                    c.inputStream.bufferedReader().useLines { lines ->
-                        lines.takeWhile { reader === me }.forEach { line -> dataOf(line)?.let(::post) }
+                // A redirect is an answer here, and following one would carry the cookies to another host.
+                c.instanceFollowRedirects = false
+                if (name != null) CookieManager.getInstance().getCookie(base)?.let { c.setRequestProperty("Cookie", it) }
+                when (outcomeOf(c.responseCode)) {
+                    Outcome.OK -> {
+                        delay = FIRST_DELAY_MS
+                        live = true
+                        c.inputStream.bufferedReader().useLines { lines ->
+                            lines.takeWhile { reader === me }.forEach { line -> dataOf(line)?.let(::post) }
+                        }
                     }
+                    Outcome.ENDED -> if (live && name != null) {
+                        live = false
+                        show(RECONNECT, CHANNEL_REPLIES, "Session ended", reconnectText(name)) { putExtra(EXTRA_RECONNECT, true) }
+                    }
+                    Outcome.RETRY -> {}
                 }
             } catch (_: Exception) {
             } finally {
@@ -115,25 +136,32 @@ class WatchService : Service() {
         val k = o.optString("k")
         val text = textFor(k) ?: return
         if (s.isEmpty()) return
-        val open = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        show(s, channelFor(k), p, text) {
             putExtra(EXTRA_CHAT, s)
             putExtra(EXTRA_TITLE, p)
         }
-        val note = NotificationCompat.Builder(this, channelFor(k))
+    }
+
+    /** Posts a notification under `tag` (one per tag); a tap opens the app with `extras`. */
+    private fun show(tag: String, channel: String, title: String, text: String, extras: Intent.() -> Unit) {
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            extras()
+        }
+        val note = NotificationCompat.Builder(this, channel)
             .setSmallIcon(applicationInfo.icon)
-            .setContentTitle(p)
+            .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)
         if (open != null) {
-            // One request code per session: intents differing only in extras would otherwise share one PendingIntent.
+            // One request code per tag: intents differing only in extras would otherwise share one PendingIntent.
             note.setContentIntent(
                 PendingIntent.getActivity(
-                    this, s.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    this, tag.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             )
         }
-        getSystemService(NotificationManager::class.java).notify(s, NOTE_ID, note.build())
+        getSystemService(NotificationManager::class.java).notify(tag, NOTE_ID, note.build())
     }
 
     private fun channels() {

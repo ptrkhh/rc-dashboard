@@ -1546,9 +1546,10 @@ window.cdashOpenChat = noteOpen;
     const reg = () => navigator.serviceWorker.ready;
     const post = sub => api('/api/push/subscribe', sub);
     if (pageMode !== 'web') {
-      const set = async on => { await invoke('notify_set', { on }); store.set(KEY, on ? '1' : '0'); paint(on); };
+      const set = async on => { await invoke('notify_set', { on }); paint(on); };
       btn.addEventListener('click', () => set(btn.getAttribute('aria-checked') !== 'true').catch(e => toast(String(e?.message ?? e))));
-      if (store.get(KEY) === '1') { paint(true); set(true).catch(() => {}); }
+      // The app keeps the switch for every server's page; until it has one, this page's own from before.
+      invoke('notify_get').then(on => { if (on ?? store.get(KEY) === '1') { paint(true); set(true).catch(() => {}); } }).catch(() => {});
       try { invoke('notify_take_open').then(o => { if (o) noteOpen(o.s, o.p); }).catch(() => {}); } catch {}
     } else {
       const toggle = async () => {

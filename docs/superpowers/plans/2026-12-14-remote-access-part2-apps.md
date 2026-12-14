@@ -369,7 +369,7 @@ The spec asks for the TLS check "before anything else in Part 2".
 
 ## As built: where the code differs from the tasks
 
-- Tasks 1–5 are done; 6 and 7 are not.
+- Tasks 1–6 are done; 7 is not.
 - Sign-in: a refusal from Google or GitHub ends the sign-in with "Sign-in did
   not finish. Try again." and never shows the provider's own words. Anything
   on the device can reach the loopback listener, and the page never shows
@@ -378,12 +378,28 @@ The spec asks for the TLS check "before anything else in Part 2".
 - `local_choose` also makes this device the current server.
 - The "granted once" test checks the app's own set of granted origins, not
   Tauri's capability list, which has no getter.
-- `flushCookies` in `on_page_load` moved to Task 6, with the watcher it serves.
+- There is no `flushCookies` command. The plugin flushes the cookie store
+  in its own `onStop`, when the app leaves the screen: the store is only read
+  from disk after Android restarts the process, which comes after a stop.
 - The switcher is an icon button labelled "Servers", not the current
   server's name. A computer's page cannot learn the account's name for it
   without being given the account's list.
-- Notifications still read `localStorage` in every mode. `notify_get` and the
-  one-time `notify_set(true)` arrive with Task 6.
+- The page reads the switch with `notify_get` and falls back to its own
+  `localStorage` only while the app has none, so the first `notify_set` moves
+  it over. As before, the page turns notifications on at each load when the
+  switch is on.
+- "Open <name> to reconnect" comes only after that computer has answered 200
+  since the watcher started. Opening a computer starts the watcher before the
+  sign-in on the way finishes, so its first answer is often a redirect; a
+  session that ends while the Android process is dead goes untold until the
+  computer answers 200 again.
+- Tapping "Open <name> to reconnect" loads the app's own page, which opens
+  the computer being viewed again (as at launch) and shows Retry if it does
+  not answer. There is no Rust `computer_open` call from Kotlin and no
+  computer id in the notification.
+- The desktop watcher asks which server is being viewed before each attempt,
+  so a computer removed from the account stops being read; choosing "This
+  device" also points the watcher at it.
 - The list stays open (no close button, Escape does nothing) while there is
   no dashboard on this device behind it.
 

@@ -19,6 +19,7 @@
     "allow-agent-build",
     "allow-host-platform",
     "allow-open-external",
+    "allow-notify-get",
     "allow-notify-set",
     "allow-notify-clear",
     "allow-system-bars",

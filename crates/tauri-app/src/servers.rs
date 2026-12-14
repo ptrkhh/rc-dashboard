@@ -18,6 +18,8 @@ pub const COMPUTERS: &str = "computers";
 /// The server being viewed: a computer's id, or [`THIS_DEVICE`].
 const CURRENT: &str = "current";
 const THIS_DEVICE: &str = "local";
+/// Whether notifications are on (`bool`), the same for every server's page.
+pub const NOTIFY: &str = "notify";
 pub fn get<R: Runtime, T: DeserializeOwned>(app: &AppHandle<R>, key: &str) -> Option<T> {
     use tauri_plugin_store::StoreExt;
     serde_json::from_value(app.store(STORE).ok()?.get(key)?).ok()
@@ -93,9 +95,17 @@ pub async fn servers_state<R: Runtime>(
 /// "Use this device" on the first-run screen or in the list: it is in the
 /// list from now on, and the one being viewed.
 #[tauri::command]
-pub fn local_choose<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+pub fn local_choose(app: AppHandle) -> Result<(), String> {
     set(&app, LOCAL, Some(&true))?;
-    set(&app, CURRENT, Some(&THIS_DEVICE))
+    set(&app, CURRENT, Some(&THIS_DEVICE))?;
+    crate::notify_follow(&app);
+    Ok(())
+}
+
+/// The computer being viewed, as its origin and name; `None` for this device.
+pub fn viewed<R: Runtime>(app: &AppHandle<R>) -> Option<(String, String)> {
+    let c = crate::account::known(app, &get::<R, String>(app, CURRENT)?).ok()?;
+    Some((origin_of(&c.address, &relay_domain(app)?)?, c.name))
 }
 
 /// Removes "This device" from the list; not where the app runs the agent itself.
@@ -110,6 +120,7 @@ pub fn local_remove<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 /// All a computer's own page may call. Never `api_request`, `agent_base` or
 /// anything that reaches the local agent or the account.
 pub const REMOTE_COMMANDS: &[&str] = &[
+    "allow-notify-get",
     "allow-notify-set",
     "allow-notify-clear",
     "allow-notify-take-open",
@@ -189,7 +200,7 @@ fn same_origin(a: &Url, b: &Url) -> bool {
     (a.scheme(), a.host_str(), a.port_or_known_default()) == (b.scheme(), b.host_str(), b.port_or_known_default())
 }
 
-fn go<R: Runtime>(app: &AppHandle<R>, to: Url) {
+pub fn go<R: Runtime>(app: &AppHandle<R>, to: Url) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.navigate(to);
     }
@@ -304,8 +315,7 @@ pub async fn computer_open(app: AppHandle, http: tauri::State<'_, crate::Reqwest
     }
     grant(&app, &origin)?;
     set(&app, CURRENT, Some(&c.id))?;
-    #[cfg(desktop)]
-    app.state::<crate::notify::NotifyState>().restart(app.clone());
+    crate::notify_follow(&app);
     go(&app, Url::parse(&format!("{origin}/")).map_err(|e| e.to_string())?);
     Ok(())
 }

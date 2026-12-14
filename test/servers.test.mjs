@@ -43,6 +43,11 @@ test('only the app\'s own page talks to this device\'s agent through the app', (
   assert.match(app, /if \(pageMode === 'web' && 'serviceWorker' in navigator\)/);
 });
 
+test('notifications have one switch, the app\'s, for every server\'s page', () => {
+  assert.match(app, /invoke\('notify_get'\)\.then\(on => \{ if \(on \?\? store\.get\(KEY\) === '1'\)/, 'this page\'s own only until the app has one');
+  assert.ok(!/store\.set\(KEY/.test(app), 'the page no longer keeps its own');
+});
+
 test('the list never builds markup from what the account says', () => {
   assert.ok(!/innerHTML|insertAdjacentHTML|document\.write|eval\(/.test(read('../public/servers.js')));
 });

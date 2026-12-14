@@ -1,6 +1,6 @@
 //! The Android side of notifications: a foreground service that holds the
-//! agent's `/api/notify` stream open and posts each note, and the tap that
-//! opens its chat. It also themes the system bars the page draws behind. Rust
+//! `/api/notify` stream of the server being viewed open and posts each note,
+//! and the tap that opens its chat. It also themes the system bars the page draws behind. Rust
 //! only starts, stops and asks it; nothing is exposed to JavaScript. Elsewhere
 //! the plugin registers nothing.
 
@@ -37,14 +37,17 @@ mod android {
             self.0.run_mobile_plugin(command, args).map_err(|e| e.to_string())
         }
 
-        /// Asks for what the service needs (permission, battery exemption), then starts it.
-        pub fn start(&self, base: &str) -> Result<(), String> {
-            self.run("start", json!({ "base": base })).map(drop)
+        /// Asks for what the service needs (permission, battery exemption), then
+        /// starts it on `base`: a computer called `name`, or this device's agent
+        /// when there is no name. `home` is the app's own page, where a tap on
+        /// "Open <name> to reconnect" goes.
+        pub fn start(&self, base: &str, name: Option<&str>, home: &str) -> Result<(), String> {
+            self.run("start", json!({ "base": base, "name": name, "home": home })).map(drop)
         }
 
-        /// Points a running service at a new agent; does nothing when it is off.
-        pub fn retarget(&self, base: &str) -> Result<(), String> {
-            self.run("retarget", json!({ "base": base })).map(drop)
+        /// Points a running service at another server; does nothing when it is off.
+        pub fn retarget(&self, base: &str, name: Option<&str>, home: &str) -> Result<(), String> {
+            self.run("retarget", json!({ "base": base, "name": name, "home": home })).map(drop)
         }
 
         pub fn stop(&self) -> Result<(), String> {

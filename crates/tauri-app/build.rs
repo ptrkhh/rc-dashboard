@@ -36,7 +36,7 @@ fn main() {
 }
 
 /// Every command in `generate_handler!` (src/lib.rs), and every one in capabilities/main.json.
-const COMMANDS: [&str; 28] = [
+const COMMANDS: [&str; 29] = [
     "server_start",
     "server_stop",
     "server_state",
@@ -50,6 +50,7 @@ const COMMANDS: [&str; 28] = [
     "agent_build",
     "host_platform",
     "open_external",
+    "notify_get",
     "notify_set",
     "notify_clear",
     "system_bars",
