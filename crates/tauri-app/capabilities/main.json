@@ -27,6 +27,10 @@
     "allow-local-remove",
     "allow-servers-state",
     "allow-account-sign-in",
-    "allow-account-sign-out"
+    "allow-account-sign-out",
+    "allow-account-refresh",
+    "allow-account-pairing-code",
+    "allow-account-rename",
+    "allow-account-remove"
   ]
 }

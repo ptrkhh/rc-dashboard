@@ -36,7 +36,7 @@ fn main() {
 }
 
 /// Every command in `generate_handler!` (src/lib.rs), and every one in capabilities/main.json.
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 26] = [
     "server_start",
     "server_stop",
     "server_state",
@@ -59,4 +59,8 @@ const COMMANDS: [&str; 22] = [
     "servers_state",
     "account_sign_in",
     "account_sign_out",
+    "account_refresh",
+    "account_pairing_code",
+    "account_rename",
+    "account_remove",
 ];

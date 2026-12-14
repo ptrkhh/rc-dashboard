@@ -1,7 +1,8 @@
 //! The servers the app can show: this device and the account's computers.
-#![cfg_attr(not(test), allow(dead_code))] // shortcut: nothing grants yet; remove when opening a computer calls `grant`
 
 use serde::{de::DeserializeOwned, Serialize};
+use std::collections::HashSet;
+use std::sync::Mutex;
 use tauri::ipc::CapabilityBuilder;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -9,6 +10,8 @@ use tauri::{AppHandle, Manager, Runtime};
 const STORE: &str = "servers.json";
 /// Whether "This device" is in the list (Android and Windows; always on Linux and macOS).
 const LOCAL: &str = "local";
+/// The account's computers as last listed (`Vec<account::Computer>`).
+pub const COMPUTERS: &str = "computers";
 pub fn get<R: Runtime, T: DeserializeOwned>(app: &AppHandle<R>, key: &str) -> Option<T> {
     use tauri_plugin_store::StoreExt;
     serde_json::from_value(app.store(STORE).ok()?.get(key)?).ok()
@@ -88,10 +91,27 @@ pub fn local_remove<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 pub const REMOTE_COMMANDS: &[&str] =
     &["allow-notify-set", "allow-notify-clear", "allow-notify-take-open", "allow-open-external"];
 
+/// A computer's page, when `address` keeps the relay page's rule
+/// (crates/relay/page/state.js `LABEL`: 10 of a-z and 0-9).
+pub fn origin_of(address: &str, relay_domain: &str) -> Option<String> {
+    (address.len() == 10 && address.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+        .then(|| format!("https://{address}.{relay_domain}"))
+}
+
+/// The origins already granted: Tauri adds a capability again each time it is given one.
+// shortcut: a removed computer keeps its grant until the app restarts (Tauri cannot take one back); fine while the commands are this harmless.
+#[derive(Default)]
+pub struct Granted(Mutex<HashSet<String>>);
+
 /// Lets the page at `origin` (`https://<address>.<relay-domain>`, every path)
-/// call [`REMOTE_COMMANDS`] in the main window. `add_capability` panics on an
-/// origin it cannot parse, so it is parsed here first and refused instead.
+/// call [`REMOTE_COMMANDS`] in the main window, once. `add_capability` panics
+/// on an origin it cannot parse, so it is parsed here first and refused instead.
 pub fn grant<R: Runtime>(app: &impl Manager<R>, origin: &str) -> Result<(), String> {
+    let granted = app.state::<Granted>();
+    let mut granted = granted.0.lock().unwrap();
+    if granted.contains(origin) {
+        return Ok(());
+    }
     origin
         .parse::<tauri::utils::acl::RemoteUrlPattern>()
         .map_err(|e| format!("not an origin: {origin:?}: {e}"))?;
@@ -99,7 +119,21 @@ pub fn grant<R: Runtime>(app: &impl Manager<R>, origin: &str) -> Result<(), Stri
         CapabilityBuilder::new(format!("computer:{origin}")).remote(origin.to_string()).window("main"),
         |cap, p| cap.permission(*p),
     );
-    app.add_capability(cap).map_err(|e| e.to_string())
+    app.add_capability(cap).map_err(|e| e.to_string())?;
+    granted.insert(origin.to_string());
+    Ok(())
+}
+
+/// Grants every cached computer; one that cannot be granted is skipped.
+pub fn grant_all<R: Runtime>(app: &AppHandle<R>) {
+    let acct = app.state::<crate::account::Account>();
+    let Some(svc) = acct.service.as_ref() else { return };
+    for c in crate::account::computers(app) {
+        let done = origin_of(&c.address, &svc.cfg.relay_domain).ok_or_else(|| format!("not an address: {:?}", c.address)).and_then(|o| grant(app, &o));
+        if let Err(e) = done {
+            eprintln!("cdash: computer {} gets no app commands: {e}", c.id);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -133,9 +167,13 @@ mod tests {
             .invoke_handler(tauri::generate_handler![crate::host_platform, notify_take_open, api_request])
             .build(tauri::generate_context!())
             .unwrap();
+        use tauri::Manager;
+        app.manage(super::Granted::default());
         let w = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         let mine = "https://abcdefghij.relay.test";
         super::grant(&app, mine).unwrap();
+        super::grant(&app, mine).unwrap();
+        assert_eq!(app.state::<super::Granted>().0.lock().unwrap().len(), 1, "granted once");
 
         assert!(call(&w, "host_platform", "tauri://localhost"), "the bundled page keeps its commands");
         assert!(call(&w, "notify_take_open", &format!("{mine}/")));
@@ -146,5 +184,15 @@ mod tests {
         assert!(!call(&w, "notify_take_open", &format!("{mine}:8443/")));
         assert!(!call(&w, "notify_take_open", "http://abcdefghij.relay.test/"));
         assert!(super::grant(&app, "https://exa mple.test").is_err());
+        assert!(!app.state::<super::Granted>().0.lock().unwrap().contains("https://exa mple.test"));
+    }
+
+    #[test]
+    fn only_a_labelled_address_makes_an_origin() {
+        use super::origin_of;
+        assert_eq!(origin_of("abc123xyz0", "relay.test").as_deref(), Some("https://abc123xyz0.relay.test"));
+        for bad in ["", "abc123xyz", "abc123xyz01", "ABC123XYZ0", "abc.23xyz0", "abc/23xyz0", "ab\u{e9}23xyz0", "abc123xyz0.evil.test/x"] {
+            assert_eq!(origin_of(bad, "relay.test"), None, "{bad:?}");
+        }
     }
 }

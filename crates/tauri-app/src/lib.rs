@@ -677,6 +677,8 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
             app.manage(account::Account::load(app.handle()));
+            app.manage(servers::Granted::default());
+            servers::grant_all(app.handle());
             #[cfg(desktop)]
             notify::on_tap(app.handle());
             #[cfg(inproc_agent)]
@@ -705,7 +707,11 @@ pub fn run() {
             servers::local_remove,
             servers::servers_state,
             account::account_sign_in,
-            account::account_sign_out
+            account::account_sign_out,
+            account::account_refresh,
+            account::account_pairing_code,
+            account::account_rename,
+            account::account_remove
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -134,7 +134,8 @@ impl Service {
         }
         let res = self.post(&format!("/auth/v1/token?grant_type={grant}"), None, &body).send().await.map_err(|_| Error::Unreachable)?;
         let status = res.status();
-        if status.is_client_error() {
+        // 429 is a busy service, not a dead session.
+        if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(Error::Refused("Sign-in did not finish. Try again.".into()));
         }
         if !status.is_success() {
@@ -149,20 +150,32 @@ impl Service {
         })
     }
 
-    /// One of the account service's functions, which answer `{"error": …}` when they refuse.
-    pub async fn rpc(&self, token: &str, name: &str, args: Value) -> Result<Value, Error> {
-        let res = self.post(&format!("/rest/v1/rpc/{name}"), Some(token), &args).send().await.map_err(|_| Error::Unreachable)?;
-        match res.status().as_u16() {
+    /// The account's database API (`/rest/v1/<path>`). Its functions answer
+    /// `{"error": …}` when they refuse; a bad name is refused with code 23514.
+    async fn db(&self, method: reqwest::Method, path: &str, token: &str, body: Option<Value>) -> Result<Value, Error> {
+        let mut req = self.http.request(method, format!("{}/rest/v1/{path}", self.cfg.service_url)).header("apikey", &self.cfg.service_key).bearer_auth(token);
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let res = req.send().await.map_err(|_| Error::Unreachable)?;
+        let status = res.status().as_u16();
+        let v: Value = serde_json::from_str(&res.text().await.map_err(|_| Error::Unreachable)?).unwrap_or_default();
+        match status {
             200..=299 => {}
             401 | 403 => return Err(Error::SignedOut),
+            400..=499 if v["code"] == "23514" => return Err(Error::Refused(refusal("bad_name"))),
+            400..=428 | 430..=499 => return Err(Error::Refused(refusal(""))),
             _ => return Err(Error::Unreachable),
         }
-        let v: Value = res.json().await.map_err(|_| Error::Unreachable)?;
         match v["error"].as_str() {
             None => Ok(v),
             Some("signed_out") => Err(Error::SignedOut),
             Some(code) => Err(Error::Refused(refusal(code))),
         }
+    }
+
+    pub async fn rpc(&self, token: &str, name: &str, args: Value) -> Result<Value, Error> {
+        self.db(reqwest::Method::POST, &format!("rpc/{name}"), token, Some(args)).await
     }
 
     /// Signs in through the browser `open` is given, and waits up to five
@@ -367,7 +380,73 @@ pub async fn account_sign_out<R: Runtime>(app: AppHandle<R>) -> Result<(), Strin
         let _ = svc.post("/auth/v1/logout?scope=local", Some(&token), &json!({})).send().await;
     }
     acct.forget(persist(&app)).await;
-    Ok(())
+    crate::servers::set::<_, Vec<Computer>>(&app, crate::servers::COMPUTERS, None)
+}
+
+/// A computer in the account, as listed and cached.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Computer {
+    pub id: String,
+    pub name: String,
+    /// Its label under the relay domain.
+    pub address: String,
+}
+
+pub fn computers<R: Runtime>(app: &AppHandle<R>) -> Vec<Computer> {
+    crate::servers::get(app, crate::servers::COMPUTERS).unwrap_or_default()
+}
+
+/// The cached computer `id`; the account's calls only ever name one of these.
+pub fn known<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Computer, String> {
+    computers(app).into_iter().find(|c| c.id == id).ok_or_else(|| refusal("not_yours"))
+}
+
+/// A database call as the signed-in account. A session the service has
+/// ended is forgotten here too, with its computers.
+async fn call<R: Runtime>(app: &AppHandle<R>, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let acct = app.state::<Account>().inner();
+    let svc = acct.service.as_ref().ok_or(Error::SignedOut)?;
+    let answer = match acct.fresh(persist(app)).await {
+        Ok(token) => svc.db(method, path, &token, body).await,
+        Err(e) => Err(e),
+    };
+    if answer == Err(Error::SignedOut) {
+        acct.forget(persist(app)).await;
+        crate::servers::set::<_, Vec<Computer>>(app, crate::servers::COMPUTERS, None)?;
+    }
+    Ok(answer?)
+}
+
+/// Lists the account's computers, keeps the list, and lets each one's page
+/// call the app.
+#[tauri::command]
+pub async fn account_refresh<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Computer>, String> {
+    let list = call(&app, reqwest::Method::GET, "computers?select=id,name,address&order=created_at", None).await?;
+    let list: Vec<Computer> = serde_json::from_value(list).map_err(|_| Error::Unreachable)?;
+    crate::servers::set(&app, crate::servers::COMPUTERS, Some(&list))?;
+    crate::servers::grant_all(&app);
+    Ok(list)
+}
+
+/// A code to link another computer to the account.
+#[tauri::command]
+pub async fn account_pairing_code<R: Runtime>(app: AppHandle<R>) -> Result<String, String> {
+    let v = call(&app, reqwest::Method::POST, "rpc/new_pairing_code", Some(json!({}))).await?;
+    Ok(v["code"].as_str().ok_or_else(|| refusal(""))?.to_string())
+}
+
+#[tauri::command]
+pub async fn account_rename<R: Runtime>(app: AppHandle<R>, id: String, name: String) -> Result<Vec<Computer>, String> {
+    let c = known(&app, &id)?;
+    call(&app, reqwest::Method::PATCH, &format!("computers?id=eq.{}", c.id), Some(json!({ "name": name }))).await?;
+    account_refresh(app).await
+}
+
+#[tauri::command]
+pub async fn account_remove<R: Runtime>(app: AppHandle<R>, id: String) -> Result<Vec<Computer>, String> {
+    let c = known(&app, &id)?;
+    call(&app, reqwest::Method::DELETE, &format!("computers?id=eq.{}", c.id), None).await?;
+    account_refresh(app).await
 }
 
 #[cfg(test)]
@@ -434,6 +513,38 @@ mod tests {
         let url = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await });
         (f, Service::new(Config { relay_domain: "relay.test".into(), service_url: url, service_key: "pk".into() }))
+    }
+
+    #[tokio::test]
+    async fn database_answers_read_as_the_pages_sentences() {
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        let list = || async { axum::Json(json!([{ "id": "c1", "name": "Desk", "address": "abcdefghij" }])) };
+        let bad_name = || async { (StatusCode::BAD_REQUEST, axum::Json(json!({ "code": "23514", "message": "bad_name" }))) };
+        let app = axum::Router::new()
+            .route("/rest/v1/computers", get(list).patch(bad_name).delete(|| async { StatusCode::NO_CONTENT }))
+            .route("/rest/v1/rpc/sign_out", post(|| async { axum::Json(json!({ "error": "signed_out" })) }))
+            .route("/rest/v1/rpc/new_pairing_code", post(|| async { axum::Json(json!({ "error": "cap_codes" })) }))
+            .route("/rest/v1/rpc/expired", post(|| async { StatusCode::UNAUTHORIZED }))
+            .route("/rest/v1/rpc/busy", post(|| async { StatusCode::TOO_MANY_REQUESTS }))
+            .route("/rest/v1/rpc/down", post(|| async { StatusCode::BAD_GATEWAY }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let svc = Service::new(Config { relay_domain: "relay.test".into(), service_url: format!("http://{}", l.local_addr().unwrap()), service_key: "pk".into() });
+        tokio::spawn(async move { axum::serve(l, app).await });
+        use reqwest::Method;
+
+        let got: Vec<Computer> = serde_json::from_value(svc.db(Method::GET, "computers?select=id,name,address", "t", None).await.unwrap()).unwrap();
+        assert_eq!(got, vec![Computer { id: "c1".into(), name: "Desk".into(), address: "abcdefghij".into() }]);
+        assert_eq!(svc.db(Method::DELETE, "computers?id=eq.c1", "t", None).await, Ok(Value::Null));
+        let named = svc.db(Method::PATCH, "computers?id=eq.c1", "t", Some(json!({ "name": "" }))).await;
+        assert_eq!(named, Err(Error::Refused(refusal("bad_name"))));
+        assert!(refusal("bad_name").starts_with("That name can't be used"));
+        assert_eq!(svc.rpc("t", "sign_out", json!({})).await, Err(Error::SignedOut));
+        assert_eq!(svc.rpc("t", "new_pairing_code", json!({})).await, Err(Error::Refused(refusal("cap_codes"))));
+        assert_eq!(svc.rpc("t", "expired", json!({})).await, Err(Error::SignedOut));
+        assert_eq!(svc.rpc("t", "busy", json!({})).await, Err(Error::Unreachable));
+        assert_eq!(svc.rpc("t", "down", json!({})).await, Err(Error::Unreachable));
+        assert_eq!(svc.rpc("t", "missing", json!({})).await, Err(Error::Refused(refusal(""))));
     }
 
     fn expiring() -> Session {
