@@ -31,6 +31,8 @@
     "allow-account-refresh",
     "allow-account-pairing-code",
     "allow-account-rename",
-    "allow-account-remove"
+    "allow-account-remove",
+    "allow-computer-open",
+    "allow-servers-open"
   ]
 }

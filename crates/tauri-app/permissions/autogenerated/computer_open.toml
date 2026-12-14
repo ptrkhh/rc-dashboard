@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-computer-open"
+description = "Enables the computer_open command without any pre-configured scope."
+commands.allow = ["computer_open"]
+
+[[permission]]
+identifier = "deny-computer-open"
+description = "Denies the computer_open command without any pre-configured scope."
+commands.deny = ["computer_open"]

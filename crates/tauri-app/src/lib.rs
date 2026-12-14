@@ -656,7 +656,10 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(servers::plugin())
         .manage(ServerState::default())
+        .manage(servers::Granted::default())
+        .manage(servers::Notice::default())
         // No redirects: a redirect is the only way a request to the address the
         // caller chose (the in-process agent, or the active profile's host)
         // could end up somewhere else.
@@ -677,7 +680,6 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
             app.manage(account::Account::load(app.handle()));
-            app.manage(servers::Granted::default());
             servers::grant_all(app.handle());
             #[cfg(desktop)]
             notify::on_tap(app.handle());
@@ -711,7 +713,9 @@ pub fn run() {
             account::account_refresh,
             account::account_pairing_code,
             account::account_rename,
-            account::account_remove
+            account::account_remove,
+            servers::computer_open,
+            servers::servers_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

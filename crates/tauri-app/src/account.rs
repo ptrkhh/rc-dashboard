@@ -204,7 +204,7 @@ impl Service {
 
 /// The account service's error codes in the words the relay's page uses
 /// (crates/relay/page/state.js `WORDS`); the raw code is never shown.
-fn refusal(code: &str) -> String {
+pub(crate) fn refusal(code: &str) -> String {
     match code {
         "not_yours" => "This computer isn't in your account.",
         "cap_computers" => "This account already has 20 computers. Remove one to add another.",
@@ -403,7 +403,7 @@ pub fn known<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Computer, Strin
 
 /// A database call as the signed-in account. A session the service has
 /// ended is forgotten here too, with its computers.
-async fn call<R: Runtime>(app: &AppHandle<R>, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn call<R: Runtime>(app: &AppHandle<R>, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let acct = app.state::<Account>().inner();
     let svc = acct.service.as_ref().ok_or(Error::SignedOut)?;
     let answer = match acct.fresh(persist(app)).await {

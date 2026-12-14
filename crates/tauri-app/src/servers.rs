@@ -1,10 +1,13 @@
 //! The servers the app can show: this device and the account's computers.
 
+use crate::account::{Account, Computer};
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::ipc::CapabilityBuilder;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, Runtime, Url};
 
 /// Everything about servers the app remembers, in `servers.json`.
 const STORE: &str = "servers.json";
@@ -12,6 +15,9 @@ const STORE: &str = "servers.json";
 const LOCAL: &str = "local";
 /// The account's computers as last listed (`Vec<account::Computer>`).
 pub const COMPUTERS: &str = "computers";
+/// The server being viewed: a computer's id, or [`THIS_DEVICE`].
+const CURRENT: &str = "current";
+const THIS_DEVICE: &str = "local";
 pub fn get<R: Runtime, T: DeserializeOwned>(app: &AppHandle<R>, key: &str) -> Option<T> {
     use tauri_plugin_store::StoreExt;
     serde_json::from_value(app.store(STORE).ok()?.get(key)?).ok()
@@ -55,26 +61,41 @@ pub struct ServersState {
     inproc: bool,
     /// The signed-in account's email; `None` when signed out.
     email: Option<String>,
+    /// The computers as last listed.
+    computers: Vec<Computer>,
+    /// The server last opened: a computer's id or `"local"`.
+    current: Option<String>,
+    /// Why the app came back to the list, said once.
+    notice: Option<String>,
 }
+
+/// A sentence for the list the next time it asks.
+#[derive(Default)]
+pub struct Notice(Mutex<Option<String>>);
 
 #[tauri::command]
 pub async fn servers_state<R: Runtime>(
     app: AppHandle<R>,
     http: tauri::State<'_, crate::ReqwestState>,
 ) -> Result<ServersState, String> {
-    let acct = app.state::<crate::account::Account>();
+    let acct = app.state::<Account>();
     Ok(ServersState {
         available: acct.service.is_some(),
         local: local_enabled(&app, &http.0).await,
         inproc: cfg!(inproc_agent),
         email: acct.email().await,
+        computers: crate::account::computers(&app),
+        current: get(&app, CURRENT),
+        notice: app.state::<Notice>().0.lock().unwrap().take(),
     })
 }
 
-/// "Use this device" on the first-run screen or in the list.
+/// "Use this device" on the first-run screen or in the list: it is in the
+/// list from now on, and the one being viewed.
 #[tauri::command]
 pub fn local_choose<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-    set(&app, LOCAL, Some(&true))
+    set(&app, LOCAL, Some(&true))?;
+    set(&app, CURRENT, Some(&THIS_DEVICE))
 }
 
 /// Removes "This device" from the list; not where the app runs the agent itself.
@@ -88,8 +109,13 @@ pub fn local_remove<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 
 /// All a computer's own page may call. Never `api_request`, `agent_base` or
 /// anything that reaches the local agent or the account.
-pub const REMOTE_COMMANDS: &[&str] =
-    &["allow-notify-set", "allow-notify-clear", "allow-notify-take-open", "allow-open-external"];
+pub const REMOTE_COMMANDS: &[&str] = &[
+    "allow-notify-set",
+    "allow-notify-clear",
+    "allow-notify-take-open",
+    "allow-open-external",
+    "allow-servers-open",
+];
 
 /// A computer's page, when `address` keeps the relay page's rule
 /// (crates/relay/page/state.js `LABEL`: 10 of a-z and 0-9).
@@ -124,16 +150,170 @@ pub fn grant<R: Runtime>(app: &impl Manager<R>, origin: &str) -> Result<(), Stri
     Ok(())
 }
 
+fn relay_domain<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    Some(app.try_state::<Account>()?.service.as_ref()?.cfg.relay_domain.clone())
+}
+
 /// Grants every cached computer; one that cannot be granted is skipped.
 pub fn grant_all<R: Runtime>(app: &AppHandle<R>) {
-    let acct = app.state::<crate::account::Account>();
-    let Some(svc) = acct.service.as_ref() else { return };
+    let Some(domain) = relay_domain(app) else { return };
     for c in crate::account::computers(app) {
-        let done = origin_of(&c.address, &svc.cfg.relay_domain).ok_or_else(|| format!("not an address: {:?}", c.address)).and_then(|o| grant(app, &o));
+        let done = origin_of(&c.address, &domain).ok_or_else(|| format!("not an address: {:?}", c.address)).and_then(|o| grant(app, &o));
         if let Err(e) = done {
             eprintln!("cdash: computer {} gets no app commands: {e}", c.id);
         }
     }
+}
+
+
+/// Where the bundled page is served from: Tauri's own `protocol::origin`,
+/// which it does not export.
+pub fn bundled<R: Runtime>(app: &AppHandle<R>) -> Url {
+    let https = app.config().app.windows.first().is_some_and(|w| w.use_https_scheme);
+    let url = if cfg!(any(windows, target_os = "android")) {
+        format!("{}://tauri.localhost/", if https { "https" } else { "http" })
+    } else {
+        "tauri://localhost/".into()
+    };
+    url.parse().expect("a fixed URL parses")
+}
+
+fn at<R: Runtime>(app: &AppHandle<R>, fragment: &str) -> Url {
+    let mut u = bundled(app);
+    u.set_fragment(Some(fragment));
+    u
+}
+
+/// `Url::origin` is opaque, so never equal, for `tauri://`.
+fn same_origin(a: &Url, b: &Url) -> bool {
+    (a.scheme(), a.host_str(), a.port_or_known_default()) == (b.scheme(), b.host_str(), b.port_or_known_default())
+}
+
+fn go<R: Runtime>(app: &AppHandle<R>, to: Url) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.navigate(to);
+    }
+}
+
+/// The strip script with the bundled page's URL put in.
+fn strip(bundled: &Url) -> String {
+    include_str!("strip.js").replace("__BUNDLED__", &serde_json::Value::from(bundled.as_str()).to_string())
+}
+
+/// The relay page's `safeNext`: a path on the computer itself, else `/`.
+fn safe_next(n: Option<&str>) -> &str {
+    match n {
+        Some(p) if p.starts_with('/') && !p.starts_with("//") && !p.chars().any(|c| c == '\\' || c.is_control()) => p,
+        _ => "/",
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Relay {
+    /// Not the relay: let it load.
+    Not,
+    /// A computer sent an unsigned visitor to the relay to sign in.
+    Open { id: String, next: String },
+    /// Any other relay page, which the app never shows.
+    Other,
+}
+
+fn relay_nav(url: &Url, relay_domain: &str) -> Relay {
+    if !url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(relay_domain)) {
+        return Relay::Not;
+    }
+    let q = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    match q("host") {
+        Some(id) if url.path() == "/open" => Relay::Open { id, next: safe_next(q("next").as_deref()).to_string() },
+        _ => Relay::Other,
+    }
+}
+
+fn signin_url(origin: &str, code: &str, next: &str) -> Result<Url, String> {
+    Url::parse_with_params(&format!("{origin}/auth/account"), [("code", code), ("next", next)]).map_err(|e| e.to_string())
+}
+
+/// What the relay's page does for `/open`, without showing it: a one-time
+/// code for the computer, then the computer's own sign-in.
+async fn signin<R: Runtime>(app: &AppHandle<R>, id: &str, next: &str) -> Result<Url, String> {
+    let c = crate::account::known(app, id)?;
+    let v = crate::account::call(app, reqwest::Method::POST, "rpc/issue_signin_code", Some(serde_json::json!({ "computer": c.id }))).await?;
+    let domain = relay_domain(app).ok_or_else(|| crate::account::refusal(""))?;
+    let origin = v["address"].as_str().and_then(|a| origin_of(a, &domain)).ok_or_else(|| crate::account::refusal(""))?;
+    let code = v["code"].as_str().ok_or_else(|| crate::account::refusal(""))?;
+    grant(app, &origin)?;
+    signin_url(&origin, code, next)
+}
+
+async fn open_signed_in<R: Runtime>(app: AppHandle<R>, id: String, next: String) {
+    let to = match signin(&app, &id, &next).await {
+        Ok(url) => url,
+        Err(_) if app.state::<Account>().email().await.is_none() => at(&app, "signin"),
+        Err(why) => {
+            *app.state::<Notice>().0.lock().unwrap() = Some(why);
+            at(&app, "servers")
+        }
+    };
+    go(&app, to);
+}
+
+/// Keeps the relay's page out of the main window and puts the strip on a
+/// computer's pages.
+pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("servers")
+        .on_navigation(|webview, url| {
+            let app = webview.app_handle().clone();
+            let Some(domain) = relay_domain(&app).filter(|_| webview.label() == "main") else { return true };
+            // Navigating from inside this callback can deadlock, so it happens on a task.
+            match relay_nav(url, &domain) {
+                Relay::Not => return true,
+                Relay::Open { id, next } => drop(tauri::async_runtime::spawn(open_signed_in(app, id, next))),
+                Relay::Other => drop(tauri::async_runtime::spawn(async move { go(&app, at(&app, "servers")) })),
+            }
+            false
+        })
+        .on_page_load(|webview, payload| {
+            let url = payload.url();
+            if webview.label() != "main" || payload.event() != PageLoadEvent::Finished || !matches!(url.scheme(), "http" | "https") {
+                return;
+            }
+            let home = bundled(webview.app_handle());
+            if !same_origin(url, &home) {
+                let _ = webview.eval(strip(&home));
+            }
+        })
+        .build()
+}
+
+const PROBE: Duration = Duration::from_secs(5);
+
+/// Whether the computer answers its own health check: a 200, not a redirect.
+async fn reachable(http: &reqwest::Client, origin: &str, wait: Duration) -> bool {
+    http.get(format!("{origin}/api/health")).timeout(wait).send().await.is_ok_and(|r| r.status() == 200)
+}
+
+/// Opens a computer in the main window when it answers, and makes it the one
+/// being viewed. Signing in to it happens on the way, through the relay redirect.
+#[tauri::command]
+pub async fn computer_open(app: AppHandle, http: tauri::State<'_, crate::ReqwestState>, id: String) -> Result<(), String> {
+    let c = crate::account::known(&app, &id)?;
+    let domain = relay_domain(&app).ok_or_else(|| crate::account::refusal(""))?;
+    let origin = origin_of(&c.address, &domain).ok_or_else(|| crate::account::refusal(""))?;
+    if !reachable(&http.0, &origin, PROBE).await {
+        return Err(format!("Can't reach {}.", c.name));
+    }
+    grant(&app, &origin)?;
+    set(&app, CURRENT, Some(&c.id))?;
+    #[cfg(desktop)]
+    app.state::<crate::notify::NotifyState>().restart(app.clone());
+    go(&app, Url::parse(&format!("{origin}/")).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+/// Back to the server list, from any page.
+#[tauri::command]
+pub fn servers_open<R: Runtime>(app: AppHandle<R>) {
+    go(&app, at(&app, "servers"));
 }
 
 #[cfg(test)]
@@ -185,6 +365,72 @@ mod tests {
         assert!(!call(&w, "notify_take_open", "http://abcdefghij.relay.test/"));
         assert!(super::grant(&app, "https://exa mple.test").is_err());
         assert!(!app.state::<super::Granted>().0.lock().unwrap().contains("https://exa mple.test"));
+    }
+
+    #[test]
+    fn only_the_relays_own_open_becomes_a_sign_in() {
+        use super::{relay_nav, Relay};
+        let nav = |u: &str| relay_nav(&u.parse().unwrap(), "relay.test");
+        let id = "0b7c4d8e-1f2a-4b3c-9d8e-7f6a5b4c3d2e";
+        assert_eq!(nav(&format!("https://relay.test/open?host={id}&next=%2Fx%3Fy%3D1")), Relay::Open { id: id.into(), next: "/x?y=1".into() });
+        assert_eq!(nav(&format!("https://RELAY.test/open?host={id}")), Relay::Open { id: id.into(), next: "/".into() });
+        assert_eq!(nav(&format!("https://relay.test/open?host={id}&next=%2F%2Fevil.test")), Relay::Open { id: id.into(), next: "/".into() });
+        assert_eq!(nav("https://relay.test/open"), Relay::Other);
+        assert_eq!(nav(&format!("https://relay.test/other?host={id}")), Relay::Other);
+        assert_eq!(nav("https://relay.test/"), Relay::Other);
+        for not in ["https://abcdefghij.relay.test/open?host=x", "https://evilrelay.test/open?host=x", "https://relay.test.evil/open?host=x", "tauri://localhost/"] {
+            assert_eq!(nav(not), Relay::Not, "{not}");
+        }
+    }
+
+    #[test]
+    fn next_is_a_path_on_the_computer_or_slash() {
+        use super::safe_next;
+        for ok in ["/", "/a?b=1#c", "/chat/x"] {
+            assert_eq!(safe_next(Some(ok)), ok);
+        }
+        for bad in [None, Some(""), Some("//evil.test"), Some("/\\evil.test"), Some("/a\\b"), Some("/a\nb"), Some("/a\u{85}"), Some("https://evil.test/"), Some("a")] {
+            assert_eq!(safe_next(bad), "/", "{bad:?}");
+        }
+        assert_eq!(
+            super::signin_url("https://abcdefghij.relay.test", "c 1&x", "/x?y=1").unwrap().as_str(),
+            "https://abcdefghij.relay.test/auth/account?code=c+1%26x&next=%2Fx%3Fy%3D1"
+        );
+    }
+
+    #[test]
+    fn the_strip_gets_the_bundled_url_and_skips_the_dashboard() {
+        let s = super::strip(&"tauri://localhost/".parse().unwrap());
+        assert!(s.ends_with("})(\"tauri://localhost/\");\n"), "{s}");
+        assert!(!s.contains("__BUNDLED__"));
+        assert!(s.contains(r#"meta[name="cdash-dashboard"]"#) && !s.contains("innerHTML"));
+        let same = |a: &str, b: &str| super::same_origin(&a.parse().unwrap(), &b.parse().unwrap());
+        assert!(same("tauri://localhost/", "tauri://localhost/#servers"));
+        assert!(same("http://tauri.localhost/", "http://tauri.localhost/index.html"));
+        assert!(!same("http://tauri.localhost/", "https://tauri.localhost/"));
+        assert!(!same("tauri://localhost/", "https://abcdefghij.relay.test/"));
+    }
+
+    #[tokio::test]
+    async fn only_a_200_from_the_computer_counts_as_reachable() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        let app = axum::Router::new()
+            .route("/ok/api/health", get(|| async { "ok" }))
+            .route("/down/api/health", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+            .route("/moved/api/health", get(|| async { (StatusCode::FOUND, [("location", "/ok/api/health")]) }))
+            .route("/slow/api/health", get(|| async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; "ok" }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let http = crate::http::builder().build().unwrap();
+        let wait = std::time::Duration::from_millis(300);
+        let at = |p: &str| format!("{base}/{p}");
+        assert!(super::reachable(&http, &at("ok"), wait).await);
+        assert!(!super::reachable(&http, &at("down"), wait).await);
+        assert!(!super::reachable(&http, &at("moved"), wait).await);
+        assert!(!super::reachable(&http, &at("slow"), wait).await);
+        assert!(!super::reachable(&http, "http://127.0.0.1:1", wait).await);
     }
 
     #[test]

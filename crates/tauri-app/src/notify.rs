@@ -146,7 +146,6 @@ impl NotifyState {
     }
 
     /// Restarts the watcher if one is running (the server being viewed changed).
-    #[allow(dead_code)] // shortcut: nothing switches servers yet; remove once opening a computer does
     pub fn restart(&self, app: AppHandle) {
         if self.inner().watcher.is_some() {
             self.start(app);
