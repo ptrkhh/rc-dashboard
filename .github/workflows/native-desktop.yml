@@ -10,12 +10,13 @@ on:
 permissions:
   contents: read
 
-# A release's agent offers remote access through the relay named in the repository
-# variables (docs/relay.md); other builds, and a repository without them, leave it off.
+# A release's apps and agent offer remote access through the relay named in the repository
+# variables (docs/relay.md), and so does a build started by hand, to try a branch on devices.
+# Other builds, and a repository without them, leave it off.
 env:
-  CDASH_RELAY_DOMAIN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_RELAY_DOMAIN || '' }}
-  CDASH_ACCOUNT_URL: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_ACCOUNT_URL || '' }}
-  CDASH_ACCOUNT_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_ACCOUNT_KEY || '' }}
+  CDASH_RELAY_DOMAIN: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && vars.CDASH_RELAY_DOMAIN || '' }}
+  CDASH_ACCOUNT_URL: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && vars.CDASH_ACCOUNT_URL || '' }}
+  CDASH_ACCOUNT_KEY: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && vars.CDASH_ACCOUNT_KEY || '' }}
 
 jobs:
   linux-appimage:

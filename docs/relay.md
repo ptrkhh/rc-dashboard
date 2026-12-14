@@ -44,8 +44,10 @@ Everything below is set up once. `<relay-domain>` is the domain you chose for it
   `https://<relay-domain>/`, privacy policy `https://<relay-domain>/privacy`,
   authorized domain `<relay-domain>`), then publish it.
 - Open sign-up.
-- Site URL and the redirect allow list: exactly `https://<relay-domain>/`, no
-  pattern.
+- Site URL: exactly `https://<relay-domain>/`. Redirect allow list: that URL,
+  no pattern, and `http://127.0.0.1:*/callback` for the apps, which sign in
+  through the system browser and come back to a listener on a random port on
+  the device.
 - Apply `supabase/migrations/20261205000000_remote_access.sql`.
 
 ## The stack
@@ -89,7 +91,8 @@ An agent is built with `CDASH_RELAY_DOMAIN`, `CDASH_ACCOUNT_URL` and
 set it offers no remote access. This repository's release builds, the apps and the
 image, compile in the repository variables of the same three names (Settings → Secrets
 and variables → Actions → Variables); a fork without them releases with remote access
-off.
+off. So do the apps from a "native desktop bundles" run started by hand, for trying a
+branch on devices.
 
 - A Docker agent keeps `claude_dir` on a volume: the state file holds the host
   secret and the tunnel key, and without the volume every new container is a new
