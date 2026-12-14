@@ -418,3 +418,73 @@ test('a slow answer from this device does not replace the view the person has mo
   release(notLinked); await slow;
   assert.ok(p.labelled('Name for this computer') && !p.button('Add a computer'), 'still renaming');
 });
+
+test('an agent that never answers holds up the list for 3 s at most, then the list says so', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const p = page({ servers_state: state({ local: true, email: 'me@example.test', computers: [pc] }), account_refresh: [pc], '/api/remote': () => new Promise(() => {}) });
+  const opened = S.open();
+  await new Promise(setImmediate);
+  assert.equal(p.text(), '', 'nothing yet: the agent is still being asked');
+  t.mock.timers.tick(2999); await new Promise(setImmediate);
+  assert.equal(p.text(), '');
+  t.mock.timers.tick(1); await opened;
+  assert.match(p.text(), /This device's agent did not answer\./);
+  assert.ok(p.button('Open') && /Workstation/.test(p.text()), 'the rest of the list is there');
+});
+
+test('the 3 s limit leaves no timer behind once the agent has answered', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const live = new Set(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
+  globalThis.setTimeout = (...a) => { const h = set(...a); live.add(h); return h; };
+  globalThis.clearTimeout = h => { live.delete(h); clear(h); };
+  try {
+    page({ servers_state: state({ local: true }), '/api/remote': notLinked });
+    await S.open();
+    assert.equal(live.size, 0);
+  } finally { globalThis.setTimeout = set; globalThis.clearTimeout = clear; }
+});
+
+test('a refused pairing code is said right under the code form, and the typed code stays', async () => {
+  const p = page({
+    servers_state: state({ local: true, email: 'me@example.test' }), account_refresh: [],
+    '/api/remote': notLinked, '/api/remote/code': new Error('That code is not valid.'),
+  });
+  await S.open(); await settle();
+  p.find('input').value = 'k7qm-4xpa';
+  await p.find('form').onsubmit({ preventDefault() {} });
+  const [here, last] = p.where(e => e.attrs.role === 'alert');
+  assert.equal(here.textContent, 'That code is not valid.');
+  assert.equal(last.textContent, '', 'not at the end of the list');
+  assert.equal(p.find('input').value, 'k7qm-4xpa');
+  assert.equal(p.button('Check code').disabled, false);
+});
+
+test('a link the agent calls bad (400) makes a new code on the next Link; a typed code is sent as typed', async () => {
+  const bad = Object.assign(new Error('That code is not valid.'), { status: 400 });
+  let made = 0, links = [];
+  let p = page({
+    servers_state: state({ local: true, email: 'me@example.test' }), account_refresh: [],
+    account_pairing_code: () => `CODE-000${++made}`, '/api/remote': notLinked,
+    '/api/remote/link': b => { links.push(b.code); if (links.length === 1) throw bad; return { ok: true }; },
+  });
+  await S.open(); await settle();
+  await p.button('Add this computer').onclick();
+  await p.button('Link').onclick();
+  assert.match(p.text(), /That code is not valid\./);
+  await p.button('Link').onclick();
+  assert.equal(made, 2);
+  assert.deepEqual(links, ['CODE-0001', 'CODE-0002']);
+
+  links = [];
+  p = page({
+    servers_state: state({ local: true }), account_pairing_code: 'NEVER-ASKED',
+    '/api/remote': notLinked, '/api/remote/code': { email: 'other@example.test' }, '/api/remote/link': b => { links.push(b.code); throw bad; },
+  });
+  await S.open();
+  p.find('input').value = 'k7qm-4xpa';
+  await p.find('form').onsubmit({ preventDefault() {} });
+  await p.button('Link').onclick();
+  await p.button('Link').onclick();
+  assert.deepEqual(links, ['k7qm-4xpa', 'k7qm-4xpa']);
+  assert.ok(!p.calls.some(c => c[0] === 'account_pairing_code'));
+});

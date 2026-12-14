@@ -3,7 +3,8 @@
    Only the app's own page has it; a computer's page gets a button that
    opens that computer's entry, with a way back to the list.
    What the account service says goes in as text, never markup. A classic
-   script loaded before app.js, which hands it the app's `invoke` and `poll`. */
+   script loaded after remote.js (for `cdashRemote.describe`) and before
+   app.js, which hands it the app's `invoke`, `api`, `poll` and `icon`. */
 (function (g) {
   /* Where the page runs: `web` in a browser, `bundled` as the app's own page,
      `remote` as a computer's page opened in the app. */
@@ -13,6 +14,7 @@
   }
 
   const CODE_LIFE = 10 * 60 * 1000; // a pairing code works for 10 minutes (the account service does not say when)
+  const AGENT_WAIT = 3000; // how long the list waits for this device's agent before it shows without its answer
 
   const $ = s => document.querySelector(s);
   const call = async (cmd, args) => {
@@ -100,7 +102,7 @@
       first = button('Open', 'btn-primary', msg, useHere);
       const remove = button('Remove', 'btn-danger', msg, async () => { await call('local_remove'); await show(); });
       said.push(row('This device', [first, ...(st.inproc ? [] : [remove])]));
-      if (dev) said.push(...linkLines(st, dev, msg));
+      if (dev) said.push(...linkLines(st, dev));
     } else {
       first = button('Use this device', 'btn-primary', msg, useHere);
       said.push(lede('Run the agent on this device and open it here.'), group(first));
@@ -126,17 +128,17 @@
   }
 
   /* What this device's agent says about its link to an account, as lines under its row. */
-  function linkLines(st, dev, msg) {
+  function linkLines(st, dev) {
     const { describe } = g.cdashRemote;
     if (dev.error) return [lede(dev.error)];
     if (!dev.available) return [lede(describe(null))];
-    const s = dev.status;
+    const s = dev.status, msg = message(); // its own, so what the agent refuses shows here and not at the end of the list
     if (dev.address) {
       const act = path => async () => { await api(path, {}); await show(); };
       return [lede(`${dev.address}, linked to ${dev.owner_email}`), lede(describe(s)), group(
         ...(s?.state === 'replaced_elsewhere' ? [button('Use this computer', 'btn-primary', msg, act('/api/remote/use-here'))] : []),
         button('Unlink', 'btn-danger', msg, act('/api/remote/unlink')),
-      )];
+      ), msg];
     }
     if (s?.state === 'other_agent') return [lede(describe(s))];
     const input = el('input', null, { className: 'cb-dir rename-input', autocomplete: 'off', spellcheck: false });
@@ -150,18 +152,21 @@
     form.append(group(input, go));
     return [lede(describe(s)), ...(st.email
       ? [group(button('Add this computer', '', msg, async () => linking(st.email))), lede('Or enter a pairing code:')]
-      : [lede('Enter a pairing code from your account to link this computer to it.')]), form];
+      : [lede('Enter a pairing code from your account to link this computer to it.')]), form, msg];
   }
 
-  /* Asks whether to link this computer to `email`. Without a `code` the account makes one
-     on the first Link, and a retry in this view sends the same one. */
-  function linking(email, code) {
+  /* Asks whether to link this computer to `email`. Without a `typed` code the account makes one
+     on the first Link, and a retry in this view sends the same one, unless the agent called it
+     bad (400): a made code is then made again, a typed one is sent as it was. */
+  function linking(email, typed) {
     const msg = message();
+    let code = typed;
     render([lede(`Link this computer to ${email}?`), msg], [
       button('Cancel', '', msg, show),
       button('Link', 'btn-primary', msg, async () => {
         if (!code) code = await call('account_pairing_code');
-        await api('/api/remote/link', { code });
+        try { await api('/api/remote/link', { code }); }
+        catch (e) { if (e.status === 400) code = typed; throw e; }
         await show();
       }),
     ]);
@@ -225,7 +230,17 @@
     }
   }
 
-  /* The list as the app last knew it, then again once the account has listed the computers. */
+  /* This device's agent on remote access, or why it did not say. It gets AGENT_WAIT, then counts as an error. */
+  async function askAgent() {
+    let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error("This device's agent did not answer.")), AGENT_WAIT); });
+    try { return (await Promise.race([api('/api/remote'), late])) ?? {}; }
+    catch (e) { return { error: e.message }; }
+    finally { clearTimeout(timer); }
+  }
+
+  /* Shows the list: the app's servers_state and this device's agent first, then, signed in,
+     once more when the account's computers differ from what the app had. */
   async function show(note) {
     const mine = ++view; // a view rendered since, or a newer list, has the person's attention
     let st;
@@ -233,7 +248,7 @@
     catch (e) { return render([lede(e.message)], []); }
     state = st;
     // With no agent here there is nothing to ask. An agent that does not answer is said in the list, not instead of it.
-    const dev = st.local ? await api('/api/remote').then(r => r ?? {}, e => ({ error: e.message })) : null;
+    const dev = st.local ? await askAgent() : null;
     if (mine !== view) return;
     const msg = list(st, note ?? st.notice, dev);
     if (!st.email) return;
