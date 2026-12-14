@@ -7,13 +7,48 @@ use super::state::LinkState;
 use super::web::relay_router;
 use super::{Account, RemoteStatus};
 use crate::collect::ctx::Ctx;
-use cdash_tunnel::{connect, pump, serve_streams, DialError, REPLACED, SERVICE_DOWN, UNKNOWN_KEY};
+use cdash_tunnel::{pump, serve_streams, DialError, REPLACED, SERVICE_DOWN, UNKNOWN_KEY};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpStream;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
+use tokio_tungstenite::{client_async_tls_with_config, MaybeTlsStream, WebSocketStream};
 use tokio_yamux::{Config, Session};
+
+/// `cdash_tunnel::connect`, with the TCP connection opened by `crate::dns`, which
+/// can look the relay up where libc can't (Termux).
+async fn connect(
+    url: &str,
+    domain: &str,
+    pkcs8_b64: &str,
+    user_agent: &str,
+) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, String), DialError> {
+    let other = |e: &dyn std::fmt::Display| DialError::Other(e.to_string());
+    let request = cdash_tunnel::request(url, user_agent)?;
+    let uri = request.uri();
+    let host = uri
+        .host()
+        .unwrap_or_default()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let port = uri
+        .port_u16()
+        .unwrap_or(if uri.scheme_str() == Some("wss") {
+            443
+        } else {
+            80
+        });
+    let tcp = crate::dns::connect(&host, port)
+        .await
+        .map_err(|e| other(&e))?;
+    let (ws, _) = client_async_tls_with_config(request, tcp, Some(cdash_tunnel::ws_config()), None)
+        .await
+        .map_err(|e| other(&e))?;
+    cdash_tunnel::open(ws, domain, pkcs8_b64).await
+}
 
 pub enum TunnelEnd {
     /// A newer tunnel for this address took this one's place (close code 4001).

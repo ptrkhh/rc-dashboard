@@ -60,7 +60,7 @@ fn with_causes(e: reqwest::Error) -> String {
 
 impl Service {
     pub fn new(cfg: &AccountConfig) -> Service {
-        let http = reqwest::Client::builder()
+        let http = crate::dns::client(reqwest::Client::builder())
             .timeout(Duration::from_secs(15))
             // A redirect is no answer, and would replay the key and the body elsewhere.
             .redirect(reqwest::redirect::Policy::none())

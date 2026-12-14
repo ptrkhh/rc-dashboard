@@ -135,7 +135,7 @@ pub const JWKS_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Fetch Cloudflare's public keys. `rustls` rather than native TLS so the
 /// static musl build the VPS profile ships still links.
 pub async fn fetch_jwks(url: &str) -> Result<Jwks, String> {
-    let client = reqwest::Client::builder()
+    let client = crate::dns::client(reqwest::Client::builder())
         .timeout(JWKS_FETCH_TIMEOUT)
         .build()
         .map_err(|e| format!("could not build an HTTPS client: {e}"))?;

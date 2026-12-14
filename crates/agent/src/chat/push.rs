@@ -141,7 +141,7 @@ pub async fn subscriptions(ctx: &Ctx) -> Vec<Sub> {
 
 /// The one HTTP client for push services: 10 s timeout, no redirects.
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::dns::client(reqwest::Client::builder())
         .timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
