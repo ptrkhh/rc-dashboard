@@ -17,6 +17,8 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 let armedKill = null; // ponytail: survives render() replacing #running.innerHTML
 const picks = {}; // explicit model/effort choices on resumable cards by sid, kept across the poll's re-render
 let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it matches the server's first page
+let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
+let searching = false; // the last answer was a search: only an agent that understood q says so
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
@@ -506,7 +508,8 @@ function resumableCard(s, pinned = false) {
         <span class="time">${fmtTs(s.ts)}</span>
       </div>
       ${facts ? `<div class="session-meta">${facts}</div>` : ''}
-      ${s.summary ? `<details class="peek summary" data-summary="${esc(s.sid)}"><summary class="peek-text">${esc(s.summary)}</summary></details>` : `<div class="prompts">↳ ${esc(s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available')}</div>`}
+      ${s.matchLine ? `<div class="match-line">↳ "${esc(s.matchLine)}"</div>`
+        : s.summary ? `<details class="peek summary" data-summary="${esc(s.sid)}"><summary class="peek-text">${esc(s.summary)}</summary></details>` : `<div class="prompts">↳ ${esc(s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available')}</div>`}
       ${pickHtml(s)}
       <div class="actions">
         <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
@@ -522,11 +525,12 @@ function renderResumable() {
   const focused = document.activeElement?.closest('details[data-summary]')?.dataset.summary;
   const focusedPin = document.activeElement?.closest('[data-pin]')?.dataset.pin;
   const expanded = new Set([...$('#pinned').querySelectorAll('details[open]'), ...$('#resumable').querySelectorAll('details[open]')].map(el => el.dataset.summary));
-  for (const [id, sessions, pinned] of [['#pinned', lastPinned, true], ['#resumable', lastRes, false]]) {
+  const shownPinned = searching ? lastPinned.filter(s => s.matched) : lastPinned;
+  for (const [id, sessions, pinned] of [['#pinned', shownPinned, true], ['#resumable', lastRes, false]]) {
     const container = $(id);
     // Pinned conversations are returned in full; only ordinary history has pages.
     const more = !pinned && sessions.length >= resLimit ? '<button class="action more" type="button" data-more>Show more…</button>' : '';
-    container.innerHTML = (sessions.map(s => resumableCard(s, pinned)).join('') || `<div class="empty">No ${pinned ? 'pinned' : 'resumable'} sessions</div>`) + more;
+    container.innerHTML = (sessions.map(s => resumableCard(s, pinned)).join('') || `<div class="empty">${searching ? 'No matches' : `No ${pinned ? 'pinned' : 'resumable'} sessions`}</div>`) + more;
     for (const el of container.querySelectorAll('details[data-summary]')) {
       el.open = expanded.has(el.dataset.summary);
       if (el.dataset.summary === focused) el.querySelector('summary').focus({ preventScroll: true });
@@ -535,11 +539,27 @@ function renderResumable() {
   if (focusedPin) document.querySelector(`[data-pin="${CSS.escape(focusedPin)}"]`)?.focus({ preventScroll: true });
 }
 
+// Setting the query starts a fresh search from the first page; the answer repaints the lists.
+function setQuery(value) {
+  value = value.trim();
+  if (value === query) return;
+  query = value; resLimit = 20;
+  poll();
+}
+
 function render(d) {
   lastStats = d.stats;
-  $('#nrun').textContent = d.running.length;
-  $('#npin').textContent = d.pinned?.length || 0;
-  $('#nres').textContent = d.resumable.length;
+  searching = Boolean(d.query);
+  // While searching, Running and Pinned show their matches; the complete lists stay in lastRunning and lastPinned.
+  const matches = list => searching ? list.filter(s => s.matched) : list;
+  const running = matches(d.running);
+  $('#nrun').textContent = running.length;
+  $('#npin').textContent = matches(d.pinned || []).length;
+  $('#nres').textContent = d.resumable.length + (searching && d.resumable.length >= resLimit ? '+' : '');
+  $('#res-scope').hidden = !searching;
+  // An agent too old to know q answers with the usual lists.
+  $('#search-note').hidden = !query || searching;
+  $('#search-note').textContent = "This agent can't search yet. Update it to search.";
 
   const st = d.stats;
   const hardwareTiles = [
@@ -568,7 +588,7 @@ function render(d) {
     .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
 
   paintRemoteControl(d.remoteControl);
-  $('#running').innerHTML = d.running.map(r => runningCard(r, remoteControl)).join('') || '<div class="empty">No running sessions. Choose a folder above and press Launch.</div>';
+  $('#running').innerHTML = running.map(r => runningCard(r, remoteControl)).join('') || `<div class="empty">${searching ? 'No matches' : 'No running sessions. Choose a folder above and press Launch.'}</div>`;
   markChatCards();
   const runningSids = new Set(d.running.map(s => s.sid).filter(Boolean));
   // Remove stale cards even when an unrelated open picker defers the full render.
@@ -576,7 +596,7 @@ function render(d) {
     if (!runningSids.has(button.dataset.resume)) continue;
     const card = button.closest('.session'), container = card.parentElement;
     card.remove();
-    if (!container.querySelector('.session')) container.innerHTML = `<div class="empty">No ${container.id === 'pinned' ? 'pinned' : 'resumable'} sessions</div>`;
+    if (!container.querySelector('.session')) container.innerHTML = `<div class="empty">${searching ? 'No matches' : `No ${container.id === 'pinned' ? 'pinned' : 'resumable'} sessions`}</div>`;
   }
   lastRes = d.resumable;
   lastRunning = d.running;
@@ -586,8 +606,11 @@ function render(d) {
   // Same rule for the pickers: re-rendering would snap an open menu shut.
   if (!document.activeElement?.closest('.pick-dd') && !$('.pick-dd .cb-menu:not([hidden])')) renderResumable();
 
-  const dirs = [...new Set([...lastPinned, ...lastRes].map(s => s.dir).filter(Boolean))];
-  $('#dirs').innerHTML = dirs.map(x => `<option value="${esc(x)}">`).join('');
+  // Search results are a subset of history: folder suggestions come from the usual lists only.
+  if (!searching) {
+    const dirs = [...new Set([...lastPinned, ...lastRes].map(s => s.dir).filter(Boolean))];
+    $('#dirs').innerHTML = dirs.map(x => `<option value="${esc(x)}">`).join('');
+  }
 }
 
 document.body.addEventListener('click', async e => {
@@ -692,6 +715,22 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     if (!open) ddOpen(dd); else if (lis[at]) ddPick(dd, lis[at], true);
   }
+});
+
+// The search box waits for a pause in typing; the clear button does not wait.
+const searchBox = $('#search'), searchClear = $('#search-clear');
+let searchTimer = null;
+searchClear.innerHTML = ICONS.x;
+searchBox.addEventListener('input', () => {
+  searchClear.hidden = !searchBox.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => setQuery(searchBox.value), 300);
+});
+searchClear.addEventListener('click', () => {
+  clearTimeout(searchTimer);
+  searchBox.value = ''; searchClear.hidden = true;
+  setQuery('');
+  searchBox.focus();
 });
 
 /* ---------- Terminal: the session's real TUI over a WebSocket ----------
@@ -1761,7 +1800,7 @@ async function tick() {
   if (document.hidden && polled) { arm(); return; }
   let outcome, waitingForLink = false;
   try {
-    const data = await api(`/api/sessions?resumable=${resLimit}`);
+    const data = await api(`/api/sessions?resumable=${resLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     render(data);
     flushOpen();
