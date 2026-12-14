@@ -3,6 +3,7 @@ use super::external::{external_sessions, Session};
 use super::fsio::{read_if, read_tail};
 use super::lookup::{session_file_for, transcript_for};
 use super::search::{claude_hit, other_hit};
+use super::summaries::Candidate;
 use super::validate::model_alias;
 use crate::host::disk::{disk_usage, DiskUsage};
 
@@ -346,12 +347,20 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
     let hidden = |sid: &str| {
         running_sids.contains(sid) || ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(sid)
     };
+    let groups = group_history(&hist);
+    // Every past session, on the page or not, is a fill-in candidate so that search can match its
+    // summary. Paths only: the worker reads each transcript once, never this refresh.
+    let mut fill: Vec<(f64, Candidate)> = groups
+        .iter()
+        .filter(|g| !hidden(&g.sid))
+        .map(|g| (g.ts, Candidate { source: transcript_file(ctx, g), claude: true }))
+        .collect();
     let mut resumable = Vec::new();
     let mut ordinary = 0;
     let mut candidates = 0;
     // Scan three candidates per entry wanted, so ghosts (history without a
     // transcript) and abandoned starts do not starve the list.
-    for g in group_history(&hist) {
+    for g in groups {
         let pinned = pins.contains(&g.sid);
         let mut hit = None;
         if let Some(q) = query {
@@ -397,6 +406,9 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
     others.extend(super::opencode::history(ctx).await);
     for mut s in others {
         if hidden(&s.sid) { continue; }
+        if let Some(source) = s.source_file.as_ref().filter(|p| p.is_absolute()) {
+            fill.push((s.ts, Candidate { source: source.clone(), claude: false }));
+        }
         if let Some(q) = query {
             let hit = other_hit(ctx, q, &s).await;
             if hit.is_none() && !pins.contains(&s.sid) { continue; }
@@ -414,6 +426,9 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         Some(_) => super::summaries::SummaryCache::attach_saved(ctx, &mut resumable).await,
         None => super::summaries::SummaryCache::attach(ctx, &mut resumable).await,
     }
+    // After `attach`, so what is on screen is queued first.
+    fill.sort_by(|a, b| b.0.total_cmp(&a.0));
+    super::summaries::SummaryCache::fill_in(ctx, fill.into_iter().map(|(_, c)| c).collect());
     for session in pinned.iter_mut().chain(resumable.iter_mut()) {
         if session.summary.is_none()
             && session.model_id.as_deref().is_some_and(|m| m.starts_with("codex"))
@@ -559,6 +574,38 @@ mod tests {
         assert_eq!(r["running"], serde_json::json!([]));
         assert_eq!(r["pinned"][0]["sid"], "aaa");
         assert_eq!(r["resumable"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn sessions_without_a_summary_beyond_the_page_are_handed_to_the_fill_in() {
+        let d = tempdir("fill-in");
+        let (new, short, old) = (seed(&d, "new", "/p/a", 300, 3), seed(&d, "short", "/p/b", 250, 2), seed(&d, "old", "/p/c", 200, 3));
+        std::fs::write(d.join("history.jsonl"), format!("{new}{short}{old}")).unwrap();
+        fake_tmux(&d, "");
+        let bin = crate::chat::tmux_io::tests::install_stub(&d, "node", &format!("#!/bin/sh\necho \"$3\" >> '{}/log'\nexit 1\n", d.display()));
+        let ctx = ctx_with_path(d.clone(), format!("{bin}:/usr/bin:/bin"));
+        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), vec![]));
+
+        // A page of one: only `new` is on screen, yet `old` must still get its summary.
+        collect_sessions(&ctx, 1, None).await;
+
+        let logged = || -> Vec<String> {
+            std::fs::read_to_string(d.join("log"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|payload| payload["kind"] == "summary")
+                .map(|payload| Path::new(payload["source"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        for _ in 0..200 {
+            if logged().contains(&"old.jsonl".to_string()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // The on-screen job first; `short` is skipped by the worker's turn check before `old` runs.
+        assert_eq!(logged(), vec!["new.jsonl", "old.jsonl"]);
     }
 
     #[tokio::test]
