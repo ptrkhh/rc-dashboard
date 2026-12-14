@@ -114,7 +114,7 @@ pub async fn claude_hit(ctx: &Arc<Ctx>, q: &Query, g: &HistoryGroup) -> Option<H
     let summary = SummaryCache::saved_summary(ctx, &file).await;
     let mut typed: Vec<String> = g.typed.clone();
     for hash in &g.paste_hashes {
-        typed.extend(ctx.search.paste(&ctx.claude_dir, hash).await);
+        typed.extend(ctx.search.paste(&ctx.claude_dir, hash).await.filter(|t| !t.is_empty()));
     }
     let typed: Vec<&str> = typed.iter().map(String::as_str).collect();
     judge(q, &[&name, g.cwd.as_deref().unwrap_or(""), branch.as_deref().unwrap_or("")], &typed, summary.as_deref())

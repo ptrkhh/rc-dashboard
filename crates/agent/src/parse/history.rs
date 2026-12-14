@@ -40,6 +40,38 @@ pub(crate) fn parse_lines<T: for<'de> Deserialize<'de>>(text: &str) -> Vec<T> {
         .collect()
 }
 
+/// The length of the `[Pasted text #N …]` or `[Image #N]` placeholder that `s` starts with.
+fn placeholder_len(s: &str) -> Option<usize> {
+    let body = s.strip_prefix("[Pasted text #").or_else(|| s.strip_prefix("[Image #"))?;
+    let tail = body.trim_start_matches(|c: char| c.is_ascii_digit());
+    if tail.len() == body.len() {
+        return None;
+    }
+    let end = tail.find([']', '\n'])?;
+    tail[end..].starts_with(']').then(|| s.len() - tail.len() + end + 1)
+}
+
+/// `display` without its paste placeholders: they stand for text that is searched on its own.
+fn without_placeholders(display: &str) -> String {
+    let (mut out, mut rest) = (String::new(), display);
+    while let Some(at) = rest.find('[') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(n) = placeholder_len(rest) {
+            rest = &rest[n..];
+            // A space on both sides of the gap would leave two.
+            if out.ends_with(' ') && rest.starts_with(' ') {
+                rest = &rest[1..];
+            }
+        } else {
+            out.push('[');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
     struct Acc {
         sid: String,
@@ -84,7 +116,10 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
         acc.ts = f64::max(acc.ts, timestamp);
         if let Some(d) = display {
             if !d.trim().is_empty() {
-                acc.typed.push(d.clone());
+                let text = without_placeholders(&d);
+                if !text.is_empty() {
+                    acc.typed.push(text);
+                }
                 let pastes = e.get("pastedContents").and_then(|v| v.as_object()).into_iter().flat_map(|m| m.values());
                 for p in pastes.filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("text")) {
                     match (p.get("content").and_then(|c| c.as_str()), p.get("contentHash").and_then(|h| h.as_str())) {
@@ -221,23 +256,52 @@ mod tests {
         assert_eq!(g[0].ts, 12345.0);
     }
 
+    fn entry(ts: u64, display: &str, pastes: serde_json::Value) -> String {
+        serde_json::json!({
+            "sessionId": "s", "project": "/p", "timestamp": ts, "display": display, "pastedContents": pastes,
+        }).to_string()
+    }
+
     #[test]
     fn typed_keeps_every_message_and_its_pastes() {
-        let line = |ts: u64, display: &str, pastes: serde_json::Value| serde_json::json!({
-            "sessionId": "s", "project": "/p", "timestamp": ts, "display": display, "pastedContents": pastes,
-        }).to_string();
         let hist = [
-            line(1, "first", serde_json::json!({})),
-            line(2, "/review [Pasted text #1 +3 lines] and below it", serde_json::json!({
+            entry(1, "first", serde_json::json!({})),
+            entry(2, "/review [Pasted text #1 +3 lines] and below it", serde_json::json!({
                 "1": {"id": 1, "type": "text", "content": "inline paste"},
                 "2": {"id": 2, "type": "text", "contentHash": "0123456789abcdef"},
                 "3": {"id": 3, "type": "image", "content": "iVBORw0KGgo"},
             })),
-            line(3, "   ", serde_json::json!({})),
-            line(4, "yes", serde_json::json!({})),
+            entry(3, "   ", serde_json::json!({})),
+            entry(4, "yes", serde_json::json!({})),
         ].join("\n");
         let g = &group_history(&hist)[0];
-        assert_eq!(g.typed, ["first", "/review [Pasted text #1 +3 lines] and below it", "inline paste", "yes"]);
+        assert_eq!(g.typed, ["first", "/review and below it", "inline paste", "yes"]);
         assert_eq!(g.paste_hashes, ["0123456789abcdef"]);
+    }
+
+    #[test]
+    fn an_image_placeholder_is_not_typed_text() {
+        let hist = entry(1, "[Image #1] what is this", serde_json::json!({}));
+        let g = &group_history(&hist)[0];
+        assert_eq!(g.typed, ["what is this"]);
+        assert_eq!(g.prompts, ["[Image #1] what is this"], "the cards keep the placeholder");
+    }
+
+    #[test]
+    fn a_display_of_only_a_placeholder_adds_nothing_but_its_paste_hash() {
+        let hist = entry(1, "[Pasted text #2 +40 lines]", serde_json::json!({
+            "2": {"id": 2, "type": "text", "contentHash": "fedcba9876543210"},
+        }));
+        let g = &group_history(&hist)[0];
+        assert!(g.typed.is_empty());
+        assert_eq!(g.paste_hashes, ["fedcba9876543210"]);
+    }
+
+    #[test]
+    fn only_a_whole_placeholder_is_removed() {
+        for kept in ["[Image #] x", "[Image #1 x", "[Image #1\nx]", "[Pasted text #a]", "a [b] c"] {
+            assert_eq!(without_placeholders(kept), kept);
+        }
+        assert_eq!(without_placeholders("a [Image #1]\n[Pasted text #22 +9 lines]b"), "a \nb");
     }
 }

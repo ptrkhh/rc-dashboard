@@ -1165,6 +1165,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_paste_placeholder_is_not_searched_and_never_the_matched_line() {
+        let d = tempdir("search-placeholder");
+        std::fs::create_dir_all(d.join("paste-cache")).unwrap();
+        std::fs::write(d.join("paste-cache/0123456789abcdef.txt"), "TB of logs").unwrap();
+        std::fs::write(d.join("paste-cache/fedcba9876543210.txt"), "a 2 TB disk").unwrap();
+        let mut hist = String::new();
+        // Its only "2" is in the placeholder; the paste has the "TB".
+        for (sid, cwd, ts, hash) in [("s1", "/alpha", 300, "0123456789abcdef"), ("s2", "/beta", 200, "fedcba9876543210")] {
+            seed(&d, sid, cwd, ts, 3);
+            hist.push_str(&serde_json::json!({
+                "sessionId": sid, "project": cwd, "timestamp": ts, "display": "see [Pasted text #1 +22 lines]",
+                "pastedContents": {"1": {"id": 1, "type": "text", "contentHash": hash}},
+            }).to_string());
+            hist.push('\n');
+        }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let r = found(&ctx_for(d), Some("2 TB")).await;
+        let hits = r["resumable"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0]["sid"].as_str(), hits[0]["matchLine"].as_str()), (Some("s2"), Some("a 2 TB disk")));
+    }
+
+    #[tokio::test]
     async fn codex_and_opencode_sessions_match_on_typed_text_and_saved_summary() {
         const C: [&str; 3] = [
             "0123abcd-0123-4567-89ab-0123456789c1",
