@@ -600,6 +600,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-store",
  "tokio",
+ "webpki-root-certs",
 ]
 
 [[package]]

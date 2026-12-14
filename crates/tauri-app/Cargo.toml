@@ -22,8 +22,10 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-# One destination, http://127.0.0.1:<port>, redirects disabled: no TLS, no h2.
-reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
+# rustls for the account service and the computers; `http::client` trusts only
+# the bundled public roots, never the OS store (no platform verifier to set up).
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+webpki-root-certs = "1"
 
 # Two platforms link no agent, for the same reason: what the agent drives —
 # tmux, `claude`, /proc — lives somewhere else on them. On Windows that is a

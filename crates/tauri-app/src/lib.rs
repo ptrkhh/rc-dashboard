@@ -8,8 +8,10 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod http;
 #[cfg(desktop)]
 mod notify;
+mod servers;
 
 /// Thin-client platforms link no agent, so nothing there can construct a
 /// `Bound`. The commands keep their signatures across platforms; only the
@@ -704,12 +706,11 @@ pub fn run() {
         // "Connecting…" with no way back — the poll ladder only advances when a
         // tick finishes, whether it succeeded or failed.
         .manage(ReqwestState(
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http::builder()
                 .connect_timeout(std::time::Duration::from_secs(3))
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
-                .expect("a client with no TLS roots to load always builds"),
+                .expect("a client from the bundled roots always builds"),
         ))
         // On Linux and macOS the client *is* the server. Nothing else starts
         // it, so without this every api_request answers "server not running".

@@ -213,12 +213,11 @@ async fn read(app: &AppHandle, client: &reqwest::Client, ok: &mut bool) -> Resul
 }
 
 async fn watch(app: AppHandle) {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = crate::http::builder()
         .connect_timeout(Duration::from_secs(3))
         .read_timeout(Duration::from_secs(60))
         .build()
-        .expect("a client with no TLS roots to load always builds");
+        .expect("a client from the bundled roots always builds");
     let mut backoff = FIRST_BACKOFF;
     loop {
         let mut ok = false;

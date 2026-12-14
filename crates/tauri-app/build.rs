@@ -21,16 +21,37 @@ fn main() {
         // screen reports as "no agent bundled".
         Some(src) => {
             // release.sh rebuilds the agent in place, so the variable never
-            // changes between runs; the file itself has to be watched. It works
-            // without this today only because tauri-build watches a
-            // `capabilities/` directory that does not exist, which makes this
-            // script rerun on every build. The day one is added, an unwatched
-            // agent would be embedded stale.
+            // changes between runs; the file itself has to be watched.
             println!("cargo::rerun-if-changed={}", std::path::Path::new(&src).display());
             std::fs::copy(&src, &out).map(drop)
         }
         None => std::fs::write(&out, []),
     }
     .expect("staging the bundled agent");
-    tauri_build::build()
+    // An app manifest makes every app command need a permission: the bundled
+    // page gets them all (capabilities/main.json), a computer's page only what
+    // `servers::REMOTE_COMMANDS` grants it at run time.
+    let manifest = tauri_build::AppManifest::new().commands(&COMMANDS);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("tauri-build")
 }
+
+/// Every command in `generate_handler!` (src/lib.rs), and every one in capabilities/main.json.
+const COMMANDS: [&str; 17] = [
+    "server_start",
+    "server_stop",
+    "server_state",
+    "api_request",
+    "agent_base",
+    "profiles_list",
+    "profile_save",
+    "profile_delete",
+    "profile_activate",
+    "agent_handoff",
+    "agent_build",
+    "host_platform",
+    "open_external",
+    "notify_set",
+    "notify_clear",
+    "system_bars",
+    "notify_take_open",
+];
