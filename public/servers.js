@@ -1,5 +1,6 @@
 /* The app's server list: this device, the account's computers, signing in.
-   Only the app's own page has it; a computer's page gets a button back to it.
+   Only the app's own page has it; a computer's page gets a button that
+   opens that computer's entry, with a way back to the list.
    What the account service says goes in as text, never markup. A classic
    script loaded before app.js, which hands it the app's `invoke` and `poll`. */
 (function (g) {
@@ -219,12 +220,12 @@
     return state ? state.local && !$('#servers').open : true;
   }
 
-  /* The header button: the list on the app's own page, back to it from a computer's. */
+  /* The header button: the list on the app's own page, this computer's entry in it from a computer's. */
   function start(mode) {
     if (mode === 'web') return;
     const sw = $('#server-switch');
     sw.hidden = false;
-    sw.onclick = () => (mode === 'bundled' ? open() : call('servers_open').catch(() => {}));
+    sw.onclick = () => (mode === 'bundled' ? open() : g.cdashRemote.open({ back: () => call('servers_open').catch(() => {}) }));
     if (mode === 'bundled') return boot();
   }
 

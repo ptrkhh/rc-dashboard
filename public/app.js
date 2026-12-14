@@ -57,7 +57,6 @@ const ICONS = {
   cloud: svg('<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>'),
   servers: svg('<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
-  logout: svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>'),
   cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
 };
@@ -1452,9 +1451,10 @@ wide.addEventListener('change', () => {
   if (!chatFull) poll();
 });
 
-/* Remote access: the dialog lives in remote.js and talks through api(). Through the relay a visitor also gets Sign out. */
+/* Remote access: the dialog lives in remote.js and talks through api(). In the app a computer's page reaches it through the Servers button. */
 cdashRemote.api = api;
 $('#remote-toggle').innerHTML = ICONS.link;
+$('#remote-toggle').hidden = pageMode !== 'web';
 $('#remote-toggle').onclick = () => cdashRemote.open();
 $('#remote-close').innerHTML = ICONS.x;
 $('#remote-close').onclick = () => $('#remote').close();
@@ -1465,9 +1465,6 @@ $('#servers-close').onclick = () => cdashServers.close();
 $('#servers').addEventListener('cancel', e => { e.preventDefault(); cdashServers.close(); });
 Object.assign(cdashServers, { invoke, poll: () => poll() });
 cdashServers.start(pageMode);
-$('#relay-signout').innerHTML = ICONS.logout;
-$('#relay-signout').onclick = () => cdashRemote.signOut().catch(e => toast(e.message));
-api('/api/remote').then(r => { $('#relay-signout').hidden = !r.via_relay; }).catch(() => {});
 
 /* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */
 let remoteControl = true;

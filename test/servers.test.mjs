@@ -7,6 +7,7 @@ const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
 const html = read('../public/index.html');
 const app = read('../public/app.js');
 
+await import('../public/remote.js');
 await import('../public/servers.js');
 const S = globalThis.cdashServers;
 
@@ -241,11 +242,16 @@ test('the switcher: hidden on the web, the list on the app\'s page, back to it f
   assert.equal(p.nodes['#server-switch'].hidden, true);
 
   p = page({ servers_open: null });
+  const opened = [], real = globalThis.cdashRemote.open;
+  globalThis.cdashRemote.open = o => opened.push(o);
   S.start('remote');
   assert.equal(p.nodes['#server-switch'].hidden, false);
   assert.equal(p.calls.length, 0, 'a computer\'s page asks the app for nothing on load');
   await p.nodes['#server-switch'].onclick();
+  assert.equal(opened.length, 1, 'the Servers button opens this computer\'s dialog');
+  await opened[0].back();
   assert.deepEqual(p.calls, [['servers_open']]);
+  globalThis.cdashRemote.open = real;
 
   p = page({ servers_state: state({ local: true }) });
   await S.start('bundled');

@@ -27,12 +27,13 @@ test('every status reads as a sentence', () => {
 test('the page has the dialog, the header buttons and the script, in the right order', () => {
   assert.match(html, /<dialog id="remote" class="dialog" aria-label="Remote access">/);
   assert.match(html, /<button id="remote-toggle" class="icon-btn" type="button"[^>]*>/);
-  assert.match(html, /<button id="relay-signout"[^>]*\shidden>/, 'signing out shows only through the relay');
+  assert.ok(!html.includes('relay-signout'), 'Sign out lives in the dialog');
+  assert.match(html, /<h2 id="remote-title" class="dialog-title">Remote access<\/h2>/);
   const at = s => html.indexOf(`<script src="${s}"></script>`);
   assert.ok(at('remote.js') !== -1 && at('remote.js') < at('app.js'));
   assert.ok(app.includes('cdashRemote.api = api'), 'the dialog talks through the page\'s api()');
   assert.match(app, /#remote-toggle[\s\S]*cdashRemote\.open\(\)/);
-  assert.match(app, /#relay-signout[\s\S]*cdashRemote\.signOut/);
+  assert.match(app, /\$\('#remote-toggle'\)\.hidden = pageMode !== 'web'/);
 });
 
 test('the dialog never builds markup from what the agent says', () => {
@@ -55,7 +56,7 @@ function page(routes) {
     });
     return e;
   }
-  const nodes = { '#remote': el('dialog'), '#remote-body': el('div') };
+  const nodes = { '#remote': el('dialog'), '#remote-body': el('div'), '#remote-title': el('h2') };
   globalThis.document = { querySelector: s => nodes[s], createElement: el };
   const calls = [];
   R.api = async (path, body) => {
@@ -66,7 +67,7 @@ function page(routes) {
   };
   const all = (n = nodes['#remote-body']) => [n, ...n.children.filter(c => typeof c !== 'string').flatMap(c => all(c))];
   return {
-    calls, dialog: nodes['#remote'], text: () => nodes['#remote-body'].textContent,
+    calls, dialog: nodes['#remote'], title: () => nodes['#remote-title'].textContent, text: () => nodes['#remote-body'].textContent,
     /* Where focus is, and whether that element is still on the page. */
     focused: () => globalThis.document.activeElement,
     onPage: e => all().includes(e),
@@ -282,6 +283,52 @@ test('signing out ends the account session and goes to the relay', async () => {
   await R.signOut();
   assert.deepEqual(p.calls, [['/api/logout', {}]]);
   assert.equal(globalThis.location, 'https://relay.test/');
+});
+
+test('in the app, a computer\'s page opens the dialog as Servers, with a way back focused first', async () => {
+  const via = linked({ state: 'online' }, { via_relay: true, home: 'https://relay.test/' });
+  let p = page({ '/api/remote': via });
+  let back = 0;
+  await R.open({ back: () => back++ });
+  assert.equal(p.title(), 'Servers');
+  assert.equal(p.dialog.attrs['aria-label'], 'Servers');
+  assert.equal(p.focused(), p.button('All servers'));
+  assert.ok(p.button('Sign out') && p.button('Unlink'));
+  p.button('All servers').onclick();
+  assert.equal(back, 1);
+
+  p = page({ '/api/remote': new Error('The agent did not answer.') });
+  await R.open({ back: () => back++ });
+  assert.match(p.text(), /The agent did not answer\./);
+  assert.ok(p.button('All servers'), 'never stuck on a computer\'s page');
+
+  p = page({ '/api/remote': via });
+  await R.open();
+  assert.equal(p.title(), 'Remote access');
+  assert.ok(!p.button('All servers'));
+});
+
+test('not linked: "All servers" is focused first when there is a way back, else the code field', async () => {
+  const routes = { '/api/remote': { available: true, via_relay: false, status: { state: 'not_linked' } } };
+  let p = page(routes);
+  await R.open({ back: () => {} });
+  assert.equal(p.focused(), p.button('All servers'));
+  p = page(routes);
+  await R.open();
+  assert.equal(p.focused(), p.find('input'));
+});
+
+test('Sign out is in the dialog only through the relay', async () => {
+  let p = page({ '/api/remote': linked({ state: 'online' }, { via_relay: true, home: 'https://relay.test/' }), '/api/logout': { home: 'https://relay.test/' } });
+  globalThis.location = 'https://abcdefghij.relay.test/';
+  await R.open();
+  await p.button('Sign out').onclick();
+  assert.deepEqual(p.calls.at(-1), ['/api/logout', {}]);
+  assert.equal(globalThis.location, 'https://relay.test/');
+
+  p = page({ '/api/remote': linked({ state: 'online' }) });
+  await R.open();
+  assert.ok(!p.button('Sign out'));
 });
 
 /* The page's own api(), run against a fake network. */

@@ -38,9 +38,11 @@
   const message = () => { const m = el('p', '', { className: 'setup-note' }); m.setAttribute('role', 'alert'); return m; };
 
   let recheck;
+  let back; // the app's way back to its server list, when this page is a computer's in the app
   /* A page of the dialog: what is said, then the buttons. `root` is the form, if it is one. */
   function render(said, buttons, root = el('div')) {
     clearTimeout(recheck);
+    if (back) buttons = [el('button', 'All servers', { type: 'button', className: 'btn', onclick: back }), ...buttons];
     const main = el('div', null, { className: 'setup-body', tabIndex: -1 });
     const foot = el('div', null, { className: 'dialog-foot' });
     main.append(...said);
@@ -68,7 +70,7 @@
       });
     };
     render([lede('Enter a pairing code from your account to link this computer to it.'), input, msg], [go], form);
-    input.focus();
+    if (!back) input.focus(); // with a way back, render() has focused it
   }
 
   function confirmLink(code, email) {
@@ -100,6 +102,7 @@
     };
     render([lede(st.address), lede(st.owner_email), lede(describe(st.status)), msg], [
       ...(replaced ? [button('Use this computer', 'btn-primary', msg, async () => { await api('/api/remote/use-here', {}); await show(); })] : []),
+      ...(st.via_relay ? [button('Sign out', '', msg, signOut)] : []),
       button('Unlink', 'btn-danger', msg, st.via_relay ? ask : leave),
     ]);
     // The tunnel comes up a moment after Link: look again while the dialog is open.
@@ -114,8 +117,13 @@
     if (st.address) linked(st); else unlinked();
   }
 
-  async function open() {
+  /* In the app, a computer's page passes `back`: the dialog then is that computer's entry in the server list. */
+  async function open({ back: way } = {}) {
+    back = way;
     const dlg = $('#remote');
+    const title = back ? 'Servers' : 'Remote access';
+    $('#remote-title').textContent = title;
+    dlg.setAttribute('aria-label', title);
     if (!dlg.open) dlg.showModal();
     await show();
   }
