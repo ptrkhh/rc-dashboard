@@ -176,30 +176,65 @@ test('through the relay, an unlink whose answer was lost still leaves; a refusal
     await p.button('Unlink').onclick();
     await p.button('Unlink').onclick();
   };
-  // The tunnel went down under the answer: the fetch fails, or the relay answers its own 502 first.
-  for (const lost of [new TypeError('Failed to fetch'), Object.assign(new Error('Bad Gateway'), { status: 502 })]) {
+  // The tunnel went down under the answer: the fetch fails, or the relay answers its own 503 page.
+  for (const lost of [new TypeError('Failed to fetch'), Object.assign(new Error('Service Unavailable'), { status: 503, data: {} })]) {
     routes['/api/remote/unlink'] = lost;
     await unlink();
     assert.equal(globalThis.location, 'https://relay.test/', String(lost.status ?? lost.name));
-    assert.doesNotMatch(p.text(), /Bad Gateway/);
+    assert.doesNotMatch(p.text(), /Service Unavailable/);
   }
 
-  routes['/api/remote/unlink'] = Object.assign(new Error('The account service is down. Nothing was changed.'), { status: 503 });
+  // The agent's own 503 is a refusal, and so is Cloudflare's 502: the relay was not reached.
+  routes['/api/remote/unlink'] = Object.assign(new Error('Bad Gateway'), { status: 502, data: {} });
+  await unlink();
+  assert.equal(globalThis.location, 'https://abcdefghij.relay.test/', 'a 502 never reached the agent');
+  const refusal = 'The account service is down. Nothing was changed.';
+  routes['/api/remote/unlink'] = Object.assign(new Error(refusal), { status: 503, data: { error: refusal } });
   await unlink();
   assert.equal(globalThis.location, 'https://abcdefghij.relay.test/', 'it did not unlink: stay');
   assert.match(p.text(), /Nothing was changed/);
 });
 
-test('a 502 is only taken for a lost answer through the relay', async () => {
+test("the relay's 503 is only taken for a lost answer through the relay", async () => {
   const p = page({
     '/api/remote': linked({ state: 'online' }),
-    '/api/remote/unlink': Object.assign(new Error('Bad Gateway'), { status: 502 }),
+    '/api/remote/unlink': Object.assign(new Error('Service Unavailable'), { status: 503, data: {} }),
   });
   globalThis.location = 'http://127.0.0.1:23274/';
   await R.open();
   await p.button('Unlink').onclick();
   assert.equal(globalThis.location, 'http://127.0.0.1:23274/');
-  assert.match(p.text(), /Bad Gateway/);
+  assert.match(p.text(), /Service Unavailable/);
+});
+
+test('while it says Connecting, the dialog looks again until the state changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = () => new Promise(setImmediate);
+  const routes = { '/api/remote': linked({ state: 'connecting' }) };
+  const p = page(routes);
+  const asks = () => p.calls.filter(c => c[0] === '/api/remote').length;
+  await R.open();
+  assert.match(p.text(), /Connecting to the relay…/);
+
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(asks(), 2, 'still connecting: asked again');
+
+  routes['/api/remote'] = linked({ state: 'online' });
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.match(p.text(), /Online: this computer can be opened/);
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(asks(), 3, 'online: no more asking');
+
+  // Closed while connecting: nothing more is asked.
+  routes['/api/remote'] = linked({ state: 'connecting' });
+  await R.open();
+  p.dialog.close();
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(asks(), 4);
 });
 
 test('after a view changes, focus is in the new view, never on the button that left', async () => {

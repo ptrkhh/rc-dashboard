@@ -37,8 +37,10 @@
   }
   const message = () => { const m = el('p', '', { className: 'setup-note' }); m.setAttribute('role', 'alert'); return m; };
 
+  let recheck;
   /* A page of the dialog: what is said, then the buttons. `root` is the form, if it is one. */
   function render(said, buttons, root = el('div')) {
+    clearTimeout(recheck);
     const main = el('div', null, { className: 'setup-body', tabIndex: -1 });
     const foot = el('div', null, { className: 'dialog-foot' });
     main.append(...said);
@@ -83,8 +85,9 @@
     const leave = async () => {
       try { await api('/api/remote/unlink', {}); }
       // Through the relay the answer travels the connection that was just ended: it is lost
-      // (no status), or the relay answers its own 502 first. Either way the unlink happened.
-      catch (e) { if (!(st.via_relay && (e.status === undefined || e.status === 502))) throw e; }
+      // (no status), or the relay answers its "not connected" page, a 503 without the agent's
+      // JSON. Either way the unlink happened.
+      catch (e) { if (!(st.via_relay && (e.status === undefined || (e.status === 503 && !e.data?.error)))) throw e; }
       if (st.via_relay) g.location = st.home;
       else await show();
     };
@@ -99,6 +102,8 @@
       ...(replaced ? [button('Use this computer', 'btn-primary', msg, async () => { await api('/api/remote/use-here', {}); await show(); })] : []),
       button('Unlink', 'btn-danger', msg, st.via_relay ? ask : leave),
     ]);
+    // The tunnel comes up a moment after Link: look again while the dialog is open.
+    if (st.status?.state === 'connecting') recheck = setTimeout(() => $('#remote').open && show(), 2000);
   }
 
   async function show() {

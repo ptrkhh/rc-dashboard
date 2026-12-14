@@ -341,6 +341,7 @@ async function api(path, body) {
     if (res.status === 401) sessionLost();
     const err = new Error(data.error || res.statusText);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
