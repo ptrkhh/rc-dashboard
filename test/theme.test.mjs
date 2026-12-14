@@ -26,6 +26,7 @@ function page({ stored = null, systemDark = false, deniedStorage = false } = {})
       head: { appendChild() {} },
     },
     matchMedia: () => media,
+    pageMode: 'web',
   };
   Object.defineProperty(context, 'localStorage', { get() {
     if (deniedStorage) throw new Error('DOM storage disabled');

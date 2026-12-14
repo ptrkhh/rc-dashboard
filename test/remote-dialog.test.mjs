@@ -290,7 +290,7 @@ function pageApi({ tauri = false, last = null, storage = 'works', status = 401 }
   assert.ok(code.includes('async function api('), 'the 401 handling sits with api()');
   const log = { reloads: 0, toasts: [], stored: [] };
   const context = {
-    isTauri: tauri,
+    pageMode: tauri ? 'bundled' : 'web',
     invoke: async () => ({ status, body: { error: 'no' } }),
     fetch: async () => ({ ok: false, status, statusText: 'x', json: async () => ({ error: 'no' }) }),
     cdashBackoff: globalThis.cdashBackoff,

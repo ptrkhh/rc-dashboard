@@ -194,6 +194,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/remote.js"),
         ),
+        "servers.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/servers.js"),
+        ),
         "transport/backoff.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/transport/backoff.js"),

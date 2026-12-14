@@ -1,0 +1,249 @@
+// The app's server list, its first-run choices, and where the page thinks it runs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+const html = read('../public/index.html');
+const app = read('../public/app.js');
+
+await import('../public/servers.js');
+const S = globalThis.cdashServers;
+
+test('the page knows whether it is on the web, the app\'s own page or a computer\'s', () => {
+  const mode = (isTauri, url) => { const u = new URL(url); return S.pageMode({ isTauri, protocol: u.protocol, hostname: u.hostname }); };
+  assert.equal(mode(false, 'https://abcdefghij.relay.test/'), 'web');
+  assert.equal(mode(false, 'http://localhost:23274/'), 'web');
+  assert.equal(mode(true, 'tauri://localhost/'), 'bundled');
+  assert.equal(mode(true, 'http://tauri.localhost/'), 'bundled');
+  assert.equal(mode(true, 'https://tauri.localhost/'), 'bundled');
+  assert.equal(mode(true, 'https://abcdefghij.relay.test/'), 'remote');
+  assert.equal(mode(true, 'http://localhost:23274/'), 'remote');
+});
+
+test('the page has the marker, the switcher, the dialog and the script before app.js', () => {
+  assert.match(html, /<meta name="cdash-dashboard" content="">/);
+  assert.match(html, /<button id="server-switch" class="icon-btn" type="button"[^>]*\shidden>/);
+  assert.match(html, /<dialog id="servers" class="dialog" aria-label="Servers">/);
+  const at = s => html.indexOf(`<script src="${s}"></script>`);
+  assert.ok(at('servers.js') !== -1 && at('servers.js') < at('app.js'));
+  assert.match(app, /cdashServers\.start\(pageMode\)/);
+});
+
+test('the agent serves every script the page loads', () => {
+  const serve = read('../crates/agent/src/http/serve.rs');
+  for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g))
+    assert.ok(serve.includes(`"${src}" =>`), src);
+});
+
+test('only the app\'s own page talks to this device\'s agent through the app', () => {
+  assert.ok(!/\bisTauri\b/.test(app.slice(app.indexOf('const pageMode') + 1).replace(/^.*\n/, '')), 'every later check is by page mode');
+  assert.match(app, /if \(pageMode === 'bundled'\) \{\n\s+let res;\n\s+try \{\n\s+res = await invoke\('api_request'/);
+  assert.match(app, /if \(pageMode === 'bundled'\) return \(await invoke\('agent_base'\)\)/);
+  assert.match(app, /if \(pageMode === 'web' && 'serviceWorker' in navigator\)/);
+});
+
+test('the list never builds markup from what the account says', () => {
+  assert.ok(!/innerHTML|insertAdjacentHTML|document\.write|eval\(/.test(read('../public/servers.js')));
+});
+
+/* A page with just enough DOM for the dialog, and an app that answers `routes`. */
+function page(routes, { hash = '' } = {}) {
+  function el(tag) {
+    const e = {
+      tag, children: [], attrs: {}, open: false, disabled: false, hidden: false, value: '',
+      append(...cs) { e.children.push(...cs); },
+      setAttribute(k, v) { e.attrs[k] = String(v); },
+      showModal() { e.open = true; }, close() { e.open = false; }, focus() { globalThis.document.activeElement = e; },
+    };
+    let own = '';
+    Object.defineProperty(e, 'textContent', {
+      get: () => own + e.children.map(c => (typeof c === 'string' ? c : c.textContent)).join(''),
+      set: v => { own = String(v); e.children = []; },
+    });
+    return e;
+  }
+  const nodes = Object.fromEntries(['#servers', '#servers-body', '#servers-close', '#server-switch'].map(s => [s, el(s)]));
+  nodes['#server-switch'].hidden = true;
+  globalThis.document = { querySelector: s => nodes[s], createElement: el };
+  globalThis.location = { hash, pathname: '/', search: '' };
+  globalThis.history = { replaceState() { globalThis.location.hash = ''; } };
+  const calls = [];
+  S.invoke = async (cmd, args) => {
+    calls.push(args === undefined ? [cmd] : [cmd, args]);
+    const r = routes[cmd];
+    if (typeof r === 'string' && r.startsWith('!')) throw r.slice(1); // the app rejects with a string
+    return typeof r === 'function' ? r(args) : r;
+  };
+  S.poll = () => calls.push(['poll']);
+  const all = (n = nodes['#servers-body']) => [n, ...n.children.filter(c => typeof c !== 'string').flatMap(c => all(c))];
+  return {
+    calls, nodes, dialog: nodes['#servers'], text: () => nodes['#servers-body'].textContent,
+    focused: () => globalThis.document.activeElement,
+    buttons: label => all().filter(e => e.tag === 'button' && e.textContent === label),
+    button: label => all().find(e => e.tag === 'button' && e.textContent === label),
+    find: tag => all().find(e => e.tag === tag),
+  };
+}
+const settle = () => new Promise(r => setTimeout(r, 0));
+const state = extra => ({ available: true, local: false, inproc: false, email: null, computers: [], current: null, notice: null, ...extra });
+const pc = { id: 'c1', name: 'Workstation', address: 'abcdefghij' };
+
+test('this device: open and remove, no remove where the app runs the agent, else an offer to use it', async () => {
+  let p = page({ servers_state: state({ local: true }) });
+  await S.open();
+  assert.match(p.text(), /This device/);
+  assert.equal(p.focused(), p.button('Open'), 'focus moves into the list');
+  assert.ok(p.button('Remove'));
+  assert.equal(p.nodes['#servers-close'].hidden, false);
+
+  p = page({ servers_state: state({ local: true, inproc: true }) });
+  await S.open();
+  assert.ok(p.button('Open') && !p.button('Remove'));
+
+  p = page({ servers_state: state(), local_choose: null });
+  await S.open();
+  assert.equal(p.nodes['#servers-close'].hidden, true, 'no dashboard behind to close to');
+  S.close();
+  assert.ok(p.dialog.open, 'nor does Escape leave an empty page');
+  await p.button('Use this device').onclick();
+  assert.deepEqual(p.calls.slice(-2), [['local_choose'], ['poll']]);
+  assert.equal(p.dialog.open, false);
+});
+
+test('my computers: not available, signed out, signed in with none, signed in with some', async () => {
+  let p = page({ servers_state: state({ available: false }) });
+  await S.open();
+  assert.match(p.text(), /Signing in is not available in this build\./);
+  assert.ok(!p.button('Sign in with Google'));
+
+  let signedIn = false;
+  p = page({
+    servers_state: () => state(signedIn ? { email: 'me@example.test', computers: [pc] } : {}),
+    account_sign_in: () => { signedIn = true; return 'me@example.test'; },
+    account_refresh: [pc],
+  });
+  await S.open();
+  assert.ok(p.button('Sign in with GitHub'));
+  await p.button('Sign in with Google').onclick();
+  assert.deepEqual(p.calls.find(c => c[0] === 'account_sign_in'), ['account_sign_in', { provider: 'google' }]);
+  await settle();
+  assert.match(p.text(), /Workstation/);
+  assert.match(p.text(), /Signed in as me@example\.test/);
+  for (const b of ['Rename', 'Remove', 'Add a computer', 'Sign out']) assert.ok(p.button(b), b);
+  assert.equal(p.buttons('Open').length, 1, 'no "Open" for this device when it is not in the list');
+
+  p = page({ servers_state: state({ email: 'me@example.test' }), account_refresh: [] });
+  await S.open();
+  assert.match(p.text(), /No computers yet\./);
+});
+
+test('a sign-in the app refused says why; an older one a newer replaced says nothing', async () => {
+  let n = 0;
+  const p = page({ servers_state: state(), account_sign_in: () => (++n === 1 ? new Promise((_, no) => setTimeout(() => no('Sign-in was cancelled.'), 5)) : Promise.reject('Sign-in did not finish. Try again.')) });
+  await S.open();
+  const first = p.button('Sign in with Google').onclick();
+  await p.button('Sign in with GitHub').onclick();
+  await first;
+  assert.match(p.text(), /Sign-in did not finish\. Try again\./);
+  assert.doesNotMatch(p.text(), /cancelled/);
+});
+
+test('rename, remove and add a computer', async () => {
+  let name = 'Workstation';
+  const p = page({
+    servers_state: () => state({ email: 'me@example.test', computers: [{ ...pc, name }] }),
+    account_refresh: () => [{ ...pc, name }],
+    account_rename: ({ name: n }) => { name = n; return []; },
+    account_remove: [],
+    account_pairing_code: 'ABCD-1234',
+  });
+  await S.open();
+  await settle();
+  await p.button('Rename').onclick();
+  const input = p.find('input');
+  assert.equal(p.focused(), input);
+  input.value = '  Desk  ';
+  await p.nodes['#servers-body'].children[0].onsubmit({ preventDefault() {} });
+  await settle();
+  assert.match(p.text(), /Desk/);
+
+  await p.button('Remove').onclick();
+  assert.match(p.text(), /Remove "Desk" from your account\?/);
+  assert.equal(p.focused(), p.button('Cancel'), 'a second Enter does not remove');
+  await p.button('Remove').onclick();
+  assert.deepEqual(p.calls.find(c => c[0] === 'account_remove'), ['account_remove', { id: 'c1' }]);
+  await settle();
+
+  await p.button('Add a computer').onclick();
+  assert.match(p.text(), /cdash-agent link ABCD-1234/);
+  await p.button('Done').onclick();
+  await settle();
+  await p.button('Add a computer').onclick();
+  assert.equal(p.calls.filter(c => c[0] === 'account_pairing_code').length, 1, 'a code still good is shown again');
+});
+
+test('opening a computer that does not answer offers Retry', async () => {
+  let up = false;
+  const p = page({
+    servers_state: state({ email: 'me@example.test', computers: [pc] }),
+    account_refresh: [pc],
+    computer_open: () => (up ? null : Promise.reject("Can't reach Workstation.")),
+  });
+  await S.open();
+  await settle();
+  await p.button('Open').onclick();
+  assert.match(p.text(), /Can't reach Workstation\./);
+  assert.equal(p.focused(), p.button('Retry'));
+  up = true;
+  await p.button('Retry').onclick();
+  assert.match(p.text(), /Opening Workstation…/);
+  assert.equal(p.calls.filter(c => c[0] === 'computer_open').length, 2);
+});
+
+test('on load, the app\'s own page: first run, the computer open last time, and back from one', async () => {
+  let p = page({ servers_state: state() });
+  await S.start('bundled');
+  assert.ok(p.dialog.open, 'first run opens the list');
+  assert.equal(p.nodes['#server-switch'].hidden, false);
+  assert.equal(await S.dashboardShown(), false, 'so the agent setup does not open over it');
+
+  p = page({ servers_state: state({ local: true }) });
+  await S.start('bundled');
+  assert.ok(!p.dialog.open, 'this device\'s dashboard, as before');
+  assert.equal(await S.dashboardShown(), true);
+
+  p = page({ servers_state: state({ local: true, computers: [pc], current: 'c1' }), computer_open: null });
+  await S.start('bundled');
+  assert.ok(p.dialog.open);
+  assert.match(p.text(), /Opening Workstation…/);
+  assert.deepEqual(p.calls.at(-1), ['computer_open', { id: 'c1' }]);
+
+  p = page({ servers_state: state({ local: true, computers: [pc], current: 'c1', notice: 'The session on Workstation ended.' }) }, { hash: '#servers' });
+  await S.start('bundled');
+  assert.ok(!p.calls.some(c => c[0] === 'computer_open'), 'the list, not the computer again');
+  assert.match(p.text(), /The session on Workstation ended\./);
+  assert.equal(globalThis.location.hash, '', 'a reload does not come back to the list');
+
+  p = page({ servers_state: state({ local: true }) }, { hash: '#signin' });
+  await S.start('bundled');
+  assert.match(p.text(), /Sign in again to open your computers\./);
+});
+
+test('the switcher: hidden on the web, the list on the app\'s page, back to it from a computer\'s', async () => {
+  let p = page({});
+  S.start('web');
+  assert.equal(p.nodes['#server-switch'].hidden, true);
+
+  p = page({ servers_open: null });
+  S.start('remote');
+  assert.equal(p.nodes['#server-switch'].hidden, false);
+  assert.equal(p.calls.length, 0, 'a computer\'s page asks the app for nothing on load');
+  await p.nodes['#server-switch'].onclick();
+  assert.deepEqual(p.calls, [['servers_open']]);
+
+  p = page({ servers_state: state({ local: true }) });
+  await S.start('bundled');
+  await p.nodes['#server-switch'].onclick();
+  assert.ok(p.dialog.open);
+});

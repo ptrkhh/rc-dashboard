@@ -367,6 +367,26 @@ The spec asks for the TLS check "before anything else in Part 2".
   the app's URL → the Android back button and a desktop menu item "Servers".
 - [ ] Commit, push, mark the PR ready when the table is filled.
 
+## As built: where the code differs from the tasks
+
+- Tasks 1–5 are done; 6 and 7 are not.
+- Sign-in: a refusal from Google or GitHub ends the sign-in with "Sign-in did
+  not finish. Try again." and never shows the provider's own words. Anything
+  on the device can reach the loopback listener, and the page never shows
+  raw errors.
+- `signed_in` is not a field: `email` is set exactly when signed in.
+- `local_choose` also makes this device the current server.
+- The "granted once" test checks the app's own set of granted origins, not
+  Tauri's capability list, which has no getter.
+- `flushCookies` in `on_page_load` moved to Task 6, with the watcher it serves.
+- The switcher is an icon button labelled "Servers", not the current
+  server's name. A computer's page cannot learn the account's name for it
+  without being given the account's list.
+- Notifications still read `localStorage` in every mode. `notify_get` and the
+  one-time `notify_set(true)` arrive with Task 6.
+- The list stays open (no close button, Escape does nothing) while there is
+  no dashboard on this device behind it.
+
 ## Out of scope
 
 Direct servers and choice 3 (Part 3); online dots in the app's list; a deep

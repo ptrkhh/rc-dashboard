@@ -618,7 +618,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     back() { this.entries.pop(); for (const f of listeners.popstate || []) f({}); },
   };
   const context = {
-    $, document: doc, history, isTauri: tauri, invoke: async () => 'http://127.0.0.1:23274',
+    $, document: doc, history, pageMode: tauri ? 'bundled' : 'web', invoke: async () => 'http://127.0.0.1:23274',
     location: { protocol, host: 'dash.test' }, poll() {},
     ICONS: new Proxy({}, { get: () => '' }),
     WebSocket: FakeWS, Image: FakeImage, Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
