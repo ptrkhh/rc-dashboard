@@ -364,7 +364,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
         !running_sids.contains(&s.sid)
             && !ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(&s.sid)
     }));
-    resumable.extend(super::opencode::history(ctx, RESUMABLE_CEILING).await.into_iter().filter(|s| {
+    resumable.extend(super::opencode::history(ctx).await.into_iter().filter(|s| {
         !running_sids.contains(&s.sid)
             && !ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(&s.sid)
     }));

@@ -261,7 +261,7 @@ async fn threads(ctx: &Ctx) -> Result<Vec<Thread>, Refused> {
                 "--root",
                 &base.to_string_lossy(),
                 "--limit",
-                "100",
+                "1000",
             ],
         )
         .await?,
@@ -289,11 +289,10 @@ pub async fn last_activity(ctx: &Ctx, sid: &str) -> Option<f64> {
     cached_threads(ctx).await.into_iter().find(|t| t.sid == sid).map(|t| t.ts).filter(|ts| *ts > 0.0)
 }
 
-pub async fn history(ctx: &Ctx, limit: usize) -> Vec<Resumable> {
+pub async fn history(ctx: &Ctx) -> Vec<Resumable> {
     let rows = cached_threads(ctx).await;
     rows.into_iter()
         .filter(|t| assert_opencode_sid(&t.sid).is_ok())
-        .take(limit.min(100))
         .map(|t| Resumable {
             display_name: Some(
                 t.display_name
@@ -600,6 +599,18 @@ mod tests {
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
         assert_eq!(flagged, [false, true], "{args}");
+    }
+
+    #[tokio::test]
+    async fn history_lists_every_past_session() {
+        let (dir, ctx) = fixture("cap", true);
+        std::fs::create_dir_all(root(&ctx)).unwrap();
+        let rows: Vec<_> = (0..101)
+            .map(|i| format!(r#"{{"sid":"ses_{i}","dir":"{}","ts":{},"display_name":"S{i}","model":null,"model_label":null,"variant":null,"prompts":[],"source_file":null}}"#, dir.display(), 1000 + i))
+            .collect();
+        std::fs::write(dir.join("threads.json"), format!("[{}]", rows.join(","))).unwrap();
+        assert_eq!(history(&ctx).await.len(), 101);
+        assert!(std::fs::read_to_string(dir.join("calls")).unwrap().contains("--limit 1000"));
     }
 
     #[tokio::test]

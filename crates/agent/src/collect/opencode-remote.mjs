@@ -769,7 +769,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   } else if (args[0] === '--state') {
     supervise(option('--state'), option('--name'), !args.includes('--no-remote-control')).catch(error => { console.error(`OpenCode supervisor: ${error.message}`); process.exitCode = 1; });
   } else if (args[0] === '--threads') {
-    const limit = Math.min(100, Math.max(0, Number.parseInt(option('--limit'), 10) || 0));
+    const limit = Math.min(1000, Math.max(0, Number.parseInt(option('--limit'), 10) || 0));
     threads(option('--root'), limit).then(value => console.log(JSON.stringify(value)), error => { console.error(`OpenCode history: ${error.message}`); process.exitCode = 1; });
   } else {
     console.error('Unsupported OpenCode command');

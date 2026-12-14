@@ -46,10 +46,8 @@ process.stdin.resume(); process.stdin.on('end',()=>server.close());
   assert.equal(server.args.includes('--service'), false);
 });
 
-test('history includes only owned active top-level sessions and writes text-only snapshots', { timeout: 30000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-history-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const sid of ['ses_owned', 'ses_archived', 'ses_child']) await writeFile(join(dir, `${sid}.owned.json`), JSON.stringify({ sid, dir, display_name: sid }));
+// Runs `--threads` against a fake `opencode` serving one session per `<sid>.owned.json` in `dir`.
+async function threadRows(dir, limit) {
   await writeFile(join(dir, 'opencode'), `#!${process.execPath}
 const http = require('node:http');
 const server = http.createServer((req,res) => {
@@ -60,14 +58,21 @@ const server = http.createServer((req,res) => {
 server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({url:'http://127.0.0.1:'+server.address().port})));
 process.stdin.resume();process.stdin.on('end',()=>server.close());
 `, { mode: 0o700 });
-  const rows = await new Promise((done, reject) => {
-    const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--threads', '--root', dir, '--limit', '100'], {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--threads', '--root', dir, '--limit', String(limit)], {
       cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '', stderr = '';
     child.stdout.on('data', value => stdout += value); child.stderr.on('data', value => stderr += value);
     child.once('error', reject); child.once('exit', code => { if (code) reject(Error(stderr)); else { try { done(JSON.parse(stdout)); } catch (error) { reject(error); } } });
   });
+}
+
+test('history includes only owned active top-level sessions and writes text-only snapshots', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const sid of ['ses_owned', 'ses_archived', 'ses_child']) await writeFile(join(dir, `${sid}.owned.json`), JSON.stringify({ sid, dir, display_name: sid }));
+  const rows = await threadRows(dir, 100);
   assert.deepEqual(rows.map(row => row.sid), ['ses_owned']);
   assert.deepEqual(rows[0].prompts, ['Fix project']);
   assert.equal(rows[0].variant, 'deep');
@@ -75,6 +80,13 @@ process.stdin.resume();process.stdin.on('end',()=>server.close());
   assert.match(transcript, /Fix project/);
   assert.match(transcript, /Fixed/);
   assert.doesNotMatch(transcript, /private reasoning/);
+});
+
+test('threads lists every owned session, not only the newest 100', { timeout: 60000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-many-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (let i = 0; i < 101; i++) await writeFile(join(dir, `ses_${i}.owned.json`), JSON.stringify({ sid: `ses_${i}`, dir, display_name: `s${i}` }));
+  assert.equal((await threadRows(dir, 1000)).length, 101);
 });
 
 test('native supervisor attaches one TUI to its owned session and cleans up', { timeout: 30000 }, async t => {
