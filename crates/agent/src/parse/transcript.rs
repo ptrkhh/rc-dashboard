@@ -107,7 +107,7 @@ pub fn typed_messages(jsonl: &str) -> Vec<String> {
         _ => String::new(),
     };
     // Claude marks every user turn that is not the person's with an `origin` of its own.
-    let human = |e: &Value| e.pointer("/origin/kind").map_or(true, |k| k.is_null() || k == "human");
+    let human = |e: &Value| e.pointer("/origin/kind").is_none_or(|k| k.is_null() || k == "human");
     let flag = |e: &Value, k: &str| e.get(k).and_then(Value::as_bool) == Some(true);
     parse_lines::<Value>(jsonl).iter().filter_map(|e| {
         let content = match e.get("type").and_then(Value::as_str)? {
