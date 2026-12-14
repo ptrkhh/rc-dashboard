@@ -1,5 +1,10 @@
 use super::cache::mtime_ms;
+use super::ctx::Ctx;
 use super::fsio::read_if;
+use super::sessions::{claude_name, transcript_file, Resumable};
+use super::summaries::SummaryCache;
+use crate::parse::history::HistoryGroup;
+use crate::parse::search::Query;
 use crate::parse::transcript::{parse_transcript, typed_messages};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -85,6 +90,50 @@ impl SearchCache {
         self.pastes.lock().unwrap_or_else(|e| e.into_inner()).insert(file, text.clone());
         text
     }
+}
+
+/// A session that matches a query, and the line of it to show.
+pub struct Hit {
+    pub line: Option<String>,
+}
+
+/// Every word must be found in the card's fields, the saved summary or something typed.
+fn judge(q: &Query, fields: &[&str], typed: &[&str], summary: Option<&str>) -> Option<Hit> {
+    if !q.matches(fields.iter().chain(typed).copied().chain(summary)) {
+        return None;
+    }
+    let line = q.match_line(typed.iter().copied()).or_else(|| summary.and_then(|s| q.match_line([s])));
+    Some(Hit { line })
+}
+
+/// Reads only what is cached or saved: no transcript is parsed and no summary job is queued.
+pub async fn claude_hit(ctx: &Arc<Ctx>, q: &Query, g: &HistoryGroup) -> Option<Hit> {
+    let file = transcript_file(ctx, g);
+    let name = SummaryCache::saved_name(ctx, claude_name(ctx, g).await, Some(&file)).await;
+    let branch = ctx.search.branch(&file).await;
+    let summary = SummaryCache::saved_summary(ctx, &file).await;
+    let mut typed: Vec<String> = g.typed.clone();
+    for hash in &g.paste_hashes {
+        typed.extend(ctx.search.paste(&ctx.claude_dir, hash).await);
+    }
+    let typed: Vec<&str> = typed.iter().map(String::as_str).collect();
+    judge(q, &[&name, g.cwd.as_deref().unwrap_or(""), branch.as_deref().unwrap_or("")], &typed, summary.as_deref())
+}
+
+/// `claude_hit` for a Codex or OpenCode session, whose text is in `s.source_file`.
+pub async fn other_hit(ctx: &Arc<Ctx>, q: &Query, s: &Resumable) -> Option<Hit> {
+    let source = s.source_file.as_deref().filter(|p| p.is_absolute());
+    let name = match &s.display_name {
+        Some(name) => Some(SummaryCache::saved_name(ctx, name.clone(), source).await),
+        None => None,
+    };
+    let (read, summary) = match source {
+        Some(file) => (ctx.search.typed(file).await, SummaryCache::saved_summary(ctx, file).await),
+        None => (Arc::default(), None),
+    };
+    let typed: Vec<&str> = read.iter().chain(&s.prompts).map(String::as_str).collect();
+    let fields = [name.as_deref().unwrap_or(""), s.dir.as_deref().unwrap_or(""), s.branch.as_deref().unwrap_or("")];
+    judge(q, &fields, &typed, summary.as_deref())
 }
 
 #[cfg(test)]

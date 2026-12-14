@@ -412,6 +412,8 @@ mod tests {
             model_id: None,
             source_file: Some(source),
             summary: None,
+            matched: false,
+            match_line: None,
         }];
         for _ in 0..5 {
             SummaryCache::attach(&ctx, &mut sessions).await;
@@ -615,6 +617,8 @@ mod tests {
             model_id: None,
             source_file: Some(source.to_owned()),
             summary: None,
+            matched: false,
+            match_line: None,
         }
     }
 
