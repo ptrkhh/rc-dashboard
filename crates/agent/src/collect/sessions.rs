@@ -2,7 +2,7 @@ use super::ctx::{Ctx, Meta};
 use super::external::{external_sessions, Session};
 use super::fsio::{read_if, read_tail};
 use super::lookup::{session_file_for, transcript_for};
-use super::search::{claude_hit, other_hit};
+use super::search::{claude_hit, folder, other_hit};
 use super::summaries::Candidate;
 use super::validate::model_alias;
 use crate::host::disk::{disk_usage, DiskUsage};
@@ -333,7 +333,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
     if let Some(q) = query {
         for row in &mut running {
             let branch = row.git.as_ref().map_or("", |git| git.branch.as_str());
-            row.matched = q.matches([row.display_name.as_deref().unwrap_or(""), row.dir.as_str(), branch]);
+            row.matched = q.matches([row.display_name.as_deref().unwrap_or(""), folder(Some(&row.dir)), branch]);
         }
     }
 
@@ -1218,6 +1218,47 @@ mod tests {
         assert_eq!(r["resumable"][0]["matchLine"], "codec in codex");
         assert_eq!(r["resumable"][2]["matchLine"], "codec in opencode");
         assert!(r["resumable"][1]["summary"].as_str().unwrap().contains("codec"), "a saved summary is shown, not queued");
+    }
+
+    fn resumable_sids(r: &serde_json::Value) -> Vec<&str> {
+        r["resumable"].as_array().unwrap().iter().map(|s| s["sid"].as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_search_matches_the_project_folder_as_the_card_shows_it() {
+        const CODEX: &str = "0123abcd-0123-4567-89ab-0123456789c1";
+        let d = tempdir("search-folder");
+        std::fs::write(d.join("history.jsonl"), said(&d, "s1", "/home/node/alpha", 300, "do the thing")).unwrap();
+        let rollout = d.join("rollout.jsonl");
+        std::fs::write(&rollout, r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":"nothing relevant"}}}"#).unwrap();
+        let ctx = ctx_for(d);
+        let row = serde_json::json!([{"sid": CODEX, "dir": "/home/node/alpha", "ts": 200, "rollout_path": rollout}]);
+        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(row).unwrap()));
+        assert_eq!(resumable_sids(&found(&ctx, Some("alpha")).await), ["s1", CODEX]);
+        assert!(resumable_sids(&found(&ctx, Some("node")).await).is_empty(), "a parent folder is not on the card");
+    }
+
+    #[tokio::test]
+    async fn a_claude_session_is_found_by_its_name_its_branch_or_its_saved_summary_alone() {
+        let d = tempdir("search-fields");
+        let mut hist = String::new();
+        for (sid, cwd, ts) in [("s1", "/gamma", 300), ("s2", "/delta", 200), ("s3", "/omega", 100)] {
+            hist.push_str(&said(&d, sid, cwd, ts, "do the thing"));
+        }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let file = |cwd: &str, sid: &str| d.join("projects").join(project_dir_name(cwd)).join(format!("{sid}.jsonl"));
+        let titled = d.join("projects").join(project_dir_name("/gamma")).join("s1");
+        std::fs::create_dir_all(&titled).unwrap();
+        std::fs::write(titled.join("custom-title.json"), r#"{"customTitle":"zebrafish"}"#).unwrap();
+        let on_branch = file("/delta", "s2");
+        let body = std::fs::read_to_string(&on_branch).unwrap();
+        std::fs::write(&on_branch, format!("{{\"type\":\"user\",\"gitBranch\":\"feat/quokka\",\"message\":{{\"content\":\"hi\"}}}}\n{body}")).unwrap();
+        let ctx = ctx_for(d.clone());
+        super::super::summaries::save_summary(&ctx, &file("/omega", "s3"), "This session looks into a narwhal that keeps turning up in the traces of the nightly job and works out why it does.");
+
+        for (word, sid) in [("zebrafish", "s1"), ("quokka", "s2"), ("narwhal", "s3")] {
+            assert_eq!(resumable_sids(&found(&ctx, Some(word)).await), [sid], "{word}");
+        }
     }
 
     #[tokio::test]

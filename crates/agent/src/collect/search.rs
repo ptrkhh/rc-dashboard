@@ -97,6 +97,11 @@ pub struct Hit {
     pub line: Option<String>,
 }
 
+/// The project folder as a card shows it: the last component of its path.
+pub(crate) fn folder(dir: Option<&str>) -> &str {
+    dir.and_then(|d| Path::new(d).file_name()).and_then(|n| n.to_str()).unwrap_or("")
+}
+
 /// Every word must be found in the card's fields, the saved summary or something typed.
 fn judge(q: &Query, fields: &[&str], typed: &[&str], summary: Option<&str>) -> Option<Hit> {
     if !q.matches(fields.iter().chain(typed).copied().chain(summary)) {
@@ -117,7 +122,7 @@ pub async fn claude_hit(ctx: &Arc<Ctx>, q: &Query, g: &HistoryGroup) -> Option<H
         typed.extend(ctx.search.paste(&ctx.claude_dir, hash).await.filter(|t| !t.is_empty()));
     }
     let typed: Vec<&str> = typed.iter().map(String::as_str).collect();
-    judge(q, &[&name, g.cwd.as_deref().unwrap_or(""), branch.as_deref().unwrap_or("")], &typed, summary.as_deref())
+    judge(q, &[&name, folder(g.cwd.as_deref()), branch.as_deref().unwrap_or("")], &typed, summary.as_deref())
 }
 
 /// `claude_hit` for a Codex or OpenCode session, whose text is in `s.source_file`.
@@ -132,7 +137,7 @@ pub async fn other_hit(ctx: &Arc<Ctx>, q: &Query, s: &Resumable) -> Option<Hit> 
         None => (Arc::default(), None),
     };
     let typed: Vec<&str> = read.iter().chain(&s.prompts).map(String::as_str).collect();
-    let fields = [name.as_deref().unwrap_or(""), s.dir.as_deref().unwrap_or(""), s.branch.as_deref().unwrap_or("")];
+    let fields = [name.as_deref().unwrap_or(""), folder(s.dir.as_deref()), s.branch.as_deref().unwrap_or("")];
     judge(q, &fields, &typed, summary.as_deref())
 }
 
