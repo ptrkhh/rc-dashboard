@@ -674,14 +674,13 @@ pub fn run() {
         // it, so without this every api_request answers "server not running".
         // Runs on the main thread before the event loop, which is what makes
         // start_locked's block_on legal.
-        .setup(|_app| {
+        .setup(|app| {
+            use tauri::Manager;
+            app.manage(account::Account::load(app.handle()));
             #[cfg(desktop)]
-            notify::on_tap(_app.handle());
+            notify::on_tap(app.handle());
             #[cfg(inproc_agent)]
-            {
-                use tauri::Manager;
-                start_locked(&_app.state::<ServerState>().0).map_err(std::io::Error::other)?;
-            }
+            start_locked(&app.state::<ServerState>().0).map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -704,7 +703,9 @@ pub fn run() {
             notify_take_open,
             servers::local_choose,
             servers::local_remove,
-            servers::servers_state
+            servers::servers_state,
+            account::account_sign_in,
+            account::account_sign_out
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

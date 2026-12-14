@@ -25,6 +25,8 @@
     "allow-notify-take-open",
     "allow-local-choose",
     "allow-local-remove",
-    "allow-servers-state"
+    "allow-servers-state",
+    "allow-account-sign-in",
+    "allow-account-sign-out"
   ]
 }

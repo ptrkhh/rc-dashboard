@@ -50,6 +50,8 @@ pub struct ServersState {
     local: bool,
     /// Whether this device runs the agent inside the app (Linux, macOS), so it cannot be removed.
     inproc: bool,
+    /// The signed-in account's email; `None` when signed out.
+    email: Option<String>,
 }
 
 #[tauri::command]
@@ -57,10 +59,12 @@ pub async fn servers_state<R: Runtime>(
     app: AppHandle<R>,
     http: tauri::State<'_, crate::ReqwestState>,
 ) -> Result<ServersState, String> {
+    let acct = app.state::<crate::account::Account>();
     Ok(ServersState {
-        available: crate::account::Config::from_env().is_some(),
+        available: acct.service.is_some(),
         local: local_enabled(&app, &http.0).await,
         inproc: cfg!(inproc_agent),
+        email: acct.email().await,
     })
 }
 
