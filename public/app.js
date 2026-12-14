@@ -1463,7 +1463,7 @@ $('#servers-close').innerHTML = ICONS.x;
 $('#servers-close').onclick = () => cdashServers.close();
 // Escape would leave an empty page when this device has no dashboard to show.
 $('#servers').addEventListener('cancel', e => { e.preventDefault(); cdashServers.close(); });
-Object.assign(cdashServers, { invoke, poll: () => poll(), icon: name => Object.assign(document.createElement('template'), { innerHTML: ICONS[name] }).content.firstElementChild });
+Object.assign(cdashServers, { invoke, api, poll: () => poll(), icon: name => Object.assign(document.createElement('template'), { innerHTML: ICONS[name] }).content.firstElementChild });
 cdashServers.start(pageMode);
 
 /* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */

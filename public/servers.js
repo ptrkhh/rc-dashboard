@@ -1,4 +1,5 @@
-/* The app's server list: this device, the account's computers, signing in.
+/* The app's server list: this device and its link to an account, the
+   account's computers, signing in.
    Only the app's own page has it; a computer's page gets a button that
    opens that computer's entry, with a way back to the list.
    What the account service says goes in as text, never markup. A classic
@@ -47,6 +48,7 @@
     return b;
   }
   const message = () => { const m = el('p', '', { className: 'setup-note' }); m.setAttribute('role', 'alert'); return m; };
+  const api = (...a) => g.cdashServers.api(...a);
   const lede = t => el('p', t, { className: 'setup-lede' });
   const group = (...bs) => { const d = el('div', null, { className: 'server-group' }); d.append(...bs); return d; };
   const row = (name, bs, beside) => {
@@ -61,10 +63,12 @@
   let view = 0; // counts views, so a late answer does not replace a newer one
   let pairing = null; // the last pairing code, when it stops working, and the computers there when it was made
   let signing = 0; // the latest sign-in: the app cancels an older one when a newer one starts
+  let recheck; // looks at this device again while it connects
 
   /* A view of the dialog: what is said, then the buttons. Focus moves into it,
      to `focus`, else the first button that is no danger, else the view. */
   function render(said, buttons, { root = el('div'), focus } = {}) {
+    clearTimeout(recheck);
     view++;
     const main = el('div', null, { className: 'setup-body', tabIndex: -1 });
     const foot = el('div', null, { className: 'dialog-foot' });
@@ -87,7 +91,7 @@
     g.cdashServers.poll();
   }
 
-  function list(st, note) {
+  function list(st, note, dev) {
     const msg = message();
     const said = note ? [lede(note)] : [];
     let first;
@@ -96,6 +100,7 @@
       first = button('Open', 'btn-primary', msg, useHere);
       const remove = button('Remove', 'btn-danger', msg, async () => { await call('local_remove'); await show(); });
       said.push(row('This device', [first, ...(st.inproc ? [] : [remove])]));
+      if (dev) said.push(...linkLines(st, dev, msg));
     } else {
       first = button('Use this device', 'btn-primary', msg, useHere);
       said.push(lede('Run the agent on this device and open it here.'), group(first));
@@ -105,8 +110,9 @@
     else if (!st.email) said.push(lede('Sign in to open your computers from anywhere.'), group(signIn('google', 'Sign in with Google', msg), signIn('github', 'Sign in with GitHub', msg)));
     else {
       if (!st.computers.length) said.push(lede('No computers yet.'));
+      const here = dev?.address?.split('.')[0]; // the account lists a computer by the first part of its address
       for (const c of st.computers) {
-        said.push(row(c.name,
+        said.push(row(here && c.address === here ? `${c.name} (this device)` : c.name,
           [button('Open', 'btn-primary', msg, () => opening(c)), iconButton('x', 'danger', 'Remove', c.name, msg, async () => remove(c))],
           iconButton('pencil', 'ghost', 'Rename', c.name, msg, async () => rename(c))));
       }
@@ -115,7 +121,50 @@
     }
     said.push(msg);
     render(said, [], { focus: first });
+    if (st.local && dev?.status?.state === 'connecting') recheck = setTimeout(() => $('#servers').open && show(), 2000);
     return msg;
+  }
+
+  /* What this device's agent says about its link to an account, as lines under its row. */
+  function linkLines(st, dev, msg) {
+    const { describe } = g.cdashRemote;
+    if (dev.error) return [lede(dev.error)];
+    if (!dev.available) return [lede(describe(null))];
+    const s = dev.status;
+    if (dev.address) {
+      const act = path => async () => { await api(path, {}); await show(); };
+      return [lede(`${dev.address}, linked to ${dev.owner_email}`), lede(describe(s)), group(
+        ...(s?.state === 'replaced_elsewhere' ? [button('Use this computer', 'btn-primary', msg, act('/api/remote/use-here'))] : []),
+        button('Unlink', 'btn-danger', msg, act('/api/remote/unlink')),
+      )];
+    }
+    if (s?.state === 'other_agent') return [lede(describe(s))];
+    const input = el('input', null, { className: 'cb-dir rename-input', autocomplete: 'off', spellcheck: false });
+    input.setAttribute('aria-label', 'Pairing code');
+    const go = el('button', 'Check code', { type: 'submit', className: 'btn' });
+    const form = el('form');
+    form.onsubmit = e => {
+      e.preventDefault();
+      return run(go, msg, async () => { const code = input.value.trim(); linking((await api('/api/remote/code', { code })).email, code); });
+    };
+    form.append(group(input, go));
+    return [lede(describe(s)), ...(st.email
+      ? [group(button('Add this computer', '', msg, async () => linking(st.email))), lede('Or enter a pairing code:')]
+      : [lede('Enter a pairing code from your account to link this computer to it.')]), form];
+  }
+
+  /* Asks whether to link this computer to `email`. Without a `code` the account makes one
+     on the first Link, and a retry in this view sends the same one. */
+  function linking(email, code) {
+    const msg = message();
+    render([lede(`Link this computer to ${email}?`), msg], [
+      button('Cancel', '', msg, show),
+      button('Link', 'btn-primary', msg, async () => {
+        if (!code) code = await call('account_pairing_code');
+        await api('/api/remote/link', { code });
+        await show();
+      }),
+    ]);
   }
 
   function signIn(provider, label, msg) {
@@ -162,7 +211,7 @@
     const code = t => el('pre', t, { className: 'setup-script', tabIndex: 0 });
     render([
       lede('On the computer you want to add, run this in a terminal:'), code(`cdash-agent link ${pairing.code}`),
-      lede("Or type this code into Remote access in that computer's dashboard:"), code(pairing.code), msg,
+      lede("Or type this code into that computer's dashboard (Servers in the app, Remote access in a browser):"), code(pairing.code), msg,
     ], [button('Done', 'btn-primary', msg, show)]);
   }
 
@@ -178,11 +227,15 @@
 
   /* The list as the app last knew it, then again once the account has listed the computers. */
   async function show(note) {
+    const mine = ++view; // a view rendered since, or a newer list, has the person's attention
     let st;
     try { st = await call('servers_state'); }
     catch (e) { return render([lede(e.message)], []); }
     state = st;
-    const msg = list(st, note ?? st.notice);
+    // With no agent here there is nothing to ask. An agent that does not answer is said in the list, not instead of it.
+    const dev = st.local ? await api('/api/remote').then(r => r ?? {}, e => ({ error: e.message })) : null;
+    if (mine !== view) return;
+    const msg = list(st, note ?? st.notice, dev);
     if (!st.email) return;
     const v = view;
     let failed = '';
@@ -193,7 +246,7 @@
     if (v !== view) return; // the person moved on, and the next list shows what came back
     const changed = JSON.stringify([st.email, st.computers]) !== JSON.stringify([state.email, state.computers]);
     state = st;
-    if (changed) list(st, failed || note);
+    if (changed) list(st, failed || note, dev);
     else if (failed) msg.textContent = failed;
   }
 
@@ -238,5 +291,5 @@
     if (mode === 'bundled') return boot();
   }
 
-  g.cdashServers = { pageMode, start, open, close, dashboardShown, invoke: null, poll: null, icon: null };
+  g.cdashServers = { pageMode, start, open, close, dashboardShown, invoke: null, api: null, poll: null, icon: null };
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -30,6 +30,7 @@ test('the page has the marker, the switcher, the dialog and the script before ap
   assert.ok(at('servers.js') !== -1 && at('servers.js') < at('app.js'));
   assert.match(app, /cdashServers\.start\(pageMode\)/);
   assert.match(app, /Object\.assign\(cdashServers, \{[^\n]*\bicon: /);
+  assert.match(app, /Object\.assign\(cdashServers, \{[^\n]*\bapi\b/);
 });
 
 test('the agent serves every script the page loads', () => {
@@ -82,6 +83,12 @@ function page(routes, { hash = '' } = {}) {
     if (typeof r === 'string' && r.startsWith('!')) throw r.slice(1); // the app rejects with a string
     return typeof r === 'function' ? r(args) : r;
   };
+  S.api = async (path, body) => {
+    calls.push(body === undefined ? [path] : [path, body]);
+    const r = path in routes ? routes[path] : path === '/api/remote' ? { available: false } : undefined;
+    if (r instanceof Error) throw r;
+    return typeof r === 'function' ? r(body) : r;
+  };
   S.poll = () => calls.push(['poll']);
   S.icon = n => el('svg-' + n);
   const all = (n = nodes['#servers-body']) => [n, ...n.children.filter(c => typeof c !== 'string').flatMap(c => all(c))];
@@ -98,6 +105,8 @@ function page(routes, { hash = '' } = {}) {
 const settle = () => new Promise(r => setTimeout(r, 0));
 const state = extra => ({ available: true, local: false, inproc: false, email: null, computers: [], current: null, notice: null, ...extra });
 const pc = { id: 'c1', name: 'Workstation', address: 'abcdefghij' };
+const notLinked = { available: true, via_relay: false, status: { state: 'not_linked' } };
+const linkedHere = s => ({ available: true, via_relay: false, address: 'abcdefghij.relay.test', owner_email: 'me@example.test', status: { state: s } });
 
 test('this device: open and remove, no remove where the app runs the agent, else an offer to use it', async () => {
   let p = page({ servers_state: state({ local: true }) });
@@ -197,6 +206,7 @@ test('rename, remove and add a computer', async () => {
 
   await p.button('Add a computer').onclick();
   assert.match(p.text(), /cdash-agent link ABCD-1234/);
+  assert.match(p.text(), /Servers in the app, Remote access in a browser/);
   await p.button('Done').onclick();
   await settle();
   await p.button('Add a computer').onclick();
@@ -271,4 +281,140 @@ test('the switcher: hidden on the web, the list on the app\'s page, back to it f
   await S.start('bundled');
   await p.nodes['#server-switch'].onclick();
   assert.ok(p.dialog.open);
+});
+
+test('this device: Add this computer links it to the app\'s account with a fresh code', async () => {
+  let code = null;
+  const p = page({
+    servers_state: () => state({ local: true, email: 'me@example.test', computers: code ? [pc] : [] }),
+    account_refresh: [], account_pairing_code: 'K7QM-4XPA',
+    '/api/remote': () => (code ? linkedHere('online') : notLinked),
+    '/api/remote/link': b => { code = b.code; return { ok: true }; },
+  });
+  await S.open(); await settle();
+  assert.match(p.text(), /This computer is not linked to an account\./);
+  assert.match(p.text(), /Or enter a pairing code:/);
+  await p.button('Add this computer').onclick();
+  assert.match(p.text(), /Link this computer to me@example\.test\?/);
+  assert.equal(p.focused(), p.button('Cancel'), 'a second Enter does not link');
+  await p.button('Link').onclick(); await settle();
+  assert.equal(code, 'K7QM-4XPA');
+  assert.match(p.text(), /abcdefghij\.relay\.test, linked to me@example\.test/);
+  assert.match(p.text(), /Workstation \(this device\)/);
+  assert.ok(p.button('Unlink') && p.labelled('Rename Workstation'));
+});
+
+test('Add this computer: a refusal says why, and a retry after a failed link reuses the code', async () => {
+  let made = 0, links = [];
+  const p = page({
+    servers_state: state({ local: true, email: 'me@example.test' }), account_refresh: [],
+    account_pairing_code: () => { if (++made === 1) throw 'You already have 5 unused pairing codes.'; return 'K7QM-4XPA'; },
+    '/api/remote': notLinked,
+    '/api/remote/link': b => { links.push(b.code); if (links.length === 1) throw new Error('The relay did not answer.'); return { ok: true }; },
+  });
+  await S.open(); await settle();
+  await p.button('Add this computer').onclick();
+  await p.button('Link').onclick();
+  assert.match(p.text(), /You already have 5 unused pairing codes\./);
+  assert.equal(p.button('Link').disabled, false);
+  await p.button('Link').onclick();
+  assert.match(p.text(), /The relay did not answer\./);
+  await p.button('Link').onclick();
+  assert.equal(made, 2);
+  assert.deepEqual(links, ['K7QM-4XPA', 'K7QM-4XPA']);
+});
+
+test('this device, signed out: no Add this computer; a typed code is checked, then linked', async () => {
+  const p = page({
+    servers_state: state({ local: true }),
+    '/api/remote': notLinked, '/api/remote/code': { email: 'other@example.test' }, '/api/remote/link': { ok: true },
+  });
+  await S.open();
+  assert.ok(!p.button('Add this computer'));
+  assert.match(p.text(), /Enter a pairing code from your account to link this computer to it\./);
+  assert.equal(p.find('input').attrs['aria-label'], 'Pairing code');
+  p.find('input').value = ' k7qm-4xpa ';
+  await p.find('form').onsubmit({ preventDefault() {} });
+  assert.deepEqual(p.calls.at(-1), ['/api/remote/code', { code: 'k7qm-4xpa' }]);
+  assert.match(p.text(), /Link this computer to other@example\.test\?/);
+  await p.button('Link').onclick();
+  assert.ok(p.calls.some(c => c[0] === '/api/remote/link' && c[1].code === 'k7qm-4xpa'));
+});
+
+test('this device, linked: Use this computer when replaced, Unlink, and a computer the account no longer lists', async () => {
+  const p = page({
+    servers_state: state({ local: true, email: 'me@example.test', computers: [] }), account_refresh: [],
+    '/api/remote': linkedHere('replaced_elsewhere'), '/api/remote/use-here': { ok: true }, '/api/remote/unlink': { ok: true },
+  });
+  await S.open(); await settle();
+  assert.match(p.text(), /another copy of this computer/);
+  assert.ok(!/\(this device\)/.test(p.text()));
+  await p.button('Use this computer').onclick();
+  assert.ok(p.calls.some(c => c[0] === '/api/remote/use-here'));
+  await settle();
+  await p.button('Unlink').onclick();
+  assert.ok(p.calls.some(c => c[0] === '/api/remote/unlink'));
+});
+
+test('this device: an agent that does not answer, is handled elsewhere, or has no remote access still leaves the list', async () => {
+  let p = page({ servers_state: state({ local: true, email: 'me@example.test', computers: [pc] }), account_refresh: [], '/api/remote': new Error('The agent is not running.') });
+  await S.open(); await settle();
+  assert.match(p.text(), /The agent is not running\./);
+  assert.ok(p.button('Open') && /Workstation/.test(p.text()));
+
+  p = page({ servers_state: state({ local: true, email: 'me@example.test' }), account_refresh: [], '/api/remote': { available: true, via_relay: false, status: { state: 'other_agent' } } });
+  await S.open(); await settle();
+  assert.match(p.text(), /handled by another agent/);
+  assert.ok(!p.button('Check code') && !p.button('Add this computer'));
+
+  p = page({ servers_state: state({ local: true }) });
+  await S.open();
+  assert.match(p.text(), /Remote access is not available in this build\./);
+
+  p = page({ servers_state: state() });
+  await S.open();
+  assert.ok(!p.calls.some(c => c[0] === '/api/remote'), 'no local agent, nothing to ask');
+});
+
+test('while this device says Connecting, the list looks again until it changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answers = [linkedHere('connecting'), linkedHere('online')];
+  const p = page({ servers_state: state({ local: true }), '/api/remote': () => answers.shift() ?? linkedHere('online') });
+  const asks = () => p.calls.filter(c => c[0] === '/api/remote').length;
+  await S.open();
+  assert.equal(asks(), 1);
+  t.mock.timers.tick(2000); await new Promise(setImmediate);
+  assert.equal(asks(), 2);
+  assert.match(p.text(), /Online/);
+  t.mock.timers.tick(2000); await new Promise(setImmediate);
+  assert.equal(asks(), 2, 'stops once it changed');
+});
+
+test('the look-again timer does not outlive the list: closing, a new view or a newer list stops it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const p = page({ servers_state: state({ local: true, email: 'me@example.test', computers: [pc] }), account_refresh: [pc], '/api/remote': linkedHere('connecting') });
+  const asks = () => p.calls.filter(c => c[0] === '/api/remote').length;
+  const tick = async () => { t.mock.timers.tick(2000); await new Promise(setImmediate); };
+  await S.open();
+  p.dialog.close();
+  await tick();
+  assert.equal(asks(), 1, 'a closed dialog is not looked at');
+  await S.open(); await S.open();
+  assert.equal(asks(), 3);
+  await tick();
+  assert.equal(asks(), 4, 'one timer, not one per list');
+  await p.labelled('Rename Workstation').onclick();
+  await tick();
+  assert.equal(asks(), 4, 'another view is not replaced by the list');
+});
+
+test('a slow answer from this device does not replace the view the person has moved on to', async () => {
+  let hold = null, release;
+  const p = page({ servers_state: state({ local: true, email: 'me@example.test', computers: [pc] }), account_refresh: [pc], '/api/remote': () => hold ?? notLinked });
+  await S.open();
+  hold = new Promise(r => { release = r; });
+  const slow = S.open();
+  await p.labelled('Rename Workstation').onclick();
+  release(notLinked); await slow;
+  assert.ok(p.labelled('Name for this computer') && !p.button('Add a computer'), 'still renaming');
 });
