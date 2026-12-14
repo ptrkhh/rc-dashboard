@@ -508,3 +508,13 @@ test('historyMessages hardening: odd times and file entries, byte-counted patch 
   assert.deepEqual([a.file, a.additions, a.deletions, 'patch' in a, b.patch], ['7', 2, 0, false, 'ok'], '18000 bytes (9000 chars) pass a character count but not the byte cap');
   assert.equal(typeof historyMessages(row(1789000000000), 's', 'r', new Set(), { chat: true })[0].ts, 'string');
 });
+
+test("a form answer posts the chosen options' values: an MCP choice keeps them apart from the labels the card shows", async () => {
+  const { formAnswer } = await import('../crates/agent/src/collect/opencode-remote.mjs');
+  // As OpenCode builds an MCP elicitation: oneOf const/title, and an anyOf multiselect.
+  const form = { fields: [
+    { key: 'account', type: 'string', options: [{ value: 'acc_1', label: 'Work' }, { value: 'acc_2', label: 'Personal' }], custom: false },
+    { key: 'scopes', type: 'multiselect', options: [{ value: 'r', label: 'Read' }, { value: 'w', label: 'Write' }], custom: true }] };
+  assert.deepEqual(formAnswer(form, { account: { choices: ['Personal'] }, scopes: { choices: ['Read', 'Write'], text: 'admin' } }),
+    { account: 'acc_2', scopes: ['r', 'w', 'admin'] });
+});
