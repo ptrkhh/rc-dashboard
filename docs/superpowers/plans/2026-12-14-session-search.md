@@ -471,8 +471,8 @@ Expected: PASS, the old tests included.
   - `pub(crate) async fn claude_name(ctx: &Ctx, g: &HistoryGroup) -> String`: the `custom_title`-else-`session_name` expression at :339-345.
 - Produces, in collect/search.rs:
   - `pub struct Hit { pub line: Option<String> }`.
-  - `pub async fn claude_hit(ctx: &Arc<Ctx>, q: &Query, g: &HistoryGroup) -> Option<Hit>`. Its fields are `saved_name(claude_name)`, `g.cwd`, `ctx.search.branch(transcript_file)` and `saved_summary(transcript_file)`. Its typed texts are `g.typed` plus the paste text of each entry in `g.paste_hashes`.
-  - `pub async fn other_hit(ctx: &Arc<Ctx>, q: &Query, s: &Resumable) -> Option<Hit>`. Its fields are `saved_name(display_name)`, `dir`, `branch` and `saved_summary(source_file)`. Its typed texts are `ctx.search.typed(source_file)` plus `s.prompts`.
+  - `pub async fn claude_hit(ctx: &Arc<Ctx>, q: &Query, g: &HistoryGroup) -> Option<Hit>`. Its fields are `saved_name(ctx, claude_name(ctx, g).await, Some(&transcript_file(ctx, g)))`, `g.cwd`, `ctx.search.branch(&transcript_file)` and `saved_summary(ctx, &transcript_file)`. Its typed texts are `g.typed` plus the paste text of each entry in `g.paste_hashes`.
+  - `pub async fn other_hit(ctx: &Arc<Ctx>, q: &Query, s: &Resumable) -> Option<Hit>`. Its fields are `saved_name(ctx, display_name, s.source_file.as_deref())` (no name field when `display_name` is `None`), `dir`, `branch` and `saved_summary(ctx, source_file)`. Its typed texts are `ctx.search.typed(source_file)` plus `s.prompts`. Without an absolute `source_file`, it matches on name, `dir`, `branch` and `s.prompts` only.
   - Both return `Some` when `q.matches` over all the fields and texts. `line` is `q.match_line` over the typed texts, then the summary.
 - The loop order is the decision the code must keep. Without `q`, today's order is unchanged:
 
@@ -500,7 +500,8 @@ Build the ctx as `a_running_pin_returns_to_pinned_when_it_stops` (:502) does, wi
 ```rust
 #[tokio::test]
 async fn a_search_finds_a_session_older_than_the_newest_100() {
-    // 130 sessions s000..s129 via seed(.., 1000 + i, 3), plus typed("s000", .., "make the codec fall back to H.264")
+    // 130 sessions s000..s129 via seed(.., 1000 + i, 3), plus typed("s000", <s000's cwd>, 1000, "make the codec fall back to H.264"):
+    // ts 1000 keeps s000 the oldest session, so the test proves a match beyond the newest 100
     let r = to_value(collect_sessions(&ctx, 20, Some(&Query::parse("CODEC").unwrap())));
     assert_eq!(r["query"], "CODEC");
     assert_eq!(r["resumable"].as_array().unwrap().len(), 1);
@@ -623,6 +624,7 @@ Expected: PASS.
 - Produces, in app.js:
   - `let query = '';` next to `resLimit`.
   - `function setQuery(value)`, placed next to `renderResumable`: it trims `value`, and if that differs from `query`, sets `query`, sets `resLimit = 20` and calls `poll()`. The box calls it 300 ms after the last keystroke. The clear button empties the box and calls it at once.
+  - The box's and the clear button's listeners go after the `document.body.addEventListener('click'` block, with the other top-level listeners. The range from `function resumableCard(` up to that block holds only function declarations today, and search.test.mjs slices it, so it must stay that way.
   - `tick` builds `/api/sessions?resumable=${resLimit}`, plus `&q=${encodeURIComponent(query)}` when `query` is set. It reads `query` when it builds the request.
 - Produces, in `render(d)` while `d.query` is set:
   - Running and Pinned show only `matched` entries. This applies in `render`, in `renderResumable`, and in the stale-card pass (:575-580). `lastRunning`, `lastPinned` and `lastRes` stay the complete lists.
