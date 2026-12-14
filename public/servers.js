@@ -37,12 +37,22 @@
     b.onclick = () => run(b, msg, fn);
     return b;
   }
+  /* An icon-only button, as on the home screen's Running cards. The icon's
+     markup comes from the app, so this file never parses any. */
+  function iconButton(icon, cls, verb, name, msg, fn) {
+    const b = el('button', null, { type: 'button', className: 'action ' + cls, title: verb });
+    b.setAttribute('aria-label', `${verb} ${name}`);
+    b.append(g.cdashServers.icon(icon));
+    b.onclick = () => run(b, msg, fn);
+    return b;
+  }
   const message = () => { const m = el('p', '', { className: 'setup-note' }); m.setAttribute('role', 'alert'); return m; };
   const lede = t => el('p', t, { className: 'setup-lede' });
   const group = (...bs) => { const d = el('div', null, { className: 'server-group' }); d.append(...bs); return d; };
-  const row = (name, ...bs) => {
-    const d = el('div', null, { className: 'server-row' });
-    d.append(el('span', name, { className: 'server-name' }), group(...bs));
+  const row = (name, bs, beside) => {
+    const d = el('div', null, { className: 'server-row' }), n = el('span', name, { className: 'server-name' });
+    if (beside) n.append(' ', beside);
+    d.append(n, group(...bs));
     return d;
   };
 
@@ -85,7 +95,7 @@
     if (st.local) {
       first = button('Open', 'btn-primary', msg, useHere);
       const remove = button('Remove', 'btn-danger', msg, async () => { await call('local_remove'); await show(); });
-      said.push(row('This device', first, ...(st.inproc ? [] : [remove])));
+      said.push(row('This device', [first, ...(st.inproc ? [] : [remove])]));
     } else {
       first = button('Use this device', 'btn-primary', msg, useHere);
       said.push(lede('Run the agent on this device and open it here.'), group(first));
@@ -97,9 +107,8 @@
       if (!st.computers.length) said.push(lede('No computers yet.'));
       for (const c of st.computers) {
         said.push(row(c.name,
-          button('Open', 'btn-primary', msg, () => opening(c)),
-          button('Rename', '', msg, async () => rename(c)),
-          button('Remove', 'btn-danger', msg, async () => remove(c))));
+          [button('Open', 'btn-primary', msg, () => opening(c)), iconButton('x', 'danger', 'Remove', c.name, msg, async () => remove(c))],
+          iconButton('pencil', 'ghost', 'Rename', c.name, msg, async () => rename(c))));
       }
       said.push(group(button('Add a computer', '', msg, add)), lede(`Signed in as ${st.email}`),
         group(button('Sign out', '', msg, async () => { await call('account_sign_out'); pairing = null; await show(); })));
@@ -229,5 +238,5 @@
     if (mode === 'bundled') return boot();
   }
 
-  g.cdashServers = { pageMode, start, open, close, dashboardShown, invoke: null, poll: null };
+  g.cdashServers = { pageMode, start, open, close, dashboardShown, invoke: null, poll: null, icon: null };
 })(typeof globalThis === 'undefined' ? this : globalThis);

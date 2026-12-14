@@ -29,6 +29,7 @@ test('the page has the marker, the switcher, the dialog and the script before ap
   const at = s => html.indexOf(`<script src="${s}"></script>`);
   assert.ok(at('servers.js') !== -1 && at('servers.js') < at('app.js'));
   assert.match(app, /cdashServers\.start\(pageMode\)/);
+  assert.match(app, /Object\.assign\(cdashServers, \{[^\n]*\bicon: /);
 });
 
 test('the agent serves every script the page loads', () => {
@@ -82,6 +83,7 @@ function page(routes, { hash = '' } = {}) {
     return typeof r === 'function' ? r(args) : r;
   };
   S.poll = () => calls.push(['poll']);
+  S.icon = n => el('svg-' + n);
   const all = (n = nodes['#servers-body']) => [n, ...n.children.filter(c => typeof c !== 'string').flatMap(c => all(c))];
   return {
     calls, nodes, dialog: nodes['#servers'], text: () => nodes['#servers-body'].textContent,
@@ -89,6 +91,8 @@ function page(routes, { hash = '' } = {}) {
     buttons: label => all().filter(e => e.tag === 'button' && e.textContent === label),
     button: label => all().find(e => e.tag === 'button' && e.textContent === label),
     find: tag => all().find(e => e.tag === tag),
+    labelled: l => all().find(e => e.attrs['aria-label'] === l),
+    where: f => all().filter(f),
   };
 }
 const settle = () => new Promise(r => setTimeout(r, 0));
@@ -136,7 +140,8 @@ test('my computers: not available, signed out, signed in with none, signed in wi
   await settle();
   assert.match(p.text(), /Workstation/);
   assert.match(p.text(), /Signed in as me@example\.test/);
-  for (const b of ['Rename', 'Remove', 'Add a computer', 'Sign out']) assert.ok(p.button(b), b);
+  for (const b of ['Add a computer', 'Sign out']) assert.ok(p.button(b), b);
+  assert.ok(p.labelled('Rename Workstation') && p.labelled('Remove Workstation'));
   assert.equal(p.buttons('Open').length, 1, 'no "Open" for this device when it is not in the list');
 
   p = page({ servers_state: state({ email: 'me@example.test' }), account_refresh: [] });
@@ -166,7 +171,16 @@ test('rename, remove and add a computer', async () => {
   });
   await S.open();
   await settle();
-  await p.button('Rename').onclick();
+  const pen = p.labelled('Rename Workstation'), x = p.labelled('Remove Workstation');
+  assert.equal(pen.className, 'action ghost');
+  assert.equal(pen.children[0].tag, 'svg-pencil');
+  assert.ok(p.where(e => e.className === 'server-name')[0].children.includes(pen), 'the pencil sits beside the name');
+  assert.equal(x.className, 'action danger');
+  assert.equal(x.children[0].tag, 'svg-x');
+  const row = p.where(e => e.className === 'server-row').find(r => r.textContent.includes('Workstation'));
+  assert.equal(row.children.at(-1).children.at(-1), x, 'the X ends the row');
+  assert.ok(!p.button('Rename') && !p.button('Sure?'));
+  await pen.onclick();
   const input = p.find('input');
   assert.equal(p.focused(), input);
   input.value = '  Desk  ';
@@ -174,7 +188,7 @@ test('rename, remove and add a computer', async () => {
   await settle();
   assert.match(p.text(), /Desk/);
 
-  await p.button('Remove').onclick();
+  await p.labelled('Remove Desk').onclick();
   assert.match(p.text(), /Remove "Desk" from your account\?/);
   assert.equal(p.focused(), p.button('Cancel'), 'a second Enter does not remove');
   await p.button('Remove').onclick();
