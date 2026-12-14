@@ -1,0 +1,25 @@
+[package]
+name = "cdash-tunnel"
+version.workspace = true
+license.workspace = true
+edition = "2021"
+rust-version = "1.94.1"
+
+[lib]
+name = "cdash_tunnel"
+path = "src/lib.rs"
+
+# Both ends of the relay tunnel. tokio-tungstenite has no TLS feature here: the
+# agent's wss:// dial switches one on in its own manifest (aws-lc-rs only).
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+ring = "0.17.14"
+tokio-yamux = "0.3.21"
+axum = "0.8.9"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }

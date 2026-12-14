@@ -10,3 +10,4 @@ test
 scripts
 crates/tauri-app/gen
 projects/
+deploy

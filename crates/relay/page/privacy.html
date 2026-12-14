@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Privacy</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+<h1>Privacy</h1>
+<p class="who">Last changed 13 December 2026</p>
+<p>This page covers the "My computers" page at this address and the relay that
+connects you to your computers. The relay is run by whoever set it up, called the
+operator here. It keeps no ads, no analytics and no trackers, and sells nothing.</p>
+
+<h2>What is kept</h2>
+<ul>
+<li><strong>Your account:</strong> the email address, name and picture that Google
+or GitHub share when you sign in, and when you signed in.</li>
+<li><strong>Your computers:</strong> each one's name and address, when it was added
+and when it last checked in, a hash of its secret and its tunnel's public key.</li>
+<li><strong>Codes:</strong> pairing codes and sign-in codes are kept only as hashes.
+They stop working after 10 minutes and 60 seconds.</li>
+<li><strong>Sign-outs:</strong> when you sign out, a note that this sign-in ended.
+Notes older than 30 days are deleted the next time anyone signs out.</li>
+<li><strong>The relay's log:</strong> one line per request to a computer: the
+computer's address, the kind of request, the answer's status and size. No IP
+addresses, paths or contents.</li>
+</ul>
+<p>What you see and do on your computers passes through the relay and is not
+stored by it.</p>
+
+<h2>Who else handles it</h2>
+<ul>
+<li><strong>Supabase</strong> hosts the accounts and the list of computers.</li>
+<li><strong>Cloudflare</strong> carries all traffic to this address and decrypts it
+on the way, so Cloudflare and the operator could see what passes through,
+your computers' pages included.</li>
+<li><strong>Google or GitHub</strong> learn that you signed in here when you use them
+to sign in.</li>
+</ul>
+
+<h2>In your browser</h2>
+<p>This page keeps your sign-in in your browser's storage. Each computer you open
+sets its own cookie on its own address, valid for 30 days.</p>
+
+<h2>Your choices</h2>
+<ul>
+<li>Removing a computer deletes everything kept about it.</li>
+<li>Signing out ends that sign-in; "Sign out everywhere" ends all of them.</li>
+<li>To have your account deleted, or for any question, <!--contact-->.</li>
+</ul>
+<p><a href="/">Back to My computers</a></p>
+</main>
+</body>
+</html>

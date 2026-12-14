@@ -4,5 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test --test-timeout=120000 --test-force-exit"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
   }
 }

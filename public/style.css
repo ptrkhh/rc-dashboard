@@ -604,6 +604,7 @@ body:has(#health.bad) #running:empty::before {
 
 /* Agent setup (Android app only) and rename */
 .setup-body { padding: 0 16px 4px; overflow: auto; }
+#remote-body .setup-body:focus { outline: none; }
 .setup-lede { font-size: var(--fs-base); color: var(--text-muted); margin-bottom: 12px; }
 .setup-script {
   font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.5;
