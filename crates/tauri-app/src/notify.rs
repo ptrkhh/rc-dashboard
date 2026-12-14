@@ -145,7 +145,8 @@ impl NotifyState {
         }
     }
 
-    /// Restarts the watcher if one is running (the active profile changed).
+    /// Restarts the watcher if one is running (the server being viewed changed).
+    #[allow(dead_code)] // shortcut: nothing switches servers yet; remove once opening a computer does
     pub fn restart(&self, app: AppHandle) {
         if self.inner().watcher.is_some() {
             self.start(app);
@@ -197,7 +198,7 @@ fn show(app: &AppHandle, n: &WireNote) {
 
 /// Reads one `/api/notify` stream to its end. `Ok(true)` once the agent answered 200.
 async fn read(app: &AppHandle, client: &reqwest::Client, ok: &mut bool) -> Result<(), String> {
-    let base = crate::current_base(app, &app.state::<crate::ServerState>())?;
+    let base = crate::device_base(&app.state::<crate::ServerState>())?;
     let mut res = client.get(format!("{base}/api/notify")).send().await.map_err(|e| e.to_string())?;
     if res.status() != 200 {
         return Err(format!("notify stream: {}", res.status()));

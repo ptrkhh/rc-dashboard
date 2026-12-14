@@ -22,6 +22,9 @@
     "allow-notify-set",
     "allow-notify-clear",
     "allow-system-bars",
-    "allow-notify-take-open"
+    "allow-notify-take-open",
+    "allow-local-choose",
+    "allow-local-remove",
+    "allow-servers-state"
   ]
 }

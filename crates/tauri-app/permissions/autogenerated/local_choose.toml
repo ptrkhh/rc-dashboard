@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-choose"
+description = "Enables the local_choose command without any pre-configured scope."
+commands.allow = ["local_choose"]
+
+[[permission]]
+identifier = "deny-local-choose"
+description = "Denies the local_choose command without any pre-configured scope."
+commands.deny = ["local_choose"]

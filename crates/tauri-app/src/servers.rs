@@ -1,8 +1,83 @@
 //! The servers the app can show: this device and the account's computers.
 #![cfg_attr(not(test), allow(dead_code))] // shortcut: nothing grants yet; remove when opening a computer calls `grant`
 
+use serde::{de::DeserializeOwned, Serialize};
 use tauri::ipc::CapabilityBuilder;
-use tauri::{Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
+
+/// Everything about servers the app remembers, in `servers.json`.
+const STORE: &str = "servers.json";
+/// Whether "This device" is in the list (Android and Windows; always on Linux and macOS).
+const LOCAL: &str = "local";
+pub fn get<R: Runtime, T: DeserializeOwned>(app: &AppHandle<R>, key: &str) -> Option<T> {
+    use tauri_plugin_store::StoreExt;
+    serde_json::from_value(app.store(STORE).ok()?.get(key)?).ok()
+}
+
+/// Stores `value` under `key` (`None` removes it) and writes the file.
+pub fn set<R: Runtime, T: Serialize>(app: &AppHandle<R>, key: &str, value: Option<&T>) -> Result<(), String> {
+    use tauri_plugin_store::StoreExt;
+    let store = app.store(STORE).map_err(|e| format!("store unavailable: {e}"))?;
+    match value {
+        Some(v) => store.set(key, serde_json::to_value(v).map_err(|e| e.to_string())?),
+        None => drop(store.delete(key)),
+    }
+    store.save().map_err(|e| format!("cannot save {STORE}: {e}"))
+}
+
+/// Whether "This device" is in the list. On a thin client that never chose,
+/// an agent already answering on this device decides, so people who used one
+/// before this version are not sent to the first-run screen.
+pub async fn local_enabled<R: Runtime>(app: &AppHandle<R>, http: &reqwest::Client) -> bool {
+    if cfg!(inproc_agent) {
+        return true;
+    }
+    if let Some(on) = get(app, LOCAL) {
+        return on;
+    }
+    let url = format!("{}/api/health", crate::local_agent_base());
+    let on = http.get(url).timeout(std::time::Duration::from_secs(1)).send().await.is_ok();
+    let _ = set(app, LOCAL, Some(&on));
+    on
+}
+
+/// What the server list shows.
+#[derive(Serialize)]
+pub struct ServersState {
+    /// Whether this build can sign in to an account.
+    available: bool,
+    /// Whether "This device" is in the list.
+    local: bool,
+    /// Whether this device runs the agent inside the app (Linux, macOS), so it cannot be removed.
+    inproc: bool,
+}
+
+#[tauri::command]
+pub async fn servers_state<R: Runtime>(
+    app: AppHandle<R>,
+    http: tauri::State<'_, crate::ReqwestState>,
+) -> Result<ServersState, String> {
+    Ok(ServersState {
+        available: crate::account::Config::from_env().is_some(),
+        local: local_enabled(&app, &http.0).await,
+        inproc: cfg!(inproc_agent),
+    })
+}
+
+/// "Use this device" on the first-run screen or in the list.
+#[tauri::command]
+pub fn local_choose<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    set(&app, LOCAL, Some(&true))
+}
+
+/// Removes "This device" from the list; not where the app runs the agent itself.
+#[tauri::command]
+pub fn local_remove<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    if cfg!(inproc_agent) {
+        return Err("this device runs the agent itself and stays in the list".into());
+    }
+    set(&app, LOCAL, Some(&false))
+}
 
 /// All a computer's own page may call. Never `api_request`, `agent_base` or
 /// anything that reaches the local agent or the account.
