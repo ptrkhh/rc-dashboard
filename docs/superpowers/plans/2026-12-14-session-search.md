@@ -735,8 +735,23 @@ Expected: PASS for every JS test.
   - copy `~/.claude/{history.jsonl,paste-cache,cdash-opencode,cdash-pins.json}` into it;
   - `ln -s ~/.claude/projects "$S/projects"`.
 
-  Summary keys hash the conversation path, so in the scratch copy every session looks unsummarized. Put a `node` wrapper first on `PATH`: when `$2` is `--summary` it appends `"$3"` to `$S/fill.log` and exits 1; otherwise it runs the real `node` by its absolute path. This way the fill-in runs without making a model call.
-- [ ] Run `cargo build -p cdash-agent`, then start `PORT=23374 CDASH_HOOK_PORT=23375 CLAUDE_DIR="$S" CDASH_AUTH=none target/debug/cdash-agent` in the background and note its PID.
+  Summary keys hash the conversation path, so in the scratch copy every session looks unsummarized and the fill-in would summarize all of them. Two stand-ins in `$S/bin` stop it from making model calls:
+  - `$S/bin/node`: when `$2` is `--summary`, it appends `"$3"` to `$S/fill.log` and exits 1. Otherwise it runs the real `node` by its absolute path.
+  - `$S/bin/fakeshell`: the agent builds its `PATH` from `$SHELL -l -c 'echo $PATH'` first (`compose_path` in `crates/agent/src/host/path.rs`), which would put the real `node` ahead of the wrapper. This script answers exactly that probe with its own `PATH` and runs bash for anything else:
+
+    ```sh
+    #!/bin/sh
+    if [ "$1" = "-l" ] && [ "$2" = "-c" ] && [ "$3" = 'echo $PATH' ]; then echo "$PATH"; exit 0; fi
+    exec /bin/bash "$@"
+    ```
+- [ ] Run `cargo build -p cdash-agent`, then `env | grep ^CDASH_`. Add a `-u NAME` to the command below for every variable listed that the command doesn't set itself. Start the agent in the background and note its PID:
+
+  `env -u CDASH_HOOK_TOKEN -u CDASH_CF_AUD -u CDASH_CF_TEAM_DOMAIN SHELL="$S/bin/fakeshell" PATH="$S/bin:$PATH" PORT=23374 CDASH_HOOK_PORT=23375 CDASH_BIND=127.0.0.1 CLAUDE_DIR="$S" CDASH_AUTH=none target/debug/cdash-agent`
+
+  Keep `CDASH_BIND=127.0.0.1`. With auth off, an agent on `0.0.0.0` hands a terminal to anyone who can reach the port, and a container may set `CDASH_BIND=0.0.0.0` for its own agent.
+- [ ] Before going on, check both of these. If either fails, stop the agent by its PID:
+  - `ss -ltnp | grep -E ':2337[45]'` lists `127.0.0.1` only;
+  - within 15 s, `$S/fill.log` starts filling, and `ls "$S"/cdash-summaries/*.json` finds nothing. Each file there would be a real model answer.
 - [ ] Check the API:
   - `curl -s 'localhost:23374/api/sessions?resumable=20&q=codec' | jq '{query, n: (.resumable | length), lines: [.resumable[].matchLine]}'` shows matches older than the newest 100, each with its line.
   - Without `q`, `jq 'has("query")'` gives `false`.
