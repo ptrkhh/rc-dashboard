@@ -1,4 +1,5 @@
 -- 8 characters from 31 letters and digits are too many to guess with at most 5 live codes per account, so no guess limit is needed.
+-- The odds that a guess hits some live code do grow with how many accounts hold live codes at the same time.
 create or replace function public.new_pairing_code() returns jsonb
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
 declare
