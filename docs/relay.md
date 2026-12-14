@@ -86,7 +86,10 @@ or pulls need a login.
 
 An agent is built with `CDASH_RELAY_DOMAIN`, `CDASH_ACCOUNT_URL` and
 `CDASH_ACCOUNT_KEY` compiled in, or is given them at run time. Until all three are
-set it offers no remote access.
+set it offers no remote access. This repository's release builds, the apps and the
+image, compile in the repository variables of the same three names (Settings → Secrets
+and variables → Actions → Variables); a fork without them releases with remote access
+off.
 
 - A Docker agent keeps `claude_dir` on a volume: the state file holds the host
   secret and the tunnel key, and without the volume every new container is a new

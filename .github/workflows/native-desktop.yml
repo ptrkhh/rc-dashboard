@@ -10,6 +10,13 @@ on:
 permissions:
   contents: read
 
+# A release's agent offers remote access through the relay named in the repository
+# variables (docs/relay.md); other builds, and a repository without them, leave it off.
+env:
+  CDASH_RELAY_DOMAIN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_RELAY_DOMAIN || '' }}
+  CDASH_ACCOUNT_URL: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_ACCOUNT_URL || '' }}
+  CDASH_ACCOUNT_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_ACCOUNT_KEY || '' }}
+
 jobs:
   linux-appimage:
     strategy:
