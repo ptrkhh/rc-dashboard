@@ -11,6 +11,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
+# Release images compile in the relay for remote access (docs/relay.md); empty leaves it off.
+ARG CDASH_RELAY_DOMAIN= CDASH_ACCOUNT_URL= CDASH_ACCOUNT_KEY=
 RUN --mount=type=cache,target=${CARGO_HOME}/registry \
     --mount=type=cache,target=${CARGO_HOME}/git \
     --mount=type=cache,target=/src/target,sharing=locked \

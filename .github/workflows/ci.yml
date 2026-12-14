@@ -90,13 +90,17 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}
       RELAY_IMAGE: ghcr.io/${{ github.repository }}-relay
       VERSION: ${{ github.ref_name }}
+      # Compiled into the agent: remote access through the relay in docs/relay.md.
+      CDASH_RELAY_DOMAIN: ${{ vars.CDASH_RELAY_DOMAIN }}
+      CDASH_ACCOUNT_URL: ${{ vars.CDASH_ACCOUNT_URL }}
+      CDASH_ACCOUNT_KEY: ${{ vars.CDASH_ACCOUNT_KEY }}
     steps:
       - uses: actions/checkout@v4
       - run: scripts/stamp-version.sh
       - name: Build release image
-        run: docker build -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+        run: docker build --build-arg CDASH_RELAY_DOMAIN --build-arg CDASH_ACCOUNT_URL --build-arg CDASH_ACCOUNT_KEY -t "$IMAGE:$VERSION" .
       - name: Build release relay image
-        run: docker build -f crates/relay/Dockerfile -t "$RELAY_IMAGE:$VERSION" -t "$RELAY_IMAGE:latest" .
+        run: docker build -f crates/relay/Dockerfile -t "$RELAY_IMAGE:$VERSION" .
       - name: Smoke-test the image about to be pushed
         run: bash scripts/test-docker.sh "$IMAGE:$VERSION"
       - name: Push to GHCR
@@ -106,9 +110,11 @@ jobs:
         run: |
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           docker push "$IMAGE:$VERSION"
-          docker push "$IMAGE:latest"
           docker push "$RELAY_IMAGE:$VERSION"
-          docker push "$RELAY_IMAGE:latest"
+          # A pre-release such as v0.13.0-preview.1 never moves :latest.
+          if [[ $VERSION != *-* ]]; then
+            for i in "$IMAGE" "$RELAY_IMAGE"; do docker tag "$i:$VERSION" "$i:latest" && docker push "$i:latest"; done
+          fi
 
   release-matrix:
     runs-on: ubuntu-latest
