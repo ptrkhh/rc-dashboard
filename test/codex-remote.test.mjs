@@ -426,10 +426,44 @@ test('Codex --threads lists only unarchived dashboard threads from the newest st
     child.on('exit', () => { try { done(JSON.parse(out)); } catch (e) { reject(e); } });
   });
   assert.deepEqual(await run(home), [
-    { sid: 'a', dir: '/work/a', ts: 300, model: 'gpt-b', effort: 'high', rollout_path: '/work/history.jsonl' },
-    { sid: 'b', dir: '/work/b', ts: 200, model: null, effort: null, rollout_path: '/work/history.jsonl' },
+    { sid: 'a', dir: '/work/a', ts: 300, model: 'gpt-b', effort: 'high', rollout_path: '/work/history.jsonl', branch: null },
+    { sid: 'b', dir: '/work/b', ts: 200, model: null, effort: null, rollout_path: '/work/history.jsonl', branch: null },
   ]);
   assert.deepEqual(await run(join(home, 'no-codex-here')), [], 'no Codex state is an empty list, not an error');
+});
+
+test('threads carry the git branch when the database records one', { timeout: 15_000 }, async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const withBranch = await mkdtemp(join(tmpdir(), 'cdash-codex-branch-'));
+  const without = await mkdtemp(join(tmpdir(), 'cdash-codex-nobranch-'));
+  t.after(() => Promise.all([withBranch, without].map(d => rm(d, { recursive: true, force: true }))));
+  const make = (home, branchColumn, rows) => {
+    const db = new DatabaseSync(join(home, 'state_5.sqlite'));
+    db.exec(`create table threads (id text primary key, cwd text, title text, name text,
+      updated_at_ms integer, model text, reasoning_effort text, originator text, archived integer,
+      rollout_path text default '/work/history.jsonl'${branchColumn ? ', git_branch text' : ''})`);
+    const add = db.prepare(`insert into threads (id,cwd,title,name,updated_at_ms,originator,archived${branchColumn ? ',git_branch' : ''})
+      values (?,?,?,?,?,?,?${branchColumn ? ',?' : ''})`);
+    for (const r of rows) add.run(...r);
+    db.close();
+  };
+  make(withBranch, true, [
+    ['a', '/work/a', 'first', null, 300, 'claude_dashboard', 0, 'feat/x'],
+    ['b', '/work/b', 'second', null, 200, 'claude_dashboard', 0, ''],
+  ]);
+  make(without, false, [['c', '/work/c', 'third', null, 100, 'claude_dashboard', 0]]);
+  const run = codexHome => new Promise((done, reject) => {
+    const source = readFileSync(resolve('crates/agent/src/collect/codex-remote.mjs'), 'utf8');
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source, '--', '--threads'], {
+      env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    child.stdout.on('data', b => { out += b; });
+    child.on('error', reject);
+    child.on('exit', () => { try { done(JSON.parse(out)); } catch (e) { reject(e); } });
+  });
+  assert.deepEqual((await run(withBranch)).map(r => [r.sid, r.branch]), [['a', 'feat/x'], ['b', null]]);
+  assert.deepEqual((await run(without)).map(r => [r.sid, r.branch]), [['c', null]], 'an older schema has no branch column');
 });
 
 test('Claude catalog reads versioned aliases without a user turn and stops the metadata child', { timeout: 10_000 }, async t => {

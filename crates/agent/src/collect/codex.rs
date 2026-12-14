@@ -173,6 +173,8 @@ pub struct Thread {
     ts: f64,
     model: Option<String>,
     effort: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
 }
 
 async fn threads(ctx: &Ctx) -> Result<Vec<Thread>, String> {
@@ -459,7 +461,7 @@ pub async fn history(ctx: &Ctx) -> Vec<Resumable> {
                 sid: t.sid,
                 dir: Some(t.dir),
                 ts: t.ts,
-                branch: None,
+                branch: t.branch,
                 // Bare `codex` still marks the provider when no model was recorded.
                 model_id: Some(t.model.as_ref().map_or("codex".into(), |m| format!("codex:{m}"))),
                 model: label.or(t.model).or_else(|| Some("Codex".into())),
@@ -588,6 +590,22 @@ mod tests {
         assert_eq!(h[0].display_name, Some(super::super::names::session_name("Codex", dir.to_str().unwrap(), SID)));
         // Catalog not fetched yet: the chip falls back to the raw model id.
         assert_eq!(h[0].model.as_deref(), Some("gpt-a"));
+    }
+
+    #[tokio::test]
+    async fn a_past_codex_session_carries_its_branch() {
+        let (dir, ctx) = codex_ctx("branch");
+        let other = "01234567-1234-1234-1234-0123456789ac";
+        std::fs::write(
+            dir.join("threads.json"),
+            format!(
+                r#"[{{"sid":"{SID}","dir":"/tmp","ts":2,"model":null,"effort":null,"branch":"feat/x"}},{{"sid":"{other}","dir":"/tmp","ts":1,"model":null,"effort":null}}]"#
+            ),
+        )
+        .unwrap();
+        let h = history(&ctx).await;
+        assert_eq!(h[0].branch.as_deref(), Some("feat/x"));
+        assert_eq!(h[1].branch, None);
     }
 
     #[tokio::test]
