@@ -75,6 +75,10 @@ Resumable · 3 matches in all history
 - No refreshing of outdated summaries beyond today's rule (cards shown
   without a search) **(my call)**.
 - The query is not remembered across reloads **(my call)**.
+- No change to Claude Code's `cleanupPeriodDays`: it is the user's setting
+  **(my call)**.
+- No highlighting of the typed words in the matched line: not asked for,
+  and the line is already trimmed around them **(my call)**.
 
 ## Anti-goals
 
@@ -97,17 +101,18 @@ Sizes in brackets are from the dev machine.
 
 | | Claude Code | Codex | OpenCode |
 |---|---|---|---|
-| **Which past sessions** | every session in `~/.claude/history.jsonl` | only the ones the dashboard launched: rows of the `threads` table in Codex's `~/.codex/state_<n>.sqlite` with `originator = 'claude_dashboard'`, no cap (`codex-remote.mjs:1115-1119`) [14] | only the ones the dashboard launched: `~/.claude/cdash-opencode/ses_*.owned.json`. The bridge fetches every one of them (up to 1000 files) on each list refresh but returns at most 100: the agent asks for 100 (`opencode.rs:263-264`) and the bridge caps it there (`opencode-remote.mjs:290-317`, `:772`). Resume looks sessions up in that same capped list (`opencode.rs:436-440`), so one past the newest 100 cannot be resumed today [54] |
-| **Typed messages** | `history.jsonl` (below) | only in the conversation file (`rollout_path`), as `event_msg` / `item_completed` items whose item type is `UserMessage`. The file's `user` messages also carry AGENTS.md and the environment (`summary.mjs:72-73`). Codex's own `~/.codex/history.jsonl` misses most of them (10 entries in all) [26 MB, largest file 3.4 MB] | only in the bridge's text copy `cdash-opencode/<sid>.jsonl`, rows of type `user` (`opencode-remote.mjs:304-312`). The bridge hands back only the first 3 [586 KB] |
+| **Which past sessions** | every session in `~/.claude/history.jsonl` | only the ones the dashboard launched: rows of the `threads` table in Codex's `~/.codex/state_<n>.sqlite` with `originator = 'claude_dashboard'`, no cap (`codex-remote.mjs:1115-1119`) [14] | only the ones the dashboard launched: `~/.claude/cdash-opencode/ses_*.owned.json`. The bridge fetches every one of them (up to 1000 files, taken in directory order before sorting, `opencode-remote.mjs:293`) on each list refresh but returns at most 100: the agent asks for 100 (`opencode.rs:263-264`) and the bridge caps it there (`opencode-remote.mjs:290-317`, `:772`). Resume looks sessions up in that same capped list (`opencode.rs:436-440`), so one past the newest 100 cannot be resumed today [54] |
+| **Typed messages** | `history.jsonl` (below) | only in the conversation file (`rollout_path`), as `event_msg` / `item_completed` items whose item type is `UserMessage`. The file's `user` messages also carry AGENTS.md and the environment (`summary.mjs:72-73`). Codex's own `~/.codex/history.jsonl` misses most of them (10 entries in all) [26 MB, largest file 3.4 MB] | only in the bridge's text copy `cdash-opencode/<sid>.jsonl`, rows of type `user`, rebuilt from OpenCode on each list refresh but written only when it changed (`opencode-remote.mjs:304-311`). The bridge hands back only the first 3 [586 KB] |
 | **Branch** | the first non-empty, non-`HEAD` `gitBranch` in the conversation file (`parse/transcript.rs:42-48`). It sits on the first message lines (line 6, 16 KB in, in a large file) | the `git_branch` column of the same `threads` table, not selected today, so Codex cards show no branch [9 of 14 record one]. Older Codex databases may lack the column, and today any query error drops every Codex row (`codex-remote.mjs:1105-1106`) | none |
-| **Name, project, summary** | as the card shows them today. Name: a rename, else the generated title, else the generated name (`summaries.rs:97-115`); Claude renames are one small `custom-title.json` per session, read uncached on every refresh (`lookup.rs:49-57`). Summary: `~/.claude/cdash-summaries/<sha256 of the conversation path>.json` (`summaries.rs:49`), valid only if version 1 and 80–2000 characters (`summaries.rs:61`) | same | same |
+| **Name, project, summary** | as the card shows them today. Name: a rename, else the generated title, else the generated name (`summaries.rs:97-115`); Claude renames are one small `custom-title.json` per session, read uncached on every refresh (`lookup.rs:49-57`). Summary: `~/.claude/cdash-summaries/<sha256 of the conversation path>.json` (`summaries.rs:49`), valid only if version 1 and 80–2000 bytes (`summaries.rs:61-70`) | same | same |
 
 - **Claude typed messages come from `history.jsonl`**, which is already read
   on every refresh (`sessions.rs:306`). On the dev machine it holds 608 of
   the 610 plain messages found in conversation files, including ones sent
-  from the dashboard. It shows no sign of trimming (1027 lines; its oldest
-  entry is as old as the oldest conversation file). A session missing from
-  it is missing from the dashboard today as well. Two gaps:
+  from the dashboard. The cleanup docs do not mention it (below); here
+  it starts on 2026-11-18, like the oldest conversation file, so trimming is
+  not yet observable. A session missing from it is missing from the
+  dashboard today as well. Two gaps:
   - `group_history` keeps only the last 3 usable prompts per session
     (`crates/agent/src/parse/history.rs:89-90`). Search needs all of them.
   - **Pastes** appear in `display` only as a placeholder such as
@@ -118,6 +123,19 @@ Sizes in brackets are from the dev machine.
     often answers by pasting the question and writing below it, so matching
     reads paste text too **(my call)**. Paste-cache files are named by their
     content, so each needs reading only once.
+- **Claude Code keeps conversation files under `~/.claude/projects/` for
+  `cleanupPeriodDays`**, 30 days by default
+  ([data usage](https://code.claude.com/docs/en/data-usage)). The dev
+  machine has had it at the largest accepted value, 9007199254740991, since
+  2026-12-14; at that value Claude Code skips the cleanup. That page does
+  not mention `history.jsonl`, so whether it is trimmed is not stated. A
+  deleted session already drops out of the dashboard
+  (the transcript check, `sessions.rs:333`) and cannot be resumed, so for
+  Claude "all history" means what Claude Code keeps: about 30 days by
+  default, which still exceeds the 100-session ceiling here (about 150 past
+  Claude sessions in 30 days). If their `history.jsonl` entries outlive
+  them, they still match and the transcript check drops them, as it drops
+  ghosts today.
 
 ### Cost and behaviour
 
@@ -204,13 +222,15 @@ extra quota rules. Items marked **(my call)** are mine, open to correction.
 - With `q`, `collect_sessions`:
   - checks **every** past session of all three tools against the fields in
     Goals, **before** the page limit and the scan budget apply, so the limit
-    counts matches only. For OpenCode the 100 cap comes off the shared
-    thread list (the agent's request and the bridge's clamp, above), so a
-    match past the newest 100 can be resumed too; the bridge already fetches
-    every owned session anyway;
+    counts matches only. For OpenCode the 100 cap comes off in all three
+    places: the agent's request and the bridge's clamp (above), and
+    `history()`'s own `.take(limit.min(100))` (`opencode.rs:296`; its one
+    caller passes `RESUMABLE_CEILING`, `sessions.rs:367`). Then a match past
+    the newest 100 can be resumed too; the bridge already fetches every
+    owned session anyway;
   - then runs today's per-session checks (transcript exists, 3+ assistant
-    turns, not running, not purged) on matches only, newest first, up to the
-    limit;
+    turns for Claude only, `sessions.rs:334`, not running, not purged) on
+    matches only, newest first, up to the limit;
   - returns Running and Pinned **complete**, marking each entry that matches
     (Pinned on the same fields as past sessions; Running on name, project
     and branch). The page hides the unmarked ones, so the other readers of
@@ -223,7 +243,7 @@ extra quota rules. Items marked **(my call)** are mine, open to correction.
     would re-read each result's conversation file once per run. The fill-in
     still covers missing summaries.
 - Text only a conversation file holds is read once per file version and kept
-  in memory **(my call)**: the Claude branch from the start of the file;
+  in memory **(my call)**: the Claude branch from the start of the file (a branch first recorded further in, after `HEAD` or none, shows on the card but is not matched);
   Codex typed messages from the `UserMessage` items, as `summary.mjs` reads
   them; OpenCode typed messages from the bridge's copy. Each agent restart
   reads them once more (about 27 MB here, plus the start of each Claude file).
@@ -231,13 +251,25 @@ extra quota rules. Items marked **(my call)** are mine, open to correction.
   do **(my call: one more column, and a branch match becomes visible)**. A
   database without that column still lists its Codex sessions, just without
   branches.
-- Without `q`, the response is unchanged.
+- Without `q`, the response is unchanged, except that a pinned OpenCode
+  session older than the newest 100 now shows in Pinned (today it drops
+  out, `sessions.rs:367`, `:372`).
 
 ### Fill-in
 
 - It covers every past session search can return, of all three tools. A
   session is missing a summary when no valid saved summary exists for its
   conversation file; an outdated one still counts as present.
+- Claude sessions under 3 assistant turns are skipped: the list hides them,
+  so search never returns them. On the dev machine that is all 31 Claude
+  sessions without a summary; the work left is about 6 Codex and 5 OpenCode
+  sessions (OpenCode and Codex have no turn rule). The turn check uses the
+  list's transcript parser (as at `sessions.rs:333`), runs only on sessions
+  without a summary, and keeps its answer per file version with the other
+  conversation-only text, not in the 200-entry transcript cache: that cache
+  empties itself when full (`cache.rs:61-63`), so a machine with 200 or so
+  short sessions would reparse on every refresh. Skipped sessions stay
+  without one, so each run checks them again; they are short files.
 - Rules **(my call: pacing only; models and rules stay as they are)**:
   - **One attempt per session per agent run.** Without this, a session that
     always fails would cost a model call every 5 minutes. On-screen cards
@@ -263,12 +295,13 @@ extra quota rules. Items marked **(my call)** are mine, open to correction.
 - After a short pause in typing, it calls `poll()` with `q`, and keeps
   sending `q` on every regular refresh while the box has text. A new query
   starts again from the first page of 20. A response for an older query must
-  never replace the results of a newer one.
+  never replace the results of a newer one: `poll()` already drops
+  superseded responses (`gen`, `public/app.js:1746`, `:1765`), provided `q`
+  is read when the request is built.
 - Section counts show the number of matches shown, with a "+" when "Show
   more…" is offered **(my call)**; an empty section says "No matches".
   Resumable's head says the matches come from all history.
-- Resumable and Pinned cards show the matched line, escaped, with the typed
-  words highlighted **(my call)**.
+- Resumable and Pinned cards show the matched line as escaped text.
 - The launcher's folder suggestions keep the list from the last refresh
   without a search, so they don't shrink to the matches **(my call)**.
 - Clearing the box polls without `q` and restores today's view.
@@ -284,13 +317,11 @@ extra quota rules. Items marked **(my call)** are mine, open to correction.
 - A scan budget for matches that fail the per-session checks, like today's
   `limit × 3` candidates, so a query matching many short sessions doesn't
   parse hundreds of files.
-- Whether the fill-in skips sessions the list would hide (under 3 assistant
-  turns), each of which costs a model call.
 - How the page tells an agent that ignores `q` (an older build) from an empty
   result, and what it shows then.
 - Debounce length, the length cap on `q`, and the exact styling.
 - Tests: the matcher; a match beyond the first 100 sessions; Codex and
   OpenCode matches on typed text; a paste match; matching that does not read
   an unchanged conversation file twice; Running and Pinned marks; the
-  fill-in queueing only sessions without a summary, once per run, after
-  on-screen jobs.
+  fill-in queueing only sessions without a summary, skipping Claude ones
+  under 3 assistant turns, once per run, after on-screen jobs.
