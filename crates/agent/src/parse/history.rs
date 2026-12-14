@@ -25,6 +25,10 @@ pub struct HistoryGroup {
     pub cwd: Option<String>,
     pub ts: f64,
     pub prompts: Vec<String>,
+    /// Every non-blank message typed, oldest first, each followed by the text of its inline pastes.
+    pub typed: Vec<String>,
+    /// `contentHash` of each text paste whose text history.jsonl does not hold.
+    pub paste_hashes: Vec<String>,
 }
 
 /// Parse newline-delimited JSON, silently skipping malformed lines.
@@ -42,6 +46,8 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
         cwd: Option<String>,
         ts: f64,
         displays: Vec<String>,
+        typed: Vec<String>,
+        paste_hashes: Vec<String>,
     }
 
     let mut by_sid: HashMap<String, Acc> = HashMap::new();
@@ -68,7 +74,7 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
 
         let acc = by_sid.entry(sid.clone()).or_insert_with(|| {
             order.push(sid.clone());
-            Acc { sid: sid.clone(), cwd: None, ts: 0.0, displays: Vec::new() }
+            Acc { sid: sid.clone(), cwd: None, ts: 0.0, displays: Vec::new(), typed: Vec::new(), paste_hashes: Vec::new() }
         });
         // Node: `g.cwd = e.project ?? g.cwd` — only replaces when present.
         // Note "" is a valid project/cwd value, distinct from absent.
@@ -77,6 +83,17 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
         }
         acc.ts = f64::max(acc.ts, timestamp);
         if let Some(d) = display {
+            if !d.trim().is_empty() {
+                acc.typed.push(d.clone());
+                let pastes = e.get("pastedContents").and_then(|v| v.as_object()).into_iter().flat_map(|m| m.values());
+                for p in pastes.filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("text")) {
+                    match (p.get("content").and_then(|c| c.as_str()), p.get("contentHash").and_then(|h| h.as_str())) {
+                        (Some(text), _) => acc.typed.push(text.to_string()),
+                        (None, Some(hash)) => acc.paste_hashes.push(hash.to_string()),
+                        (None, None) => {}
+                    }
+                }
+            }
             acc.displays.push(d);
         }
     }
@@ -87,7 +104,7 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
         .map(|a| {
             let usable = usable_prompts(&a.displays);
             let start = usable.len().saturating_sub(3);
-            HistoryGroup { sid: a.sid, cwd: a.cwd, ts: a.ts, prompts: usable[start..].to_vec() }
+            HistoryGroup { sid: a.sid, cwd: a.cwd, ts: a.ts, prompts: usable[start..].to_vec(), typed: a.typed, paste_hashes: a.paste_hashes }
         })
         .collect();
 
@@ -202,5 +219,25 @@ mod tests {
         let g = group_history(jsonl);
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].ts, 12345.0);
+    }
+
+    #[test]
+    fn typed_keeps_every_message_and_its_pastes() {
+        let line = |ts: u64, display: &str, pastes: serde_json::Value| serde_json::json!({
+            "sessionId": "s", "project": "/p", "timestamp": ts, "display": display, "pastedContents": pastes,
+        }).to_string();
+        let hist = [
+            line(1, "first", serde_json::json!({})),
+            line(2, "/review [Pasted text #1 +3 lines] and below it", serde_json::json!({
+                "1": {"id": 1, "type": "text", "content": "inline paste"},
+                "2": {"id": 2, "type": "text", "contentHash": "0123456789abcdef"},
+                "3": {"id": 3, "type": "image", "content": "iVBORw0KGgo"},
+            })),
+            line(3, "   ", serde_json::json!({})),
+            line(4, "yes", serde_json::json!({})),
+        ].join("\n");
+        let g = &group_history(&hist)[0];
+        assert_eq!(g.typed, ["first", "/review [Pasted text #1 +3 lines] and below it", "inline paste", "yes"]);
+        assert_eq!(g.paste_hashes, ["0123456789abcdef"]);
     }
 }
