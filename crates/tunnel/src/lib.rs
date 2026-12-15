@@ -8,7 +8,10 @@ use futures_util::{SinkExt, StreamExt};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use ring::{
     rand::SystemRandom,
-    signature::{EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING},
+    signature::{
+        EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
+        ECDSA_P256_SHA256_FIXED_SIGNING,
+    },
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::{
@@ -21,6 +24,7 @@ use tokio::{
 use tokio_tungstenite::{
     tungstenite::{
         client::IntoClientRequest,
+        handshake::client::Request,
         http::header::USER_AGENT,
         protocol::{frame::coding::CloseCode, CloseFrame, WebSocketConfig},
         Message,
@@ -63,14 +67,19 @@ pub fn signed_bytes(domain: &str, nonce: &str) -> Vec<u8> {
 
 /// `pkcs8_b64` is base64url without padding, as the agent stores it.
 pub fn sign(pkcs8_b64: &str, domain: &str, nonce: &str) -> Result<Proof, String> {
-    let pkcs8 = B64.decode(pkcs8_b64).map_err(|_| "the tunnel key is not base64".to_string())?;
+    let pkcs8 = B64
+        .decode(pkcs8_b64)
+        .map_err(|_| "the tunnel key is not base64".to_string())?;
     let rng = SystemRandom::new();
     let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8, &rng)
         .map_err(|_| "the tunnel key is not a P-256 key".to_string())?;
     let sig = pair
         .sign(&rng, &signed_bytes(domain, nonce))
         .map_err(|_| "signing failed".to_string())?;
-    Ok(Proof { key: B64.encode(pair.public_key().as_ref()), sig: B64.encode(sig.as_ref()) })
+    Ok(Proof {
+        key: B64.encode(pair.public_key().as_ref()),
+        sig: B64.encode(sig.as_ref()),
+    })
 }
 
 /// False for anything that does not verify, a key that is no P-256 point included.
@@ -84,7 +93,9 @@ pub fn verify(p: &Proof, domain: &str, nonce: &str) -> bool {
 }
 
 pub fn ws_config() -> WebSocketConfig {
-    WebSocketConfig::default().max_message_size(Some(64 << 10)).max_frame_size(Some(64 << 10))
+    WebSocketConfig::default()
+        .max_message_size(Some(64 << 10))
+        .max_frame_size(Some(64 << 10))
 }
 
 fn code_of(frame: Option<CloseFrame>) -> Option<u16> {
@@ -93,8 +104,14 @@ fn code_of(frame: Option<CloseFrame>) -> Option<u16> {
 
 /// Sends Close(`code`) and waits briefly for the peer's Close, so closing the socket
 /// does not reset the frame in flight. Returns the code the peer answered with.
-pub async fn close_with<S: AsyncRead + AsyncWrite + Unpin>(mut ws: WebSocketStream<S>, code: u16) -> Option<u16> {
-    let frame = CloseFrame { code: CloseCode::from(code), reason: "".into() };
+pub async fn close_with<S: AsyncRead + AsyncWrite + Unpin>(
+    mut ws: WebSocketStream<S>,
+    code: u16,
+) -> Option<u16> {
+    let frame = CloseFrame {
+        code: CloseCode::from(code),
+        reason: "".into(),
+    };
     timeout(CLOSE_GRACE, async {
         ws.close(Some(frame)).await.ok()?;
         while let Some(Ok(msg)) = ws.next().await {
@@ -204,10 +221,16 @@ async fn read_json<T: DeserializeOwned, S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<T, DialError> {
     loop {
         match ws.next().await {
-            Some(Ok(Message::Text(text))) => return serde_json::from_str(text.as_str()).map_err(other),
+            Some(Ok(Message::Text(text))) => {
+                return serde_json::from_str(text.as_str()).map_err(other)
+            }
             Some(Ok(Message::Close(frame))) => return Err(DialError::Closed(code_of(frame))),
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(_)) => return Err(DialError::Other("the relay sent an unexpected message".into())),
+            Some(Ok(_)) => {
+                return Err(DialError::Other(
+                    "the relay sent an unexpected message".into(),
+                ))
+            }
             Some(Err(e)) => return Err(other(e)),
             None => return Err(DialError::Closed(None)),
         }
@@ -222,14 +245,37 @@ pub async fn connect(
     pkcs8_b64: &str,
     user_agent: &str,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, String), DialError> {
+    let (ws, _) = tokio_tungstenite::connect_async_with_config(
+        request(url, user_agent)?,
+        Some(ws_config()),
+        false,
+    )
+    .await
+    .map_err(other)?;
+    open(ws, domain, pkcs8_b64).await
+}
+
+/// The request `connect` opens the WebSocket with.
+pub fn request(url: &str, user_agent: &str) -> Result<Request, DialError> {
     let mut request = url.into_client_request().map_err(other)?;
-    request.headers_mut().insert(USER_AGENT, user_agent.parse().map_err(other)?);
-    let (mut ws, _) = tokio_tungstenite::connect_async_with_config(request, Some(ws_config()), false)
-        .await
-        .map_err(other)?;
+    request
+        .headers_mut()
+        .insert(USER_AGENT, user_agent.parse().map_err(other)?);
+    Ok(request)
+}
+
+/// The rest of `connect`, over a WebSocket its caller opened with `request` and
+/// `ws_config`.
+pub async fn open(
+    mut ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    domain: &str,
+    pkcs8_b64: &str,
+) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, String), DialError> {
     let nonce: Nonce = read_json(&mut ws).await?;
     let proof = sign(pkcs8_b64, domain, &nonce.nonce).map_err(DialError::Other)?;
-    ws.send(Message::text(serde_json::to_string(&proof).map_err(other)?)).await.map_err(other)?;
+    ws.send(Message::text(serde_json::to_string(&proof).map_err(other)?))
+        .await
+        .map_err(other)?;
     let assigned: Assigned = read_json(&mut ws).await?;
     Ok((ws, assigned.address))
 }
@@ -267,7 +313,9 @@ mod tests {
     };
 
     fn new_key() -> String {
-        let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).unwrap();
+        let doc =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+                .unwrap();
         B64.encode(doc.as_ref())
     }
 
@@ -275,20 +323,53 @@ mod tests {
     fn a_signature_holds_only_for_its_key_domain_and_nonce() {
         let (k, other) = (new_key(), new_key());
         let proof = sign(&k, "relay.test", "n1").unwrap();
-        assert!(verify(&proof, "relay.test", "n1"), "the signature holds for what it signed");
-        assert!(!verify(&proof, "other.test", "n1"), "not for another domain");
+        assert!(
+            verify(&proof, "relay.test", "n1"),
+            "the signature holds for what it signed"
+        );
+        assert!(
+            !verify(&proof, "other.test", "n1"),
+            "not for another domain"
+        );
         assert!(!verify(&proof, "relay.test", "n2"), "not for another nonce");
         let theirs = sign(&other, "relay.test", "n1").unwrap();
-        let swapped = Proof { key: proof.key.clone(), sig: theirs.sig };
-        assert!(!verify(&swapped, "relay.test", "n1"), "not for another key's signature");
+        let swapped = Proof {
+            key: proof.key.clone(),
+            sig: theirs.sig,
+        };
+        assert!(
+            !verify(&swapped, "relay.test", "n1"),
+            "not for another key's signature"
+        );
         assert!(sign("not base64 !", "relay.test", "n1").is_err());
         assert!(sign(&B64.encode(b"not pkcs8"), "relay.test", "n1").is_err());
-        for key in ["", "AAAA", &B64.encode([4u8; 65]), &B64.encode([0u8; 65]), "***"] {
-            let bad = Proof { key: key.to_string(), sig: proof.sig.clone() };
-            assert!(!verify(&bad, "relay.test", "n1"), "a key that is not a P-256 point is refused: {key:?}");
+        for key in [
+            "",
+            "AAAA",
+            &B64.encode([4u8; 65]),
+            &B64.encode([0u8; 65]),
+            "***",
+        ] {
+            let bad = Proof {
+                key: key.to_string(),
+                sig: proof.sig.clone(),
+            };
+            assert!(
+                !verify(&bad, "relay.test", "n1"),
+                "a key that is not a P-256 point is refused: {key:?}"
+            );
         }
-        let short = Proof { key: proof.key.clone(), sig: B64.encode([1u8; 10]) };
-        assert!(!verify(&short, "relay.test", "n1"), "a signature of the wrong length is refused");
-        assert_eq!(signed_bytes("relay.test", "n1"), b"cdash-tunnel/1\nrelay.test\nn1");
+        let short = Proof {
+            key: proof.key.clone(),
+            sig: B64.encode([1u8; 10]),
+        };
+        assert!(
+            !verify(&short, "relay.test", "n1"),
+            "a signature of the wrong length is refused"
+        );
+        assert_eq!(
+            signed_bytes("relay.test", "n1"),
+            b"cdash-tunnel/1\nrelay.test\nn1"
+        );
     }
 }

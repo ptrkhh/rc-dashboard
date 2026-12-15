@@ -45,9 +45,22 @@ fn unreachable(why: impl Into<String>) -> ServiceError {
     ServiceError::Unreachable(why.into())
 }
 
+/// `e` and its causes: reqwest's own text is only "error sending request", which
+/// cannot tell a failed address lookup from a refused certificate.
+fn with_causes(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        text = format!("{text}: {c}");
+        cause = c.source();
+    }
+    text
+}
+
 impl Service {
     pub fn new(cfg: &AccountConfig) -> Service {
-        let http = reqwest::Client::builder()
+        let http = crate::dns::client(reqwest::Client::builder())
             .timeout(Duration::from_secs(15))
             // A redirect is no answer, and would replay the key and the body elsewhere.
             .redirect(reqwest::redirect::Policy::none())
@@ -75,7 +88,7 @@ impl Service {
             .map_err(|e| {
                 unreachable(format!(
                     "The account service can't be reached: {}",
-                    e.without_url()
+                    with_causes(e)
                 ))
             })?;
         if res.status() != reqwest::StatusCode::OK {
@@ -189,5 +202,29 @@ impl Service {
         self.call::<Value>("unlink_computer", json!({"secret": secret}))
             .await
             .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_connection_says_why() {
+        let cfg = AccountConfig {
+            relay_domain: String::new(),
+            relay_url: String::new(),
+            service_url: "http://127.0.0.1:1".into(), // nothing listens on port 1
+            service_key: String::new(),
+            timing: Default::default(),
+        };
+        let Err(ServiceError::Unreachable(why)) = Service::new(&cfg).whose_code("X").await else {
+            panic!("a closed port is unreachable")
+        };
+        assert!(
+            why.starts_with("The account service can't be reached: error sending request: "),
+            "{why}"
+        );
+        assert!(why.contains("refused"), "the root cause is named: {why}");
     }
 }

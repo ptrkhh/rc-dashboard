@@ -225,7 +225,7 @@ impl std::fmt::Display for Miss {
 pub async fn fetch_usage(claude_dir: &Path) -> Result<Vec<UsageLimit>, Miss> {
     let token = oauth_token(claude_dir).await.ok_or(Miss::NoToken)?;
     let failed = |e: reqwest::Error| Miss::Request(e.without_url().to_string());
-    let resp = reqwest::Client::builder()
+    let resp = crate::dns::client(reqwest::Client::builder())
         .timeout(FETCH_TIMEOUT)
         .user_agent(USER_AGENT)
         .build()

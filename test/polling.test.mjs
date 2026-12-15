@@ -13,7 +13,7 @@ function dashboard(session = {}) {
   const timers = new Map(), rendered = [], nodes = {};
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, chatFull: false, browserView: null, resLimit: 20, isTauri: false,
+    cdashBackoff: globalThis.cdashBackoff, term: null, chatFull: false, browserView: null, resLimit: 20, pageMode: 'web',
     document: { hidden: false },
     $: selector => nodes[selector] ||= {},
     api: async () => {

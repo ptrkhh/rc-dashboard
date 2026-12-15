@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notify-get"
+description = "Enables the notify_get command without any pre-configured scope."
+commands.allow = ["notify_get"]
+
+[[permission]]
+identifier = "deny-notify-get"
+description = "Denies the notify_get command without any pre-configured scope."
+commands.deny = ["notify_get"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-pairing-code"
+description = "Enables the account_pairing_code command without any pre-configured scope."
+commands.allow = ["account_pairing_code"]
+
+[[permission]]
+identifier = "deny-account-pairing-code"
+description = "Denies the account_pairing_code command without any pre-configured scope."
+commands.deny = ["account_pairing_code"]

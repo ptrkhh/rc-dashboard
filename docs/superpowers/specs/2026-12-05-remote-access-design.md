@@ -437,7 +437,7 @@ once they exist. *My call.*
   replayed. Whoever holds a computer's tunnel receives its visitors, cookies
   included, so the key never leaves the computer. The relay never sees a
   host secret.
-- **Pairing code:** 12 letters and digits in three groups, made by the
+- **Pairing code:** 8 letters and digits in two groups (`K7QM-4XPA`; 12 in three groups until 2026-12-14), made by the
   account service for a signed-in user. Valid 10 minutes, one use.
 - **Sign-in code:** 32 random bytes, valid 60 seconds, one use, good for one
   computer. Useless to anyone but that computer, because redeeming it needs
@@ -1074,6 +1074,9 @@ Before release:
   builds there (`cargo xwin`, the Android NDK). Check this before anything
   else in Part 2. The agent and the relay need no choice: `aws-lc-rs`
   already builds for their targets.
+  *Part 2 found:* the default `aws-lc-rs` builds for the apps too (Windows
+  x64 and ARM64 through `cargo xwin`, Android through the NDK); the `ring`
+  fallback was not needed.
 - The first step of Part 1's plan is a small check of the account service on
   a real project: a database function callable with the public key, the
   table rules, a Google sign-in returning to a page, and a function reading
@@ -1081,7 +1084,18 @@ Before release:
   tried here.
 - Where the relay's static page lives in the repo, and how the SQL tests run.
 - Where "reopen the last server" runs: Rust setup or the bundled page.
-- How `servers_open` tells the bundled page to open the list.
+  *Part 2:* the bundled page, on load.
+- How `servers_open` tells the bundled page to open the list. *Part 2:* it
+  navigates to the bundled page with `#servers`.
+- *Part 2 found:* app permissions are named in kebab case
+  (`allow-notify-get`), and a capability whose remote URL is a bare origin
+  covers every path on it. Supabase accepts `http://127.0.0.1:*/callback` in
+  its redirect allow list, so the apps sign in through a listener on a
+  random port.
+- *Per platform, checked on devices before the apps ship* (the table in the
+  Part 2 pull request): `on_navigation` sees the computer's redirect to
+  `/open`, a computer's page can navigate to the app's own URL, and the
+  Android service reads the cookie store with no WebView open.
 
 ## Later
 

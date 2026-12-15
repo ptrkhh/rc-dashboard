@@ -8,8 +8,11 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod account;
+mod http;
 #[cfg(desktop)]
 mod notify;
+mod servers;
 
 /// Thin-client platforms link no agent, so nothing there can construct a
 /// `Bound`. The commands keep their signatures across platforms; only the
@@ -241,43 +244,18 @@ fn profiles_doc<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> Prof
     doc_from_value(store.get("profiles").as_ref())
 }
 
-/// No-op passthrough until step 10 wires bearer tokens from the keyring.
-fn attach_auth(
-    _profile: Option<&ProfileRecord>,
-    req: reqwest::RequestBuilder,
-) -> reqwest::RequestBuilder {
-    req
+/// Where API calls go: the in-process agent when there is one, else — on a
+/// thin client, which never has one — the local default. Never a remote: the
+/// bundled page holds every command, so it only ever talks to this device.
+fn base_url(inproc: Option<String>) -> Option<String> {
+    inproc.or_else(|| (!cfg!(inproc_agent)).then(local_agent_base))
 }
 
-/// Resolves the active profile name against the stored records; a stale
-/// "active" (pointing at a missing record) resolves to None.
-fn resolve_active(profiles: &ProfilesDoc, active: Option<&str>) -> Option<ProfileRecord> {
-    profiles
-        .get(active?)
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-}
-
-fn active_record<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) -> Option<ProfileRecord> {
-    let active = store.get("active")?.as_str()?.to_string();
-    resolve_active(&profiles_doc(store), Some(&active))
-}
-
-/// Where API calls go: the in-process agent when there is one, else the active
-/// profile, else — on a thin client, which never has one — the local default.
-fn base_url(inproc: Option<String>, active: Option<&ProfileRecord>) -> Option<String> {
-    inproc
-        .or_else(|| active.map(|p| p.base_url.trim_end_matches('/').to_string()))
-        .or_else(|| (!cfg!(inproc_agent)).then(local_agent_base))
-}
-
-/// The entire data path: JS names a path, we resolve it against the address
-/// the caller picked — the in-process agent's loopback address, else the active
-/// profile's validated http(s) `base_url`, else the local default on a thin
-/// client. No cookie jar; the client is built once.
+/// The entire data path: JS names a path, we resolve it against this device's
+/// agent ([`base_url`]). No cookie jar; the client is built once.
 async fn request_inner(
     http: &reqwest::Client,
     addr: Option<String>,
-    active: Option<&ProfileRecord>,
     method: String,
     path: String,
     body: Option<serde_json::Value>,
@@ -288,7 +266,7 @@ async fn request_inner(
     }
     let url = format!("{addr}{path}");
     let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let req = attach_auth(active, http.request(m, &url));
+    let req = http.request(m, &url);
     let req = if let Some(b) = body { req.json(&b) } else { req };
     let res = req.send().await.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
@@ -298,33 +276,26 @@ async fn request_inner(
 
 #[tauri::command]
 async fn api_request(
-    app: tauri::AppHandle,
     state: tauri::State<'_, ServerState>,
     http: tauri::State<'_, ReqwestState>,
     method: String,
     path: String,
     body: Option<serde_json::Value>,
 ) -> Result<ApiResponse, String> {
-    let inproc = addr_locked(&state.0)?;
-    let active = open_store(&app).ok().and_then(|s| active_record(&s));
-    let addr = base_url(inproc, active.as_ref());
-    request_inner(&http.0, addr, active.as_ref(), method, path, body).await
+    let addr = base_url(addr_locked(&state.0)?);
+    request_inner(&http.0, addr, method, path, body).await
 }
 
 /// The agent's base URL, for the one connection `api_request` cannot carry:
 /// the terminal's WebSocket, which the webview opens itself.
 #[tauri::command]
-fn agent_base(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ServerState>,
-) -> Result<String, String> {
-    current_base(&app, &state)
+fn agent_base(state: tauri::State<'_, ServerState>) -> Result<String, String> {
+    device_base(&state)
 }
 
-fn current_base(app: &tauri::AppHandle, state: &ServerState) -> Result<String, String> {
-    let inproc = addr_locked(&state.0)?;
-    let active = open_store(app).ok().and_then(|s| active_record(&s));
-    base_url(inproc, active.as_ref()).ok_or_else(|| "server not running".to_string())
+/// This device's agent: the in-process one, or the thin client's local default.
+fn device_base(state: &ServerState) -> Result<String, String> {
+    base_url(addr_locked(&state.0)?).ok_or_else(|| "server not running".to_string())
 }
 
 /// Runs `f` on the Android watch plugin off the async runtime: a plugin call
@@ -339,11 +310,50 @@ async fn on_watch<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || f(app.watch())).await.map_err(|e| e.to_string())?
 }
 
+/// Where notifications come from: the computer being viewed (its origin and
+/// name), else this device's agent (no name).
+#[cfg(any(desktop, target_os = "android"))]
+fn notify_target(app: &tauri::AppHandle) -> Result<(String, Option<String>), String> {
+    use tauri::Manager;
+    match servers::viewed(app) {
+        Some((origin, name)) => Ok((origin, Some(name))),
+        None => Ok((device_base(&app.state::<ServerState>())?, None)),
+    }
+}
+
+/// Points notifications that are on at the server now being viewed.
+pub fn notify_follow(app: &tauri::AppHandle) {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        app.state::<notify::NotifyState>().restart(app.clone());
+    }
+    #[cfg(target_os = "android")]
+    if let Ok((base, name)) = notify_target(app) {
+        let home = servers::bundled(app).to_string();
+        drop(tauri::async_runtime::spawn(on_watch(app.clone(), move |w| w.retarget(&base, name.as_deref(), &home))));
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
+    let _ = app;
+}
+
+/// Whether notifications are on, for every server's page alike; `None` until
+/// the page first sets them.
+#[tauri::command]
+fn notify_get(app: tauri::AppHandle) -> Option<bool> {
+    servers::get(&app, servers::NOTIFY)
+}
+
 /// System notifications for agent notes: a watcher task on desktop, a
 /// foreground service on Android. Elsewhere the commands exist (the page calls
-/// them) but do nothing.
+/// them) but do nothing. The switch is kept only once it took effect.
 #[tauri::command]
 async fn notify_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    notify_turn(app.clone(), on).await?;
+    servers::set(&app, servers::NOTIFY, Some(&on))
+}
+
+async fn notify_turn(app: tauri::AppHandle, on: bool) -> Result<(), String> {
     #[cfg(desktop)]
     {
         use tauri::Manager;
@@ -366,12 +376,12 @@ async fn notify_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
     }
     #[cfg(target_os = "android")]
     {
-        use tauri::Manager;
         if !on {
             return on_watch(app, |w| w.stop()).await;
         }
-        let base = current_base(&app, &app.state::<ServerState>())?;
-        on_watch(app, move |w| w.start(&base)).await
+        let (base, name) = notify_target(&app)?;
+        let home = servers::bundled(&app).to_string();
+        on_watch(app, move |w| w.start(&base, name.as_deref(), &home)).await
     }
     #[cfg(not(any(desktop, target_os = "android")))]
     {
@@ -445,22 +455,11 @@ fn profile_delete<R: tauri::Runtime>(
     store.save().map_err(|e| format!("cannot persist profiles: {e}"))
 }
 
-/// Nothing in the page reloads on a profile switch, so a running notification
-/// watcher is restarted to read the new agent's stream.
+/// Only recorded: the data path is this device's ([`base_url`]) until direct
+/// servers (remote access Part 3) use saved profiles.
 #[tauri::command]
 fn profile_activate(app: tauri::AppHandle, name: String) -> Result<(), String> {
-    activate_profile(app.clone(), name)?;
-    #[cfg(desktop)]
-    {
-        use tauri::Manager;
-        app.state::<notify::NotifyState>().restart(app.clone());
-    }
-    // Like the desktop restart, a failure leaves the old watch running and is not the switch's error.
-    #[cfg(target_os = "android")]
-    if let Ok(base) = current_base(&app, &tauri::Manager::state::<ServerState>(&app)) {
-        tauri::async_runtime::spawn(on_watch(app, move |w| w.retarget(&base)));
-    }
-    Ok(())
+    activate_profile(app, name)
 }
 
 fn activate_profile<R: tauri::Runtime>(
@@ -696,7 +695,10 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(servers::plugin())
         .manage(ServerState::default())
+        .manage(servers::Granted::default())
+        .manage(servers::Notice::default())
         // No redirects: a redirect is the only way a request to the address the
         // caller chose (the in-process agent, or the active profile's host)
         // could end up somewhere else.
@@ -704,25 +706,24 @@ pub fn run() {
         // "Connecting…" with no way back — the poll ladder only advances when a
         // tick finishes, whether it succeeded or failed.
         .manage(ReqwestState(
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http::builder()
                 .connect_timeout(std::time::Duration::from_secs(3))
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
-                .expect("a client with no TLS roots to load always builds"),
+                .expect("a client from the bundled roots always builds"),
         ))
         // On Linux and macOS the client *is* the server. Nothing else starts
         // it, so without this every api_request answers "server not running".
         // Runs on the main thread before the event loop, which is what makes
         // start_locked's block_on legal.
-        .setup(|_app| {
+        .setup(|app| {
+            use tauri::Manager;
+            app.manage(account::Account::load(app.handle()));
+            servers::grant_all(app.handle());
             #[cfg(desktop)]
-            notify::on_tap(_app.handle());
+            notify::on_tap(app.handle());
             #[cfg(inproc_agent)]
-            {
-                use tauri::Manager;
-                start_locked(&_app.state::<ServerState>().0).map_err(std::io::Error::other)?;
-            }
+            start_locked(&app.state::<ServerState>().0).map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -739,10 +740,22 @@ pub fn run() {
             agent_build,
             host_platform,
             open_external,
+            notify_get,
             notify_set,
             notify_clear,
             system_bars,
-            notify_take_open
+            notify_take_open,
+            servers::local_choose,
+            servers::local_remove,
+            servers::servers_state,
+            account::account_sign_in,
+            account::account_sign_out,
+            account::account_refresh,
+            account::account_pairing_code,
+            account::account_rename,
+            account::account_remove,
+            servers::computer_open,
+            servers::servers_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -800,7 +813,7 @@ mod tests {
     async fn request_round_trips_health() {
         let (state, addr) = boot();
         let http = reqwest::Client::new();
-        let res = request_inner(&http, Some(addr), None, "GET".into(), "/api/health".into(), None)
+        let res = request_inner(&http, Some(addr), "GET".into(), "/api/health".into(), None)
             .await
             .expect("health round trip");
         assert_eq!(res.status, 200);
@@ -813,7 +826,7 @@ mod tests {
         // Rejected before any request is made, so nothing needs to be listening.
         let http = reqwest::Client::new();
         let addr = Some("http://127.0.0.1:9".to_string());
-        let err = request_inner(&http, addr, None, "GET".into(), "api/x".into(), None)
+        let err = request_inner(&http, addr, "GET".into(), "api/x".into(), None)
             .await
             .unwrap_err();
         assert!(err.contains("absolute"), "got: {err}");
@@ -822,7 +835,7 @@ mod tests {
     #[tokio::test]
     async fn requests_without_a_running_server_fail() {
         let http = reqwest::Client::new();
-        let err = request_inner(&http, None, None, "GET".into(), "/api/health".into(), None)
+        let err = request_inner(&http, None, "GET".into(), "/api/health".into(), None)
             .await
             .unwrap_err();
         assert_eq!(err, "server not running");
@@ -979,23 +992,33 @@ mod tests {
         assert!(!doc.contains_key("bad"), "a refused profile is not stored");
     }
 
+    /// A command missing from build.rs or capabilities/main.json is refused to the bundled page.
     #[test]
-    fn base_url_prefers_the_in_process_agent_then_the_active_profile() {
-        let mut doc = ProfilesDoc::new();
-        let mut trailing = input("remote");
-        trailing.base_url = "http://192.168.1.9:8080/".into();
-        profile_upsert(&mut doc, trailing).unwrap();
-        let rec = resolve_active(&doc, Some("remote")).unwrap();
+    fn every_command_is_in_the_manifest_and_granted_to_the_bundled_page() {
+        let quoted = |s: &str| s.split('"').skip(1).step_by(2).map(str::to_string).collect::<Vec<_>>();
+        let lib = include_str!("lib.rs");
+        let handler = &lib[lib.find("generate_handler![").unwrap()..];
+        let handler: Vec<String> = handler[18..handler.find(']').unwrap()]
+            .split(',')
+            .map(|c| c.trim().rsplit("::").next().unwrap().to_string())
+            .collect();
+        let build = include_str!("../build.rs");
+        let manifest = &build[build.find("const COMMANDS").unwrap()..];
+        let manifest = quoted(&manifest[..manifest.find("];").unwrap()]);
+        let cap: serde_json::Value = serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+        let granted: Vec<String> = serde_json::from_value(cap["permissions"].clone()).unwrap();
+        assert_eq!(handler, manifest);
+        let wanted: Vec<String> = manifest.iter().map(|c| format!("allow-{}", c.replace('_', "-"))).collect();
+        assert_eq!(granted, wanted);
+    }
 
+    #[test]
+    fn base_url_is_this_device_only() {
         let inproc = Some("http://127.0.0.1:41234".to_string());
-        assert_eq!(base_url(inproc.clone(), Some(&rec)).as_deref(), Some("http://127.0.0.1:41234"));
-        assert_eq!(base_url(inproc, None).as_deref(), Some("http://127.0.0.1:41234"));
-        // the profile is the fallback, and its trailing slash must not survive
-        // into "http://host:8080//api/health"
-        assert_eq!(base_url(None, Some(&rec)).as_deref(), Some("http://192.168.1.9:8080"));
-        // nothing to talk to: only the Windows client, which never has an
-        // in-process agent, has a default worth guessing.
-        assert_eq!(base_url(None, None).is_some(), !cfg!(inproc_agent));
+        assert_eq!(base_url(inproc).as_deref(), Some("http://127.0.0.1:41234"));
+        // nothing to talk to: only the thin clients, which never have an
+        // in-process agent, have a default worth guessing.
+        assert_eq!(base_url(None).is_some(), !cfg!(inproc_agent));
     }
 
     #[test]
@@ -1037,27 +1060,6 @@ mod tests {
         assert!(profile_upsert(&mut doc, m).is_err());
         assert!(profile_upsert(&mut doc, input("")).is_err());
         assert!(doc.is_empty());
-    }
-
-    #[test]
-    fn active_record_resolves_the_active_name_against_stored_records() {
-        let mut doc = ProfilesDoc::new();
-        profile_upsert(&mut doc, input("local")).unwrap();
-        profile_upsert(&mut doc, input("remote")).unwrap();
-
-        let rec = resolve_active(&doc, Some("remote")).unwrap();
-        assert_eq!(rec.name, "remote");
-        assert_eq!(rec.base_url, "http://127.0.0.1");
-        assert!(!rec.has_secret);
-
-        // no active name / stale name pointing at a deleted record
-        assert!(resolve_active(&doc, None).is_none());
-        assert!(resolve_active(&doc, Some("ghost")).is_none());
-
-        // corrupt record value degrades to None rather than panicking
-        let mut corrupt = doc.clone();
-        corrupt.insert("bad".into(), serde_json::Value::Bool(true));
-        assert!(resolve_active(&corrupt, Some("bad")).is_none());
     }
 
     #[test]
