@@ -8,12 +8,12 @@ const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 const polling = source.slice(source.indexOf('let bk = cdashBackoff.initial();'), source.indexOf('/* ---------- Agent setup'));
 const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.indexOf("$('#term-close').innerHTML"));
 
-function dashboard(session = {}) {
+function dashboard(session = {}, overrides = {}) {
   let now = 0, id = 0, calls = 0, error;
   const timers = new Map(), rendered = [], nodes = {};
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, chatFull: false, browserView: null, resLimit: 20, pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, term: null, chatFull: false, browserView: null, resLimit: 20, query: '', pageMode: 'web',
     document: { hidden: false },
     $: selector => nodes[selector] ||= {},
     api: async () => {
@@ -25,6 +25,7 @@ function dashboard(session = {}) {
     markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {},
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    ...overrides,
   };
   runInNewContext(`${polling}\n${closeTerm}`, context);
   return {
@@ -105,4 +106,17 @@ test('polling pauses under a full-screen chat and continues beside a split one',
   const split = dashboard();
   await split.poll();
   assert.equal(split.calls(), 1);
+});
+
+test('a stale search response is dropped', async () => {
+  const urls = [], replies = [];
+  const d = dashboard({}, { api: url => { urls.push(url); return new Promise(done => replies.push(done)); } });
+  d.context.query = 'codec'; d.context.poll();
+  d.context.query = 'codec fallback'; d.context.poll();
+  assert.deepEqual(urls, ['/api/sessions?resumable=20&q=codec', '/api/sessions?resumable=20&q=codec%20fallback']);
+  replies[1]({ running: [], query: 'codec fallback' }); await new Promise(setImmediate);
+  replies[0]({ running: [], query: 'codec' }); await new Promise(setImmediate);
+  assert.deepEqual(d.rendered.map(r => r.query), ['codec fallback']);
+  d.context.query = ''; d.context.poll();
+  assert.equal(urls.at(-1), '/api/sessions?resumable=20');
 });

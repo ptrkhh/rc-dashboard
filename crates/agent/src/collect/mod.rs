@@ -42,6 +42,7 @@ pub mod codex;
 pub mod codex_proxy;
 pub mod names;
 pub mod summaries;
+pub mod search;
 
 pub mod opencode;
 pub mod rename;

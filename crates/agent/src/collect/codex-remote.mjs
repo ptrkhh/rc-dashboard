@@ -1112,8 +1112,11 @@ if (args[0] === '--summary') {
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(join(home, files.sort((a, b) => b[1] - a[1])[0][0]), { readOnly: true });
     try {
+      // Older Codex schemas have no git_branch column.
+      const branch = db.prepare('pragma table_info(threads)').all().some(c => c.name === 'git_branch')
+        ? "nullif(git_branch, '')" : 'null';
       return db.prepare(`select id as sid, cwd as dir,
-          updated_at_ms as ts, model, reasoning_effort as effort, rollout_path
+          updated_at_ms as ts, model, reasoning_effort as effort, rollout_path, ${branch} as branch
         from threads
         where originator = 'claude_dashboard' and archived = 0 and coalesce(nullif(name, ''), title) <> ''
         order by updated_at_ms desc`).all();

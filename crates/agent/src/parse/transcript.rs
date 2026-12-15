@@ -94,6 +94,34 @@ pub fn parse_transcript(jsonl: &str) -> Transcript {
     t
 }
 
+/// What a person typed in a session, in order: the rows `conversation()` in
+/// `summary.mjs` hands to `typed()`, without its `notAPrompt` filter. Codex's
+/// `response_item` rows are never read, because they carry AGENTS.md.
+pub fn typed_messages(jsonl: &str) -> Vec<String> {
+    let said = |content: &Value| match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter()
+            .filter(|p| matches!(p.get("type").and_then(Value::as_str), Some("text" | "input_text" | "output_text")))
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    // Claude marks every user turn that is not the person's with an `origin` of its own.
+    let human = |e: &Value| e.pointer("/origin/kind").is_none_or(|k| k.is_null() || k == "human");
+    let flag = |e: &Value, k: &str| e.get(k).and_then(Value::as_bool) == Some(true);
+    parse_lines::<Value>(jsonl).iter().filter_map(|e| {
+        let content = match e.get("type").and_then(Value::as_str)? {
+            "event_msg" if e.pointer("/payload/type").and_then(Value::as_str) == Some("item_completed")
+                && e.pointer("/payload/item/type").and_then(Value::as_str) == Some("UserMessage") =>
+                e.pointer("/payload/item/content")?,
+            "user" if !flag(e, "isMeta") && !flag(e, "isCompactSummary") && human(e) => e.pointer("/message/content")?,
+            _ => return None,
+        };
+        let text = said(content).trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }).collect()
+}
+
 /// Parse an `.rc` file's JSON body, extracting the bridge session id.
 /// Mirrors `parseRcFile` in `lib/sessions.js:49-51`.
 ///
@@ -119,6 +147,23 @@ pub fn parse_rc_file(json: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_messages_reads_codex_and_opencode_user_text() {
+        let lines = [
+            r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"input_text","text":"codex ask"},{"type":"image","url":"x"}]}}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"AGENTS.md says"}]}}"#,
+            r#"{"type":"user","message":{"content":"opencode ask"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"meta row"}}"#,
+            r#"{"type":"user","origin":{"kind":"hook"},"message":{"content":"hook row"}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"compacted summary"}}"#,
+            r#"{"type":"user","message":{"content":"   "}}"#,
+            r#"{"type":"assistant","message":{"content":"reply"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"/review this"}]}}"#,
+            "not json",
+        ].join("\n");
+        assert_eq!(typed_messages(&lines), ["codex ask", "opencode ask", "/review this"]);
+    }
 
     #[test]
     fn codex_prompts_keep_last_three_usable_user_messages_without_event_duplicates() {

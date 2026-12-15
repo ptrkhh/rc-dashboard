@@ -55,6 +55,9 @@ pub struct Session {
     /// The agent can serve `/api/chat` for this card. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
+    /// Set while searching: the card's name, folder or branch matched. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub matched: bool,
 }
 
 /// The card's Working dot. Claude's own `status` when the session file has
@@ -203,6 +206,7 @@ pub async fn external_sessions(
             cpu_sample_age_ms: usage.cpu_sample_age_ms,
             external: true,
             chat: false,
+            matched: false,
         });
     }
     out

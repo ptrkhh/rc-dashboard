@@ -66,6 +66,11 @@
   <div id="stats" class="stats-strip"></div>
 
   <main class="content">
+    <div class="search">
+      <input type="search" id="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off">
+      <button id="search-clear" class="icon-btn" type="button" aria-label="Clear search" hidden></button>
+    </div>
+    <p id="search-note" role="status" hidden></p>
     <section class="section">
       <div class="section-head"><h2>Running</h2><span id="nrun" class="count">0</span></div>
       <div id="running" class="grid"></div>
@@ -75,7 +80,7 @@
       <div id="pinned" class="grid"></div>
     </section>
     <section class="section">
-      <div class="section-head"><h2>Resumable</h2><span id="nres" class="count">0</span></div>
+      <div class="section-head"><h2>Resumable</h2><span id="nres" class="count">0</span><span id="res-scope" class="count" hidden>in all history</span></div>
       <div id="resumable" class="grid"></div>
     </section>
     <details id="logbox" class="logs"><summary>Dashboard logs</summary><pre id="logs"></pre></details>

@@ -2,12 +2,15 @@ use super::ctx::{Ctx, Meta};
 use super::external::{external_sessions, Session};
 use super::fsio::{read_if, read_tail};
 use super::lookup::{session_file_for, transcript_for};
+use super::search::{claude_hit, folder, other_hit};
+use super::summaries::Candidate;
 use super::validate::model_alias;
 use crate::host::disk::{disk_usage, DiskUsage};
 
 use crate::parse::git::parse_git_status;
-use crate::parse::history::group_history;
+use crate::parse::history::{group_history, HistoryGroup};
 use crate::parse::paths::project_dir_name;
+use crate::parse::search::Query;
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
 use crate::parse::transcript::parse_transcript;
 use serde::Serialize;
@@ -45,6 +48,12 @@ pub struct Resumable {
     pub summary: Option<String>,
     #[serde(skip)]
     pub source_file: Option<PathBuf>,
+    /// Set while searching: the session matched the query.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub matched: bool,
+    /// The line of the session that matched.
+    #[serde(rename = "matchLine", skip_serializing_if = "Option::is_none")]
+    pub match_line: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -68,6 +77,9 @@ pub struct Stats {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionsResponse {
+    /// The text searched for, when the request carried one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
     pub running: Vec<Session>,
     pub pinned: Vec<Resumable>,
     pub resumable: Vec<Resumable>,
@@ -84,7 +96,23 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse {
+/// The conversation file of a past Claude session.
+pub(crate) fn transcript_file(ctx: &Ctx, g: &HistoryGroup) -> PathBuf {
+    ctx.claude_dir
+        .join("projects")
+        .join(project_dir_name(g.cwd.as_deref().unwrap_or("")))
+        .join(format!("{}.jsonl", g.sid))
+}
+
+/// A manual rename, else the animal name.
+pub(crate) async fn claude_name(ctx: &Ctx, g: &HistoryGroup) -> String {
+    super::lookup::custom_title(&ctx.claude_dir, g.cwd.as_deref().unwrap_or(""), &g.sid)
+        .await
+        .unwrap_or_else(|| super::names::session_name("Claude", g.cwd.as_deref().unwrap_or("?"), &g.sid))
+}
+
+/// With `query`, `resumable` holds the matches among all past sessions, and every card says whether it matched.
+pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query>) -> SessionsResponse {
     let panes_out = ctx
         .runner
         .run("tmux", &["list-panes", "-a", "-F", PANE_FORMAT], "tmux list-panes")
@@ -116,7 +144,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
                 provider: Some("terminal".into()), native_terminal: None, browser: false,
                 rc_link: None, rc_unavailable: true,
                 git: git.as_deref().map(parse_git_status), working: false, last_message: None, sid: None,
-                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false,
+                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false, matched: false,
             }));
             continue;
         }
@@ -140,7 +168,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
                 provider: Some("opencode".into()), native_terminal: Some(s.native_terminal), browser: false,
                 rc_link: super::opencode::link(ctx, &p.name).await, rc_unavailable: s.rc_unavailable,
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0, last_message: s.last_message, sid: s.sid,
-                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(),
+                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(), matched: false,
             }));
             continue;
         }
@@ -167,7 +195,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0,
                 last_message: s.last_message, sid: s.sid,
                 cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms,
-                external: false, chat: s.native_terminal && s.chat_sock.is_some(),
+                external: false, chat: s.native_terminal && s.chat_sock.is_some(), matched: false,
             }));
             continue;
         }
@@ -275,6 +303,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
             cpu_sample_age_ms: cpu_state.cpu_sample_age_ms,
             external: false,
             chat: true,
+            matched: false,
         }));
     }
     // Stable: equal times keep tmux's name order instead of flickering.
@@ -301,6 +330,12 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
 
     let pane_pids: HashSet<i32> = panes.iter().map(|p| p.pid).collect();
     running.extend(external_sessions(ctx, &rows, &pane_pids, now).await);
+    if let Some(q) = query {
+        for row in &mut running {
+            let branch = row.git.as_ref().map_or("", |git| git.branch.as_str());
+            row.matched = q.matches([row.display_name.as_deref().unwrap_or(""), folder(Some(&row.dir)), branch]);
+        }
+    }
 
     let running_sids: HashSet<String> = running.iter().filter_map(|r| r.sid.clone()).collect();
     let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
@@ -309,41 +344,46 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
         Default::default()
     });
 
+    let hidden = |sid: &str| {
+        running_sids.contains(sid) || ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(sid)
+    };
+    let groups = group_history(&hist);
+    // Every past session, on the page or not, is a fill-in candidate so that search can match its
+    // summary. Paths only: the worker reads each transcript once, never this refresh.
+    let mut fill: Vec<(f64, Candidate)> = groups
+        .iter()
+        .filter(|g| !hidden(&g.sid))
+        .map(|g| (g.ts, Candidate { source: transcript_file(ctx, g), claude: true }))
+        .collect();
     let mut resumable = Vec::new();
     let mut ordinary = 0;
     let mut candidates = 0;
     // Scan three candidates per entry wanted, so ghosts (history without a
     // transcript) and abandoned starts do not starve the list.
-    for g in group_history(&hist) {
+    for g in groups {
         let pinned = pins.contains(&g.sid);
+        let mut hit = None;
+        if let Some(q) = query {
+            if hidden(&g.sid) { continue; }
+            hit = claude_hit(ctx, q, &g).await;
+            // A search spends no budget on what does not match.
+            if hit.is_none() && !pinned { continue; }
+        }
         if !pinned {
             if ordinary >= limit || candidates >= limit.saturating_mul(3) { continue; }
             candidates += 1;
         }
-        if running_sids.contains(&g.sid)
-            || ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(&g.sid)
-        {
+        if hidden(&g.sid) {
             continue;
         }
-        let file = ctx
-            .claude_dir
-            .join("projects")
-            .join(project_dir_name(g.cwd.as_deref().unwrap_or("")))
-            .join(format!("{}.jsonl", g.sid));
+        let file = transcript_file(ctx, &g);
         let Some(t) = ctx.transcripts.get(&file).await else { continue };
         if t.assistant_count < 3 {
             continue;
         }
         let model = t.model.as_deref().and_then(model_alias).map(str::to_owned);
         if !pinned { ordinary += 1; }
-        let cwd = g.cwd.as_deref().unwrap_or("?");
-        let display_name = super::lookup::custom_title(
-            &ctx.claude_dir,
-            g.cwd.as_deref().unwrap_or(""),
-            &g.sid,
-        )
-        .await
-        .or_else(|| Some(super::names::session_name("Claude", cwd, &g.sid)));
+        let display_name = Some(claude_name(ctx, &g).await);
         resumable.push(Resumable {
             display_name,
             sid: g.sid,
@@ -357,22 +397,38 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
             variant: None,
             summary: None,
             source_file: Some(file),
+            matched: hit.is_some(),
+            match_line: hit.and_then(|h| h.line),
         });
     }
 
-    resumable.extend(super::codex::history(ctx).await.into_iter().filter(|s| {
-        !running_sids.contains(&s.sid)
-            && !ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(&s.sid)
-    }));
-    resumable.extend(super::opencode::history(ctx, RESUMABLE_CEILING).await.into_iter().filter(|s| {
-        !running_sids.contains(&s.sid)
-            && !ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(&s.sid)
-    }));
+    let mut others = super::codex::history(ctx).await;
+    others.extend(super::opencode::history(ctx).await);
+    for mut s in others {
+        if hidden(&s.sid) { continue; }
+        if let Some(source) = s.source_file.as_ref().filter(|p| p.is_absolute()) {
+            fill.push((s.ts, Candidate { source: source.clone(), claude: false }));
+        }
+        if let Some(q) = query {
+            let hit = other_hit(ctx, q, &s).await;
+            if hit.is_none() && !pins.contains(&s.sid) { continue; }
+            s.matched = hit.is_some();
+            s.match_line = hit.and_then(|h| h.line);
+        }
+        resumable.push(s);
+    }
     resumable.sort_by(|a, b| b.ts.total_cmp(&a.ts));
     let (mut pinned, mut resumable): (Vec<_>, Vec<_>) = resumable.into_iter().partition(|s| pins.contains(&s.sid));
     resumable.truncate(limit);
     super::summaries::SummaryCache::attach(ctx, &mut pinned).await;
-    super::summaries::SummaryCache::attach(ctx, &mut resumable).await;
+    // A search lists many sessions; none of them may queue a model job.
+    match query {
+        Some(_) => super::summaries::SummaryCache::attach_saved(ctx, &mut resumable).await,
+        None => super::summaries::SummaryCache::attach(ctx, &mut resumable).await,
+    }
+    // After `attach`, so what is on screen is queued first.
+    fill.sort_by(|a, b| b.0.total_cmp(&a.0));
+    super::summaries::SummaryCache::fill_in(ctx, fill.into_iter().map(|(_, c)| c).collect());
     for session in pinned.iter_mut().chain(resumable.iter_mut()) {
         if session.summary.is_none()
             && session.model_id.as_deref().is_some_and(|m| m.starts_with("codex"))
@@ -401,6 +457,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize) -> SessionsResponse 
     }
 
     SessionsResponse {
+        query: query.map(|q| q.text().to_string()),
         running,
         pinned,
         resumable,
@@ -468,14 +525,14 @@ mod tests {
         std::fs::write(d.join("history.jsonl"), hist).unwrap();
         std::fs::write(d.join("cdash-pins.json"), r#"["eee"]"#).unwrap();
         for _ in 0..2 {
-            let r = serde_json::to_value(collect_sessions(&ctx_for(d.clone()), 1).await).unwrap();
+            let r = serde_json::to_value(collect_sessions(&ctx_for(d.clone()), 1, None).await).unwrap();
             assert_eq!(r["pinned"][0]["sid"], "eee");
             assert_eq!(r["pinned"].as_array().unwrap().len(), 1);
             assert_eq!(r["resumable"][0]["sid"], "aaa");
             assert_eq!(r["resumable"].as_array().unwrap().len(), 1);
         }
         std::fs::write(d.join("cdash-pins.json"), r#"["aaa","bbb","ccc","eee"]"#).unwrap();
-        let r = serde_json::to_value(collect_sessions(&ctx_for(d), 1).await).unwrap();
+        let r = serde_json::to_value(collect_sessions(&ctx_for(d), 1, None).await).unwrap();
         assert_eq!(r["pinned"].as_array().unwrap().len(), 4);
         assert_eq!(r["resumable"][0]["sid"], "ddd", "pins must not exhaust the ordinary scan budget");
     }
@@ -491,11 +548,11 @@ mod tests {
                 {"sid":"codex-pinned", "dir":"/work", "title":"old", "ts":100,
                  "model":null, "effort":null}
             ])).unwrap()));
-        let r = serde_json::to_value(collect_sessions(&ctx, 1).await).unwrap();
+        let r = serde_json::to_value(collect_sessions(&ctx, 1, None).await).unwrap();
         assert_eq!(r["pinned"][0]["sid"], "codex-pinned");
         assert_eq!(r["resumable"][0]["sid"], "aaa");
         ctx.purged.lock().unwrap().insert("codex-pinned".into());
-        let r = serde_json::to_value(collect_sessions(&ctx, 1).await).unwrap();
+        let r = serde_json::to_value(collect_sessions(&ctx, 1, None).await).unwrap();
         assert_eq!(r["pinned"], serde_json::json!([]));
     }
 
@@ -508,15 +565,47 @@ mod tests {
         let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");
         let ctx = ctx_with_path(d.clone(), path);
         *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), vec![]));
-        let r = serde_json::to_value(collect_sessions(&ctx, 1).await).unwrap();
+        let r = serde_json::to_value(collect_sessions(&ctx, 1, None).await).unwrap();
         assert_eq!(r["running"][0]["sid"], "aaa");
         assert_eq!(r["pinned"], serde_json::json!([]));
         assert_eq!(r["resumable"], serde_json::json!([]));
         fake_tmux(&d, "");
-        let r = serde_json::to_value(collect_sessions(&ctx, 1).await).unwrap();
+        let r = serde_json::to_value(collect_sessions(&ctx, 1, None).await).unwrap();
         assert_eq!(r["running"], serde_json::json!([]));
         assert_eq!(r["pinned"][0]["sid"], "aaa");
         assert_eq!(r["resumable"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn sessions_without_a_summary_beyond_the_page_are_handed_to_the_fill_in() {
+        let d = tempdir("fill-in");
+        let (new, short, old) = (seed(&d, "new", "/p/a", 300, 3), seed(&d, "short", "/p/b", 250, 2), seed(&d, "old", "/p/c", 200, 3));
+        std::fs::write(d.join("history.jsonl"), format!("{new}{short}{old}")).unwrap();
+        fake_tmux(&d, "");
+        let bin = crate::chat::tmux_io::tests::install_stub(&d, "node", &format!("#!/bin/sh\necho \"$3\" >> '{}/log'\nexit 1\n", d.display()));
+        let ctx = ctx_with_path(d.clone(), format!("{bin}:/usr/bin:/bin"));
+        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), vec![]));
+
+        // A page of one: only `new` is on screen, yet `old` must still get its summary.
+        collect_sessions(&ctx, 1, None).await;
+
+        let logged = || -> Vec<String> {
+            std::fs::read_to_string(d.join("log"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|payload| payload["kind"] == "summary")
+                .map(|payload| Path::new(payload["source"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        for _ in 0..200 {
+            if logged().contains(&"old.jsonl".to_string()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // The on-screen job first; `short` is skipped by the worker's turn check before `old` runs.
+        assert_eq!(logged(), vec!["new.jsonl", "old.jsonl"]);
     }
 
     #[tokio::test]
@@ -527,7 +616,7 @@ mod tests {
         let b = seed(&d, "bbb", "/p/shallow", 200, 2);
         std::fs::write(d.join("history.jsonl"), format!("{a}{b}")).unwrap();
 
-        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         let sids: Vec<&str> = r.resumable.iter().map(|x| x.sid.as_str()).collect();
         assert_eq!(sids, vec!["aaa"]);
     }
@@ -544,7 +633,7 @@ mod tests {
         std::fs::write(&f, body).unwrap();
         std::fs::write(d.join("history.jsonl"), a).unwrap();
 
-        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         assert_eq!(r.resumable[0].model.as_deref(), Some("opus"));
         assert_eq!(r.resumable[0].effort.as_deref(), Some("xhigh"));
         assert_eq!(r.resumable[0].model_id.as_deref(), Some("opus"));
@@ -565,7 +654,7 @@ mod tests {
         )
         .unwrap();
 
-        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         assert_eq!(
             r.resumable[0].display_name.as_deref(),
             Some("[Claude] deep · renamed")
@@ -581,7 +670,7 @@ mod tests {
             "{\"sessionId\":\"ghost\",\"project\":\"/p\",\"timestamp\":1,\"display\":\"x\"}\n",
         )
         .unwrap();
-        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         assert!(r.resumable.is_empty());
     }
 
@@ -593,7 +682,7 @@ mod tests {
         std::fs::write(d.join("history.jsonl"), a).unwrap();
         let ctx = ctx_for(d);
         ctx.purged.lock().unwrap().insert("ccc".to_string());
-        assert!(collect_sessions(&ctx, RESUMABLE_MAX).await.resumable.is_empty());
+        assert!(collect_sessions(&ctx, RESUMABLE_MAX, None).await.resumable.is_empty());
     }
 
     #[tokio::test]
@@ -607,9 +696,9 @@ mod tests {
         }
         std::fs::write(d.join("history.jsonl"), hist).unwrap();
         let ctx = ctx_for(d);
-        let page = collect_sessions(&ctx, RESUMABLE_MAX).await.resumable;
+        let page = collect_sessions(&ctx, RESUMABLE_MAX, None).await.resumable;
         assert_eq!(page.len(), RESUMABLE_MAX);
-        let more = collect_sessions(&ctx, RESUMABLE_MAX * 2).await.resumable;
+        let more = collect_sessions(&ctx, RESUMABLE_MAX * 2, None).await.resumable;
         assert_eq!(more.len(), RESUMABLE_MAX * 2);
         assert_eq!(more[..RESUMABLE_MAX], page[..], "a bigger limit extends the list, never reorders it");
     }
@@ -627,7 +716,7 @@ mod tests {
                 {"sid":"codex-missing", "dir":"/work", "title":"unused", "ts":200,
                  "model":null, "effort":null, "rollout_path":d.join("missing.jsonl")}
             ])).unwrap()));
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(r.resumable.len(), 2);
         assert_eq!(r.resumable[0].prompts, vec!["Fix the dashboard"]);
         assert!(r.resumable[1].prompts.is_empty());
@@ -639,7 +728,7 @@ mod tests {
         let d = tempdir("prompt-fallback");
         let a = seed(&d, "ddd", "/p", 300, 3);
         std::fs::write(d.join("history.jsonl"), a).unwrap();
-        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         assert_eq!(r.resumable[0].prompts, vec!["do the thing"]);
         assert!(serde_json::to_value(&r.resumable[0]).unwrap().get("title").is_none());
     }
@@ -648,7 +737,7 @@ mod tests {
     async fn the_response_serializes_with_nodes_field_names() {
         let d = tempdir("shape");
         std::fs::write(d.join("history.jsonl"), "").unwrap();
-        let mut r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let mut r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         r.stats.battery = None;
         let j = serde_json::to_string(&r).unwrap();
         assert!(j.contains("\"running\":"));
@@ -667,7 +756,7 @@ mod tests {
     async fn the_root_disk_is_always_reported() {
         let d = tempdir("disks");
         std::fs::write(d.join("history.jsonl"), "").unwrap();
-        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
         assert_eq!(r.stats.disks[0].mount, if cfg!(target_os = "android") { "/data" } else { "/" });
         assert!(r.stats.disks[0].total_kb > 0);
     }
@@ -699,7 +788,7 @@ mod tests {
         std::fs::write(d.join("history.jsonl"), "").unwrap();
         let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000|terminal|/proj");
         let ctx = ctx_with_path(d, path);
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(r.running.len(), 1);
         let t = &r.running[0];
         assert_eq!((t.provider.as_deref(), t.model.as_deref()), (Some("terminal"), Some("Terminal")));
@@ -719,7 +808,7 @@ mod tests {
         let path = fake_tmux(&d, "cdash-a-1200-abc|4242|1785050000||/proj\n\
                                  cdash-b-1200-abc|4343|1785050100|terminal|/proj\n\
                                  cdash-c-1200-abc|4444|1785050200|terminal|/proj");
-        let r = collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await;
         let names: Vec<_> = r.running.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["cdash-a-1200-abc", "cdash-c-1200-abc", "cdash-b-1200-abc"]);
     }
@@ -730,11 +819,11 @@ mod tests {
         std::fs::write(d.join("history.jsonl"), "").unwrap();
         std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"s-9","cwd":"/proj"}"#).unwrap();
         let old = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");      // created long ago
-        let r = collect_sessions(&ctx_with_path(d.clone(), old), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_with_path(d.clone(), old), RESUMABLE_MAX, None).await;
         assert!(r.running[0].rc_unavailable && r.running[0].rc_link.is_none() && r.running[0].chat);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let young = fake_tmux(&d, &format!("cdash-test-1200-abc|4242|{now}||/proj"));
-        let r = collect_sessions(&ctx_with_path(d, young), RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx_with_path(d, young), RESUMABLE_MAX, None).await;
         assert!(!r.running[0].rc_unavailable, "still inside the window: keep waiting");
     }
 
@@ -745,10 +834,10 @@ mod tests {
         std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"s-9","cwd":"/proj"}"#).unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let ctx = ctx_with_path(d.clone(), fake_tmux(&d, &format!("cdash-test-1200-abc|4242|{now}||/proj")));
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert!(r.remote_control && !r.running[0].rc_unavailable, "on by default: a new session waits");
         crate::collect::settings::set_remote_control(&d, false).await.unwrap();
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert!(!r.remote_control && r.running[0].rc_unavailable && r.running[0].chat);
     }
 
@@ -764,7 +853,7 @@ mod tests {
         let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");
         let ctx = ctx_with_path(d, path);
 
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(r.running.len(), 1);
         assert_eq!(r.running[0].name, "cdash-test-1200-abc");
         assert_eq!(r.running[0].dir, "/proj");
@@ -792,7 +881,7 @@ mod tests {
             {"sid":"ses_live","dir":"/proj","ts":1000,"display_name":"Live","model":"fixture/model","model_label":"Fixture","variant":"deep","prompts":[],"source_file":null},
             {"sid":"ses_saved","dir":"/proj","ts":900,"display_name":"Saved","model":"fixture/model","model_label":"Fixture","variant":"deep","prompts":["Resume work"],"source_file":null}
         ])).unwrap()));
-        let response = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let response = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(response.running[0].provider.as_deref(), Some("opencode"));
         assert!(response.running[0].working);
         assert_eq!(response.running[0].variant.as_deref(), Some("deep"));
@@ -801,7 +890,7 @@ mod tests {
         let mut with_chat = state.clone();
         with_chat["chat_sock"] = "/tmp/x/chat.sock".into();
         std::fs::write(root.join("cdash-test-1200-abc.native"), with_chat.to_string()).unwrap();
-        let chatty = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let chatty = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(serde_json::to_value(&chatty.running[0]).unwrap()["chat"], true);
         assert_eq!(response.resumable.len(), 1);
         assert_eq!(response.resumable[0].sid, "ses_saved");
@@ -827,7 +916,7 @@ mod tests {
             let ctx = ctx_with_path(d, path);
             *ctx.opencode_threads.lock().await = Some((std::time::Instant::now(), Vec::new()));
             *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), Vec::new()));
-            let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+            let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
             assert_eq!(r.running[0].display_name.as_deref(), Some("Renamed"), "{tool}");
         }
     }
@@ -851,7 +940,7 @@ mod tests {
         let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");
         let ctx = ctx_with_path(d, path);
 
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(
             r.running[0].display_name.as_deref(),
             Some("[Claude] proj · renamed")
@@ -874,7 +963,7 @@ mod tests {
         let ctx = ctx_for(d);
         save_title(&ctx, &project.join("aaa.jsonl"), TITLE);
         save_title(&ctx, &project.join("bbb.jsonl"), TITLE);
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(r.resumable[0].display_name.as_deref(), Some("Renamed by hand"));
         assert_eq!(r.resumable[1].display_name.as_deref(), Some("[Claude] deep · Fix model menu flicker"));
 
@@ -888,7 +977,7 @@ mod tests {
         let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/proj");
         let ctx = ctx_with_path(d, path);
         save_title(&ctx, &transcript, TITLE);
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(r.running[0].display_name.as_deref(), Some("[Claude] proj · Fix model menu flicker"));
 
         // Running Codex and OpenCode panes, whose rename store the bridge seeds with the animal.
@@ -911,7 +1000,7 @@ mod tests {
             let threads = serde_json::json!([{"sid":SID, "dir":"/proj", "ts":1.0, "rollout_path":conversation}]);
             *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(threads).unwrap()));
             save_title(&ctx, &conversation, TITLE);
-            let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+            let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
             assert_eq!(r.running[0].display_name, Some(format!("[{label}] proj · Fix model menu flicker")), "{tool}");
         }
     }
@@ -930,7 +1019,7 @@ mod tests {
         for unavailable in [false, true] {
             state["rc_unavailable"] = unavailable.into();
             std::fs::write(root.join("cdash-test-1200-abc.native"), state.to_string()).unwrap();
-            let response = collect_sessions(&ctx, RESUMABLE_MAX).await;
+            let response = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
             let card = serde_json::to_value(&response.running[0]).unwrap();
             assert_eq!(card.get("rcUnavailable"), unavailable.then_some(&serde_json::Value::Bool(true)));
             assert!(card.get("rc_unavailable").is_none());
@@ -938,7 +1027,7 @@ mod tests {
         }
         state["chat_sock"] = "/tmp/x/chat.sock".into();
         std::fs::write(root.join("cdash-test-1200-abc.native"), state.to_string()).unwrap();
-        let card = serde_json::to_value(&collect_sessions(&ctx, RESUMABLE_MAX).await.running[0]).unwrap();
+        let card = serde_json::to_value(&collect_sessions(&ctx, RESUMABLE_MAX, None).await.running[0]).unwrap();
         assert_eq!(card["chat"], true);
         let _ = std::fs::remove_dir_all(d);
     }
@@ -958,7 +1047,7 @@ mod tests {
         let ctx = ctx_with_path(d, path);
 
         assert!(ctx.meta_get("cdash-memo-1200-xyz").is_none());
-        collect_sessions(&ctx, RESUMABLE_MAX).await;
+        collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert_eq!(
             ctx.meta_get("cdash-memo-1200-xyz").unwrap().rc_link.as_deref(),
             Some("https://claude.ai/code/session_memo"),
@@ -983,7 +1072,7 @@ mod tests {
         let ctx = ctx_with_path(d, path);
         *ctx.opencode_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(serde_json::json!([])).unwrap()));
 
-        let r = collect_sessions(&ctx, RESUMABLE_MAX).await;
+        let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         let card = |pid| r.running.iter().find(|s| s.pid == pid).unwrap();
         assert_eq!(card(4242).dir, "/saved", "the card shows the provider's saved dir");
         assert!(card(4242).browser, "the flag follows the pane path /proj");
@@ -1000,10 +1089,213 @@ mod tests {
             name: "x".into(), dir: "/x".into(), pid: 1, uptime_sec: 0,
             model: None, effort: None, variant: None, provider: None, native_terminal: None, browser: false, rc_link: None, rc_unavailable: false, git: None, working: false,
             last_message: None, sid: None, cpu: None, rss_kb: 0,
-            cpu_sample_age_ms: 0, external: false, chat: false,
+            cpu_sample_age_ms: 0, external: false, chat: false, matched: false,
         };
         let j = serde_json::to_string(&s).unwrap();
         assert!(!j.contains("external"));
         assert!(!j.contains("browser"), "an unflagged row omits the key");
+    }
+
+    /// A history line: what `said` typed into session `sid`.
+    fn typed(sid: &str, cwd: &str, ts: i64, said: &str) -> String {
+        format!("{}\n", serde_json::json!({"sessionId": sid, "project": cwd, "timestamp": ts, "display": said}))
+    }
+
+    /// A session with a transcript on disk, and the history line that says `said`.
+    fn said(dir: &Path, sid: &str, cwd: &str, ts: i64, said: &str) -> String {
+        seed(dir, sid, cwd, ts, 3);
+        typed(sid, cwd, ts, said)
+    }
+
+    async fn found(ctx: &Arc<Ctx>, q: Option<&str>) -> serde_json::Value {
+        let q = q.and_then(Query::parse);
+        serde_json::to_value(collect_sessions(ctx, 20, q.as_ref()).await).unwrap()
+    }
+
+    /// A running session `run`, pinned `p1` and `p2`, and an ordinary `r1`.
+    async fn busy(tag: &str) -> Arc<Ctx> {
+        let d = tempdir(tag);
+        let hist = said(&d, "run", "/work/alpha", 500, "alpha run")
+            + &said(&d, "p1", "/p", 400, "alpha plan")
+            + &said(&d, "p2", "/p", 300, "beta plan")
+            + &said(&d, "r1", "/r", 200, "gamma notes");
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        std::fs::write(d.join("cdash-pins.json"), r#"["p1","p2"]"#).unwrap();
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"run","cwd":"/work/alpha"}"#).unwrap();
+        let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/work/alpha");
+        let ctx = ctx_with_path(d, path);
+        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), vec![]));
+        *ctx.opencode_threads.lock().await = Some((std::time::Instant::now(), vec![]));
+        ctx
+    }
+
+    #[tokio::test]
+    async fn a_search_finds_a_session_older_than_the_newest_100() {
+        let d = tempdir("search-old");
+        let mut hist = String::new();
+        for i in 0..130 {
+            hist.push_str(&seed(&d, &format!("s{i:03}"), &format!("/w{i}"), 1000 + i, 3));
+        }
+        // ts 1000 keeps s000 the oldest session, so a match is found well past the newest 100.
+        hist.push_str(&typed("s000", "/w0", 1000, "make the codec fall back to H.264"));
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let r = found(&ctx_for(d), Some("CODEC")).await;
+        assert_eq!(r["query"], "CODEC");
+        assert_eq!(r["resumable"].as_array().unwrap().len(), 1);
+        assert_eq!(r["resumable"][0]["sid"], "s000");
+        assert_eq!(r["resumable"][0]["matched"], true);
+        assert_eq!(r["resumable"][0]["matchLine"], "make the codec fall back to H.264");
+    }
+
+    #[tokio::test]
+    async fn a_search_matches_pasted_text() {
+        let d = tempdir("search-paste");
+        std::fs::create_dir_all(d.join("paste-cache")).unwrap();
+        std::fs::write(d.join("paste-cache/0123456789abcdef.txt"), "the codec notes").unwrap();
+        seed(&d, "s1", "/p", 300, 3);
+        let line = serde_json::json!({
+            "sessionId": "s1", "project": "/p", "timestamp": 300, "display": "see [Pasted text #1 +1 lines]",
+            "pastedContents": {"1": {"id": 1, "type": "text", "contentHash": "0123456789abcdef"}},
+        });
+        std::fs::write(d.join("history.jsonl"), format!("{line}\n")).unwrap();
+        let r = found(&ctx_for(d), Some("codec notes")).await;
+        assert_eq!(r["resumable"].as_array().unwrap().len(), 1);
+        assert_eq!(r["resumable"][0]["sid"], "s1");
+        assert_eq!(r["resumable"][0]["matchLine"], "the codec notes");
+    }
+
+    #[tokio::test]
+    async fn a_paste_placeholder_is_not_searched_and_never_the_matched_line() {
+        let d = tempdir("search-placeholder");
+        std::fs::create_dir_all(d.join("paste-cache")).unwrap();
+        std::fs::write(d.join("paste-cache/0123456789abcdef.txt"), "TB of logs").unwrap();
+        std::fs::write(d.join("paste-cache/fedcba9876543210.txt"), "a 2 TB disk").unwrap();
+        let mut hist = String::new();
+        // Its only "2" is in the placeholder; the paste has the "TB".
+        for (sid, cwd, ts, hash) in [("s1", "/alpha", 300, "0123456789abcdef"), ("s2", "/beta", 200, "fedcba9876543210")] {
+            seed(&d, sid, cwd, ts, 3);
+            hist.push_str(&serde_json::json!({
+                "sessionId": sid, "project": cwd, "timestamp": ts, "display": "see [Pasted text #1 +22 lines]",
+                "pastedContents": {"1": {"id": 1, "type": "text", "contentHash": hash}},
+            }).to_string());
+            hist.push('\n');
+        }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let r = found(&ctx_for(d), Some("2 TB")).await;
+        let hits = r["resumable"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0]["sid"].as_str(), hits[0]["matchLine"].as_str()), (Some("s2"), Some("a 2 TB disk")));
+    }
+
+    #[tokio::test]
+    async fn codex_and_opencode_sessions_match_on_typed_text_and_saved_summary() {
+        const C: [&str; 3] = [
+            "0123abcd-0123-4567-89ab-0123456789c1",
+            "0123abcd-0123-4567-89ab-0123456789c2",
+            "0123abcd-0123-4567-89ab-0123456789c3",
+        ];
+        let d = tempdir("search-others");
+        std::fs::write(d.join("history.jsonl"), "").unwrap();
+        let codex = |said: &str| format!(
+            r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"UserMessage","content":"{said}"}}}}}}"#
+        );
+        let files: Vec<PathBuf> = ["c1", "c2", "c3", "oc"].iter().map(|n| d.join(format!("{n}.jsonl"))).collect();
+        std::fs::write(&files[0], codex("codec in codex")).unwrap();
+        std::fs::write(&files[1], codex("nothing relevant")).unwrap();
+        std::fs::write(&files[2], codex("nothing relevant either")).unwrap();
+        std::fs::write(&files[3], r#"{"type":"user","message":{"content":"codec in opencode"}}"#).unwrap();
+        let ctx = ctx_for(d);
+        super::super::summaries::save_summary(&ctx, &files[1], "This session makes the streaming codec fall back to H.264 when the browser lacks AV1 support.");
+        let codex_rows = (0..3).map(|i| serde_json::json!({"sid": C[i], "dir": "/work", "ts": 300 - i, "rollout_path": files[i]}));
+        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(codex_rows.collect()).unwrap()));
+        *ctx.opencode_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(serde_json::json!([
+            {"sid": "ses_oc", "dir": "/work", "ts": 100, "display_name": "Fixture", "model": null, "model_label": null, "variant": null, "prompts": [], "source_file": files[3]},
+        ])).unwrap()));
+
+        let r = found(&ctx, Some("codec")).await;
+        let sids: Vec<&str> = r["resumable"].as_array().unwrap().iter().map(|s| s["sid"].as_str().unwrap()).collect();
+        assert_eq!(sids, [C[0], C[1], "ses_oc"]);
+        assert_eq!(r["resumable"][0]["matchLine"], "codec in codex");
+        assert_eq!(r["resumable"][2]["matchLine"], "codec in opencode");
+        assert!(r["resumable"][1]["summary"].as_str().unwrap().contains("codec"), "a saved summary is shown, not queued");
+    }
+
+    fn resumable_sids(r: &serde_json::Value) -> Vec<&str> {
+        r["resumable"].as_array().unwrap().iter().map(|s| s["sid"].as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_search_matches_the_project_folder_as_the_card_shows_it() {
+        const CODEX: &str = "0123abcd-0123-4567-89ab-0123456789c1";
+        let d = tempdir("search-folder");
+        std::fs::write(d.join("history.jsonl"), said(&d, "s1", "/home/node/alpha", 300, "do the thing")).unwrap();
+        let rollout = d.join("rollout.jsonl");
+        std::fs::write(&rollout, r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":"nothing relevant"}}}"#).unwrap();
+        let ctx = ctx_for(d);
+        let row = serde_json::json!([{"sid": CODEX, "dir": "/home/node/alpha", "ts": 200, "rollout_path": rollout}]);
+        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), serde_json::from_value(row).unwrap()));
+        assert_eq!(resumable_sids(&found(&ctx, Some("alpha")).await), ["s1", CODEX]);
+        assert!(resumable_sids(&found(&ctx, Some("node")).await).is_empty(), "a parent folder is not on the card");
+    }
+
+    #[tokio::test]
+    async fn a_claude_session_is_found_by_its_name_its_branch_or_its_saved_summary_alone() {
+        let d = tempdir("search-fields");
+        let mut hist = String::new();
+        for (sid, cwd, ts) in [("s1", "/gamma", 300), ("s2", "/delta", 200), ("s3", "/omega", 100)] {
+            hist.push_str(&said(&d, sid, cwd, ts, "do the thing"));
+        }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let file = |cwd: &str, sid: &str| d.join("projects").join(project_dir_name(cwd)).join(format!("{sid}.jsonl"));
+        let titled = d.join("projects").join(project_dir_name("/gamma")).join("s1");
+        std::fs::create_dir_all(&titled).unwrap();
+        std::fs::write(titled.join("custom-title.json"), r#"{"customTitle":"zebrafish"}"#).unwrap();
+        let on_branch = file("/delta", "s2");
+        let body = std::fs::read_to_string(&on_branch).unwrap();
+        std::fs::write(&on_branch, format!("{{\"type\":\"user\",\"gitBranch\":\"feat/quokka\",\"message\":{{\"content\":\"hi\"}}}}\n{body}")).unwrap();
+        let ctx = ctx_for(d.clone());
+        super::super::summaries::save_summary(&ctx, &file("/omega", "s3"), "This session looks into a narwhal that keeps turning up in the traces of the nightly job and works out why it does.");
+
+        for (word, sid) in [("zebrafish", "s1"), ("quokka", "s2"), ("narwhal", "s3")] {
+            assert_eq!(resumable_sids(&found(&ctx, Some(word)).await), [sid], "{word}");
+        }
+    }
+
+    #[tokio::test]
+    async fn running_and_pinned_stay_complete_with_matches_marked() {
+        let ctx = busy("search-busy").await;
+        let r = found(&ctx, Some("alpha")).await;
+        assert_eq!(r["running"][0]["matched"], true);
+        let pinned = r["pinned"].as_array().unwrap();
+        assert_eq!(pinned.iter().map(|s| s["sid"].as_str().unwrap()).collect::<Vec<_>>(), ["p1", "p2"]);
+        assert_eq!((pinned[0]["matched"].as_bool(), pinned[0]["matchLine"].as_str()), (Some(true), Some("alpha plan")));
+        assert!(pinned[1].get("matched").is_none() && pinned[1].get("matchLine").is_none());
+        assert_eq!(r["resumable"], serde_json::json!([]), "a running session is never a result");
+
+        let r = found(&ctx, Some("zzz")).await;
+        assert_eq!(r["running"].as_array().unwrap().len(), 1);
+        assert!(r["running"][0].get("matched").is_none());
+        assert_eq!(r["pinned"].as_array().unwrap().len(), 2);
+        assert!(r["pinned"].as_array().unwrap().iter().all(|s| s.get("matched").is_none()));
+        assert_eq!(r["resumable"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn without_a_query_the_response_has_no_search_fields() {
+        let ctx = busy("search-none").await;
+        let r = collect_sessions(&ctx, 20, None).await;
+        assert_eq!((r.running.len(), r.pinned.len(), r.resumable.len()), (1, 2, 1));
+        let s = serde_json::to_string(&r).unwrap();
+        assert!(!s.contains("\"query\"") && !s.contains("\"matched\"") && !s.contains("\"matchLine\""));
+    }
+
+    #[tokio::test]
+    async fn a_purged_session_is_not_a_search_result() {
+        let d = tempdir("search-purged");
+        std::fs::write(d.join("history.jsonl"), said(&d, "s1", "/p", 300, "the thing")).unwrap();
+        let ctx = ctx_for(d);
+        assert_eq!(found(&ctx, Some("thing")).await["resumable"][0]["sid"], "s1");
+        ctx.purged.lock().unwrap().insert("s1".into());
+        assert_eq!(found(&ctx, Some("thing")).await["resumable"], serde_json::json!([]));
     }
 }

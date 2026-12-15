@@ -17,7 +17,7 @@ function statsRenderer() {
     document: { activeElement: null, querySelectorAll: () => [] },
     esc: s => s, fmtKb: String, fmtReset: String,
     runningCard: () => '', resumableCard: () => '',
-    resLimit: 20, lastRes: [], lastPinned: [],
+    resLimit: 20, query: '', lastRes: [], lastPinned: [],
     markChatCards: () => {}, retitleOverlays: () => {}, paintRemoteControl: () => {}, remoteControl: true,
   };
   runInNewContext(`${statTile}\n${render}; this.render = render;`, context);
@@ -255,7 +255,7 @@ test('polling preserves expanded summaries and keyboard focus by session ID', ()
   };
   const context = {
     $: id => id === '#pinned' ? { querySelectorAll: () => [] } : container,
-    lastRes: [{ sid: 'one' }, { sid: 'two' }], lastPinned: [], resLimit: 20,
+    lastRes: [{ sid: 'one' }, { sid: 'two' }], lastPinned: [], resLimit: 20, searching: false,
     resumableCard: () => '', document: { activeElement: { closest: () => before[0] } },
   };
   runInNewContext(`${render}; renderResumable();`, context);
@@ -440,7 +440,7 @@ test('pinned summaries retain expansion and keyboard focus during polling', () =
   const resumable = { querySelectorAll: () => [] };
   const context = {
     $: id => id === '#pinned' ? pinned : resumable,
-    lastPinned: [{ sid: 'pinned' }], lastRes: [{ sid: 'history' }], resLimit: 1,
+    lastPinned: [{ sid: 'pinned' }], lastRes: [{ sid: 'history' }], resLimit: 1, searching: false,
     resumableCard: (s, pin) => `${s.sid}:${pin}`,
     document: { activeElement: { closest: () => detail } },
   };
@@ -461,7 +461,7 @@ test('a newly running conversation leaves inactive sections without disturbing a
     $: id => nodes[id] ||= {},
     document: { activeElement: { closest: () => ({ dataset: { sid: 'two' } }) },
       querySelectorAll: () => [{ dataset: { resume: 'one' }, closest: () => card }] },
-    lastPinned: [{ sid: 'one' }], lastRes: [],
+    lastPinned: [{ sid: 'one' }], lastRes: [], query: '',
     esc: String, fmtKb: String, runningCard: () => '',
     statTile: () => '', renderResumable: () => { painted = true; },
     markChatCards: () => {}, retitleOverlays: () => {}, paintRemoteControl: () => {}, remoteControl: true,
@@ -490,7 +490,7 @@ test('summary expansion follows a conversation when it moves between inactive se
       $: id => nodes[id], document: { activeElement: null },
       lastPinned: destination === '#pinned' ? [{ sid: 'one' }] : [],
       lastRes: destination === '#resumable' ? [{ sid: 'one' }] : [],
-      resLimit: 20, resumableCard: () => '',
+      resLimit: 20, searching: false, resumableCard: () => '',
     });
     assert.equal(detail.open, true, `summary stays expanded after moving to ${destination}`);
   }

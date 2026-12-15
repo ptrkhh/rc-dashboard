@@ -3,6 +3,7 @@ use crate::collect::ctx::Ctx;
 use crate::collect::places::read_places;
 use crate::collect::sessions::{collect_sessions, RESUMABLE_CEILING, RESUMABLE_MAX};
 use crate::collect::validate::{BadRequest, Refused};
+use crate::parse::search::Query as SearchQuery;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -51,7 +52,9 @@ pub async fn get_sessions(
         .and_then(|n| n.parse::<usize>().ok())
         .unwrap_or(RESUMABLE_MAX)
         .min(RESUMABLE_CEILING);
-    Json(collect_sessions(&ctx, limit).await).into_response()
+    // Text to match, never a pattern: the matcher trims and cuts it, and a blank one is no search.
+    let query = q.get("q").and_then(|text| SearchQuery::parse(text));
+    Json(collect_sessions(&ctx, limit, query.as_ref()).await).into_response()
 }
 
 /// SHA-256 of this executable, hex. The crate version stays put across
@@ -915,6 +918,16 @@ mod tests {
         assert!(v["resumable"].is_array());
         assert!(v["stats"]["ramTotalKb"].is_number());
         assert_eq!(v["remoteControl"], true, "on until someone switches it off");
+    }
+
+    #[tokio::test]
+    async fn a_query_over_the_bound_is_cut_not_rejected() {
+        let b = serve(cfg_for(tempdir("sessions-query"))).await.unwrap();
+        let get = |q: String| format!("http://{}/api/sessions?q={q}", b.addr);
+        let v: serde_json::Value = serde_json::from_str(&reqwest_get(&get("a".repeat(300))).await).unwrap();
+        assert_eq!(v["query"], "a".repeat(200));
+        let v: serde_json::Value = serde_json::from_str(&reqwest_get(&get("%20%20".into())).await).unwrap();
+        assert!(v.get("query").is_none(), "a blank query is no query");
     }
 
     #[tokio::test]

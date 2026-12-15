@@ -233,13 +233,13 @@ button, input, select, textarea { font: inherit; }
 }
 
 /* ---------- Fields ---------- */
-.cb-dir, .cb-trigger, .chat-form textarea, .chat-card-other, .chat-aside-q {
+.cb-dir, .cb-trigger, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q {
   color: var(--text); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: var(--r-md);
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
-:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q)::placeholder { color: var(--text-faint); }
-:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q):focus,
+:is(.cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q)::placeholder { color: var(--text-faint); }
+:is(.cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q):focus,
 .cb-trigger:focus-visible, .cb-trigger[aria-expanded="true"] {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -333,6 +333,19 @@ body:has(#health.bad) .stats-strip:empty { display: none; }
 .meter-fill.crit { background: var(--danger); }
 .stat-sub { margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
+/* ---------- Search ---------- */
+.search { position: relative; display: flex; margin-bottom: 16px; }
+.search input {
+  flex: 1; min-width: 0; height: var(--h-lg); padding: 0 44px 0 12px;
+  font: var(--fs-md) var(--font-ui); appearance: none;
+}
+.search input::-webkit-search-cancel-button { display: none; } /* the clear button below does it */
+.search .icon-btn {
+  position: absolute; right: 6px; top: 0; bottom: 0; margin: auto 0;
+  height: var(--h-sm); min-height: var(--h-sm); min-width: var(--h-sm);
+}
+#search-note { margin: -4px 0 16px; color: var(--text-muted); font-size: var(--fs-md); }
+
 /* ---------- Sections ---------- */
 .section { margin-bottom: 32px; }
 /* Nothing pinned: no heading over an empty box. */
@@ -419,6 +432,8 @@ body:has(#health.bad) #running:empty::before {
   color: var(--text-muted); font-size: var(--fs-md);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
 }
+/* The words that matched a search: like .prompts, but whole, since a long message is the match. */
+.match-line { color: var(--text-muted); font-size: var(--fs-md); overflow-wrap: anywhere; }
 
 /* Resume pickers reuse the launcher's .cb-select dropdown, sized down for a card. */
 .pick { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
@@ -1041,7 +1056,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 
 /* iOS zooms the page when a field under 16px takes focus. */
 @media (pointer: coarse) {
-  .cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
+  .cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
 
 /* Wide windows: the dashboard folds into a narrow left column and chat sits on
