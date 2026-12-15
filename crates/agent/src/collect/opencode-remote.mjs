@@ -385,10 +385,11 @@ export function formAsk(form) {
 }
 
 // answers: { <key>: { choices, text } } -> { <key>: "text" | ["a", "b"] }
+// A card picks labels; OpenCode checks values, which an MCP choice keeps apart from its labels.
 export function formAnswer(form, answers) {
   return Object.fromEntries(form.fields.map(f => {
     const a = answers?.[f.key], text = typeof a?.text === 'string' ? a.text.trim() : '';
-    const choices = Array.isArray(a?.choices) ? a.choices : [];
+    const choices = (Array.isArray(a?.choices) ? a.choices : []).map(c => f.options?.find(o => (o.label ?? o.value) === c)?.value ?? c);
     return [f.key, f.type === 'multiselect' ? [...choices, ...(text ? [text] : [])] : text || choices[0] || ''];
   }));
 }

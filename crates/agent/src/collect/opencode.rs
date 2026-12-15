@@ -320,8 +320,12 @@ pub async fn snapshot(ctx: &Ctx, name: &str, pid: i32) -> Option<OpenCodeSession
     let base = root(ctx);
     let state: OpenCodeSession =
         serde_json::from_str(&read_if(&base.join(format!("{name}.json"))).await?).ok()?;
-    let native: OpenCodeSession =
-        serde_json::from_str(&read_if(&base.join(format!("{name}.native"))).await?).ok()?;
+    // The bridge writes `.native` seconds after launch, once OpenCode is up. Until then the
+    // pane is still OpenCode, without chat: read as Claude, its chat hub never got ready.
+    let Some(native) = read_if(&base.join(format!("{name}.native"))).await else {
+        return state.pid.is_none_or(|p| p == pid).then_some(state);
+    };
+    let native: OpenCodeSession = serde_json::from_str(&native).ok()?;
     if native.pid != Some(pid)
         || native.sid.is_none()
         || native.sid != state.sid
@@ -735,6 +739,24 @@ mod tests {
         )
         .unwrap();
         assert!(snapshot(&ctx, "cdash-test", 42).await.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_starting_opencode_pane_is_opencode_without_chat_never_claude() {
+        let (dir, ctx) = fixture("starting", true);
+        install_stub(&dir, "tmux", "#!/bin/sh\necho '42||'\n"); // pane pid 42, not a bare terminal
+        std::fs::create_dir_all(root(&ctx)).unwrap();
+        // What launch() writes before tmux starts the bridge; `.native` follows once OpenCode is up.
+        std::fs::write(root(&ctx).join("cdash-test.json"), r#"{"sid":"ses_a","dir":"/tmp","native_terminal":true}"#).unwrap();
+        let s = snapshot(&ctx, "cdash-test", 42).await.expect("still OpenCode while its bridge starts");
+        assert_eq!((s.sid.as_deref(), s.chat_sock), (Some("ses_a"), None));
+        assert!(crate::chat::hub_for(&ctx, "cdash-test").await.is_err(), "no chat until the bridge serves it");
+        assert!(ctx.chats.lock().await.is_empty(), "no Claude hub is kept for the pane");
+        // The bridge wrote its pid, not `.native` yet: an old pane's state never claims a new pane.
+        std::fs::write(root(&ctx).join("cdash-test.json"), r#"{"sid":"ses_a","dir":"/tmp","pid":42}"#).unwrap();
+        assert!(snapshot(&ctx, "cdash-test", 42).await.is_some());
+        assert!(snapshot(&ctx, "cdash-test", 99).await.is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
