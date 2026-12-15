@@ -33,7 +33,7 @@ jobs:
       - name: Release version stamp keeps the lock file valid
         run: |
           GITHUB_REF=refs/tags/v0.0.0-check scripts/stamp-version.sh
-          cargo metadata --locked --offline --format-version 1 >/dev/null
+          cargo metadata --locked --format-version 1 >/dev/null
           git checkout -- Cargo.toml Cargo.lock
 
   docker:
