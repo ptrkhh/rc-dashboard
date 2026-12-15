@@ -126,6 +126,12 @@ jobs:
 
   release-matrix:
     runs-on: ubuntu-latest
+    # A release's agents offer remote access through the relay in docs/relay.md;
+    # branch and PR builds leave it off.
+    env:
+      CDASH_RELAY_DOMAIN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_RELAY_DOMAIN || '' }}
+      CDASH_ACCOUNT_URL: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_ACCOUNT_URL || '' }}
+      CDASH_ACCOUNT_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CDASH_ACCOUNT_KEY || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -176,5 +182,10 @@ jobs:
         run: |
           for arch in x86_64 aarch64; do
             mv "cdash-agent-$arch-unknown-linux-musl/cdash-agent" "cdash-agent-linux-$arch"
+          done
+          # An agent built without the relay cannot link; v0.13.0-preview.2's did.
+          domain='${{ vars.CDASH_RELAY_DOMAIN }}'
+          for f in cdash-agent-linux-x86_64 cdash-agent-linux-aarch64; do
+            [[ -z $domain ]] || grep -qaF "$domain" "$f" || { echo "::error::$f was built without remote access"; exit 1; }
           done
           gh release upload "$GITHUB_REF_NAME" cdash-agent-linux-x86_64 cdash-agent-linux-aarch64 --clobber
