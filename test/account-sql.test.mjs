@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { freshDb, user, me, as, rpc } from './support/pglite.mjs';
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
-const CODE = /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/;
+const CODE = /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/;
 // The agent keeps a random secret and gives the service only its hash.
 const S1 = 'secret-one', S2 = 'secret-two';
 const H1 = sha(S1), H2 = sha(S2);

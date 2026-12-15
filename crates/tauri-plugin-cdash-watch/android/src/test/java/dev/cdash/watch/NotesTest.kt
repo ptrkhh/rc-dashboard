@@ -16,4 +16,10 @@ class NotesTest {
         assertEquals("Needs your answer", textFor("ask")); assertNull(textFor("later"))
         assertEquals(CHANNEL_REPLIES, channelFor("ask")); assertEquals(CHANNEL_REPLIES, channelFor("error")); assertEquals(CHANNEL_DONE, channelFor("done"))
     }
+    @Test fun answersMeanOpenEndedOrTryAgain() {
+        assertEquals(Outcome.OK, outcomeOf(200))
+        listOf(302, 307, 401, 403).forEach { assertEquals(Outcome.ENDED, outcomeOf(it)) }
+        listOf(404, 500, 502, 503).forEach { assertEquals(Outcome.RETRY, outcomeOf(it)) }
+        assertEquals("Open Workstation to reconnect", reconnectText("Workstation"))
+    }
 }

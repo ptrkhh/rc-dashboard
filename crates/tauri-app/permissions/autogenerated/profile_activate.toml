@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-profile-activate"
+description = "Enables the profile_activate command without any pre-configured scope."
+commands.allow = ["profile_activate"]
+
+[[permission]]
+identifier = "deny-profile-activate"
+description = "Denies the profile_activate command without any pre-configured scope."
+commands.deny = ["profile_activate"]

@@ -22,8 +22,15 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-# One destination, http://127.0.0.1:<port>, redirects disabled: no TLS, no h2.
-reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
+# rustls for the account service and the computers; `http::client` trusts only
+# the bundled public roots, never the OS store (no platform verifier to set up).
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+webpki-root-certs = "1"
+# PKCE for the account sign-in.
+getrandom = "0.4"
+base64 = "0.22"
+# The sign-in's loopback listener, and the one-refresh-at-a-time lock.
+tokio = { version = "1", features = ["net", "io-util", "sync", "time"] }
 
 # Two platforms link no agent, for the same reason: what the agent drives —
 # tmux, `claude`, /proc — lives somewhere else on them. On Windows that is a
@@ -36,16 +43,16 @@ cdash-agent = { path = "../agent" }
 # Desktop system notifications. 2.6+ needs tauri ^2.12.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-notification = "2.6"
-# The watcher sleeps between reconnects; tauri's runtime is tokio but does not re-export `time`.
-tokio = { version = "1", features = ["time"] }
 
 # Android notifications: a foreground service holding the agent's note stream.
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-cdash-watch = { path = "../tauri-plugin-cdash-watch" }
 
 # "test" only unifies into dev/test builds; release binaries never see it.
-# The test-only tokio features (runtime, macros) live here; the desktop
-# dependency above adds `time` for the notification watcher.
+# The test-only tokio features (runtime, macros) live here; the main
+# dependency above has the rest.
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# A fake account service for the sign-in tests.
+axum = "0.8.9"

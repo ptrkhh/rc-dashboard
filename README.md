@@ -130,7 +130,17 @@ Cloudflare Access is the only guard, so never publish port 23274. The published 
 
 Open the agent's address in your phone's browser and add the page to your home screen to install it as a web app. Turn on **Notifications on this device** to hear when a session finishes or needs you; browsers allow this over HTTPS or on 127.0.0.1.
 
-The desktop and Android apps talk to the agent on their own device. To reach a server, use a browser or the installed web app.
+The desktop and Android apps open the agent on their own device, and your computers through the relay (below). To reach any other server, use a browser or the installed web app.
+
+### Open it from anywhere
+
+Release builds can reach your computers through a relay, with no port to open. This is a preview and may not work everywhere yet.
+
+1. In the desktop or Android app, tap **Servers**, sign in with Google or GitHub in your browser, and choose **Add a computer**.
+2. On that computer, run the `cdash-agent link` command the app shows, or type the code into **Servers** in the app or **Remote access** in a browser. To link the computer you are using, tap **Add this computer** under This device in the app: it needs no code.
+3. Back in the app, tap **Open** next to the computer. The app opens it again the next time it starts. On a computer's page, **Servers** in the header opens that computer's entry, and **All servers** takes you back to the list.
+
+The relay's own page does the same in a browser. In the apps, notifications come from the server you are viewing only.
 
 ## How it compares
 

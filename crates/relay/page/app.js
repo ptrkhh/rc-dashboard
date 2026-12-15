@@ -263,7 +263,7 @@
     addBox.append(
       el('p', 'On the computer you want to add, run this in a terminal:'),
       el('code', `cdash-agent link ${code}`, { className: 'command' }),
-      el('p', "Or type this code into Remote access in that computer's dashboard:"),
+      el('p', "Or type this code into that computer's dashboard (Servers in the app, Remote access in a browser):"),
       el('code', code, { className: 'command' }),
       el('p', 'The code works once and expires in 10 minutes. The computer appears in the list above when it has linked.'),
     );

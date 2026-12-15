@@ -619,7 +619,14 @@ body:has(#health.bad) #running:empty::before {
 
 /* Agent setup (Android app only) and rename */
 .setup-body { padding: 0 16px 4px; overflow: auto; }
-#remote-body .setup-body:focus { outline: none; }
+#remote-body .setup-body:focus, #servers-body .setup-body:focus { outline: none; }
+.server-head { font-size: var(--fs-md); font-weight: 600; margin: 12px 0 6px; }
+.server-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+.server-name { flex: 1 1 10em; min-width: 0; overflow-wrap: anywhere; }
+.server-name .action { vertical-align: middle; } /* else the inline-flex button's baseline, the icon's bottom, sets the line and drops the name */
+.server-group { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.server-row .server-group { margin: 0; }
+.server-row + .server-group { margin-top: 8px; }
 .setup-lede { font-size: var(--fs-base); color: var(--text-muted); margin-bottom: 12px; }
 .setup-script {
   font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.5;

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -28,6 +29,9 @@ import org.json.JSONObject
 
 const val PREFS = "cdash-watch"
 const val PREF_BASE = "base"
+const val PREF_NAME = "name"
+private const val PREF_HOME = "home"
+const val EXTRA_RECONNECT = "cdash_reconnect"
 const val EXTRA_CHAT = "cdash_chat"
 const val EXTRA_TITLE = "cdash_title"
 private const val NOTIFICATIONS = "notifications"
@@ -35,6 +39,10 @@ private const val NOTIFICATIONS = "notifications"
 @InvokeArg
 class StartArgs {
     lateinit var base: String
+    /** The computer's name; none for this device's agent. */
+    var name: String? = null
+    /** The app's own page. */
+    var home: String? = null
 }
 
 @InvokeArg
@@ -103,6 +111,13 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // "Open <name> to reconnect": the app's own page opens the computer being viewed again, signing in on the way.
+        // A launch by the tap loads that page anyway.
+        if (intent.getBooleanExtra(EXTRA_RECONNECT, false)) {
+            val home = prefs().getString(PREF_HOME, null) ?: return
+            activity.runOnUiThread { webView?.loadUrl(home) }
+            return
+        }
         val (s, p) = openOf(intent) ?: return
         activity.runOnUiThread {
             webView?.evaluateJavascript(
@@ -152,11 +167,12 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun begin(invoke: Invoke) {
-        val base = invoke.parseArgs(StartArgs::class.java).base
+        val args = invoke.parseArgs(StartArgs::class.java)
         try {
-            prefs().edit().putString(PREF_BASE, base).apply()
+            // A null name removes the key: this device's agent.
+            prefs().edit().putString(PREF_BASE, args.base).putString(PREF_NAME, args.name).putString(PREF_HOME, args.home).apply()
             ContextCompat.startForegroundService(
-                activity, Intent(activity, WatchService::class.java).putExtra(PREF_BASE, base)
+                activity, Intent(activity, WatchService::class.java).putExtra(PREF_BASE, args.base).putExtra(PREF_NAME, args.name)
             )
             invoke.resolve()
         } catch (e: Exception) {
@@ -164,10 +180,19 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** A profile switch: point a running watch at the new agent, with no dialogs. */
+    /** Another server is being viewed: point a running watch at it, with no dialogs. */
     @Command
     fun retarget(invoke: Invoke) {
         if (prefs().getString(PREF_BASE, null) == null) invoke.resolve() else begin(invoke)
+    }
+
+    /**
+     * The service reads a computer's cookies from the WebView's store, which keeps them in memory for a while.
+     * Written out when the app leaves the screen, they are there for the service after Android restarts it.
+     */
+    @Suppress("OVERRIDE_DEPRECATION") // the replacement takes an AppCompatActivity, a library this plugin does not link
+    override fun onStop() {
+        CookieManager.getInstance().flush()
     }
 
     @Command

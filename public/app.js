@@ -9,6 +9,13 @@
 if (window.__cdashBooted) return;
 window.__cdashBooted = true;
 const $ = s => document.querySelector(s);
+// Confirmed: tauri.conf.json sets withGlobalTauri, so the runtime injects
+// window.__TAURI__ (and __TAURI_INTERNALS__ unconditionally) in the webview,
+// on the app's own page and on a computer's, and neither on the web.
+const isTauri = typeof window !== 'undefined' &&
+  ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+// web, bundled (the app's own page, talking to this device's agent) or remote (a computer's page in the app).
+const pageMode = cdashServers.pageMode({ isTauri, protocol: location.protocol, hostname: location.hostname });
 const MODELS = ['sonnet', 'opus', 'haiku', 'fable'].map(value => ({ value, label: `Claude ${value.charAt(0).toUpperCase() + value.slice(1)}` }));
 // A bare tmux shell for first-time setup (signing in to Claude, Codex, OpenCode).
 // Launcher only: it is never a resume choice.
@@ -50,8 +57,8 @@ const ICONS = {
   bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
   bellOff: svg('<path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M18.6 13A17 17 0 0 1 18 8a6 6 0 0 0-9.3-5"/><path d="M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M2 2l20 20"/>'),
   cloud: svg('<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>'),
+  servers: svg('<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
-  logout: svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>'),
   cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
 };
@@ -96,7 +103,8 @@ function applyMode(mode) {
   m.content = dark ? '#1a1917' : '#f2f0e9';
   document.head.appendChild(m);
   // The Android app draws behind the system bars and paints them to match. Other shells ignore the call.
-  try { globalThis.__TAURI__?.core?.invoke('system_bars', { dark })?.catch(() => {}); } catch {}
+  // Not `invoke`: the first call comes before it is defined.
+  if (pageMode === 'bundled') try { globalThis.__TAURI__?.core?.invoke('system_bars', { dark })?.catch(() => {}); } catch {}
 }
 $('#theme-toggle').onclick = () => {
   const next = MODES[(MODES.indexOf(themeMode()) + 1) % MODES.length];
@@ -288,12 +296,6 @@ function toast(msg, action) {
   toastTimer = setTimeout(() => t.classList.remove('show'), action ? 10000 : 4000); // time to reach the button
 }
 
-// Confirmed: tauri.conf.json sets withGlobalTauri, so the runtime injects
-// window.__TAURI__ (and __TAURI_INTERNALS__ unconditionally) in the webview
-// and neither on the web.
-const isTauri = typeof window !== 'undefined' &&
-  ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
-
 const invoke = (...a) => {
   const f = window.__TAURI__?.core?.invoke;
   if (!f) throw new Error('Tauri IPC unavailable (withGlobalTauri off?)');
@@ -317,7 +319,7 @@ function sessionLost() {
 }
 
 async function api(path, body) {
-  if (isTauri) {
+  if (pageMode === 'bundled') {
     let res;
     try {
       res = await invoke('api_request', { method: body ? 'POST' : 'GET', path, body });
@@ -741,7 +743,7 @@ let term = null; // { name, xterm, fit, ro, ws, ctrl, retry } while the overlay 
 
 // The webview cannot proxy a WebSocket through invoke, so it dials the agent.
 async function wsUrl(q) {
-  if (isTauri) return (await invoke('agent_base')).replace(/^http/, 'ws') + q;
+  if (pageMode === 'bundled') return (await invoke('agent_base')).replace(/^http/, 'ws') + q;
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${q}`;
 }
 
@@ -1463,7 +1465,7 @@ function openChat(name, title) {
   // Switching cards replaces the entry, so back always leaves chat in one step.
   history[already ? 'replaceState' : 'pushState']({ chat: name }, '');
   // Opening the chat answers the notification: clear it, ignoring failures.
-  if (isTauri) { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
+  if (pageMode !== 'web') { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
   else if ('serviceWorker' in navigator) navigator.serviceWorker.ready
     .then(r => r.getNotifications({ tag: name })).then(ns => ns.forEach(n => n.close())).catch(() => {});
   markChatCards();
@@ -1488,15 +1490,20 @@ wide.addEventListener('change', () => {
   if (!chatFull) poll();
 });
 
-/* Remote access: the dialog lives in remote.js and talks through api(). Through the relay a visitor also gets Sign out. */
+/* Remote access: the dialog lives in remote.js and talks through api(). In the app a computer's page reaches it through the Servers button. */
 cdashRemote.api = api;
 $('#remote-toggle').innerHTML = ICONS.link;
+$('#remote-toggle').hidden = pageMode !== 'web';
 $('#remote-toggle').onclick = () => cdashRemote.open();
 $('#remote-close').innerHTML = ICONS.x;
 $('#remote-close').onclick = () => $('#remote').close();
-$('#relay-signout').innerHTML = ICONS.logout;
-$('#relay-signout').onclick = () => cdashRemote.signOut().catch(e => toast(e.message));
-api('/api/remote').then(r => { $('#relay-signout').hidden = !r.via_relay; }).catch(() => {});
+$('#server-switch').innerHTML = ICONS.servers;
+$('#servers-close').innerHTML = ICONS.x;
+$('#servers-close').onclick = () => cdashServers.close();
+// Escape would leave an empty page when this device has no dashboard to show.
+$('#servers').addEventListener('cancel', e => { e.preventDefault(); cdashServers.close(); });
+Object.assign(cdashServers, { invoke, api, poll: () => poll(), icon: name => Object.assign(document.createElement('template'), { innerHTML: ICONS[name] }).content.firstElementChild });
+cdashServers.start(pageMode);
 
 /* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */
 let remoteControl = true;
@@ -1565,7 +1572,7 @@ window.cdashOpenChat = noteOpen;
     btn.innerHTML = on ? ICONS.bell : ICONS.bellOff;
     btn.setAttribute('aria-checked', String(on));
   };
-  const blocked = () => notifyBlocked({ tauri: isTauri, secure: window.isSecureContext,
+  const blocked = () => notifyBlocked({ tauri: pageMode !== 'web', secure: window.isSecureContext,
     push: 'PushManager' in window && 'serviceWorker' in navigator, permission: globalThis.Notification?.permission });
   const why = blocked();
   paint(false);
@@ -1574,10 +1581,11 @@ window.cdashOpenChat = noteOpen;
     btn.title = 'Notifications on this device';
     const reg = () => navigator.serviceWorker.ready;
     const post = sub => api('/api/push/subscribe', sub);
-    if (isTauri) {
-      const set = async on => { await invoke('notify_set', { on }); store.set(KEY, on ? '1' : '0'); paint(on); };
+    if (pageMode !== 'web') {
+      const set = async on => { await invoke('notify_set', { on }); paint(on); };
       btn.addEventListener('click', () => set(btn.getAttribute('aria-checked') !== 'true').catch(e => toast(String(e?.message ?? e))));
-      if (store.get(KEY) === '1') { paint(true); set(true).catch(() => {}); }
+      // The app keeps the switch for every server's page; until it has one, this page's own from before.
+      invoke('notify_get').then(on => { if (on ?? store.get(KEY) === '1') { paint(true); set(true).catch(() => {}); } }).catch(() => {});
       try { invoke('notify_take_open').then(o => { if (o) noteOpen(o.s, o.p); }).catch(() => {}); } catch {}
     } else {
       const toggle = async () => {
@@ -1821,7 +1829,7 @@ async function tick() {
     $('#health-label').textContent = 'Disconnected';
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
-    if (isTauri) hostPlatform().then(p => { if (SHELL[p]) showSetup(); });
+    if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
   }
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.
@@ -1999,7 +2007,7 @@ $('#agent-update').onclick = async () => {
   } catch {}
   showSetup('update', status);
 };
-if (isTauri) hostPlatform().then(p => { if (SHELL[p]) $('#agent-update').hidden = false; });
+if (pageMode === 'bundled') hostPlatform().then(p => { if (SHELL[p]) $('#agent-update').hidden = false; });
 
 function markConnected() {
   setupDismissed = false;
@@ -2034,17 +2042,17 @@ $('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
 poll();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
-// Registration lives here, not in an inline script, so it shares one isTauri.
+// Registration lives here, not in an inline script, so it shares one pageMode.
 // Both of sw.js's assumptions (same-origin /api/, http-cache semantics) break
 // in the Tauri webview.
-if (!isTauri && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (pageMode === 'web' && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 // A wry webview swallows target="_blank": the URL never reaches Android's
 // intent router, so https://claude.ai/code/<id> — a verified app link the
 // Claude app claims via pathAdvancedPattern "/code/[^/]+" — loads inside the
 // webview against its own empty cookie jar instead of handing off to the app.
 // open_external routes it through the OS, which is what makes the app link fire.
 // Delegated on body so it covers every external anchor, not just "Open in Claude".
-if (isTauri) document.body.addEventListener('click', e => {
+if (pageMode !== 'web') document.body.addEventListener('click', e => {
   const a = e.target.closest('a[target="_blank"]');
   if (!a?.href) return;
   e.preventDefault();

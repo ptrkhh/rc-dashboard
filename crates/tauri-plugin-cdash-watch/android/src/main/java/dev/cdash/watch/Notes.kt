@@ -22,5 +22,20 @@ fun textFor(kind: String): String? = when (kind) {
     else -> null
 }
 
+/** What an answer from `/api/notify` means. */
+enum class Outcome { OK, ENDED, RETRY }
+
+/**
+ * 200 streams; a redirect (to the relay's sign-in), 401 or 403 means the session on the computer ended; anything
+ * else (the relay's "not connected" page is a 5xx) waits for the backoff.
+ */
+fun outcomeOf(code: Int): Outcome = when (code) {
+    200 -> Outcome.OK
+    in 300..399, 401, 403 -> Outcome.ENDED
+    else -> Outcome.RETRY
+}
+
+fun reconnectText(name: String) = "Open $name to reconnect"
+
 /** Android sets importance per channel: answers and errors interrupt, finished turns do not. */
 fun channelFor(kind: String): String = if (kind == "done") CHANNEL_DONE else CHANNEL_REPLIES
