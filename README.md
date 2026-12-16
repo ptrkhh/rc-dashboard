@@ -160,12 +160,15 @@ Cloudflare and the relay operator can see traffic sent through the hosted relay.
 | **Coding agents** | Claude Code, Codex, OpenCode | Any terminal agent | Any terminal agent | Any terminal agent | Any terminal agent | Built-in and ACP agents |
 | **Headless host disk footprint** | 28 MiB | 29 MiB | 159 MiB | 180 MiB | 50 MiB | 515 MiB |
 | **Headless host idle memory** | 7.5 MiB | 16 MiB | 89 MiB | 496 MiB | 46 MiB | 331 MiB |
-| **Client disk footprint** | 290 MiB | 29 MiB (shared binary) | 1.1 MiB (HTTP cache) | 773 MiB | 204 MiB (macOS) | 689 MiB |
-| **Client idle memory** | 434 MiB | 7.4 MiB | 232 MiB (browser) | 571 MiB | Unmeasured (no Linux app) | 590 MiB |
+| **Client download (macOS DMG)** | 13 MiB | — | — | 266 MiB | 77 MiB | 249 MiB |
+| **Client disk footprint** | 33 MiB (macOS) | 29 MiB (shared binary) | Web only | 686 MiB (macOS) | 204 MiB (macOS) | 637 MiB (macOS) |
+| **Client idle memory (Linux)** | 366 MiB | 7.4 MiB | Web only | 560 MiB | Unmeasured (no Linux app) | 571 MiB |
 
-Footprints measured on Debian 12 (Linux x86-64) on 16 December 2026 unless noted. Package sizes are for unpacked releases, including bundled runtimes. Idle memory is the median of three samples around one minute after launch, using proportional set size (PSS) summed across the measured processes. The benchmarks used fresh profiles with no coding agents running. Figures exclude Docker images, coding-agent CLIs and existing user data.
+Footprints measured on 16 December 2026. On-disk package sizes include bundled runtimes. For desktop clients, disk footprint is the unpacked `.app` from the published DMG for Apple Silicon, including Rex's universal build. RC Dashboard uses the WebKit runtime included with macOS. [Tauri WebView documentation](https://v2.tauri.app/reference/webview-versions/#macos--ios)
 
-Host figures cover the headless service without connected clients or a linked relay. The Herdr World host includes both the World service and herdr-core on one machine. Client figures for RC Dashboard, Orca and T3 Code cover their AppImages, including bundled local services. The Herdr TUI uses the same binary on both sides, and its client memory covers the attached TUI process. Herdr World's web client figures measure the added HTTP cache and memory over a blank tab in Chromium 156. Rex client disk size is for the unpacked macOS app.
+Idle memory was measured on Debian 12 (Linux x86-64) using fresh profiles with no coding agents running. The figures are the median of three samples around one minute after launch, using proportional set size (PSS) summed across each app and its helper processes. Host figures cover the headless service without connected clients or a linked relay. The Herdr World host includes both the World service and herdr-core on one machine.
+
+Desktop memory includes bundled local services. It was measured using a native build of RC Dashboard from the release tag and the published DEBs for Orca and T3 Code. The Herdr TUI uses the same binary on both sides, and its client memory covers the attached TUI process. Figures exclude Docker images, coding-agent CLIs and existing user data.
 
 Releases measured were [RC Dashboard v0.13.0](https://github.com/ptrkhh/rc-dashboard/releases/tag/v0.13.0), [Herdr TUI v0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5), [Herdr World v0.4.0](https://github.com/IvoryHeart/herdr-world/releases/tag/v0.4.0) with [herdr-core v0.1.23](https://releases.herdr.dev/core/0.1.23/manifest.json), [Orca v1.4.311](https://github.com/stablyai/orca/releases/tag/v1.4.311), [Rex v1.0.1 for Linux](https://www.superlogical.com/rex/docs/linux/installation) and [v1.0.0 for macOS](https://dl.superlogical.com/public/rex-app/stable/Rex-1.0.0-2275.dmg), and [T3 Code v0.1.16](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16).
 
