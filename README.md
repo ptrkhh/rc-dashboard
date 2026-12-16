@@ -146,24 +146,31 @@ Cloudflare and the relay operator can see traffic sent through the hosted relay.
 
 ## How it compares
 
-| | **RC Dashboard** | [Herdr TUI](https://herdr.dev/tui/) | [Orca](https://orca.dev) | [Rex](https://superlogical.com/rex) | [T3 Code](https://t3.codes) |
-|---|---|---|---|---|---|
-| **Client devices** (where you use it) | Web (PWA), Windows, Mac, Linux, Android | Windows, Mac, Linux, inside a terminal | Web, Windows, Mac, Linux, iPhone, Android | Mac, iPhone, iPad, Windows (alpha) | Web, Windows, Mac, Linux, iPhone, Android |
-| **Server devices** (where agents run) | Linux, Mac, Windows (WSL), Android (Termux), Docker | Linux, Mac, Windows | Linux, Mac, Windows | Linux, Mac, Windows, FreeBSD | Linux, Mac, Windows |
-| **Touch friendly** | Yes | No | Partial (iPhone & Android) | Partial (iPhone & iPad) | Partial (iPhone & Android) |
-| **Chat interface** | Yes | No | Yes | No | Yes |
-| **Terminal interface** | Yes | Yes | Yes | Yes | Yes |
-| **Watch and use the agent's web browser** | Yes | No | Yes | No | Yes |
-| **Continue in the Claude app** | Yes | No | No | No | No |
-| **Remote access through a built-in relay** | Yes, [web and apps](#open-it-from-anywhere) | No, [SSH](https://herdr.dev/tui/docs/how-to-work/) | Yes, [Orca Relay for mobile](https://orca.dev/docs/mobile#pairing) | Yes, [device pairing with direct connections when possible](https://www.superlogical.com/rex/docs/security/privacy#pairing) | Yes, [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/t3-connect-troubleshooting.md) |
-| **Account needed** | Only for relay access | No | For Orca Cloud features, including its relay | No | Only for T3 Connect |
-| **Coding agents** | Claude Code, Codex, OpenCode | Any terminal agent | Any terminal agent | Any terminal agent | Built-in and ACP agents |
-| **Headless host disk footprint** | 28 MiB | 29 MiB | 180 MiB | 50 MiB | 515 MiB |
-| **Headless host idle memory** | 7.5 MiB | 16 MiB | 496 MiB | 46 MiB | 331 MiB |
+| | **RC Dashboard** | [Herdr TUI](https://herdr.dev/tui/) | [Herdr World](https://herdr.world/) | [Orca](https://orca.dev) | [Rex](https://superlogical.com/rex) | [T3 Code](https://t3.codes) |
+|---|---|---|---|---|---|---|
+| **Client devices** (where you use it) | Web (PWA), Windows, Mac, Linux, Android | Windows, Mac, Linux, inside a terminal | Web (PWA) on desktop and mobile | Web, Windows, Mac, Linux, iPhone, Android | Mac, iPhone, iPad, Windows (alpha) | Web, Windows, Mac, Linux, iPhone, Android |
+| **Server devices** (where agents run) | Linux, Mac, Windows (WSL), Android (Termux), Docker | Linux, Mac, Windows | Linux, Mac, Windows via Herdr TUI or herdr-core | Linux, Mac, Windows | Linux, Mac, Windows, FreeBSD | Linux, Mac, Windows |
+| **Touch friendly** | Yes | No | Yes | Partial (iPhone & Android) | Partial (iPhone & iPad) | Partial (iPhone & Android) |
+| **Chat interface** | Yes | No | Yes, for [supported agents](https://herdr.world/tutorial/#chat) | Yes | No | Yes |
+| **Terminal interface** | Yes | Yes | Yes | Yes | Yes | Yes |
+| **Watch and use the agent's web browser** | Yes | No | No | Yes | No | Yes |
+| **Continue in the Claude app** | Yes | No | No | No | No | No |
+| **Remote access through a built-in relay** | Yes, [web and apps](#open-it-from-anywhere) | No, [SSH](https://herdr.dev/tui/docs/how-to-work/) | No, [Tailscale or SSH](https://github.com/IvoryHeart/herdr-world/blob/v0.4.0/docs/DEPLOYMENT.md#private-remote-access) | Yes, [Orca Relay for mobile](https://orca.dev/docs/mobile#pairing) | Yes, [device pairing with direct connections when possible](https://www.superlogical.com/rex/docs/security/privacy#pairing) | Yes, [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/t3-connect-troubleshooting.md) |
+| **Account needed** | Only for relay access | No | No, local password or token | For Orca Cloud features, including its relay | No | Only for T3 Connect |
+| **Coding agents** | Claude Code, Codex, OpenCode | Any terminal agent | Any terminal agent | Any terminal agent | Any terminal agent | Built-in and ACP agents |
+| **Headless host disk footprint** | 28 MiB | 29 MiB | 159 MiB | 180 MiB | 50 MiB | 515 MiB |
+| **Headless host idle memory** | 7.5 MiB | 16 MiB | 89 MiB | 496 MiB | 46 MiB | 331 MiB |
+| **Client download (macOS DMG)** | 13 MiB | — | — | 266 MiB | 77 MiB | 249 MiB |
+| **Client disk footprint** | 33 MiB (macOS) | 29 MiB (shared binary) | Web only | 686 MiB (macOS) | 204 MiB (macOS) | 637 MiB (macOS) |
+| **Client idle memory (macOS)** | ~61 MB | ~5.8 MB | Web only | ~620 MB | ~60 MB | ~420 MB |
 
-Footprints measured on Debian 12 (Linux x86-64) on 16 December 2026. Disk is the unpacked host release, including any bundled runtime. Idle memory is the median of three samples taken 50–60 seconds after launch, using proportional set size (PSS) summed across the server and its helper processes. Each server used a fresh profile without connected clients, active sessions or a linked relay. Figures exclude desktop apps, Docker images, coding-agent CLIs and user data.
+Footprints measured on 16 December 2026. On-disk package sizes include bundled runtimes. For desktop clients, disk footprint is the unpacked `.app` from the published DMG for Apple Silicon, including Rex's universal build. RC Dashboard uses the WebKit runtime included with macOS. [Tauri WebView documentation](https://v2.tauri.app/reference/webview-versions/#macos--ios)
 
-Host releases measured were [RC Dashboard v0.13.0](https://github.com/ptrkhh/rc-dashboard/releases/tag/v0.13.0), [Herdr TUI v0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5), [Orca Server v1.4.311](https://github.com/stablyai/orca/releases/tag/v1.4.311), [Rex v1.0.1](https://www.superlogical.com/rex/docs/linux/installation) and [T3 Code CLI v0.1.16](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16).
+Host idle memory was measured on Debian 12 (Linux x86-64), using proportional set size (PSS) summed across the headless service and its helpers. Host figures cover a fresh profile without connected clients, coding agents or a linked relay. The Herdr World host includes both the World service and herdr-core on one machine. The Herdr TUI disk figure is its Linux binary, shared by host and client.
+
+Client idle memory was measured on a GitHub-hosted macOS 15.8.3 Apple Silicon runner, using the macOS `footprint` tool's physical footprint summed across the app and its helpers, including system WebKit processes and bundled local services. It uses published macOS apps and the Herdr TUI client process, excluding its server and terminal emulator. The apps used fresh profiles with no coding agents running; Rex was on its initial onboarding screen, and the runner did not have tmux installed. Memory figures are the median of three samples around one minute after launch and are rounded. Figures exclude Docker images, coding-agent CLIs and existing user data.
+
+Releases measured were [RC Dashboard v0.13.0](https://github.com/ptrkhh/rc-dashboard/releases/tag/v0.13.0), [Herdr TUI v0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5), [Herdr World v0.4.0](https://github.com/IvoryHeart/herdr-world/releases/tag/v0.4.0) with [herdr-core v0.1.23](https://releases.herdr.dev/core/0.1.23/manifest.json), [Orca v1.4.311](https://github.com/stablyai/orca/releases/tag/v1.4.311), [Rex v1.0.1 for Linux](https://www.superlogical.com/rex/docs/linux/installation) and [v1.0.0 for macOS](https://dl.superlogical.com/public/rex-app/stable/Rex-1.0.0-2275.dmg), and [T3 Code v0.1.16](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16).
 
 ## Access and security
 
