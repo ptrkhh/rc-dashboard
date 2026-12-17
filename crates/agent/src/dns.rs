@@ -3,8 +3,8 @@
 //! The Termux agent is a static Linux (musl) program, and Android has no
 //! /etc/resolv.conf, so libc sends every lookup to a DNS server on 127.0.0.1
 //! that isn't there. Where that file is missing, the connections the agent makes
-//! to the internet look names up with hickory at Google's public DNS, which is
-//! also what reqwest's own hickory support falls back to.
+//! to the internet look names up with hickory at Google's public DNS (over
+//! TCP), which is also what reqwest's own hickory support falls back to.
 // shortcut: this bypasses the phone's own DNS settings (Private DNS, a VPN's DNS);
 // an agent built for Android itself would honour them, once its TLS no longer uses
 // the platform verifier (which needs Android's Java runtime).
@@ -26,12 +26,16 @@ fn own() -> Option<TokioResolver> {
 }
 
 fn google() -> Option<TokioResolver> {
-    let mut b = TokioResolver::builder_with_config(
-        ResolverConfig::udp_and_tcp(&GOOGLE),
-        TokioRuntimeProvider::default(),
-    );
+    let mut b =
+        TokioResolver::builder_with_config(google_config(), TokioRuntimeProvider::default());
     b.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     b.build().ok()
+}
+
+/// TCP only: some Wi-Fi drops UDP to outside DNS servers, and hickory moves
+/// to TCP only after a truncated UDP answer, never after a UDP timeout.
+fn google_config() -> ResolverConfig {
+    ResolverConfig::from_name_servers(GOOGLE.tcp().collect())
 }
 
 /// `builder`, looking names up the way this machine can.
@@ -78,6 +82,21 @@ impl reqwest::dns::Resolve for Hickory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_is_asked_over_tcp_only() {
+        use hickory_resolver::config::ProtocolConfig;
+        let servers = google_config().name_servers().to_vec();
+        assert!(!servers.is_empty());
+        for s in servers {
+            assert!(
+                s.connections
+                    .iter()
+                    .all(|c| matches!(c.protocol, ProtocolConfig::Tcp)),
+                "{s:?}"
+            );
+        }
+    }
 
     // "localhost" never leaves the machine: hickory answers it itself.
 
