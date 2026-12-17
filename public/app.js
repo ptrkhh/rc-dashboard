@@ -30,6 +30,39 @@ const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
 
+/* ---------- Native feel: what a touch screen expects of an app ---------- */
+const touch = matchMedia('(hover: none)'), calm = matchMedia('(prefers-reduced-motion: reduce)');
+// ponytail: navigator.vibrate is a plain motor pulse (the Android app declares VIBRATE for it). Kotlin's
+// performHapticFeedback through cdash-watch would match the system's own tick, on the app's own page only.
+const buzz = (ms = 8) => { try { navigator.vibrate?.(ms); } catch {} };
+/* Closes a screen inside a view transition: the browser keeps the screen's last picture,
+   which style.css slides away over the page already underneath. Elsewhere it just closes. */
+function leave(update) {
+  if (!touch.matches || calm.matches || !document.startViewTransition) return update();
+  document.startViewTransition(update).ready.catch(() => {}); // a skipped transition still ran the update
+}
+// Switches and the pin tick as they flip.
+document.addEventListener('click', e => { if (e.target.closest('[role="switch"], [data-pin]')) buzz(); });
+/* A card leaves at once, not after the server's answer and the poll after it: it fades, then
+   the cards after it close the gap. A failed action re-polls, which paints it back. */
+function dismiss(card) {
+  if (!card) return;
+  const rest = [...card.parentElement.children].filter(c => c !== card);
+  const gone = () => {
+    const was = new Map(rest.map(c => [c, c.getBoundingClientRect()]));
+    card.hidden = true; // not removed: an empty grid shows the loading placeholders
+    if (calm.matches) return;
+    for (const c of rest) {
+      const a = was.get(c), b = c.getBoundingClientRect();
+      if (a.top !== b.top || a.left !== b.left)
+        c.animate([{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px)` }, { transform: 'none' }], { duration: 250, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    }
+  };
+  card.inert = true;
+  if (calm.matches) return gone();
+  card.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(0.96)' }], { duration: 150, easing: 'ease-in', fill: 'forwards' }).finished.then(gone, gone);
+}
+
 /* ---------- Inline icons (stroke = currentColor, sized via CSS) ---------- */
 const svg = body => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
@@ -629,31 +662,35 @@ document.body.addEventListener('click', async e => {
   try {
     if (el.dataset.more !== undefined) { resLimit += 20; poll(); }
     else if (el.dataset.kill) {
-      if (armedKill === el.dataset.kill) { armedKill = null; await api('/api/kill', { name: el.dataset.kill }); poll(); }
-      else {
-        armedKill = el.dataset.kill; el.dataset.arm = '1'; el.textContent = 'Sure?';
+      if (armedKill === el.dataset.kill) {
+        armedKill = null; buzz(20);
+        dismiss(el.closest('.session'));
+        await api('/api/kill', { name: el.dataset.kill }); poll();
+      } else {
+        armedKill = el.dataset.kill; el.dataset.arm = '1'; el.textContent = 'Sure?'; buzz();
         setTimeout(() => { if (armedKill === el.dataset.kill) armedKill = null; delete el.dataset.arm; el.innerHTML = ICONS.x; }, 3000);
       }
     } else if (el.dataset.resume) {
-      el.disabled = true;
+      // Says so at once, and keeps saying it until the poll has moved the session to Running.
+      const label = el.querySelector('span');
+      el.disabled = true; el.ariaBusy = 'true'; label.textContent = 'Resuming…';
       const selection = resumePayload([...lastPinned, ...lastRes].find(s => s.sid === el.dataset.resume) || { sid: el.dataset.resume });
-      try { await api('/api/resume', selection); delete picks[el.dataset.resume]; poll(); }
-      finally { el.disabled = false; }
+      try { await api('/api/resume', selection); delete picks[el.dataset.resume]; await poll(); }
+      finally { el.disabled = false; el.ariaBusy = null; label.textContent = 'Resume'; } // a repainted list has dropped `el`
     } else if (el.dataset.rename) {
       openRename(el.dataset.rename);
     } else if (el.dataset.purge) {
+      dismiss(el.closest('.session'));
       if (lastPinned.some(s => s.sid === el.dataset.purge)) await api('/api/pin', { sid: el.dataset.purge, pinned: false });
       await api('/api/purge', { sid: el.dataset.purge }); poll();
     } else if (el.dataset.pin) {
-      const focused = document.activeElement === el;
-      el.disabled = true;
-      try {
-        await api('/api/pin', { sid: el.dataset.pin, pinned: el.getAttribute('aria-pressed') !== 'true' });
-        el.disabled = false;
-        if (focused && document.activeElement === document.body) el.focus({ preventScroll: true });
-        poll();
-      }
-      finally { el.disabled = false; }
+      if (el.dataset.busy) return;
+      // Flips at once; the poll then moves the card between Pinned and Resumable.
+      const pinned = el.getAttribute('aria-pressed') !== 'true';
+      el.setAttribute('aria-pressed', pinned); el.title = el.lastElementChild.textContent = pinned ? 'Unpin' : 'Pin';
+      el.dataset.busy = '1';
+      try { await api('/api/pin', { sid: el.dataset.pin, pinned }); poll(); }
+      finally { delete el.dataset.busy; }
     }
   } catch (err) { toast(err.message); poll(); } // re-arm even when the action failed
 });
@@ -866,8 +903,8 @@ function closeTerm() {
   t.unwatch?.();
   t.ro.disconnect();
   t.ws?.close();
-  t.xterm.dispose();
-  $('#term').hidden = true;
+  // The screen leaves with its last picture: the terminal goes after it is taken.
+  leave(() => { t.xterm.dispose(); if (!term) $('#term').hidden = true; });
   poll(); // the poll paused while the overlay was open
 }
 
@@ -883,6 +920,7 @@ $('#term-keys').addEventListener('pointerdown', e => {
   const b = e.target.closest('[data-key]');
   if (!b || !term) return;
   e.preventDefault();
+  buzz(); // a key, like the phone keyboard's
   const k = b.dataset.key;
   if (k === 'ctrl') return setCtrl(!term.ctrl);
   if (term.ctrl) setCtrl(false); // Ctrl applies to the next typed character only
@@ -1240,11 +1278,14 @@ function closeBrowser() {
   if (!v) return;
   browserView = null;
   v.ws?.close();
-  browserClearFrame(v); // with no view, every control turns off
-  $('#browser-input').value = '';
-  $('#browser-tabs').textContent = '';
-  $('#browser').hidden = true;
-  v.opener?.focus?.();
+  leave(() => {
+    browserClearFrame(v); // with no view, every control turns off
+    if (browserView) return; // opened again before the last picture was taken
+    $('#browser-input').value = '';
+    $('#browser-tabs').textContent = '';
+    $('#browser').hidden = true;
+    v.opener?.focus?.();
+  });
   poll(); // the poll paused while the overlay was open
 }
 
@@ -1409,6 +1450,7 @@ $('#browser-keys').addEventListener('mousedown', e => e.preventDefault());
 $('#browser-keys').addEventListener('click', e => {
   const b = e.target.closest('[data-bkey]');
   if (!b || !browserView) return;
+  buzz();
   const k = b.dataset.bkey;
   if (k === 'kbd') { if (browserReady()) $('#browser-input').focus(); return; }
   if (k === 'drag') return browserDrag(browserView, !browserView.drag);
@@ -1473,11 +1515,14 @@ function openChat(name, title) {
 
 function closeChat() {
   if (!cdashChat.isOpen()) return;
-  cdashChat.close();
-  document.body.classList.remove('chat-open');
   chatFull = false;
   chatOpenName = null;
-  markChatCards();
+  leave(() => {
+    if (chatOpenName) return; // another session's chat replaced this one meanwhile
+    cdashChat.close();
+    document.body.classList.remove('chat-open');
+    markChatCards();
+  });
   poll(); // the poll paused while a full-screen chat was open
 }
 
@@ -1848,7 +1893,7 @@ function poll() {
   clearTimeout(timer);
   gen++;
   bk = cdashBackoff.initial();
-  tick();
+  return tick(); // awaited where a button waits for the repaint
 }
 
 
