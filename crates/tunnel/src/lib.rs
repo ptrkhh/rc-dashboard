@@ -1,7 +1,12 @@
 //! Both ends of the relay tunnel: the opening's messages, close codes, signing, the
 //! pump that carries yamux bytes over a WebSocket, and the agent's side of the dial.
 
-use std::{fmt::Display, time::Duration};
+use std::{
+    fmt::Display,
+    future::{pending, poll_fn, Future},
+    pin::{pin, Pin},
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use futures_util::{SinkExt, StreamExt};
@@ -15,7 +20,7 @@ use ring::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
+    io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     net::TcpStream,
     sync::oneshot,
     task::JoinSet,
@@ -280,6 +285,50 @@ pub async fn open(
     Ok((ws, assigned.address))
 }
 
+/// `stream` as a pipe that takes what the tunnel has for it even while nobody reads
+/// the pipe. tokio-yamux hands a stream its frames through a queue of 8 and reads
+/// nothing more from the tunnel while one stream's queue is full, so one visitor who
+/// stops reading (a phone asleep with a chat open) would hold up every other stream.
+/// What waits here is still bounded by the stream's window (256 KiB): the window only
+/// reopens as the pipe is read.
+pub fn unstalled(stream: tokio_yamux::StreamHandle) -> DuplexStream {
+    let (ours, theirs) = duplex(CHUNK);
+    tokio::spawn(async move {
+        let (mut from_stream, mut to_stream) = tokio::io::split(stream);
+        let (mut from_pipe, mut to_pipe) = tokio::io::split(ours);
+        let down = async {
+            let mut buf = vec![0u8; CHUNK];
+            while let Ok(n @ 1..) = from_stream.read(&mut buf).await {
+                let mut write = pin!(to_pipe.write_all(&buf[..n]));
+                let wrote = poll_fn(|cx| {
+                    let wrote = write.as_mut().poll(cx);
+                    if wrote.is_pending() {
+                        // An empty read moves this stream's frames off the session's queue.
+                        let _ = Pin::new(&mut from_stream).poll_read(cx, &mut ReadBuf::new(&mut []));
+                    }
+                    wrote
+                })
+                .await;
+                if wrote.is_err() {
+                    return;
+                }
+            }
+            // The stream is over; the pipe's own end is what ends the task.
+            let _ = to_pipe.shutdown().await;
+            pending().await
+        };
+        let up = async {
+            let _ = tokio::io::copy(&mut from_pipe, &mut to_stream).await;
+            let _ = to_stream.shutdown().await;
+        };
+        tokio::select! {
+            () = down => {}
+            () = up => {}
+        }
+    });
+    theirs
+}
+
 /// Drives a yamux server session and serves each stream the relay opens as one
 /// HTTP/1.1 connection, upgrades included, with `router`. Returns when the session ends.
 pub async fn serve_streams(mut session: tokio_yamux::Session<DuplexStream>, router: axum::Router) {
@@ -292,7 +341,7 @@ pub async fn serve_streams(mut session: tokio_yamux::Session<DuplexStream>, rout
                 let service = TowerToHyperService::new(router.clone());
                 connections.spawn(async move {
                     let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
+                        .serve_connection(TokioIo::new(unstalled(stream)), service)
                         .with_upgrades()
                         .await;
                 });

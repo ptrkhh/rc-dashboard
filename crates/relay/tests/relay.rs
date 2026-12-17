@@ -415,8 +415,12 @@ async fn a_key_the_service_says_is_gone_is_forgotten() {
 }
 
 async fn open_ws(relay: &TestRelay) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    open_ws_at(relay, "/ws").await
+}
+
+async fn open_ws_at(relay: &TestRelay, path: &str) -> tokio_tungstenite::WebSocketStream<TcpStream> {
     let tcp = TcpStream::connect(relay.addr).await.unwrap();
-    let (ws, resp) = timeout(BOUND, tokio_tungstenite::client_async(format!("ws://{HOST_A}/ws"), tcp))
+    let (ws, resp) = timeout(BOUND, tokio_tungstenite::client_async(format!("ws://{HOST_A}{path}"), tcp))
         .await
         .unwrap()
         .expect("the upgrade goes through");
@@ -500,6 +504,38 @@ async fn a_request_keeps_its_place_until_its_answer_is_over() {
     drop(held);
     let (status, _, body) = visit_when_free(&mut v).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
+}
+
+#[tokio::test]
+async fn a_visitor_who_stops_reading_does_not_hold_up_the_computers_other_visitors() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    // Asks for an answer with no end and never reads it: a phone that went to sleep
+    // with a chat open.
+    let mut asleep = TcpStream::connect(relay.addr).await.unwrap();
+    asleep.write_all(format!("GET /flood HTTP/1.1\r\nhost: {HOST_A}\r\n\r\n").as_bytes()).await.unwrap();
+    // Long enough for every buffer between the computer and that visitor to fill.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let mut v = Visitor::open(&relay).await;
+    assert_eq!(v.get(HOST_A, "/").await.2, "host-1");
+}
+
+#[tokio::test]
+async fn a_socket_the_computer_stops_reading_does_not_hold_up_its_other_requests() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut ws = open_ws_at(&relay, "/deaf").await;
+    // Sends until nothing more fits anywhere between this visitor and the computer.
+    let _ = timeout(Duration::from_secs(2), async {
+        loop {
+            ws.send(Message::text("x".repeat(4096))).await.unwrap();
+        }
+    })
+    .await;
+
+    let mut v = Visitor::open(&relay).await;
+    assert_eq!(v.get(HOST_A, "/").await.2, "host-1");
 }
 
 #[tokio::test]
