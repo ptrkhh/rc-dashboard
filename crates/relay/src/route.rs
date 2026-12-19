@@ -205,7 +205,7 @@ async fn proxy(relay: &Relay, label: &str, mut control: Control, permit: OwnedSe
     prepare(&mut req, upgrade);
 
     let answer = async {
-        let stream = control.open_stream().await.ok()?;
+        let stream = cdash_tunnel::unstalled(control.open_stream().await.ok()?);
         let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Body>(TokioIo::new(stream)).await.ok()?;
         // An upgrade ends this task when the pipe takes over, so the pipe task holds the permit too.
         let held = permit.clone();
