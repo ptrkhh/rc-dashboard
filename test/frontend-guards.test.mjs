@@ -505,7 +505,7 @@ test('pin keeps keyboard focus unless the user focuses something else while savi
     const other = {};
     const document = { body, activeElement: null };
     const el = {
-      dataset: { pin: 'one' }, getAttribute: () => 'false',
+      dataset: { pin: 'one' }, getAttribute: () => 'false', setAttribute() {}, lastElementChild: {},
       set disabled(value) { if (value && document.activeElement === el) document.activeElement = body; },
       focus: () => { document.activeElement = el; },
     };
@@ -619,7 +619,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
   };
   const context = {
     $, document: doc, history, pageMode: tauri ? 'bundled' : 'web', invoke: async () => 'http://127.0.0.1:23274',
-    location: { protocol, host: 'dash.test' }, poll() {},
+    location: { protocol, host: 'dash.test' }, poll() {}, leave: update => update(), buzz() {},
     ICONS: new Proxy({}, { get: () => '' }),
     WebSocket: FakeWS, Image: FakeImage, Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
@@ -1458,4 +1458,64 @@ test('sizes and uptimes read in the largest sensible unit', () => {
   const GB = 1048576;
   assert.deepEqual([0.4, 13.4, 32, 612, 3400].map(g => context.fmtKb(g * GB)), ['410 MB', '13.4 GB', '32 GB', '612 GB', '3.3 TB']);
   assert.deepEqual([3, 2580, 4380, 400000].map(context.fmtUp), ['3s', '43m', '1h 13m', '4d 15h']);
+});
+
+test('hover looks apply only while the input is not a finger', () => {
+  // A touch screen counts a tap as a hover, and the tapped control kept its hover
+  // look until the next tap somewhere else: a web page's tell inside the app. The
+  // gate is the `touch` class on <html> (app.js), not a media query, so a touchscreen
+  // laptop is covered too.
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const gate = ':where(html:not(.touch)) ';
+  const loose = [];
+  let from = 0, depth = 0;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === '{') {
+      const prelude = css.slice(from, i).trim();
+      // a comma that is not inside parentheses starts the next selector
+      const bare = prelude.split(/,(?![^(]*\))/).map(s => s.trim()).filter(s => s.includes(':hover') && !s.startsWith(gate));
+      loose.push(...bare);
+      depth++;
+    } else if (ch === '}') depth--;
+    if (ch === '{' || ch === '}' || ch === ';') from = i + 1;
+  }
+  assert.equal(depth, 0, 'braces balance');
+  assert.deepEqual(loose, []);
+});
+
+test('the page follows the input in use: a finger is touch, a mouse is not', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const section = src.slice(src.indexOf('/* ---------- Native feel'), src.indexOf('// Switches and the pin tick'));
+  assert.ok(section.includes('function leave('), 'the Native feel section is found');
+  const run = hoverNone => {
+    const on = new Set(), listeners = {}, views = [];
+    const document = {
+      documentElement: { classList: { toggle: (c, f) => void (f ? on.add(c) : on.delete(c)), contains: c => on.has(c) } },
+      addEventListener: (t, f) => (listeners[t] ||= []).push(f),
+      startViewTransition: update => (views.push(update), { ready: Promise.resolve() }),
+    };
+    const context = { document, matchMedia: q => ({ matches: q.includes('hover: none') && hoverNone }) };
+    runInNewContext(`${section}\nthis.leave = leave;`, context);
+    const point = (t, pointerType) => listeners[t].forEach(f => f({ pointerType }));
+    return { on, point, views, leave: context.leave };
+  };
+  const phone = run(true);
+  assert.ok(phone.on.has('touch'), 'a phone starts as touch');
+  phone.point('pointermove', 'mouse');
+  assert.ok(!phone.on.has('touch'), 'a mouse plugged into it is a mouse');
+  phone.point('pointerdown', 'touch');
+  assert.ok(phone.on.has('touch'), 'and a tap is touch again');
+  let closed = 0;
+  phone.leave(() => closed++);
+  assert.deepEqual([closed, phone.views.length], [0, 1], 'touch closes a screen inside a view transition');
+
+  const laptop = run(false);
+  assert.ok(!laptop.on.has('touch'), 'a desktop starts as a mouse');
+  laptop.point('pointerdown', 'touch');
+  assert.ok(laptop.on.has('touch'), 'a finger on its touchscreen is touch');
+  laptop.point('pointermove', 'pen');
+  assert.ok(!laptop.on.has('touch'), 'a pen can hover, so it is not touch');
+  laptop.leave(() => closed++);
+  assert.deepEqual([closed, laptop.views.length], [1, 0], 'a mouse closes a screen at once');
 });

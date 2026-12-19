@@ -22,7 +22,7 @@ function dashboard(session = {}, overrides = {}) {
       return { running: running.map(s => ({ ...s })) };
     },
     render: data => rendered.push(data),
-    markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {},
+    markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {}, leave: update => update(),
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
     ...overrides,
