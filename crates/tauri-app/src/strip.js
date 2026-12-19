@@ -1,8 +1,9 @@
 /* A "‹ Servers" strip on a computer's pages that are not its dashboard (an
    error page, a sign-in on the way), so there is always a way back to the
    server list. The app runs it after each page load, with the placeholder on
-   the last line replaced by the bundled page's URL as a JSON string. */
-(function (bundled) {
+   the last line replaced by the strip's data as a JSON string. */
+(function (cdash) {
+  const bundled = cdash.bundled;
   function add() {
     if (document.querySelector('meta[name="cdash-dashboard"]') || document.getElementById('cdash-strip')) return;
     const host = document.createElement('div');
@@ -28,4 +29,4 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add, { once: true });
   else add();
-})(__BUNDLED__);
+})(__CDASH__);

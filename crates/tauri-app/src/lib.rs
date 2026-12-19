@@ -724,6 +724,12 @@ pub fn run() {
             notify::on_tap(app.handle());
             #[cfg(inproc_agent)]
             start_locked(&app.state::<ServerState>().0).map_err(std::io::Error::other)?;
+            // The tabs need a fresh list without the Servers list being opened first.
+            let h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = account::account_refresh(h.clone()).await;
+                servers::own_refresh(h).await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

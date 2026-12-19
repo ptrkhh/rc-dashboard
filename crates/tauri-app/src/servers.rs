@@ -13,6 +13,9 @@ use tauri::{AppHandle, Manager, Runtime, Url};
 const STORE: &str = "servers.json";
 /// Whether "This device" is in the list (Android and Windows; always on Linux and macOS).
 const LOCAL: &str = "local";
+/// This device's relay label, as its agent reports it, to find the account's
+/// own entry for this machine (`String`).
+const OWN: &str = "own";
 /// The account's computers as last listed (`Vec<account::Computer>`).
 pub const COMPUTERS: &str = "computers";
 /// The server being viewed: a computer's id, or [`THIS_DEVICE`].
@@ -50,6 +53,26 @@ pub async fn local_enabled<R: Runtime>(app: &AppHandle<R>, http: &reqwest::Clien
     let on = http.get(url).timeout(std::time::Duration::from_secs(1)).send().await.is_ok();
     let _ = set(app, LOCAL, Some(&on));
     on
+}
+
+/// Remembers this device's relay label from its agent, so the tabs show this
+/// machine once, as This device, even when its own account entry is in the list.
+pub async fn own_refresh<R: Runtime>(app: AppHandle<R>) {
+    let Ok(base) = crate::device_base(&app.state::<crate::ServerState>()) else { return };
+    let Ok(answer) = app
+        .state::<crate::ReqwestState>()
+        .0
+        .get(format!("{base}/api/remote"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    else {
+        return;
+    };
+    let Ok(v) = answer.json::<serde_json::Value>().await else { return };
+    // The agent answers `<label>.<relay-domain>`; servers.js takes the label the same way.
+    let label: Option<String> = v["address"].as_str().and_then(|a| a.split('.').next()).map(str::to_owned);
+    let _ = set(&app, OWN, label.as_ref());
 }
 
 /// What the server list shows.
@@ -206,9 +229,46 @@ pub fn go<R: Runtime>(app: &AppHandle<R>, to: Url) {
     }
 }
 
-/// The strip script with the bundled page's URL put in.
-fn strip(bundled: &Url) -> String {
-    include_str!("strip.js").replace("__BUNDLED__", &serde_json::Value::from(bundled.as_str()).to_string())
+/// The strip's data: the bundled page's URL, the server tabs, and the one on
+/// screen. A page that is neither the app's own nor a cached computer's gets
+/// no tabs; fewer than two servers get no tabs either.
+fn strip_data(page: &Url, home: &Url, local: bool, computers: Vec<Computer>, own: Option<&str>, domain: Option<&str>) -> serde_json::Value {
+    let on_home = same_origin(page, home);
+    let on_computer = domain.and_then(|d| {
+        computers.iter().find_map(|c| {
+            let origin = origin_of(&c.address, d)?;
+            same_origin(page, &origin.parse().ok()?).then_some(&c.id)
+        })
+    });
+    let mut tabs = Vec::new();
+    if on_home || on_computer.is_some() {
+        if local {
+            tabs.push(serde_json::json!({ "id": THIS_DEVICE, "name": "This device" }));
+        }
+        for c in &computers {
+            // This machine is listed once, as This device.
+            if local && own == Some(c.address.as_str()) {
+                continue;
+            }
+            tabs.push(serde_json::json!({ "id": c.id, "name": c.name }));
+        }
+        if tabs.len() < 2 {
+            tabs.clear();
+        }
+    }
+    let current = if on_home {
+        local.then(|| serde_json::Value::from(THIS_DEVICE))
+    } else {
+        on_computer
+            .filter(|id| tabs.iter().any(|t| t["id"].as_str() == Some(id.as_str())))
+            .map(|id| serde_json::Value::from(id.as_str()))
+    };
+    serde_json::json!({ "bundled": home.as_str(), "tabs": tabs, "current": current })
+}
+
+/// The strip script with the server data put in.
+fn strip(data: &serde_json::Value) -> String {
+    include_str!("strip.js").replace("__CDASH__", &data.to_string())
 }
 
 /// The relay page's `safeNext`: a path on the computer itself, else `/`.
@@ -268,8 +328,8 @@ async fn open_signed_in<R: Runtime>(app: AppHandle<R>, id: String, next: String)
     go(&app, to);
 }
 
-/// Keeps the relay's page out of the main window and puts the strip on a
-/// computer's pages.
+/// Keeps the relay's page out of the main window and puts the server tabs on
+/// every page the main window loads.
 pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("servers")
         .on_navigation(|webview, url| {
@@ -284,14 +344,21 @@ pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
             false
         })
         .on_page_load(|webview, payload| {
-            let url = payload.url();
-            if webview.label() != "main" || payload.event() != PageLoadEvent::Finished || !matches!(url.scheme(), "http" | "https") {
+            if webview.label() != "main" || payload.event() != PageLoadEvent::Finished {
                 return;
             }
-            let home = bundled(webview.app_handle());
-            if !same_origin(url, &home) {
-                let _ = webview.eval(strip(&home));
-            }
+            let app = webview.app_handle();
+            let home = bundled(app);
+            let own: Option<String> = get(app, OWN);
+            let data = strip_data(
+                payload.url(),
+                &home,
+                cfg!(inproc_agent) || get(app, LOCAL).unwrap_or(false),
+                crate::account::computers(app),
+                own.as_deref(),
+                relay_domain(app).as_deref(),
+            );
+            let _ = webview.eval(strip(&data));
         })
         .build()
 }
@@ -409,11 +476,45 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_gets_the_bundled_url_and_skips_the_dashboard() {
-        let s = super::strip(&"tauri://localhost/".parse().unwrap());
-        assert!(s.ends_with("})(\"tauri://localhost/\");\n"), "{s}");
-        assert!(!s.contains("__BUNDLED__"));
-        assert!(s.contains(r#"meta[name="cdash-dashboard"]"#) && !s.contains("innerHTML"));
+    fn the_strip_gets_the_tabs_of_known_pages_and_the_one_on_screen() {
+        use crate::account::Computer;
+        let home: tauri::Url = "tauri://localhost/".parse().unwrap();
+        let pc = |id: &str, name: &str, address: &str| Computer { id: id.into(), name: name.into(), address: address.into() };
+        let two = || vec![pc("A", "Laptop", "aaaaaaaaaa"), pc("B", "Work PC", "bbbbbbbbbb")];
+        let data = |page: &str, local: bool, list: Vec<Computer>, own: Option<&str>| {
+            super::strip_data(&page.parse().unwrap(), &home, local, list, own, Some("relay.test"))
+        };
+        let names = |v: &serde_json::Value| -> Vec<String> {
+            v["tabs"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        };
+
+        let v = data("tauri://localhost/#servers", true, two(), None);
+        assert_eq!(names(&v), ["This device", "Laptop", "Work PC"]);
+        assert_eq!((v["tabs"][0]["id"].as_str(), v["tabs"][1]["id"].as_str()), (Some("local"), Some("A")));
+        assert_eq!(v["current"], "local");
+        assert_eq!(v["bundled"], "tauri://localhost/");
+        assert!(!v.to_string().contains("aaaaaaaaaa"), "addresses stay out of the page");
+        assert_eq!(data("https://bbbbbbbbbb.relay.test/chat/x?y=1", true, two(), None)["current"], "B");
+        let phone = data("tauri://localhost/", false, two(), None);
+        assert_eq!(names(&phone), ["Laptop", "Work PC"]);
+        assert!(phone["current"].is_null());
+
+        // This machine's own account entry goes, but only while This device is in the list.
+        assert_eq!(names(&data("tauri://localhost/", true, two(), Some("aaaaaaaaaa"))), ["This device", "Work PC"]);
+        assert_eq!(names(&data("https://bbbbbbbbbb.relay.test/", false, two(), Some("aaaaaaaaaa"))), ["Laptop", "Work PC"]);
+
+        // One server: no tabs.
+        assert!(names(&data("tauri://localhost/", true, vec![pc("A", "Laptop", "aaaaaaaaaa")], Some("aaaaaaaaaa"))).is_empty());
+        assert!(names(&data("https://aaaaaaaaaa.relay.test/", false, vec![pc("A", "Laptop", "aaaaaaaaaa")], None)).is_empty());
+
+        // A page that is not the person's gets no names.
+        for other in ["https://evil.test/", "https://aaaaaaaaaa.relay.test.evil/", "http://aaaaaaaaaa.relay.test/", "about:blank"] {
+            let v = data(other, true, two(), None);
+            assert!(names(&v).is_empty() && v["current"].is_null(), "{other}");
+        }
+
+        let s = super::strip(&v);
+        assert!(!s.contains("__CDASH__") && s.ends_with(&format!("}})({v});\n")), "{s}");
         let same = |a: &str, b: &str| super::same_origin(&a.parse().unwrap(), &b.parse().unwrap());
         assert!(same("tauri://localhost/", "tauri://localhost/#servers"));
         assert!(same("http://tauri.localhost/", "http://tauri.localhost/index.html"));
