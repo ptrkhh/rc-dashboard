@@ -146,11 +146,9 @@ body::before {
   background: var(--bg); transition: background-color var(--dur) var(--ease);
 }
 /* Touch: an app, not a document. A long press selects only what is worth copying. */
-@media (hover: none) {
-  body { -webkit-user-select: none; user-select: none; }
-  :is(.chat-log, .chat-cards, .chat-sheet-body, #logs, #toast) { -webkit-user-select: text; user-select: text; }
-  :is(.chat-log, .chat-cards, .chat-sheet-body) :is(button, label) { -webkit-user-select: none; user-select: none; }
-}
+:where(html.touch) body { -webkit-user-select: none; user-select: none; }
+:where(html.touch) :is(.chat-log, .chat-cards, .chat-sheet-body, #logs, #toast) { -webkit-user-select: text; user-select: text; }
+:where(html.touch) :is(.chat-log, .chat-cards, .chat-sheet-body) :is(button, label) { -webkit-user-select: none; user-select: none; }
 a { color: inherit; }
 button, input, select, textarea { font: inherit; }
 /* An outline follows the element's own corners; a ring drawn with box-shadow
@@ -171,12 +169,12 @@ button, input, select, textarea { font: inherit; }
   transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
     color var(--dur) var(--ease), opacity var(--dur) var(--ease), scale var(--dur) var(--ease);
 }
-/* Hover only where a pointer hovers. A tap is a hover to a touch screen, and the tapped
-   control kept the look until the next tap somewhere else. */
-@media (hover: hover) {
-  :is(.btn, .action, .icon-btn, .chat-bar-btn):hover,
-  :is(.chat-card-actions, .chat-rewind-actions) button:hover { background: var(--surface-hover); }
-}
+/* Hover only for a mouse or pen. A tap is a hover to the page, and the tapped control kept
+   the look until the next tap somewhere else. app.js puts `touch` on <html> while a finger
+   is the input in use, so a touchscreen laptop answers a finger and a mouse each their way.
+   :where() adds no specificity: a rule weighs what it would without the gate. */
+:where(html:not(.touch)) :is(.btn, .action, .icon-btn, .chat-bar-btn):hover,
+:where(html:not(.touch)) :is(.chat-card-actions, .chat-rewind-actions) button:hover { background: var(--surface-hover); }
 :is(.btn, .action, .icon-btn, .chat-bar-btn):disabled,
 :is(.chat-card-actions, .chat-rewind-actions) button:disabled { opacity: 0.5; cursor: default; }
 :is(.btn, .action, .chat-bar-btn) svg { width: 16px; height: 16px; flex: none; }
@@ -185,37 +183,34 @@ button, input, select, textarea { font: inherit; }
 .btn-primary, .action.primary, .chat-card-actions button:first-child, .chat-rewind-actions .chat-rewind-go {
   background: var(--accent-solid); border-color: transparent; color: var(--accent-contrast);
 }
-@media (hover: hover) {
-  :is(.btn-primary, .action.primary):hover,
-  .chat-card-actions button:first-child:hover, .chat-rewind-actions .chat-rewind-go:hover { background: var(--accent-solid-hover); }
-}
+:where(html:not(.touch)) :is(.btn-primary, .action.primary):hover,
+:where(html:not(.touch)) .chat-card-actions button:first-child:hover,
+:where(html:not(.touch)) .chat-rewind-actions .chat-rewind-go:hover { background: var(--accent-solid-hover); }
 /* Quiet: no box until hovered. Toolbars and the icon actions on a card. */
 .btn-quiet, .action.ghost, .action.pin, .action.danger, .icon-btn, .chat-bar .chat-bar-btn {
   background: transparent; border-color: transparent; color: var(--text-muted);
 }
-@media (hover: hover) {
-  :is(.btn-quiet, .action.ghost, .action.pin, .icon-btn):hover, .chat-bar .chat-bar-btn:hover { color: var(--text); background: var(--fill-hover); }
-}
+:where(html:not(.touch)) :is(.btn-quiet, .action.ghost, .action.pin, .icon-btn):hover,
+:where(html:not(.touch)) .chat-bar .chat-bar-btn:hover { color: var(--text); background: var(--fill-hover); }
 /* Pressed: every button gives under the finger at once, and eases back when let go.
    `scale`, not `transform`, so a button positioned by a transform (.cb-browse) stays put. */
 :is(.btn, .action, .icon-btn, .chat-bar-btn, .cb-browse, .pk-star):active:not(:disabled, .pending),
 :is(.chat-card-actions, .chat-rewind-actions) button:active:not(:disabled) { scale: 0.97; transition-duration: 0s; }
 /* Touch has no hover, so the press shows instead: a tint of the control's own text colour
    laid over its fill, like a native state layer. Rows and menu items get it too. */
-@media (hover: none) {
-  :is(.btn, .action, .icon-btn, .chat-bar-btn, .chat-card-actions button, .chat-rewind-actions button,
-      .cb-browse, .cb-trigger, .cb-menu li, .chat-menu-item, .pk-main, .picker-tabs button, .picker-crumb,
-      .browser-tabs button, .chat-card-opt, .chat-tool, .chat-thinking-btn, .chat-meta button,
-      .chat-actions button, .chat-code-copy, .chat-staged button, .chat-held-item button, .chat-att button):active:not(:disabled, .pending) {
-    --press: color-mix(in srgb, currentColor 12%, transparent);
-    background-image: linear-gradient(var(--press), var(--press));
-  }
+:where(html.touch) :is(.btn, .action, .icon-btn, .chat-bar-btn, .chat-card-actions button, .chat-rewind-actions button,
+    .cb-browse, .cb-trigger, .cb-menu li, .chat-menu-item, .pk-main, .picker-tabs button, .picker-crumb,
+    .browser-tabs button, .chat-card-opt, .chat-tool, .chat-thinking-btn, .chat-meta button,
+    .chat-actions button, .chat-code-copy, .chat-staged button, .chat-held-item button, .chat-att button):active:not(:disabled, .pending) {
+  --press: color-mix(in srgb, currentColor 12%, transparent);
+  background-image: linear-gradient(var(--press), var(--press));
 }
 /* Stop: the opposite of the canvas, so it cannot be mistaken for Send. */
 .btn-inverse, .chat-go.stop { background: var(--text); border-color: transparent; color: var(--bg); }
-@media (hover: hover) { .btn-inverse:hover, .chat-go.stop:hover { background: var(--text); border-color: transparent; color: var(--bg); } }
+:where(html:not(.touch)) .btn-inverse:hover,
+:where(html:not(.touch)) .chat-go.stop:hover { background: var(--text); border-color: transparent; color: var(--bg); }
 .btn-danger, .action.danger { color: var(--danger); }
-@media (hover: hover) { :is(.btn-danger, .action.danger):hover { background: var(--danger-weak); } }
+:where(html:not(.touch)) :is(.btn-danger, .action.danger):hover { background: var(--danger-weak); }
 /* "Sure?" fits the icon's footprint: arming must not push the row onto a second line. */
 .action.danger[data-arm="1"] { font-size: var(--fs-xs); background: var(--danger); color: #fff; }
 
@@ -231,9 +226,8 @@ button, input, select, textarea { font: inherit; }
   font: 600 var(--fs-sm)/1.2 var(--font-ui); color: var(--accent-text); cursor: pointer;
   background: none; border: 0; border-radius: var(--r-sm); padding: 6px;
 }
-@media (hover: hover) {
-  :is(.chat-meta, .chat-actions, .chat-staged, .chat-held-item, .chat-att) button:hover, .chat-code-copy:hover { background: var(--accent-weak); }
-}
+:where(html:not(.touch)) :is(.chat-meta, .chat-actions, .chat-staged, .chat-held-item, .chat-att) button:hover,
+:where(html:not(.touch)) .chat-code-copy:hover { background: var(--accent-weak); }
 
 .sr-only, .action.pin span {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
@@ -300,7 +294,7 @@ button, input, select, textarea { font: inherit; }
   background: transparent; color: var(--text-muted); cursor: pointer; border-radius: var(--r-sm);
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), scale var(--dur) var(--ease);
 }
-@media (hover: hover) { .cb-browse:hover { background: var(--fill-hover); color: var(--text); } }
+:where(html:not(.touch)) .cb-browse:hover { background: var(--fill-hover); color: var(--text); }
 .cb-browse svg { width: 18px; height: 18px; }
 /* Custom dropdown (Model / Effort) — a native <select> can't be styled to
    match, and nesting one in a wrapper produced a double focus ring. */
@@ -309,7 +303,7 @@ button, input, select, textarea { font: inherit; }
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--h-lg);
   padding: 0 10px 0 12px; font-size: var(--fs-md); font-weight: 600; white-space: nowrap; cursor: pointer;
 }
-@media (hover: hover) { .cb-trigger:hover { background: var(--surface-hover); } }
+:where(html:not(.touch)) .cb-trigger:hover { background: var(--surface-hover); }
 .cb-trigger .cb-lead { color: var(--text-muted); font-weight: 400; }
 /* A drawn chevron: the same two strokes as the logs drawer's. */
 .cb-trigger .cb-caret {
@@ -334,7 +328,7 @@ button, input, select, textarea { font: inherit; }
 .cb-menu li.on { color: var(--text); font-weight: 600; }
 .cb-menu li.on::before { background: var(--accent); }
 .cb-menu li.active { background: var(--surface-hover); color: var(--text); }
-@media (hover: hover) { .cb-menu li:hover { background: var(--surface-hover); color: var(--text); } }
+:where(html:not(.touch)) .cb-menu li:hover { background: var(--surface-hover); color: var(--text); }
 .cb-launch svg { width: 14px; height: 14px; }
 @media (max-width: 899px) {
   .cb-dir-wrap { flex-basis: 100%; }
@@ -420,7 +414,7 @@ body:has(#health.bad) #running:empty::before {
   min-width: 0; overflow-wrap: anywhere;
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
-@media (hover: hover) { .session:hover { border-color: var(--border-strong); } }
+:where(html:not(.touch)) .session:hover { border-color: var(--border-strong); }
 .session.resumable { background: var(--surface-2); box-shadow: none; }
 /* The card whose chat is open in the overlay beside the grid. */
 .session.chat-active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
@@ -461,7 +455,7 @@ body:has(#health.bad) #running:empty::before {
 
 /* The last message or the summary: two lines, the rest on a click. */
 .peek { color: var(--text-muted); font-size: var(--fs-md); line-height: 1.5; cursor: pointer; transition: color var(--dur) var(--ease); }
-@media (hover: hover) { .peek:hover { color: var(--text); } }
+:where(html:not(.touch)) .peek:hover { color: var(--text); }
 .peek-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .peek.open .peek-text { -webkit-line-clamp: unset; }
 .peek.summary[open] .peek-text { -webkit-line-clamp: unset; }
@@ -480,7 +474,7 @@ body:has(#health.bad) #running:empty::before {
 .pick + .actions { margin-top: -4px; padding-top: 0; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
-@media (hover: hover) { .pick .cb-trigger:hover { background: var(--surface-hover); } }
+:where(html:not(.touch)) .pick .cb-trigger:hover { background: var(--surface-hover); }
 .pick .cb-lead { flex: none; }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Lift the card with an open menu so the menu is not painted under the next card. */
@@ -534,7 +528,7 @@ body:has(#health.bad) #running:empty::before {
   cursor: pointer; padding: 8px 0; font-weight: 500; list-style: none;
   display: inline-flex; align-items: center; gap: 8px; user-select: none; border-radius: var(--r-sm);
 }
-@media (hover: hover) { .logs summary:hover { color: var(--text); } }
+:where(html:not(.touch)) .logs summary:hover { color: var(--text); }
 .logs summary::-webkit-details-marker { display: none; }
 .logs summary::before {
   content: ""; width: 6px; height: 6px;
@@ -606,7 +600,7 @@ body:has(#health.bad) #running:empty::before {
   font-size: var(--fs-md); font-weight: 500; color: var(--text-muted); cursor: pointer;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
-@media (hover: hover) { .picker-tabs button:hover { color: var(--text); } }
+:where(html:not(.touch)) .picker-tabs button:hover { color: var(--text); }
 .picker-tabs button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
 :root[data-theme="dark"] .picker-tabs button.on { background: var(--surface-hover); }
 
@@ -622,13 +616,13 @@ body:has(#health.bad) #running:empty::before {
   font-size: var(--fs-md); font-weight: 500; font-family: var(--font-mono);
   padding: 4px 6px; border-radius: var(--r-sm); cursor: pointer;
 }
-@media (hover: hover) { .picker-crumb:hover { background: var(--surface-hover); color: var(--text); } }
+:where(html:not(.touch)) .picker-crumb:hover { background: var(--surface-hover); color: var(--text); }
 .picker-crumb:last-child { color: var(--text); font-weight: 600; }
 .picker-crumb-sep { color: var(--text-faint); flex: none; font-size: var(--fs-xs); }
 
 .picker-list { flex: 1; overflow-y: auto; padding: 0 8px; min-height: 180px; -webkit-overflow-scrolling: touch; }
 .pk-row { display: flex; align-items: center; border-radius: var(--r-md); }
-@media (hover: hover) { .pk-row:hover { background: var(--fill-hover); } }
+:where(html:not(.touch)) .pk-row:hover { background: var(--fill-hover); }
 .pk-main {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
   padding: 10px 8px; cursor: pointer; background: none; border: 0;
@@ -647,7 +641,7 @@ body:has(#health.bad) #running:empty::before {
   transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease), scale var(--dur) var(--ease);
 }
 .pk-star.on { color: var(--accent); }
-@media (hover: hover) { .pk-star:hover { color: var(--accent); } }
+:where(html:not(.touch)) .pk-star:hover { color: var(--accent); }
 .pk-star svg { width: 16px; height: 16px; display: block; }
 .picker-empty { color: var(--text-muted); text-align: center; padding: 48px 24px; font-size: var(--fs-md); }
 
@@ -695,10 +689,11 @@ body:has(#health.bad) #running:empty::before {
 
 /* ---------- Screens: chat, terminal and browser come and go like native ones ----------
    Touch only. In: slides from the right edge as it appears. Out: app.js closes it inside a
-   view transition (leave()), so its last picture slides back out over the live page. */
-@media (hover: none) {
-  .chat, .term { animation: screen-in 0.35s var(--ease-enter); }
-}
+   view transition (leave()), so its last picture slides back out over the live page.
+   The mouse gets a 0s slide rather than none: switching input while a screen is open must
+   not start the slide again (a changed duration does not restart a finished animation). */
+.chat, .term { animation: screen-in 0.35s var(--ease-enter); }
+:where(html:not(.touch)) :is(.chat, .term) { animation-duration: 0s; }
 @keyframes screen-in { from { transform: translateX(100%); } }
 @keyframes screen-out { to { transform: translateX(100%); } }
 .chat { view-transition-name: chat; }
@@ -808,7 +803,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font: inherit; color: var(--text-muted); background: none; border: 0; border-radius: var(--r-sm);
 }
-@media (hover: hover) { .chat-chip:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; } }
+:where(html:not(.touch)) .chat-chip:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .chat-state:not(:empty) + .chat-chip::before { content: "·"; margin-right: 6px; color: var(--text-faint); display: inline-block; }
 .chat-state { flex: 0 0 auto; }
 /* A narrow bar (a phone, or the split view in a small window) keeps the icons and drops their labels. */
@@ -895,7 +890,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   font: inherit; font-size: var(--fs-md); color: var(--text-muted);
   background: transparent; border: 0; border-radius: var(--r-sm);
 }
-@media (hover: hover) { :is(.chat-tool, .chat-thinking-btn):hover { background: var(--fill-hover); color: var(--text); } }
+:where(html:not(.touch)) :is(.chat-tool, .chat-thinking-btn):hover { background: var(--fill-hover); color: var(--text); }
 .chat-tool + .chat-tool { margin-top: -10px; }
 .chat-tool-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-tool-label code { font-family: var(--font-mono); font-size: 0.92em; color: var(--text); }
@@ -963,7 +958,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   border: 1px solid var(--border-strong); border-radius: var(--r-md);
   transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-@media (hover: hover) { .chat-card-opt:hover { background: var(--surface-hover); } }
+:where(html:not(.touch)) .chat-card-opt:hover { background: var(--surface-hover); }
 .chat-card-opt:disabled { cursor: default; }
 label.chat-card-opt { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: baseline; }
 label.chat-card-opt input { accent-color: var(--accent-solid); }

@@ -31,14 +31,20 @@ const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
 
 /* ---------- Native feel: what a touch screen expects of an app ---------- */
-const touch = matchMedia('(hover: none)'), calm = matchMedia('(prefers-reduced-motion: reduce)');
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+/* `touch` on <html> follows the input in use, not the device's primary one: a touchscreen
+   laptop answers a finger like a phone and its mouse like a desktop. A phone starts as touch. */
+const root = document.documentElement;
+root.classList.toggle('touch', matchMedia('(hover: none)').matches);
+for (const t of ['pointerdown', 'pointermove'])
+  document.addEventListener(t, e => root.classList.toggle('touch', e.pointerType === 'touch'), { capture: true, passive: true });
 // ponytail: navigator.vibrate is a plain motor pulse (the Android app declares VIBRATE for it). Kotlin's
 // performHapticFeedback through cdash-watch would match the system's own tick, on the app's own page only.
 const buzz = (ms = 8) => { try { navigator.vibrate?.(ms); } catch {} };
 /* Closes a screen inside a view transition: the browser keeps the screen's last picture,
    which style.css slides away over the page already underneath. Elsewhere it just closes. */
 function leave(update) {
-  if (!touch.matches || calm.matches || !document.startViewTransition) return update();
+  if (!root.classList.contains('touch') || calm.matches || !document.startViewTransition) return update();
   document.startViewTransition(update).ready.catch(() => {}); // a skipped transition still ran the update
 }
 // Switches and the pin tick as they flip.

@@ -1460,21 +1460,62 @@ test('sizes and uptimes read in the largest sensible unit', () => {
   assert.deepEqual([3, 2580, 4380, 400000].map(context.fmtUp), ['3s', '43m', '1h 13m', '4d 15h']);
 });
 
-test('hover looks apply only where a pointer hovers', () => {
+test('hover looks apply only while the input is not a finger', () => {
   // A touch screen counts a tap as a hover, and the tapped control kept its hover
-  // look until the next tap somewhere else: a web page's tell inside the app.
+  // look until the next tap somewhere else: a web page's tell inside the app. The
+  // gate is the `touch` class on <html> (app.js), not a media query, so a touchscreen
+  // laptop is covered too.
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const open = [], loose = [];
-  let from = 0;
+  const gate = ':where(html:not(.touch)) ';
+  const loose = [];
+  let from = 0, depth = 0;
   for (let i = 0; i < css.length; i++) {
     const ch = css[i];
     if (ch === '{') {
       const prelude = css.slice(from, i).trim();
-      if (prelude.includes(':hover') && !open.some(p => /^@media\b.*\(hover:\s*hover\)/.test(p))) loose.push(prelude);
-      open.push(prelude);
-    } else if (ch === '}') open.pop();
+      // a comma that is not inside parentheses starts the next selector
+      const bare = prelude.split(/,(?![^(]*\))/).map(s => s.trim()).filter(s => s.includes(':hover') && !s.startsWith(gate));
+      loose.push(...bare);
+      depth++;
+    } else if (ch === '}') depth--;
     if (ch === '{' || ch === '}' || ch === ';') from = i + 1;
   }
-  assert.ok(open.length === 0, 'braces balance');
+  assert.equal(depth, 0, 'braces balance');
   assert.deepEqual(loose, []);
+});
+
+test('the page follows the input in use: a finger is touch, a mouse is not', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const section = src.slice(src.indexOf('/* ---------- Native feel'), src.indexOf('// Switches and the pin tick'));
+  assert.ok(section.includes('function leave('), 'the Native feel section is found');
+  const run = hoverNone => {
+    const on = new Set(), listeners = {}, views = [];
+    const document = {
+      documentElement: { classList: { toggle: (c, f) => void (f ? on.add(c) : on.delete(c)), contains: c => on.has(c) } },
+      addEventListener: (t, f) => (listeners[t] ||= []).push(f),
+      startViewTransition: update => (views.push(update), { ready: Promise.resolve() }),
+    };
+    const context = { document, matchMedia: q => ({ matches: q.includes('hover: none') && hoverNone }) };
+    runInNewContext(`${section}\nthis.leave = leave;`, context);
+    const point = (t, pointerType) => listeners[t].forEach(f => f({ pointerType }));
+    return { on, point, views, leave: context.leave };
+  };
+  const phone = run(true);
+  assert.ok(phone.on.has('touch'), 'a phone starts as touch');
+  phone.point('pointermove', 'mouse');
+  assert.ok(!phone.on.has('touch'), 'a mouse plugged into it is a mouse');
+  phone.point('pointerdown', 'touch');
+  assert.ok(phone.on.has('touch'), 'and a tap is touch again');
+  let closed = 0;
+  phone.leave(() => closed++);
+  assert.deepEqual([closed, phone.views.length], [0, 1], 'touch closes a screen inside a view transition');
+
+  const laptop = run(false);
+  assert.ok(!laptop.on.has('touch'), 'a desktop starts as a mouse');
+  laptop.point('pointerdown', 'touch');
+  assert.ok(laptop.on.has('touch'), 'a finger on its touchscreen is touch');
+  laptop.point('pointermove', 'pen');
+  assert.ok(!laptop.on.has('touch'), 'a pen can hover, so it is not touch');
+  laptop.leave(() => closed++);
+  assert.deepEqual([closed, laptop.views.length], [1, 0], 'a mouse closes a screen at once');
 });
