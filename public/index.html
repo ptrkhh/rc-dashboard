@@ -41,14 +41,19 @@
       </span>
     </div>
     <div class="topbar-actions">
-      <button id="server-switch" class="icon-btn" type="button" aria-label="Servers" title="Servers" hidden></button>
       <span class="health"><span id="health" class="dot"></span><span id="health-label">Connecting…</span></span>
-      <button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>
-      <button id="rc-toggle" class="icon-btn" type="button" role="switch" aria-checked="true" aria-label="Remote Control: register sessions with claude.ai" hidden></button>
-      <button id="codec-toggle" class="icon-btn" type="button" aria-label="Browser stream codec"></button>
-      <button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>
-      <button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>
-      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>
+      <!-- A failed open shows this in place of .health while the header stays up: polls behind the error keep updating .health (style.css). -->
+      <span class="health-fail" title="Disconnected"><span class="dot bad"></span><span id="health-fail-label">Disconnected</span></span>
+      <button id="more" class="icon-btn" type="button" aria-label="More" aria-expanded="false" aria-controls="more-menu"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+      <div id="more-menu" class="cb-menu more-menu" hidden>
+        <label class="more-row"><button id="server-switch" class="icon-btn" type="button" aria-label="Servers" title="Servers" hidden></button>Servers</label>
+        <label class="more-row"><button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>Update the agent</label>
+        <label class="more-row"><button id="rc-toggle" class="icon-btn" type="button" role="switch" aria-checked="true" aria-label="Remote Control: register sessions with claude.ai" hidden></button>Remote Control</label>
+        <label class="more-row"><button id="codec-toggle" class="icon-btn" type="button" aria-label="Browser stream codec"></button>Stream codec</label>
+        <label class="more-row"><button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>Remote access</label>
+        <label class="more-row"><button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>Notifications</label>
+        <label class="more-row"><button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>Theme</label>
+      </div>
     </div>
   </header>
 

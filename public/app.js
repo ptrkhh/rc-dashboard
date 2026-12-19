@@ -123,6 +123,15 @@ applyMode(themeMode());
    its wrapper. Fully keyboard-accessible; closes on outside click / Escape. */
 const optionsHtml = (entries, value) => entries.map(i =>
   `<li role="option" data-value="${esc(i.value)}" class="${i.value === value ? 'on' : ''}" aria-selected="${i.value === value}">${esc(i.label)}</li>`).join('');
+
+/* One open at a time: closes every open .cb-menu except `keep` (the launcher's,
+   the cards' and the ⋯ menu's all do this to each other), and resets the
+   trigger before it — a menu's previousElementSibling — of aria-expanded. */
+function closeOtherMenus(keep) {
+  document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => {
+    if (m !== keep) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); }
+  });
+}
 function buildDropdown(el, label, items, initial, onChange = () => {}) {
   let value = initial;
   const choices = items => items.map(i => typeof i === 'string' ? { value: i, label: cap(i) } : i);
@@ -142,7 +151,7 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
   const isOpen = () => !menu.hidden;
   const setActive = i => { active = i; opts.forEach((o, idx) => o.classList.toggle('active', idx === i)); if (opts[i]) opts[i].scrollIntoView({ block: 'nearest' }); };
   const open = () => {
-    document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => { if (m !== menu) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); } });
+    closeOtherMenus(menu);
     menu.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     setActive(Math.max(0, opts.findIndex(o => o.dataset.value === value)));
   };
@@ -681,7 +690,7 @@ function ddOpen(dd) {
       ddActive(dd, ddMenu(dd).querySelector('li.on'));
     });
   }
-  document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => { if (m.parentElement !== dd) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); } });
+  closeOtherMenus(ddMenu(dd));
   ddMenu(dd).hidden = false; ddTrigger(dd).setAttribute('aria-expanded', 'true');
   ddActive(dd, ddMenu(dd).querySelector('li.on'));
 }
@@ -718,6 +727,20 @@ document.addEventListener('keydown', e => {
     if (!open) ddOpen(dd); else if (lis[at]) ddPick(dd, lis[at], true);
   }
 });
+
+/* The ⋯ menu: the header's buttons behind one button. closeOtherMenus gives
+   it the dropdowns' one-open-at-a-time rule in both directions: opening Model
+   or Effort closes it, and it closes them. A row that opens a dialog closes
+   it; a switch row leaves it open, so its new state shows. */
+const more = $('#more'), moreMenu = $('#more-menu');
+const closeMore = () => { moreMenu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
+more.onclick = () => {
+  if (!moreMenu.hidden) closeMore();
+  else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
+};
+for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', closeMore);
+document.addEventListener('click', e => { if (!moreMenu.hidden && !more.contains(e.target) && !moreMenu.contains(e.target)) closeMore(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) { closeMore(); more.focus(); } });
 
 // The search box waits for a pause in typing; the clear button does not wait.
 const searchBox = $('#search'), searchClear = $('#search-clear');
@@ -1813,7 +1836,8 @@ async function tick() {
     render(data);
     flushOpen();
     $('#health').className = 'dot ok';
-    $('#health-label').textContent = 'Connected';
+    // The title is the label's tooltip where the phone width hides the label.
+    $('#health-label').textContent = $('.health').title = 'Connected';
     markConnected();
     refreshModels(g);
     checkAgent();
@@ -1826,7 +1850,7 @@ async function tick() {
     // which is user-initiated.
     outcome = cdashBackoff.outcomeFor(err.status);
     $('#health').className = 'dot bad';
-    $('#health-label').textContent = 'Disconnected';
+    $('#health-label').textContent = $('.health').title = 'Disconnected';
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
     if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
@@ -1992,6 +2016,7 @@ async function checkAgent() {
     if (!SHELL[await hostPlatform()]) return; // the agent runs in process here
     const { bundled, running } = await agentBuilds();
     if (running !== bundled) {
+      $('#more').classList.add('has-update');
       showSetup('update', `The agent running in ${SHELL[host]} (${shortBuild(running)}) is not the one this app carries (${shortBuild(bundled)}). Paste the command below to replace it.`);
     }
   } catch {}

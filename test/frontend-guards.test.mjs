@@ -204,6 +204,17 @@ test('terminal scripts load before app.js', () => {
   assert.ok(html.includes('interactive-widget=resizes-content'), 'the IME shrinks the layout');
 });
 
+test('⋯ directly precedes its menu, which holds the header buttons in order', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  // closeOtherMenus resets the previous sibling's aria-expanded: #more must sit directly before #more-menu.
+  const moreEnd = html.indexOf('</button>', html.indexOf('<button id="more"')) + '</button>'.length;
+  assert.match(html.slice(moreEnd), /^\s*<div id="more-menu" class="cb-menu more-menu" hidden>/, '#more directly precedes #more-menu');
+  const menu = html.slice(moreEnd, html.indexOf('</div>', moreEnd));
+  assert.deepEqual([...menu.matchAll(/<label class="more-row"><button id="([^"]+)"/g)].map(m => m[1]),
+    ['server-switch', 'agent-update', 'rc-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle'],
+    'the seven rows keep the header buttons\' ids and order');
+});
+
 test('openTerm resets the Ctrl highlight after creating the session state', () => {
   // The key bar is shared DOM: a Ctrl left armed by the previous session would
   // look armed while term.ctrl is false, so the next key goes out unmodified.
@@ -373,7 +384,7 @@ test('opening an OpenCode card loads that card project', async () => {
   const dd = { dataset: { sid: 'ses_saved', pick: 'model' }, isConnected: true };
   const context = { lastRes: [{ sid: 'ses_saved', modelId: 'opencode:fixture/model', dir: '/saved' }], gen: 1,
     refreshModels: async (...args) => calls.push(args), ddMenu: () => menu, ddTrigger: () => trigger,
-    ddActive() {}, document: { querySelectorAll: () => [] }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
+    ddActive() {}, closeOtherMenus() {}, document: { querySelectorAll: () => [] }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
   runInNewContext(`${code}; this.open = ddOpen;`, context);
   context.open(dd);
   await Promise.resolve();
