@@ -546,6 +546,15 @@ body:has(#health.bad) #running:empty::before {
 .dialog-foot .btn { min-width: 96px; }
 @media (max-width: 560px) { .dialog-foot .btn { flex: 1; } }
 
+/* The servers dialog open non-modally (a tab that failed to open) sits in the
+   page's flow below the header, which stays interactive; the dashboard behind
+   it hides for as long as that state matches. */
+#servers[open]:not(:modal) { position: static; width: auto; margin: 0 0 16px; }
+#servers[open]:not(:modal) .setup-lede { overflow-wrap: anywhere; } /* a long error must wrap, not widen the panel */
+#servers[open]:not(:modal) ~ #launcher,
+#servers[open]:not(:modal) ~ #stats,
+#servers[open]:not(:modal) ~ .content { display: none; }
+
 /* Folder picker */
 .picker-tabs {
   display: flex; gap: 4px; margin: 0 16px 12px; padding: 4px; flex: none;
