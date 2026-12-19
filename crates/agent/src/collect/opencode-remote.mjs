@@ -318,6 +318,21 @@ async function threads(root, limit) {
   } finally { await client.close(); }
 }
 
+// Deletes one dashboard session in OpenCode itself (and its child sessions); the agent removes the dashboard's own files after.
+async function remove(root, sid) {
+  if (!root || !isAbsolute(root)) throw new Error('OpenCode state root must be absolute');
+  if (!/^ses_[A-Za-z0-9_-]+$/.test(sid || '')) throw new Error('Invalid OpenCode session ID');
+  // Only sessions the dashboard owns: the same marker the history list requires.
+  const owned = JSON.parse(await readFile(join(root, `${sid}.owned.json`), 'utf8'));
+  if (owned.sid !== sid) throw new Error('Not a dashboard session');
+  const client = await startServer({ cwd: process.cwd(), env: nativeEnv(), metadataOnly: true });
+  try {
+    // A 404 means OpenCode no longer has it, which is the goal.
+    await client.request(`/api/session/${encodeURIComponent(sid)}`, { method: 'DELETE' }).catch(error => { if (error.status !== 404) throw error; });
+  } finally { await client.close(); }
+  return { ok: true };
+}
+
 async function worker(args) {
   const { Remote } = await import('./claude-remote.mjs');
   const option = name => args[args.indexOf(name) + 1];
@@ -772,6 +787,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   } else if (args[0] === '--threads') {
     const limit = Math.min(1000, Math.max(0, Number.parseInt(option('--limit'), 10) || 0));
     threads(option('--root'), limit).then(value => console.log(JSON.stringify(value)), error => { console.error(`OpenCode history: ${error.message}`); process.exitCode = 1; });
+  } else if (args[0] === '--delete') {
+    remove(option('--root'), option('--session')).then(value => console.log(JSON.stringify(value)), error => { console.error(`OpenCode delete: ${error.message}`); process.exitCode = 1; });
   } else {
     console.error('Unsupported OpenCode command');
     process.exitCode = 1;

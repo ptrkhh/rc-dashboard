@@ -427,7 +427,6 @@ mod tests {
             summary: None,
             matched: false,
             match_line: None,
-            deletable: false,
         }];
         for _ in 0..5 {
             SummaryCache::attach(&ctx, &mut sessions).await;
@@ -633,7 +632,6 @@ mod tests {
             summary: None,
             matched: false,
             match_line: None,
-            deletable: false,
         }
     }
 

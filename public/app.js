@@ -522,7 +522,7 @@ function resumableCard(s, pinned = false) {
         <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
         ${s.sid === armedDelete
           ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1">Delete forever?</button>`
-          : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list"${s.deletable ? ' data-forever title="Tap to hide, hold to delete forever"' : ''}>${ICONS.trash}</button>`}
+          : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list" data-forever title="Tap to hide, hold to delete forever">${ICONS.trash}</button>`}
       </div>
     </div>`;
 }

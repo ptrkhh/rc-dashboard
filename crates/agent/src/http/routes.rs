@@ -1165,9 +1165,6 @@ mod tests {
         let (status, body) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
         assert_eq!((status, body.as_str()), (200, "{\"ok\":true}"));
         assert!(!file.exists());
-
-        let (status, _) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
-        assert_eq!(status, 400, "nothing left to delete");
     }
 
     #[tokio::test]

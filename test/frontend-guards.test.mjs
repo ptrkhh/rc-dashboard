@@ -1460,19 +1460,18 @@ test('sizes and uptimes read in the largest sensible unit', () => {
   assert.deepEqual([3, 2580, 4380, 400000].map(context.fmtUp), ['3s', '43m', '1h 13m', '4d 15h']);
 });
 
-test('only a Claude card offers the hold-to-delete; once armed its trash button asks to confirm', () => {
+test('every card offers the hold-to-delete; once armed its trash button asks to confirm', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
   const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, copyIdBtn: () => '' };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const trash = s => context.card(s).match(/<button[^>]*data-purge[^>]*>[^<]*/)[0];
-  assert.match(trash({ sid: 's1', prompts: [], deletable: true }), /data-forever/);
-  // Codex and OpenCode cards can only be hidden, so there is nothing to hold for.
-  assert.doesNotMatch(trash({ sid: 's2', prompts: [] }), /data-forever/);
+  // Claude, Codex and OpenCode ids alike.
+  for (const sid of ['2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34', 'ses_abc']) assert.match(trash({ sid, prompts: [] }), /data-forever/);
   context.armedDelete = 's1';
-  assert.match(trash({ sid: 's1', prompts: [], deletable: true }), /class="action danger"[^>]*data-arm="1"[^>]*>Delete forever\?/);
-  assert.doesNotMatch(trash({ sid: 's1', prompts: [], deletable: true }), /data-forever/);
-  assert.doesNotMatch(trash({ sid: 's3', prompts: [], deletable: true }), /data-arm/, 'only the armed card changes');
+  assert.match(trash({ sid: 's1', prompts: [] }), /class="action danger"[^>]*data-arm="1"[^>]*>Delete forever\?/);
+  assert.doesNotMatch(trash({ sid: 's1', prompts: [] }), /data-forever/);
+  assert.doesNotMatch(trash({ sid: 's3', prompts: [] }), /data-arm/, 'only the armed card changes');
 });
 
 test('a tap on the trash hides the card; once armed, the next tap deletes it for good', async () => {
