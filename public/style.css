@@ -235,7 +235,7 @@ button, input, select, textarea { font: inherit; }
 #codec-toggle { padding: 0 8px; font-size: var(--fs-sm); } /* a word, not an icon */
 /* The ⋯ menu: .cb-menu's look, hanging off .topbar-actions' right edge
    (position: relative above), never off the page or the tabs' strip. */
-.cb-menu.more-menu { left: auto; right: 0; min-width: 220px; }
+.cb-menu.more-menu { left: auto; right: 0; min-width: 220px; max-height: none; overflow: visible; }
 /* A row is its button plus a name; the <label> forwards a click on the name
    to the button, so the rows need no click code. A hidden button hides its
    row — that is how app.js and servers.js keep hiding buttons they no longer
@@ -247,7 +247,8 @@ button, input, select, textarea { font: inherit; }
 }
 .more-row:hover { background: var(--fill-hover); }
 .more-row:has(> [hidden]) { display: none; }
-/* An update is waiting: checkAgent() marks ⋯ until the paste replaces the agent. */
+/* An update is waiting: the dot follows the running and bundled builds; it
+   clears when the Update row or Done (#setup-retry) sees them equal. */
 #more { position: relative; }
 #more.has-update::after {
   content: ""; position: absolute; top: 5px; right: 6px;

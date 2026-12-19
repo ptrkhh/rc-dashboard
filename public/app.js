@@ -739,7 +739,11 @@ more.onclick = () => {
   else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
 };
 for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', closeMore);
-document.addEventListener('click', e => { if (!moreMenu.hidden && !more.contains(e.target) && !moreMenu.contains(e.target)) closeMore(); });
+document.addEventListener('click', e => {
+  // composedPath, not target: a row's own handler can replace the icon that was clicked (Theme does), which detaches e.target before this runs.
+  const path = e.composedPath();
+  if (!moreMenu.hidden && !path.includes(more) && !path.includes(moreMenu)) closeMore();
+});
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) { closeMore(); more.focus(); } });
 
 // The search box waits for a pause in typing; the clear button does not wait.
@@ -2022,12 +2026,17 @@ async function checkAgent() {
   } catch {}
 }
 
+/// Wherever the page learns the builds, the ⋯ dot follows them: it shows only
+/// while running differs from bundled, and clears once they are equal.
+const syncUpdateDot = () => agentBuilds().then(({ bundled, running }) => $('#more').classList.toggle('has-update', running !== bundled)).catch(() => {});
+
 // The same dialog on demand, for when the check said "up to date" and it isn't.
 $('#agent-update').innerHTML = ICONS.download;
 $('#agent-update').onclick = async () => {
   let status = 'Reinstalls the agent this app carries and restarts it, whether or not the versions differ.';
   try {
     const { bundled, running } = await agentBuilds();
+    $('#more').classList.toggle('has-update', running !== bundled);
     status = `Running ${shortBuild(running)}; this app carries ${shortBuild(bundled)}${running === bundled ? ' — already up to date' : ''}. ${status}`;
   } catch {}
   showSetup('update', status);
@@ -2044,7 +2053,7 @@ function markConnected() {
 
 $('#setup-close').innerHTML = ICONS.x;
 $('#setup-close').onclick = () => { setupDismissed = true; $('#setup').close(); };
-$('#setup-retry').onclick = () => { $('#setup').close(); poll(); };
+$('#setup-retry').onclick = () => { $('#setup').close(); poll(); syncUpdateDot(); };
 $('#setup-copy').onclick = async () => {
   const text = $('#setup-script').textContent;
   try {

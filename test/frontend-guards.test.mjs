@@ -215,6 +215,15 @@ test('⋯ directly precedes its menu, which holds the header buttons in order', 
     'the seven rows keep the header buttons\' ids and order');
 });
 
+test('the ⋯ menu grows to fit its rows instead of scrolling them', () => {
+  // .cb-menu caps its dropdowns at 264px with overflow-y: auto; seven rows plus
+  // padding and border overflow that, clipping Theme behind a scrollbar.
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const rule = css.match(/\.cb-menu\.more-menu\s*\{([^}]*)\}/);
+  assert.ok(rule, 'a .cb-menu.more-menu rule exists');
+  assert.match(rule[1], /max-height:\s*none/, 'the menu must not inherit .cb-menu\'s max-height');
+});
+
 test('openTerm resets the Ctrl highlight after creating the session state', () => {
   // The key bar is shared DOM: a Ctrl left armed by the previous session would
   // look armed while term.ctrl is false, so the next key goes out unmodified.
@@ -390,6 +399,49 @@ test('opening an OpenCode card loads that card project', async () => {
   await Promise.resolve();
   assert.deepEqual(calls[0], [1, '/saved']);
   assert.equal(menu.hidden, false);
+});
+
+test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf("const more = $('#more')"), source.indexOf('// The search box'));
+  const els = {};
+  const el = id => els[id] ||= {
+    hidden: true, attrs: {}, focused: 0,
+    setAttribute(k, v) { this.attrs[k] = v; },
+    contains(n) { return n === this; },
+    focus() { this.focused++; },
+    addEventListener() {},
+  };
+  const handlers = {};
+  const context = { $: el, document: { addEventListener: (type, fn) => (handlers[type] ||= []).push(fn) }, closeOtherMenus() {} };
+  runInNewContext(code, context);
+  const more = el('#more'), menu = el('#more-menu');
+  const click = e => handlers.click.forEach(fn => fn(e));
+  const escape = () => handlers.keydown.forEach(fn => fn({ key: 'Escape' }));
+
+  more.onclick();
+  assert.equal(menu.hidden, false, 'clicking ⋯ opens the menu');
+  assert.equal(more.attrs['aria-expanded'], 'true');
+  more.onclick();
+  assert.equal(menu.hidden, true, 'clicking ⋯ again closes it');
+
+  more.onclick();
+  // The Theme row's own handler replaces the icon it was clicked, so by the time
+  // the document handler runs, e.target is detached: the outside test must use
+  // composedPath, which still runs through the row and the menu.
+  const detachedSvg = { detached: true };
+  click({ target: detachedSvg, composedPath: () => [detachedSvg, el('#theme-toggle'), menu] });
+  assert.equal(menu.hidden, false, 'a click on the Theme icon leaves the menu open');
+
+  click({ target: el('#search'), composedPath: () => [el('#search')] });
+  assert.equal(menu.hidden, true, 'a click outside closes it');
+
+  more.onclick();
+  escape();
+  assert.equal(menu.hidden, true, 'Escape closes the open menu');
+  assert.equal(more.focused, 1, 'Escape returns focus to ⋯');
+  escape();
+  assert.equal(more.focused, 1, 'Escape while closed does nothing');
 });
 
 test('refreshing a project catalog preserves its selected OpenCode model', async () => {
