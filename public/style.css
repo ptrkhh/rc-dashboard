@@ -441,7 +441,8 @@ body:has(#health.bad) #running:empty::before {
 /* The pickers and the buttons under them are one block of controls. */
 .pick + .actions { margin-top: -4px; padding-top: 0; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
-.pick .cb-select[data-pick="model"] { flex-grow: 2; } /* model names are long, effort names short */
+/* Fixed at the width of "Medium", the longest effort name, so the model dropdown gets the rest. */
+#effort, .pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
 .pick .cb-trigger:hover { background: var(--surface-hover); }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
