@@ -54,6 +54,10 @@ pub struct Resumable {
     /// The line of the session that matched.
     #[serde(rename = "matchLine", skip_serializing_if = "Option::is_none")]
     pub match_line: Option<String>,
+    /// A Claude conversation can be deleted for good; Codex and OpenCode keep theirs in their own
+    /// stores, so those can only be hidden.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deletable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -399,6 +403,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
             source_file: Some(file),
             matched: hit.is_some(),
             match_line: hit.and_then(|h| h.line),
+            deletable: true,
         });
     }
 
@@ -1297,5 +1302,20 @@ mod tests {
         assert_eq!(found(&ctx, Some("thing")).await["resumable"][0]["sid"], "s1");
         ctx.purged.lock().unwrap().insert("s1".into());
         assert_eq!(found(&ctx, Some("thing")).await["resumable"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_conversation_is_gone_from_the_list_and_from_a_search() {
+        let d = tempdir("search-deleted");
+        let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        std::fs::write(d.join("history.jsonl"), said(&d, sid, "/p", 300, "the thing")).unwrap();
+        let ctx = ctx_for(d);
+        let listed = found(&ctx, Some("thing")).await;
+        assert_eq!(listed["resumable"][0]["sid"], sid);
+        assert_eq!(listed["resumable"][0]["deletable"], true, "a Claude card offers the permanent delete");
+        crate::collect::spawn::delete_session(&ctx, sid).await.unwrap();
+        // The history line is still there; with no transcript it is a ghost, not a card.
+        assert_eq!(found(&ctx, Some("thing")).await["resumable"], serde_json::json!([]));
+        assert_eq!(found(&ctx, None).await["resumable"], serde_json::json!([]));
     }
 }

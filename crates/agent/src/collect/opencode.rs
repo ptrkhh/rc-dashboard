@@ -311,6 +311,7 @@ pub async fn history(ctx: &Ctx) -> Vec<Resumable> {
             source_file: t.source_file,
             matched: false,
             match_line: None,
+            deletable: false,
         })
         .collect()
 }
