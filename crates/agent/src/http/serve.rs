@@ -68,6 +68,7 @@ crate::guarded_routes! {
     post "/api/resume" => routes::post_resume,
     post "/api/kill" => routes::post_kill,
     post "/api/purge" => routes::post_purge,
+    post "/api/delete" => routes::post_delete,
     post "/api/logout" => routes::post_logout,
     get "/api/remote" => routes::get_remote,
     post "/api/remote/code" => routes::post_remote_code,

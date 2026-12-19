@@ -409,6 +409,40 @@ pub fn purge_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), BadRequest> {
     Ok(())
 }
 
+/// Delete a past Claude conversation for good: its transcript, the folder Claude keeps beside it,
+/// and the folders kept under the same id elsewhere in the Claude directory. Codex and OpenCode
+/// keep theirs in their own stores, so those can only be hidden. `history.jsonl` is left alone:
+/// Claude appends to it, so rewriting it could drop a line, and a card needs the transcript, not
+/// that line.
+pub async fn delete_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), Refused> {
+    assert_valid_sid(sid)?;
+    let failed = |e: std::io::Error| Refused::Failed(format!("Could not delete that conversation: {e}"));
+    let unknown = || Refused::BadRequest("No Claude conversation has that ID; Codex and OpenCode ones can only be hidden".into());
+    let mut projects = tokio::fs::read_dir(ctx.claude_dir.join("projects")).await.map_err(|_| unknown())?;
+    let transcript = loop {
+        let Some(dir) = projects.next_entry().await.map_err(failed)? else { return Err(unknown()) };
+        let file = dir.path().join(format!("{sid}.jsonl"));
+        if tokio::fs::try_exists(&file).await.unwrap_or(false) { break file; }
+    };
+    let missing_ok = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let folders = [
+        transcript.with_extension(""),
+        ctx.claude_dir.join("file-history").join(sid),
+        ctx.claude_dir.join("session-env").join(sid),
+    ];
+    for folder in folders {
+        missing_ok(tokio::fs::remove_dir_all(folder).await).map_err(failed)?;
+    }
+    super::summaries::forget(ctx, &transcript);
+    // Last, so a failure above leaves the card in the list to try again.
+    missing_ok(tokio::fs::remove_file(&transcript).await).map_err(failed)?;
+    ctx.host.log.push(format!("delete {sid}"));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,5 +931,65 @@ mod tests {
             .lock()
             .unwrap()
             .contains("2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34"));
+    }
+
+    #[tokio::test]
+    async fn delete_removes_one_conversation_and_what_belongs_to_it_and_nothing_else() {
+        let d = tempdir("delete");
+        let ctx = ctx_for(d.clone()).await;
+        let (gone, kept) = ("2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34", "9b1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f");
+        let project = d.join("projects/-p");
+        // For each: the transcript, the folder beside it, and the two per-session folders.
+        for sid in [gone, kept] {
+            std::fs::create_dir_all(project.join(sid).join("subagents")).unwrap();
+            std::fs::write(project.join(format!("{sid}.jsonl")), "{}\n").unwrap();
+            for under in ["file-history", "session-env"] {
+                std::fs::create_dir_all(d.join(under).join(sid)).unwrap();
+            }
+        }
+        // A title written for it is dropped with it; the other conversation's is not.
+        super::super::summaries::save_title(&ctx, &project.join(format!("{gone}.jsonl")), "Gone");
+        super::super::summaries::save_title(&ctx, &project.join(format!("{kept}.jsonl")), "Kept");
+
+        delete_session(&ctx, gone).await.unwrap();
+
+        let left: Vec<_> = walk(&d).into_iter().filter(|p| p.contains(gone)).collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+        for path in [
+            format!("projects/-p/{kept}.jsonl"),
+            format!("projects/-p/{kept}/subagents"),
+            format!("file-history/{kept}"),
+            format!("session-env/{kept}"),
+        ] {
+            assert!(d.join(&path).exists(), "{path} must stay");
+        }
+        assert_eq!(std::fs::read_dir(d.join("cdash-summaries")).unwrap().count(), 1, "only the kept title remains");
+        // Deleting what is already gone is refused, not silently "ok".
+        assert!(matches!(delete_session(&ctx, gone).await, Err(Refused::BadRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn delete_refuses_what_is_not_a_claude_conversation() {
+        let d = tempdir("delete-refuse");
+        let ctx = ctx_for(d.clone()).await;
+        std::fs::write(d.join("keep.txt"), "x").unwrap();
+        // No projects folder at all, a traversal, and an OpenCode id.
+        for sid in ["2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34", "../../keep", "ses_abc"] {
+            assert!(matches!(delete_session(&ctx, sid).await, Err(Refused::BadRequest(_))), "{sid}");
+        }
+        assert!(d.join("keep.txt").exists());
+    }
+
+    /// Every path under `dir`, as text relative to it.
+    fn walk(dir: &Path) -> Vec<String> {
+        let mut out = vec![];
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                out.push(e.path().strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                if e.path().is_dir() { todo.push(e.path()); }
+            }
+        }
+        out
     }
 }

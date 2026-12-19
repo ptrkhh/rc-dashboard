@@ -472,6 +472,7 @@ pub async fn history(ctx: &Ctx) -> Vec<Resumable> {
                 source_file: t.rollout_path,
                 matched: false,
                 match_line: None,
+                deletable: false,
             }
         })
         .collect()
