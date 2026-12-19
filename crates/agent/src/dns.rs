@@ -4,7 +4,9 @@
 //! /etc/resolv.conf, so libc sends every lookup to a DNS server on 127.0.0.1
 //! that isn't there. Where that file is missing, the connections the agent makes
 //! to the internet look names up with hickory at Google's public DNS (over
-//! TCP), which is also what reqwest's own hickory support falls back to.
+//! TCP), which is also what reqwest's own hickory support falls back to. A
+//! connection whose libc lookup fails (a DNS filter that blocks the relay's
+//! domain) asks Google the same way.
 // shortcut: this bypasses the phone's own DNS settings (Private DNS, a VPN's DNS);
 // an agent built for Android itself would honour them, once its TLS no longer uses
 // the platform verifier (which needs Android's Java runtime).
@@ -48,9 +50,31 @@ pub fn client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
 
 /// A TCP connection to `host:port`, looked up the way this machine can.
 pub async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    match own() {
-        Some(r) => connect_with(&r, host, port).await,
-        None => TcpStream::connect((host, port)).await,
+    if let Some(r) = own() {
+        return connect_with(&r, host, port).await;
+    }
+    let looked_up = tokio::net::lookup_host((host, port))
+        .await
+        .map(Iterator::collect);
+    connect_or_fall_back(looked_up, host, port).await
+}
+
+/// Connects to what libc found, or, when libc's lookup failed, asks Google instead:
+/// some networks' DNS filters answer NXDOMAIN for the relay's domain, and the tunnel
+/// would otherwise redial forever while the relay tells every app "not connected".
+// shortcut: this gets past a filter an admin put there on purpose; the agent only
+// ever dials its own relay this way, so that is the one name it can bypass.
+async fn connect_or_fall_back(
+    looked_up: io::Result<Vec<SocketAddr>>,
+    host: &str,
+    port: u16,
+) -> io::Result<TcpStream> {
+    match looked_up {
+        Ok(addrs) => TcpStream::connect(&addrs[..]).await,
+        Err(e) => match google() {
+            Some(r) => connect_with(&r, host, port).await,
+            None => Err(e),
+        },
     }
 }
 
@@ -105,6 +129,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let tcp = connect_with(&google().unwrap(), "localhost", port)
+            .await
+            .unwrap();
+        assert_eq!(tcp.peer_addr().unwrap().port(), port);
+    }
+
+    #[tokio::test]
+    async fn a_failed_system_lookup_falls_back_to_google() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let nxdomain = Err(io::Error::other("failed to lookup address information"));
+        let tcp = connect_or_fall_back(nxdomain, "localhost", port)
             .await
             .unwrap();
         assert_eq!(tcp.peer_addr().unwrap().port(), port);
