@@ -410,7 +410,7 @@ test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () 
     setAttribute(k, v) { this.attrs[k] = v; },
     contains(n) { return n === this; },
     focus() { this.focused++; },
-    addEventListener() {},
+    addEventListener(type, fn) { if (type === 'click') this.onClick = fn; },
   };
   const handlers = {};
   const context = { $: el, document: { addEventListener: (type, fn) => (handlers[type] ||= []).push(fn) }, closeOtherMenus() {} };
@@ -442,6 +442,42 @@ test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () 
   assert.equal(more.focused, 1, 'Escape returns focus to ⋯');
   escape();
   assert.equal(more.focused, 1, 'Escape while closed does nothing');
+
+  // A row that opens a dialog hides the menu, so focus must already be on ⋯ for showModal() to return to it.
+  more.onclick();
+  el('#server-switch').onClick();
+  assert.equal(menu.hidden, true, 'a dialog row closes the menu');
+  assert.equal(more.focused, 2, 'and puts focus on ⋯');
+});
+
+test('the ⋯ update dot follows running vs bundled on the dialog\'s close and the Update row', async () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('const syncUpdateDot'), source.indexOf('if (pageMode === \'bundled\') hostPlatform()'))
+    + source.match(/^\$\('#setup'\)\.addEventListener\('close'.*$/m)[0];
+  const els = {};
+  const el = id => els[id] ||= { classes: new Set(), dataset: {}, listeners: {}, innerHTML: '',
+    classList: { toggle: (c, on) => (on ? els[id].classes.add(c) : els[id].classes.delete(c)) },
+    addEventListener(type, fn) { this.listeners[type] = fn; } };
+  let builds = { bundled: 'a', running: 'b' };
+  const context = { $: el, agentBuilds: async () => builds, ICONS: {}, shortBuild: String, showSetup() {} };
+  runInNewContext(code, context);
+  const dot = () => el('#more').classes.has('has-update');
+  const settle = () => new Promise(r => setTimeout(r, 0));
+
+  el('#setup').listeners.close();
+  await settle();
+  assert.equal(dot(), true, 'closing the dialog while the builds differ shows the dot');
+  builds = { bundled: 'a', running: 'a' };
+  el('#setup').listeners.close();
+  await settle();
+  assert.equal(dot(), false, 'closing it (Done, ✕ or Escape) once they are equal clears it');
+
+  builds = { bundled: 'a', running: 'b' };
+  await el('#agent-update').onclick();
+  assert.equal(dot(), true, 'the Update row shows it while they differ');
+  builds = { bundled: 'a', running: 'a' };
+  await el('#agent-update').onclick();
+  assert.equal(dot(), false, 'and clears it once they are equal');
 });
 
 test('refreshing a project catalog preserves its selected OpenCode model', async () => {

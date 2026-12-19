@@ -121,7 +121,7 @@
       said.push(group(button('Add a computer', '', msg, add)), lede(`Signed in as ${st.email}`),
         group(button('Sign out', '', msg, async () => {
           await call('account_sign_out'); pairing = null;
-          // shortcut: the strip is only removed here, so its names stay until the next page load; strip.js rebuilds it.
+          // shortcut: the strip is removed here, not rebuilt; strip.js rebuilds it on the next page load.
           $('#cdash-strip')?.remove();
           await show();
         })));
@@ -283,7 +283,7 @@
      when either show method meets the other mode). */
   function toModal() {
     const dlg = $('#servers');
-    if (dlg.matches(':modal')) return; // a real dialog has no `modal` property; ask the DOM
+    try { if (dlg.matches(':modal')) return; } catch {} // :modal throws on WebViews older than Chrome 105; closing then showModal() is right there
     if (dlg.open) dlg.close();
     dlg.showModal();
   }

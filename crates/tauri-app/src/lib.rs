@@ -724,11 +724,11 @@ pub fn run() {
             notify::on_tap(app.handle());
             #[cfg(inproc_agent)]
             start_locked(&app.state::<ServerState>().0).map_err(std::io::Error::other)?;
-            // The tabs need a fresh list without the Servers list being opened first.
+            // The tabs need a fresh list without the Servers list being opened first; own_refresh goes first because the loopback call is quick and must land before the first page is evaluated.
             let h = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let _ = account::account_refresh(h.clone()).await;
-                servers::own_refresh(h).await;
+                servers::own_refresh(h.clone()).await;
+                let _ = account::account_refresh(h).await;
             });
             Ok(())
         })

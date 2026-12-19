@@ -738,7 +738,8 @@ more.onclick = () => {
   if (!moreMenu.hidden) closeMore();
   else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
 };
-for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', closeMore);
+// Focus goes back to ⋯ first, so the dialog's showModal() records it as where to return (the row is hidden by then).
+for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
 document.addEventListener('click', e => {
   // composedPath, not target: a row's own handler can replace the icon that was clicked (Theme does), which detaches e.target before this runs.
   const path = e.composedPath();
@@ -2028,6 +2029,7 @@ async function checkAgent() {
 
 /// Wherever the page learns the builds, the ⋯ dot follows them: it shows only
 /// while running differs from bundled, and clears once they are equal.
+// shortcut: if the agent is still restarting when the dialog closes, agentBuilds() fails and the dot is left as it was; resync on the next poll when that matters.
 const syncUpdateDot = () => agentBuilds().then(({ bundled, running }) => $('#more').classList.toggle('has-update', running !== bundled)).catch(() => {});
 
 // The same dialog on demand, for when the check said "up to date" and it isn't.
@@ -2053,7 +2055,8 @@ function markConnected() {
 
 $('#setup-close').innerHTML = ICONS.x;
 $('#setup-close').onclick = () => { setupDismissed = true; $('#setup').close(); };
-$('#setup-retry').onclick = () => { $('#setup').close(); poll(); syncUpdateDot(); };
+$('#setup-retry').onclick = () => { $('#setup').close(); poll(); };
+$('#setup').addEventListener('close', syncUpdateDot);
 $('#setup-copy').onclick = async () => {
   const text = $('#setup-script').textContent;
   try {

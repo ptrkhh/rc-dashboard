@@ -248,7 +248,7 @@ button, input, select, textarea { font: inherit; }
 .more-row:hover { background: var(--fill-hover); }
 .more-row:has(> [hidden]) { display: none; }
 /* An update is waiting: the dot follows the running and bundled builds; it
-   clears when the Update row or Done (#setup-retry) sees them equal. */
+   clears when the Update row or the setup dialog's close (Done, ✕, Escape) sees them equal. */
 #more { position: relative; }
 #more.has-update::after {
   content: ""; position: absolute; top: 5px; right: 6px;

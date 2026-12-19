@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
 const html = read('../public/index.html');
@@ -228,6 +229,42 @@ test('rename, remove and add a computer', async () => {
   await settle();
   await p.button('Add a computer').onclick();
   assert.equal(p.calls.filter(c => c[0] === 'account_pairing_code').length, 1, 'a code still good is shown again');
+});
+
+/* strip.js against a small fake document: the row scrolls sideways, so the marked tab is brought into view once the strip is in the page. */
+function runStrip(current) {
+  const scrolls = [];
+  let inserted = false;
+  const el = tag => {
+    const e = { tag, children: [], attrs: {}, append(...cs) { e.children.push(...cs); }, setAttribute(k, v) { e.attrs[k] = v; },
+      addEventListener() {}, attachShadow: () => el('shadow'),
+      querySelector: sel => sel === '[aria-current]' ? e.children.find(c => c.attrs?.['aria-current']) : undefined };
+    if (tag === 'a') e.scrollIntoView = opts => scrolls.push({ opts, inserted });
+    return e;
+  };
+  const actions = { before: () => { inserted = true; } };
+  const document = { readyState: 'complete', getElementById: () => null, createElement: el,
+    querySelector: () => ({ querySelector: () => actions }) };
+  const tabs = [{ id: 'local', name: 'This device' }, { id: 'c1', name: 'Workstation' }];
+  runInNewContext(read('../crates/tauri-app/src/strip.js').replace('__CDASH__', JSON.stringify({ bundled: 'tauri://localhost/', tabs, current })), { document, location: { host: 'x' } });
+  return scrolls;
+}
+
+test('the strip scrolls the marked tab into view once it is in the page, and copes with none marked', () => {
+  const [one, ...rest] = runStrip('c1');
+  assert.deepEqual([{ ...one.opts }, one.inserted, rest.length], [{ block: 'nearest', inline: 'nearest' }, true, 0]);
+  assert.deepEqual(runStrip('gone'), []);
+});
+
+test('an engine whose :modal selector throws still opens the dialog modally', async () => {
+  const p = page({ servers_state: state({ local: true }) });
+  let shown = 0;
+  const showModal = p.dialog.showModal;
+  p.dialog.showModal = () => { shown++; showModal(); };
+  p.dialog.matches = () => { throw new SyntaxError(':modal is not a valid selector'); };
+  await S.open();
+  assert.equal(shown, 1);
+  assert.ok(p.dialog.open && p.dialog.modal);
 });
 
 test('opening a computer that does not answer offers Retry', async () => {

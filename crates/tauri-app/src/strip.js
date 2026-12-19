@@ -95,6 +95,8 @@
       sync(); // once on insertion, in case the dialog is already open
       new MutationObserver(sync).observe(dlg, { attributes: true, attributeFilter: ['open'] });
     }
+    // The row scrolls sideways with no scrollbar, so bring the marked tab into view (a detached node would not scroll).
+    nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add, { once: true });
   else add();
