@@ -43,7 +43,6 @@ const ICONS = {
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>'),
   trash: svg('<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M18 7l-.8 12a2 2 0 0 1-2 1.9H8.8a2 2 0 0 1-2-1.9L6 7"/>'),
-  copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'),
   spinner: svg('<path d="M12 3a9 9 0 1 0 9 9"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
@@ -376,10 +375,9 @@ function statTile({ label, value, pct, sub, title, level = pct }) {
   return `<div class="stat"${tip}><div class="stat-top"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>${meter}${caption}</div>`;
 }
 
-// The bare session UUID, as `/status` shows it, for handing a session to another agent.
-// A just-launched session has no sid until its transcript appears, so no button yet.
-const copyIdBtn = sid => sid
-  ? `<button class="action ghost" type="button" data-copy="${esc(sid)}" title="Copy session ID ${esc(sid)}" aria-label="Copy session ID">${ICONS.copy}</button>` : '';
+// The bare session UUID, as `/status` shows it, for handing a session to another agent:
+// press and hold the title to copy it. A just-launched session has no sid until its transcript appears.
+const holdCopy = sid => sid ? ` data-copy="${esc(sid)}" title="Hold to copy the session ID"` : '';
 
 // `remote` false: Remote Control is switched off, so its link and statuses go and the actions fit one row.
 function runningCard(r, remote = true) {
@@ -421,14 +419,12 @@ function runningCard(r, remote = true) {
     ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}" title="Browser">${ICONS.globe}<span>Browser</span></button>` : '';
   const rename = r.sid
     ? `<button class="action ghost" type="button" data-rename="${esc(r.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>` : '';
-  // One group, so a narrow card wraps all of them together, not the last one alone.
-  const icons = copyIdBtn(r.sid) + rename + kill;
-  const rows = [chatBtn + rc, termBtn + browserBtn + (icons && `<span class="action-icons">${icons}</span>`)];
+  const rows = [chatBtn + rc, termBtn + browserBtn + (kill && `<span class="action-icons">${kill}</span>`)];
   return `
     <div class="session ${status} ${r.external ? 'external' : ''}">
       <div class="session-head">
         <div class="session-headline">
-          <span class="session-title">${esc(name)}</span>
+          <span class="session-title"${holdCopy(r.sid)}>${esc(name)}</span>${rename}
         </div>
         ${r.provider === 'terminal' ? '' : `<span class="status ${r.working ? 'on' : 'off'}"><span class="dot"></span>${r.working ? 'Working' : 'Waiting'}</span>`}
       </div>
@@ -505,7 +501,8 @@ function resumableCard(s, pinned = false) {
     <div class="session resumable${pinned ? ' pinned' : ''}">
       <div class="session-head">
         <div class="session-headline">
-          <span class="session-title">${esc(name)}</span>
+          <span class="session-title"${holdCopy(s.sid)}>${esc(name)}</span>
+          <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
         </div>
         <span class="time">${fmtTs(s.ts)}</span>
       </div>
@@ -515,8 +512,6 @@ function resumableCard(s, pinned = false) {
       ${pickHtml(s)}
       <div class="actions">
         <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
-        ${copyIdBtn(s.sid)}
-        <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
         <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
         <button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list">${ICONS.trash}</button>
       </div>
@@ -620,8 +615,6 @@ document.body.addEventListener('click', async e => {
   if (t) { openTerm(t.dataset.term, t.dataset.title); return; }
   const b = e.target.closest('[data-browser]');
   if (b) { openBrowser(b.dataset.browser, b.dataset.title); return; }
-  const c = e.target.closest('[data-copy]');
-  if (c) { copyText(c.dataset.copy); return; }
   const ch = e.target.closest('[data-chat]');
   if (ch) { openChat(ch.dataset.chat, ch.dataset.title); return; }
   const el = e.target.closest('[data-kill],[data-resume],[data-purge],[data-more],[data-pin],[data-rename]');
@@ -2041,6 +2034,19 @@ $('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
 
 poll();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+// Press and hold a session's title to copy its ID; a tap on it does nothing.
+// Delegated like the clicks: render() replaces the cards every poll.
+let holdTimer;
+document.body.addEventListener('pointerdown', e => {
+  clearTimeout(holdTimer);
+  const t = e.button === 0 && e.target.closest('[data-copy]');
+  if (t) holdTimer = setTimeout(() => copyText(t.dataset.copy), 500);
+});
+// A scroll ends in pointercancel, so scrolling past a title never copies.
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => clearTimeout(holdTimer));
+// Touch browsers open a menu or select the word on a long press.
+document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-copy]')) e.preventDefault(); });
 
 // Registration lives here, not in an inline script, so it shares one pageMode.
 // Both of sw.js's assumptions (same-origin /api/, http-cache semantics) break
