@@ -440,9 +440,11 @@ body:has(#health.bad) #running:empty::before {
 /* The pickers and the buttons under them are one block of controls. */
 .pick + .actions { margin-top: -4px; padding-top: 0; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
+.pick .cb-select[data-pick="model"] { flex-grow: 2; } /* model names are long, effort names short */
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
 .pick .cb-trigger:hover { background: var(--surface-hover); }
-.pick .cb-lead { flex: none; }
+/* The captions are redundant next to the selected value; the aria-label still names each dropdown. */
+.pick .cb-lead, .command-bar .cb-lead { display: none; }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Lift the card with an open menu so the menu is not painted under the next card. */
 .session:has(.cb-menu:not([hidden])) { z-index: 20; }
