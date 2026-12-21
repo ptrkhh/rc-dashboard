@@ -347,18 +347,25 @@ pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
             if webview.label() != "main" || payload.event() != PageLoadEvent::Finished {
                 return;
             }
-            let app = webview.app_handle();
-            let home = bundled(app);
-            let own: Option<String> = get(app, OWN);
-            let data = strip_data(
-                payload.url(),
-                &home,
-                cfg!(inproc_agent) || get(app, LOCAL).unwrap_or(false),
-                crate::account::computers(app),
-                own.as_deref(),
-                relay_domain(app).as_deref(),
-            );
-            let _ = webview.eval(strip(&data));
+            // On Android this runs on the UI thread, and the store waits on the UI thread for its path: reading it here hangs the app.
+            let (webview, url) = (webview.clone(), payload.url().clone());
+            drop(tauri::async_runtime::spawn(async move {
+                let app = webview.app_handle();
+                let home = bundled(app);
+                let own: Option<String> = get(app, OWN);
+                let data = strip_data(
+                    &url,
+                    &home,
+                    cfg!(inproc_agent) || get(app, LOCAL).unwrap_or(false),
+                    crate::account::computers(app),
+                    own.as_deref(),
+                    relay_domain(app).as_deref(),
+                );
+                // The names stay off a page of another origin the window moved to meanwhile.
+                if webview.url().is_ok_and(|now| same_origin(&now, &url)) {
+                    let _ = webview.eval(strip(&data));
+                }
+            }));
         })
         .build()
 }
