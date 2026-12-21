@@ -24,6 +24,7 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 let armedKill = null; // ponytail: survives render() replacing #running.innerHTML
 // The sid whose trash button is armed ("Delete forever?"), and whether the press that armed it is still ending.
 let armedDelete = null, foreverHeld = false;
+let armedPurge = null; // the sid whose trash asks "Sure?" before it hides the card
 const picks = {}; // explicit model/effort choices on resumable cards by sid, kept across the poll's re-render
 let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it matches the server's first page
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
@@ -522,6 +523,8 @@ function resumableCard(s, pinned = false) {
         <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
         ${s.sid === armedDelete
           ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1">Delete forever?</button>`
+          : s.sid === armedPurge
+          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1" aria-label="Sure? Tap again to hide">Sure?</button>`
           : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list" data-forever title="Tap to hide, hold to delete forever">${ICONS.trash}</button>`}
       </div>
     </div>`;
@@ -648,7 +651,13 @@ document.body.addEventListener('click', async e => {
     } else if (el.dataset.purge) {
       if (foreverHeld) return; // the press that just armed the delete ends in a click: not the confirming tap
       const sid = el.dataset.purge, forever = armedDelete === sid;
-      armedDelete = null;
+      // A hide outlives restarts (#104), so a tap first asks "Sure?", like Kill.
+      if (!forever && armedPurge !== sid) {
+        armedPurge = sid; renderResumable();
+        setTimeout(() => { if (armedPurge === sid) { armedPurge = null; renderResumable(); } }, 3000);
+        return;
+      }
+      armedDelete = armedPurge = null;
       if (lastPinned.some(s => s.sid === sid)) await api('/api/pin', { sid, pinned: false });
       await api(forever ? '/api/delete' : '/api/purge', { sid }); poll();
     } else if (el.dataset.pin) {

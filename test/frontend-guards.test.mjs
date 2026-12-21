@@ -179,7 +179,7 @@ test('external sessions without a link explain how to enable Remote Control inst
   const code = app.slice(app.indexOf('const copyIdBtn ='), app.indexOf('let lastRes ='));
   const context = {
     esc: s => String(s || ''), ICONS: { spinner: '<svg class="spinner"></svg>' },
-    gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null,
+    gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null,
   };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   const session = { name: 'external-test', dir: '/tmp/project', external: true, rcLink: null };
@@ -219,7 +219,7 @@ test('resumable summary uses escaped, keyboard-expandable peek and retains promp
   const context = {
     esc: s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', effortLabel: String,
-    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, armedDelete: null, copyIdBtn: sid => `data-copy="${sid}"`,
+    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, armedDelete: null, armedPurge: null, copyIdBtn: sid => `data-copy="${sid}"`,
   };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const session = { sid: 'one', title: 'Title', prompts: ['Earlier prompt'] };
@@ -421,7 +421,7 @@ test('changing between Claude models preserves a compatible effort', () => {
 test('inactive cards offer pin and unpin without changing Resume', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, copyIdBtn: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, copyIdBtn: () => '' };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const s = { sid: 'one', prompts: [] };
   assert.match(context.card(s), /data-pin="one"[^>]*aria-pressed="false"[^>]*>.*Pin/s);
@@ -529,7 +529,7 @@ test('pin keeps keyboard focus unless the user focuses something else while savi
 test('only sessions with a live browser get the Browser button', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', copyIdBtn: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, ICONS: new Proxy({}, { get: () => '' }) };
+  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', copyIdBtn: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
   runInNewContext(`${card}; this.runningCard = runningCard;`, context);
   const row = { name: 'cdash-a', dir: '/x/JOBS', working: false };
   assert.match(context.runningCard({ ...row, browser: true }), /data-browser="cdash-a"/);
@@ -1365,7 +1365,7 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
 test('overlay titles carry the session headline, not just its folder', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', copyIdBtn: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, ICONS: new Proxy({}, { get: () => '' }) };
+  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', copyIdBtn: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
   runInNewContext(`${card}; this.runningCard = runningCard;`, context);
   const row = {
     name: 'cdash-a', dir: '/git/rc-dashboard', displayName: '[Codex] rc-dashboard · monkey',
@@ -1408,7 +1408,7 @@ test('cards with a session id offer Rename; terminals and sid-less panes do not'
   assert.doesNotMatch(card({ ...base, provider: 'terminal' }), /data-rename/);
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const res = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, copyIdBtn: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, copyIdBtn: () => '' };
   runInNewContext(`${res}; this.card = resumableCard;`, context);
   assert.match(context.card({ sid: 'one', prompts: [] }, true), /data-rename="one"[^>]*aria-label="Rename session"/);
 });
@@ -1463,7 +1463,7 @@ test('sizes and uptimes read in the largest sensible unit', () => {
 test('every card offers the hold-to-delete; once armed its trash button asks to confirm', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, copyIdBtn: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, copyIdBtn: () => '' };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const trash = s => context.card(s).match(/<button[^>]*data-purge[^>]*>[^<]*/)[0];
   // Claude, Codex and OpenCode ids alike.
@@ -1472,34 +1472,48 @@ test('every card offers the hold-to-delete; once armed its trash button asks to 
   assert.match(trash({ sid: 's1', prompts: [] }), /class="action danger"[^>]*data-arm="1"[^>]*>Delete forever\?/);
   assert.doesNotMatch(trash({ sid: 's1', prompts: [] }), /data-forever/);
   assert.doesNotMatch(trash({ sid: 's3', prompts: [] }), /data-arm/, 'only the armed card changes');
+  context.armedDelete = null; context.armedPurge = 's2';
+  assert.match(trash({ sid: 's2', prompts: [] }), /class="action danger"[^>]*data-arm="1"[^>]*>Sure\?/);
+  assert.doesNotMatch(trash({ sid: 's2', prompts: [] }), /data-forever/);
 });
 
-test('a tap on the trash hides the card; once armed, the next tap deletes it for good', async () => {
+test('a tap on the trash asks Sure? and a second tap hides the card; once armed forever, the next tap deletes it', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const start = src.indexOf("document.body.addEventListener('click'");
   const handler = src.slice(start, src.indexOf('// Resume-card dropdowns:', start));
   const tap = async (sid, state = {}) => {
-    const calls = [];
+    const calls = [], timers = [];
     let click;
     const context = {
+      renderResumable() {}, setTimeout: fn => timers.push(fn),
       document: { body: { addEventListener: (_, callback) => { click = callback; } } },
       api: async (path, body) => { calls.push([path, body.sid, body.pinned]); },
       poll() {}, toast: message => assert.fail(message),
-      lastPinned: [{ sid: 'pinned' }], armedDelete: null, foreverHeld: false, ...state,
+      lastPinned: [{ sid: 'pinned' }], armedDelete: null, armedPurge: null, foreverHeld: false, ...state,
     };
     runInNewContext(handler, context);
     const el = { dataset: { purge: sid } };
     await click({ target: { closest: selector => ['[data-term]', '[data-browser]', '[data-copy]', '[data-chat]'].includes(selector) ? null : el } });
-    return { calls, context };
+    return { calls, context, timers };
   };
-  assert.deepEqual((await tap('s1')).calls, [['/api/purge', 's1', undefined]]);
+  // The first tap only asks; walking away disarms it.
+  const asked = await tap('s1');
+  assert.deepEqual([asked.calls, asked.context.armedPurge], [[], 's1']);
+  asked.timers.forEach(fn => fn());
+  assert.equal(asked.context.armedPurge, null);
+  const sure = await tap('s1', { armedPurge: 's1' });
+  assert.deepEqual([sure.calls, sure.context.armedPurge], [[['/api/purge', 's1', undefined]], null]);
+  assert.deepEqual((await tap('pinned', { armedPurge: 'pinned' })).calls, [['/api/pin', 'pinned', false], ['/api/purge', 'pinned', undefined]]);
+  // "Sure?" on one card does not hide another: that tap asks again for its own card.
+  const other = await tap('s2', { armedPurge: 's1' });
+  assert.deepEqual([other.calls, other.context.armedPurge], [[], 's2']);
   const armed = await tap('s1', { armedDelete: 's1' });
   assert.deepEqual(armed.calls, [['/api/delete', 's1', undefined]]);
   assert.equal(armed.context.armedDelete, null, 'one confirming tap, not a standing permission');
   // A pinned card is unpinned first, as for a hide, or its pin would outlive it.
   assert.deepEqual((await tap('pinned', { armedDelete: 'pinned' })).calls, [['/api/pin', 'pinned', false], ['/api/delete', 'pinned', undefined]]);
   // Armed for one card does not delete another.
-  assert.deepEqual((await tap('s2', { armedDelete: 's1' })).calls, [['/api/purge', 's2', undefined]]);
+  assert.deepEqual((await tap('s2', { armedDelete: 's1' })).calls, []);
   // The click that ends the press which armed the delete is not the confirming tap.
   assert.deepEqual((await tap('s1', { armedDelete: 's1', foreverHeld: true })).calls, []);
 });
@@ -1512,7 +1526,7 @@ test('holding the trash for 600 ms arms the delete; a tap, a scroll or another b
   const on = {};
   const listen = (type, callback) => (on[type] ||= []).push(callback);
   const context = {
-    armedDelete: null, foreverHeld: false, renderResumable: () => { repaints++; },
+    armedDelete: null, armedPurge: null, foreverHeld: false, renderResumable: () => { repaints++; },
     document: { addEventListener: listen, body: { addEventListener: listen } },
     setTimeout: (fn, ms = 0) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
     clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
