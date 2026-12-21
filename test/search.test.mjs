@@ -17,7 +17,7 @@ const context = {
   runningCard: r => { names.push(r.name); return ''; },
   poll: () => { pollCount++; },
   statTile: () => '', fmtTs: () => '', fmtKb: String, fmtReset: String, effortLabel: String, gitBadge: () => '',
-  armedDelete: null, armedPurge: null, pickHtml: () => '', copyIdBtn: () => '', ICONS: new Proxy({}, { get: () => '' }),
+  armedDelete: null, armedPurge: null, pickHtml: () => '', holdCopy: () => '', ICONS: new Proxy({}, { get: () => '' }),
   markChatCards() {}, retitleOverlays() {}, paintRemoteControl() {}, remoteControl: true,
   query: '', searching: false, resLimit: 20, lastRes: [], lastPinned: [], lastRunning: [],
 };

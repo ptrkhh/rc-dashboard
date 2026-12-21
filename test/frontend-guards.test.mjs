@@ -115,8 +115,8 @@ test('the old send bar stays gone: chat is a view, not a key-injecting bar', () 
 
 test('legacy Codex sessions do not offer unsupported terminal controls', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const copyIdBtn ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null };
+  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
+  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   const session = { name: 'cdash-test', dir: '/tmp/project', provider: 'codex' };
   assert.doesNotMatch(context.card(session), /data-term=/);
@@ -135,13 +135,13 @@ test('legacy Codex sessions do not offer unsupported terminal controls', () => {
   assert.doesNotMatch(context.card({ ...session, nativeTerminal: true, external: true }), /data-term=/);
 });
 
-test('cards offer the session ID for copying once one exists', () => {
+test('a card\'s title holds the session ID for copying once one exists', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const copyIdBtn ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null };
+  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
+  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   const session = { name: 'cdash-test', dir: '/tmp/project' };
-  assert.doesNotMatch(context.card(session), /data-copy=/, 'no sid yet, no button');
+  assert.doesNotMatch(context.card(session), /data-copy=/, 'no sid yet, nothing to hold');
   assert.match(context.card({ ...session, sid: '3c7254a1-54ff' }), /data-copy="3c7254a1-54ff"/);
   assert.match(context.card({ ...session, sid: 'ext', external: true }), /data-copy="ext"/);
 });
@@ -176,7 +176,7 @@ test('chat gets the store, copy, api and limits', () => {
 
 test('external sessions without a link explain how to enable Remote Control instead of waiting forever', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const copyIdBtn ='), app.indexOf('let lastRes ='));
+  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
   const context = {
     esc: s => String(s || ''), ICONS: { spinner: '<svg class="spinner"></svg>' },
     gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null,
@@ -204,6 +204,26 @@ test('terminal scripts load before app.js', () => {
   assert.ok(html.includes('interactive-widget=resizes-content'), 'the IME shrinks the layout');
 });
 
+test('⋯ directly precedes its menu, which holds the header buttons in order', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  // closeOtherMenus resets the previous sibling's aria-expanded: #more must sit directly before #more-menu.
+  const moreEnd = html.indexOf('</button>', html.indexOf('<button id="more"')) + '</button>'.length;
+  assert.match(html.slice(moreEnd), /^\s*<div id="more-menu" class="cb-menu more-menu" hidden>/, '#more directly precedes #more-menu');
+  const menu = html.slice(moreEnd, html.indexOf('</div>', moreEnd));
+  assert.deepEqual([...menu.matchAll(/<label class="more-row"><button id="([^"]+)"/g)].map(m => m[1]),
+    ['server-switch', 'agent-update', 'rc-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle'],
+    'the seven rows keep the header buttons\' ids and order');
+});
+
+test('the ⋯ menu grows to fit its rows instead of scrolling them', () => {
+  // .cb-menu caps its dropdowns at 264px with overflow-y: auto; seven rows plus
+  // padding and border overflow that, clipping Theme behind a scrollbar.
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const rule = css.match(/\.cb-menu\.more-menu\s*\{([^}]*)\}/);
+  assert.ok(rule, 'a .cb-menu.more-menu rule exists');
+  assert.match(rule[1], /max-height:\s*none/, 'the menu must not inherit .cb-menu\'s max-height');
+});
+
 test('openTerm resets the Ctrl highlight after creating the session state', () => {
   // The key bar is shared DOM: a Ctrl left armed by the previous session would
   // look armed while term.ctrl is false, so the next key goes out unmodified.
@@ -219,7 +239,7 @@ test('resumable summary uses escaped, keyboard-expandable peek and retains promp
   const context = {
     esc: s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', effortLabel: String,
-    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, armedDelete: null, armedPurge: null, copyIdBtn: sid => `data-copy="${sid}"`,
+    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, armedDelete: null, armedPurge: null, holdCopy: sid => ` data-copy="${sid}"`,
   };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const session = { sid: 'one', title: 'Title', prompts: ['Earlier prompt'] };
@@ -373,12 +393,91 @@ test('opening an OpenCode card loads that card project', async () => {
   const dd = { dataset: { sid: 'ses_saved', pick: 'model' }, isConnected: true };
   const context = { lastRes: [{ sid: 'ses_saved', modelId: 'opencode:fixture/model', dir: '/saved' }], gen: 1,
     refreshModels: async (...args) => calls.push(args), ddMenu: () => menu, ddTrigger: () => trigger,
-    ddActive() {}, document: { querySelectorAll: () => [] }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
+    ddActive() {}, closeOtherMenus() {}, document: { querySelectorAll: () => [] }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
   runInNewContext(`${code}; this.open = ddOpen;`, context);
   context.open(dd);
   await Promise.resolve();
   assert.deepEqual(calls[0], [1, '/saved']);
   assert.equal(menu.hidden, false);
+});
+
+test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf("const more = $('#more')"), source.indexOf('// The search box'));
+  const els = {};
+  const el = id => els[id] ||= {
+    hidden: true, attrs: {}, focused: 0,
+    setAttribute(k, v) { this.attrs[k] = v; },
+    contains(n) { return n === this; },
+    focus() { this.focused++; },
+    addEventListener(type, fn) { if (type === 'click') this.onClick = fn; },
+  };
+  const handlers = {};
+  const context = { $: el, document: { addEventListener: (type, fn) => (handlers[type] ||= []).push(fn) }, closeOtherMenus() {} };
+  runInNewContext(code, context);
+  const more = el('#more'), menu = el('#more-menu');
+  const click = e => handlers.click.forEach(fn => fn(e));
+  const escape = () => handlers.keydown.forEach(fn => fn({ key: 'Escape' }));
+
+  more.onclick();
+  assert.equal(menu.hidden, false, 'clicking ⋯ opens the menu');
+  assert.equal(more.attrs['aria-expanded'], 'true');
+  more.onclick();
+  assert.equal(menu.hidden, true, 'clicking ⋯ again closes it');
+
+  more.onclick();
+  // The Theme row's own handler replaces the icon it was clicked, so by the time
+  // the document handler runs, e.target is detached: the outside test must use
+  // composedPath, which still runs through the row and the menu.
+  const detachedSvg = { detached: true };
+  click({ target: detachedSvg, composedPath: () => [detachedSvg, el('#theme-toggle'), menu] });
+  assert.equal(menu.hidden, false, 'a click on the Theme icon leaves the menu open');
+
+  click({ target: el('#search'), composedPath: () => [el('#search')] });
+  assert.equal(menu.hidden, true, 'a click outside closes it');
+
+  more.onclick();
+  escape();
+  assert.equal(menu.hidden, true, 'Escape closes the open menu');
+  assert.equal(more.focused, 1, 'Escape returns focus to ⋯');
+  escape();
+  assert.equal(more.focused, 1, 'Escape while closed does nothing');
+
+  // A row that opens a dialog hides the menu, so focus must already be on ⋯ for showModal() to return to it.
+  more.onclick();
+  el('#server-switch').onClick();
+  assert.equal(menu.hidden, true, 'a dialog row closes the menu');
+  assert.equal(more.focused, 2, 'and puts focus on ⋯');
+});
+
+test('the ⋯ update dot follows running vs bundled on the dialog\'s close and the Update row', async () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('const syncUpdateDot'), source.indexOf('if (pageMode === \'bundled\') hostPlatform()'))
+    + source.match(/^\$\('#setup'\)\.addEventListener\('close'.*$/m)[0];
+  const els = {};
+  const el = id => els[id] ||= { classes: new Set(), dataset: {}, listeners: {}, innerHTML: '',
+    classList: { toggle: (c, on) => (on ? els[id].classes.add(c) : els[id].classes.delete(c)) },
+    addEventListener(type, fn) { this.listeners[type] = fn; } };
+  let builds = { bundled: 'a', running: 'b' };
+  const context = { $: el, agentBuilds: async () => builds, ICONS: {}, shortBuild: String, showSetup() {} };
+  runInNewContext(code, context);
+  const dot = () => el('#more').classes.has('has-update');
+  const settle = () => new Promise(r => setTimeout(r, 0));
+
+  el('#setup').listeners.close();
+  await settle();
+  assert.equal(dot(), true, 'closing the dialog while the builds differ shows the dot');
+  builds = { bundled: 'a', running: 'a' };
+  el('#setup').listeners.close();
+  await settle();
+  assert.equal(dot(), false, 'closing it (Done, ✕ or Escape) once they are equal clears it');
+
+  builds = { bundled: 'a', running: 'b' };
+  await el('#agent-update').onclick();
+  assert.equal(dot(), true, 'the Update row shows it while they differ');
+  builds = { bundled: 'a', running: 'a' };
+  await el('#agent-update').onclick();
+  assert.equal(dot(), false, 'and clears it once they are equal');
 });
 
 test('refreshing a project catalog preserves its selected OpenCode model', async () => {
@@ -421,7 +520,7 @@ test('changing between Claude models preserves a compatible effort', () => {
 test('inactive cards offer pin and unpin without changing Resume', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, copyIdBtn: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', armedDelete: null, armedPurge: null, pickHtml: () => '', ICONS: {}, holdCopy: () => '' };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const s = { sid: 'one', prompts: [] };
   assert.match(context.card(s), /data-pin="one"[^>]*aria-pressed="false"[^>]*>.*Pin/s);
@@ -522,14 +621,14 @@ test('pin keeps keyboard focus unless the user focuses something else while savi
       poll: () => { polledFocus = document.activeElement; },
       toast: message => { assert.fail(message); },
     });
-    await click({ target: { closest: selector => selector === '[data-term]' || selector === '[data-browser]' || selector === '[data-copy]' || selector === '[data-chat]' ? null : el } });
+    await click({ target: { closest: selector => selector === '[data-term]' || selector === '[data-browser]' || selector === '[data-chat]' ? null : el } });
     assert.equal(polledFocus, moveFocus ? other : el);
   }});
 
 test('only sessions with a live browser get the Browser button', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', copyIdBtn: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
+  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
   runInNewContext(`${card}; this.runningCard = runningCard;`, context);
   const row = { name: 'cdash-a', dir: '/x/JOBS', working: false };
   assert.match(context.runningCard({ ...row, browser: true }), /data-browser="cdash-a"/);
@@ -1168,8 +1267,8 @@ test('the composer follows the session: send, stop, or off', async () => {
 
 function runningCardWith(ICONS) {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const copyIdBtn ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null };
+  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
+  const context = { esc: s => String(s || ''), ICONS, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   return context.card;
 }
@@ -1197,7 +1296,8 @@ test('running cards put Chat and Open in Claude on one row and the session tools
   assert.equal(full.length, 2);
   assert.match(full[0], /data-chat="cdash-a".*Open in Claude/s);
   assert.ok(!/data-term=|data-copy=|data-kill=/.test(full[0]));
-  assert.ok(/data-term=/.test(full[1]) && /data-copy=/.test(full[1]) && /data-kill=/.test(full[1]));
+  assert.ok(/data-term=/.test(full[1]) && /data-kill=/.test(full[1]));
+  assert.ok(!/data-copy=|data-rename=/.test(full[1]), 'the ID and the rename sit on the title, not in the actions');
   assert.equal(rows(card({ name: 'cdash-t', dir: '/p', provider: 'terminal' })).length, 1, 'a bare terminal has no empty row');
 });
 test('with Remote Control off a running card is one row without its Claude link or link statuses', () => {
@@ -1210,7 +1310,7 @@ test('with Remote Control off a running card is one row without its Claude link 
     assert.equal(rows(html).length, 1);
     assert.ok(!/Open in Claude|claude\.ai|Waiting for link|Claude link unavailable|No Claude link/.test(html), html);
   }
-  assert.match(rows(card({ ...base, rcLink: 'https://claude.ai/code/x' }, false))[0], /data-chat=.*data-term=.*data-browser=.*data-copy=.*data-rename=.*data-kill=/s);
+  assert.match(rows(card({ ...base, rcLink: 'https://claude.ai/code/x' }, false))[0], /data-chat=.*data-term=.*data-browser=.*data-kill=/s);
   const legacy = card({ name: 'cdash-c', dir: '/p', sid: 's2', provider: 'codex', rcLink: 'https://claude.ai/code/y' }, false);
   assert.match(legacy, /Open in Claude/, 'a Codex bridge from before native terminals is only reachable through claude.ai');
   assert.ok(!legacy.includes('actions-one'));
@@ -1365,7 +1465,7 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
 test('overlay titles carry the session headline, not just its folder', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', copyIdBtn: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
+  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
   runInNewContext(`${card}; this.runningCard = runningCard;`, context);
   const row = {
     name: 'cdash-a', dir: '/git/rc-dashboard', displayName: '[Codex] rc-dashboard · monkey',
@@ -1406,11 +1506,13 @@ test('cards with a session id offer Rename; terminals and sid-less panes do not'
   assert.match(card({ ...base, sid: 's1', external: true }), /data-rename="s1"/);
   assert.doesNotMatch(card(base), /data-rename/);
   assert.doesNotMatch(card({ ...base, provider: 'terminal' }), /data-rename/);
+  assert.match(card({ ...base, sid: 's1' }), /<span class="session-title"[^>]*>[^<]*<\/span><button[^>]*data-rename="s1"/, 'the pencil sits right after the title');
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const res = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, copyIdBtn: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', armedDelete: null, armedPurge: null, pickHtml: () => '', ICONS: {}, holdCopy: () => '' };
   runInNewContext(`${res}; this.card = resumableCard;`, context);
   assert.match(context.card({ sid: 'one', prompts: [] }, true), /data-rename="one"[^>]*aria-label="Rename session"/);
+  assert.match(context.card({ sid: 'one', prompts: [] }, true), /<span class="session-title"[^>]*>[^<]*<\/span>\s*<button[^>]*data-rename="one"/, 'the pencil sits right after the title');
 });
 
 test('a rename targets the name store of the session\'s own tool', () => {
@@ -1460,10 +1562,43 @@ test('sizes and uptimes read in the largest sensible unit', () => {
   assert.deepEqual([3, 2580, 4380, 400000].map(context.fmtUp), ['3s', '43m', '1h 13m', '4d 15h']);
 });
 
+test('holding a title for half a second copies its session ID; a tap, a scroll or another button does not', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('let holdTimer;'), src.indexOf('// Registration lives here'));
+  const on = {}, copied = [];
+  let timer = null;
+  const title = { dataset: { copy: 'sid-1' } };
+  const target = hit => ({ closest: sel => (sel === '[data-copy]' && hit ? title : null) });
+  runInNewContext(code, {
+    document: { body: { addEventListener: (type, fn) => { on[type] = fn; } }, addEventListener: (type, fn) => { on[`doc:${type}`] = fn; } },
+    setTimeout: (fn, ms) => (timer = { fn, ms }),
+    clearTimeout: () => { timer = null; },
+    copyText: id => copied.push(id),
+  });
+  on.pointerdown({ button: 0, target: target(true) });
+  assert.equal(timer.ms, 500);
+  assert.deepEqual(copied, [], 'nothing is copied before the hold is long enough');
+  timer.fn();
+  assert.deepEqual(copied, ['sid-1']);
+  for (const end of ['doc:pointerup', 'doc:pointercancel']) {
+    on.pointerdown({ button: 0, target: target(true) });
+    on[end]();
+    assert.equal(timer, null, `${end} cancels the hold`);
+  }
+  on.pointerdown({ button: 2, target: target(true) });
+  assert.equal(timer, null, 'only the primary button holds');
+  on.pointerdown({ button: 0, target: target(false) });
+  assert.equal(timer, null, 'anything but a title does nothing');
+  let prevented = 0;
+  on.contextmenu({ target: target(true), preventDefault: () => prevented++ });
+  on.contextmenu({ target: target(false), preventDefault: () => prevented++ });
+  assert.equal(prevented, 1, 'the long-press menu is suppressed on titles only');
+});
+
 test('every card offers the hold-to-delete; once armed its trash button asks to confirm', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, copyIdBtn: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, holdCopy: () => '' };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const trash = s => context.card(s).match(/<button[^>]*data-purge[^>]*>[^<]*/)[0];
   // Claude, Codex and OpenCode ids alike.

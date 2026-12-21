@@ -505,10 +505,7 @@ pub async fn resume(
         Some(previous),
     )
     .await?;
-    ctx.purged
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(sid);
+    ctx.unpurge(sid);
     Ok(name)
 }
 

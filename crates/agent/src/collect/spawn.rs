@@ -2,7 +2,7 @@ use super::ctx::{Ctx, Meta};
 use super::fsio::{read_if, write_atomic};
 use super::lookup::rc_link_for;
 use super::validate::{
-    assert_effort, assert_kill_name, assert_model, assert_valid_sid, assert_opencode_sid, is_codex_model, BadRequest, Refused,
+    assert_effort, assert_kill_name, assert_model, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
 };
 use crate::parse::history::group_history;
 use std::path::{Path, PathBuf};
@@ -371,7 +371,7 @@ pub async fn resume_session(
 
     // D6: un-purge before spawning, so the resumed session is not filtered
     // straight back out of the resumable list it came from.
-    ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+    ctx.unpurge(sid);
 
     let mut args = vec!["--resume", sid];
     if let Some(m) = model {
@@ -401,12 +401,13 @@ pub async fn kill_session(ctx: &Arc<Ctx>, name: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Hide a resumable session from the list. Purely a note to ourselves — no
-/// file is touched and the transcript is not deleted.
-pub fn purge_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), BadRequest> {
+/// Hide a resumable session from the list for good (until it is resumed). Only
+/// a note to ourselves in `cdash-purged.json`: the transcript is not deleted.
+pub fn purge_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), Refused> {
     if sid.starts_with("ses_") { assert_opencode_sid(sid)?; } else { assert_valid_sid(sid)?; }
-    ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string());
-    Ok(())
+    ctx.set_purged(sid, true).map_err(|e| {
+        Refused::Failed(format!("Hidden until the agent restarts; could not save it: {e}"))
+    })
 }
 
 fn failed(e: std::io::Error) -> Refused {
@@ -940,6 +941,17 @@ mod tests {
         assert!(purge_session(&ctx, "ses_saved").is_ok());
         assert!(ctx.purged.lock().unwrap().contains("ses_saved"));
         assert!(purge_session(&ctx, "ses_../bad").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_purge_survives_an_agent_restart_until_the_session_is_resumed() {
+        let d = tempdir("purge-restart");
+        purge_session(&ctx_for(d.clone()).await, SID).unwrap();
+
+        let restarted = ctx_for(d.clone()).await; // a new Ctx reads the same ~/.claude
+        assert!(restarted.purged.lock().unwrap().contains(SID), "the purge was forgotten");
+        restarted.unpurge(SID);
+        assert!(!ctx_for(d).await.purged.lock().unwrap().contains(SID), "the un-purge was forgotten");
     }
 
     #[tokio::test]
