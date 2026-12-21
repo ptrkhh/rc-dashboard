@@ -280,7 +280,7 @@ button, input, select, textarea { font: inherit; }
   padding: 2px 12px 2px 2px; border-radius: var(--r-sm);
   font-size: var(--fs-md); color: var(--text); cursor: pointer; white-space: nowrap;
 }
-.more-row:hover { background: var(--fill-hover); }
+:where(html:not(.touch)) .more-row:hover { background: var(--fill-hover); }
 .more-row:has(> [hidden]) { display: none; }
 /* An update is waiting: the dot follows the running and bundled builds; it
    clears when the Update row or the setup dialog's close (Done, ✕, Escape) sees them equal. */
