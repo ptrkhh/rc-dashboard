@@ -24,7 +24,7 @@
 <link id="favicon-png" rel="icon" href="icon-32.png" sizes="32x32" type="image/png">
 <link id="favicon" rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
-<!-- The app adds no "‹ Servers" strip to a page that has this: the dashboard has its own button. -->
+<!-- Why this stays: apps from before server tabs add no "‹ Servers" strip to a page that has it, and newer apps look for header.topbar instead. -->
 <meta name="cdash-dashboard" content="">
 </head>
 <body>
@@ -41,16 +41,32 @@
       </span>
     </div>
     <div class="topbar-actions">
-      <button id="server-switch" class="icon-btn" type="button" aria-label="Servers" title="Servers" hidden></button>
       <span class="health"><span id="health" class="dot"></span><span id="health-label">Connecting…</span></span>
-      <button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>
-      <button id="rc-toggle" class="icon-btn" type="button" role="switch" aria-checked="true" aria-label="Remote Control: register sessions with claude.ai" hidden></button>
-      <button id="codec-toggle" class="icon-btn" type="button" aria-label="Browser stream codec"></button>
-      <button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>
-      <button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>
-      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>
+      <!-- A failed open shows this in place of .health while the header stays up: polls behind the error keep updating .health (style.css). -->
+      <span class="health-fail" title="Disconnected"><span class="dot bad"></span><span id="health-fail-label">Disconnected</span></span>
+      <button id="more" class="icon-btn" type="button" aria-label="More" aria-expanded="false" aria-controls="more-menu"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+      <div id="more-menu" class="cb-menu more-menu" hidden>
+        <label class="more-row"><button id="server-switch" class="icon-btn" type="button" aria-label="Servers" title="Servers" hidden></button>Servers</label>
+        <label class="more-row"><button id="agent-update" class="icon-btn" type="button" aria-label="Update the agent" title="Update the agent" hidden></button>Update the agent</label>
+        <label class="more-row"><button id="rc-toggle" class="icon-btn" type="button" role="switch" aria-checked="true" aria-label="Remote Control: register sessions with claude.ai" hidden></button>Remote Control</label>
+        <label class="more-row"><button id="codec-toggle" class="icon-btn" type="button" aria-label="Browser stream codec"></button>Stream codec</label>
+        <label class="more-row"><button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>Remote access</label>
+        <label class="more-row"><button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>Notifications</label>
+        <label class="more-row"><button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>Theme</label>
+      </div>
     </div>
   </header>
+
+  <!-- Sits in the flow when open non-modally, so the tab strip above stays usable and the dashboard below hides (style.css). -->
+  <dialog id="servers" class="dialog" aria-label="Servers">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h2 class="dialog-title">Servers</h2>
+        <button id="servers-close" class="icon-btn" type="button" aria-label="Close"></button>
+      </div>
+      <div id="servers-body"></div>
+    </div>
+  </dialog>
 
   <form class="command-bar" id="launcher">
     <div class="cb-dir-wrap">
@@ -115,16 +131,6 @@
       <button id="remote-close" class="icon-btn" type="button" aria-label="Close"></button>
     </div>
     <div id="remote-body"></div>
-  </div>
-</dialog>
-
-<dialog id="servers" class="dialog" aria-label="Servers">
-  <div class="dialog-body">
-    <div class="dialog-head">
-      <h2 class="dialog-title">Servers</h2>
-      <button id="servers-close" class="icon-btn" type="button" aria-label="Close"></button>
-    </div>
-    <div id="servers-body"></div>
   </div>
 </dialog>
 
