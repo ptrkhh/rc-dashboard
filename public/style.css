@@ -421,7 +421,11 @@ body:has(#health.bad) #running:empty::before {
 
 .session-head { display: flex; align-items: center; gap: 8px; }
 /* The title truncates; the status pill and the time never do. */
-.session-headline { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; overflow: hidden; }
+.session-headline { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+/* Holding the title copies the session ID; the hold must not select the title text. */
+.session-title[data-copy] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* Rename pencil: a 32px target beside the title that does not make the header taller. */
+.session-headline .action.ghost { flex: none; min-height: var(--h-sm); min-width: var(--h-sm); margin: -4px 0 -4px -4px; }
 .session-title {
   font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
