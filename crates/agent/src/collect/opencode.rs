@@ -283,6 +283,32 @@ async fn cached_threads(ctx: &Ctx) -> Vec<Thread> {
     }
 }
 
+/// Delete a dashboard conversation in OpenCode itself, then the dashboard's own files for it.
+/// Only one the dashboard owns (it has an `.owned.json`) can be deleted.
+pub async fn delete(ctx: &Ctx, sid: &str) -> Result<(), Refused> {
+    assert_opencode_sid(sid)?;
+    let base = root(ctx);
+    let owned = base.join(format!("{sid}.owned.json"));
+    if !tokio::fs::try_exists(&owned).await.unwrap_or(false) {
+        return Err(Refused::BadRequest("No conversation has that ID".into()));
+    }
+    query(ctx, &["--delete", "--root", &base.to_string_lossy(), "--session", sid])
+        .await
+        .map_err(|e| match e {
+            Refused::Failed(why) => Refused::Failed(format!("Could not delete that conversation: {why}")),
+            other => other,
+        })?;
+    let snapshot = base.join(format!("{sid}.jsonl"));
+    super::summaries::forget(ctx, &snapshot);
+    super::spawn::deleted(tokio::fs::remove_file(&snapshot).await)?;
+    // Last: without its marker the list stops asking OpenCode about it, so a failure above can be retried.
+    super::spawn::deleted(tokio::fs::remove_file(&owned).await)?;
+    // The list is cached for a few seconds; the poll right after this must not show the card.
+    *ctx.opencode_threads.lock().await = None;
+    ctx.host.log.push(format!("delete {sid}"));
+    Ok(())
+}
+
 /// OpenCode keeps every chat in one database, so there is no per-chat file to
 /// stat; its own `time.updated` for the session is the equivalent signal.
 pub async fn last_activity(ctx: &Ctx, sid: &str) -> Option<f64> {
@@ -497,7 +523,7 @@ mod tests {
         std::fs::write(dir.join("catalog.json"), r#"[{"value":"opencode:nvidia/deepseek-ai/deepseek-v4.1-flash","model":"nvidia/deepseek-ai/deepseek-v4.1-flash","label":"OpenCode: DeepSeek","provider":"opencode","variants":["fast","deep"],"defaultVariant":null}]"#).unwrap();
         std::fs::write(dir.join("threads.json"), format!(r#"[{{"sid":"ses_saved","dir":"{}","ts":1000,"display_name":"Saved","model":"nvidia/old-model","model_label":"Old","variant":"deep","prompts":["First"],"source_file":null}}]"#, dir.display())).unwrap();
         let mut programs = vec![
-            ("node", format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.1.0; exit; fi\nprintf '%s\\n' \"$*\" >> '{}/calls'\ncase \"$2\" in --models) read -r line < '{}/catalog.json';; --threads) read -r line < '{}/threads.json';; esac\nprintf '%s\\n' \"$line\"\n", dir.display(), dir.display(), dir.display())),
+            ("node", format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.1.0; exit; fi\nprintf '%s\\n' \"$*\" >> '{}/calls'\ncase \"$2\" in --models) read -r line < '{}/catalog.json';; --threads) read -r line < '{}/threads.json';; --delete) echo '[]' > '{}/threads.json'; line='{{\"ok\":true}}';; esac\nprintf '%s\\n' \"$line\"\n", dir.display(), dir.display(), dir.display(), dir.display())),
             ("tmux", format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}/tmux-args'\n", dir.display())),
             ("claude", "#!/bin/sh\necho 1.0.0\n".to_string()),
         ];
@@ -614,6 +640,44 @@ mod tests {
         std::fs::write(dir.join("threads.json"), format!("[{}]", rows.join(","))).unwrap();
         assert_eq!(history(&ctx).await.len(), 101);
         assert!(std::fs::read_to_string(dir.join("calls")).unwrap().contains("--limit 1000"));
+    }
+
+    #[tokio::test]
+    async fn delete_has_opencode_drop_the_session_then_removes_the_dashboards_files() {
+        let (dir, ctx) = fixture("delete", true);
+        let base = root(&ctx);
+        std::fs::create_dir_all(&base).unwrap();
+        for file in ["ses_saved.owned.json", "ses_saved.jsonl", "ses_other.owned.json"] {
+            std::fs::write(base.join(file), "{}").unwrap();
+        }
+        assert_eq!(history(&ctx).await.len(), 1);
+        crate::collect::spawn::delete_session(&ctx, "ses_saved").await.unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.contains("--delete --root") && calls.contains("--session ses_saved"), "{calls}");
+        assert!(!base.join("ses_saved.owned.json").exists() && !base.join("ses_saved.jsonl").exists());
+        assert!(base.join("ses_other.owned.json").exists(), "another conversation keeps its files");
+        assert!(history(&ctx).await.is_empty(), "the cached list must not show the card again");
+    }
+
+    #[tokio::test]
+    async fn delete_asks_opencode_only_about_sessions_the_dashboard_owns() {
+        let (dir, ctx) = fixture("delete-unowned", true);
+        std::fs::create_dir_all(root(&ctx)).unwrap();
+        for sid in ["ses_nope", "ses_../bad", "ses_"] {
+            assert!(matches!(delete(&ctx, sid).await, Err(Refused::BadRequest(_))), "{sid}");
+        }
+        assert!(!dir.join("calls").exists(), "OpenCode was never asked");
+    }
+
+    #[tokio::test]
+    async fn a_delete_opencode_fails_leaves_the_files_and_the_card() {
+        let (dir, ctx) = fixture("delete-fails", true);
+        let base = root(&ctx);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("ses_saved.owned.json"), "{}").unwrap();
+        install_stub(&dir, "node", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.1.0; exit; fi\nexit 1\n");
+        assert!(matches!(delete(&ctx, "ses_saved").await, Err(Refused::Failed(_))));
+        assert!(base.join("ses_saved.owned.json").exists(), "still there to try again");
     }
 
     #[tokio::test]

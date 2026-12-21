@@ -22,6 +22,9 @@ const MODELS = ['sonnet', 'opus', 'haiku', 'fable'].map(value => ({ value, label
 const TERMINAL = { value: 'terminal', label: 'Terminal' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 let armedKill = null; // ponytail: survives render() replacing #running.innerHTML
+// The sid whose trash button is armed ("Delete forever?"), and whether the press that armed it is still ending.
+let armedDelete = null, foreverHeld = false;
+let armedPurge = null; // the sid whose trash asks "Sure?" before it hides the card
 const picks = {}; // explicit model/effort choices on resumable cards by sid, kept across the poll's re-render
 let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it matches the server's first page
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
@@ -522,7 +525,11 @@ function resumableCard(s, pinned = false) {
       <div class="actions">
         <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
         <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
-        <button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list">${ICONS.trash}</button>
+        ${s.sid === armedDelete
+          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1">Delete forever?</button>`
+          : s.sid === armedPurge
+          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1" aria-label="Sure? Tap again to hide">Sure?</button>`
+          : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list" data-forever title="Tap to hide, hold to delete forever">${ICONS.trash}</button>`}
       </div>
     </div>`;
 }
@@ -644,8 +651,17 @@ document.body.addEventListener('click', async e => {
     } else if (el.dataset.rename) {
       openRename(el.dataset.rename);
     } else if (el.dataset.purge) {
-      if (lastPinned.some(s => s.sid === el.dataset.purge)) await api('/api/pin', { sid: el.dataset.purge, pinned: false });
-      await api('/api/purge', { sid: el.dataset.purge }); poll();
+      if (foreverHeld) return; // the press that just armed the delete ends in a click: not the confirming tap
+      const sid = el.dataset.purge, forever = armedDelete === sid;
+      // A hide outlives restarts (#104), so a tap first asks "Sure?", like Kill.
+      if (!forever && armedPurge !== sid) {
+        armedPurge = sid; renderResumable();
+        setTimeout(() => { if (armedPurge === sid) { armedPurge = null; renderResumable(); } }, 3000);
+        return;
+      }
+      armedDelete = armedPurge = null;
+      if (lastPinned.some(s => s.sid === sid)) await api('/api/pin', { sid, pinned: false });
+      await api(forever ? '/api/delete' : '/api/purge', { sid }); poll();
     } else if (el.dataset.pin) {
       const focused = document.activeElement === el;
       el.disabled = true;
@@ -2111,4 +2127,27 @@ if (pageMode !== 'web') document.body.addEventListener('click', e => {
     toast(String(err?.message ?? err));
   }
 });
+
+// Press and hold a Claude card's trash button to arm "Delete forever?"; the next tap on it deletes for good.
+// A plain tap still only hides the card. Delegated like the clicks: render() replaces the cards every poll.
+let foreverTimer;
+document.body.addEventListener('pointerdown', e => {
+  clearTimeout(foreverTimer);
+  const t = e.button === 0 && e.target.closest('[data-forever]');
+  if (!t) return;
+  foreverTimer = setTimeout(() => {
+    foreverHeld = true;
+    const sid = armedDelete = t.dataset.purge;
+    renderResumable();
+    // Like Kill's "Sure?": walking away disarms it.
+    setTimeout(() => { if (armedDelete === sid) { armedDelete = null; renderResumable(); } }, 3000);
+  }, 600);
+});
+// A scroll ends in pointercancel, so scrolling past the button never arms it. The click that ends a
+// press comes right after pointerup, so the flag only needs to outlive that.
+for (const type of ['pointerup', 'pointercancel']) {
+  document.addEventListener(type, () => { clearTimeout(foreverTimer); setTimeout(() => { foreverHeld = false; }); });
+}
+// Touch browsers open a menu on a long press.
+document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-forever]')) e.preventDefault(); });
 })();

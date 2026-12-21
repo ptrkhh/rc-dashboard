@@ -428,6 +428,29 @@ pub async fn rollout(ctx: &Ctx, sid: &str) -> Option<PathBuf> {
     cached_threads(ctx).await.into_iter().find(|t| t.sid == sid)?.rollout_path
 }
 
+/// Delete a dashboard thread with Codex itself, which owns its database rows and rollout file,
+/// then the dashboard's own name for it. Only a thread the history lists can be deleted.
+pub async fn delete(ctx: &Ctx, sid: &str) -> Result<(), Refused> {
+    assert_valid_sid(sid)?;
+    let thread = cached_threads(ctx)
+        .await
+        .into_iter()
+        .find(|t| t.sid == sid)
+        .ok_or_else(|| Refused::BadRequest("No conversation has that ID".into()))?;
+    ctx.runner
+        .run_checked_with_timeout("codex", &["delete", "--force", sid], "Codex delete", Duration::from_secs(30))
+        .await
+        .map_err(|e| Refused::Failed(format!("Could not delete that conversation: {e}")))?;
+    if let Some(rollout) = &thread.rollout_path {
+        super::summaries::forget(ctx, rollout);
+    }
+    super::spawn::deleted(tokio::fs::remove_file(root(ctx).join(format!("{sid}.name"))).await)?;
+    // The list is cached for a few seconds; the poll right after this must not show the card.
+    *ctx.codex_threads.lock().await = None;
+    ctx.host.log.push(format!("delete {sid}"));
+    Ok(())
+}
+
 /// When Codex last wrote this thread's rollout file: the same signal as a
 /// Claude transcript's mtime. None for a thread Codex does not list yet.
 pub async fn last_activity(ctx: &Ctx, sid: &str) -> Option<f64> {
@@ -649,6 +672,50 @@ mod tests {
         let (dir, ctx) = codex_ctx("unreadable");
         std::fs::write(dir.join("threads.json"), r#"{"error":"Codex threads unavailable"}"#).unwrap();
         assert!(history(&ctx).await.is_empty());
+    }
+
+    /// A `codex` that records its calls; on `delete` it takes the thread out of `threads.json`, as Codex does.
+    fn codex_that_deletes(dir: &std::path::Path, exit: i32) {
+        let d = dir.display();
+        install_stub(dir, "codex", &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{d}/codex-calls'\nif [ \"$1\" = delete ] && [ {exit} = 0 ]; then echo '[]' > '{d}/threads.json'; fi\nexit {exit}\n"));
+    }
+
+    #[tokio::test]
+    async fn delete_has_codex_remove_the_thread_and_the_card_goes_at_once() {
+        let (dir, ctx) = codex_ctx("delete");
+        let name = root(&ctx).join(format!("{SID}.name"));
+        std::fs::create_dir_all(root(&ctx)).unwrap();
+        std::fs::write(&name, "Renamed").unwrap();
+        codex_that_deletes(&dir, 0);
+        assert_eq!(history(&ctx).await.len(), 1);
+        crate::collect::spawn::delete_session(&ctx, SID).await.unwrap();
+        let calls = std::fs::read_to_string(dir.join("codex-calls")).unwrap();
+        assert_eq!(calls.trim(), format!("delete --force {SID}"));
+        assert!(!name.exists(), "the dashboard's name for it goes too");
+        assert!(history(&ctx).await.is_empty(), "the cached list must not show the card again");
+    }
+
+    #[tokio::test]
+    async fn delete_asks_codex_only_about_threads_the_history_lists() {
+        let (dir, ctx) = codex_ctx("delete-unlisted");
+        codex_that_deletes(&dir, 0);
+        for sid in ["ffffffff-ffff-ffff-ffff-ffffffffffff", "../x"] {
+            assert!(matches!(delete(&ctx, sid).await, Err(Refused::BadRequest(_))), "{sid}");
+        }
+        assert!(!dir.join("codex-calls").exists(), "Codex was never asked");
+    }
+
+    #[tokio::test]
+    async fn a_delete_codex_refuses_leaves_the_card_and_its_name() {
+        let (dir, ctx) = codex_ctx("delete-refused");
+        let name = root(&ctx).join(format!("{SID}.name"));
+        std::fs::create_dir_all(root(&ctx)).unwrap();
+        std::fs::write(&name, "Renamed").unwrap();
+        codex_that_deletes(&dir, 1);
+        assert!(matches!(delete(&ctx, SID).await, Err(Refused::Failed(_))));
+        assert!(name.exists());
+        assert_eq!(history(&ctx).await.len(), 1);
     }
 
     #[tokio::test]
