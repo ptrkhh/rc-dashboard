@@ -401,7 +401,7 @@ pub async fn resume(
         ..Default::default()
     };
     let name = launch(ctx, &dir, model.as_deref(), &effort, Some(previous)).await?;
-    ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+    ctx.unpurge(sid);
     Ok(Some(name))
 }
 
