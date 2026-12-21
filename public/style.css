@@ -272,7 +272,8 @@ button, input, select, textarea { font: inherit; }
   padding: 0 10px 0 12px; font-size: var(--fs-md); font-weight: 600; white-space: nowrap; cursor: pointer;
 }
 .cb-trigger:hover { background: var(--surface-hover); }
-.cb-trigger .cb-lead { color: var(--text-muted); font-weight: 400; }
+/* The selected value says what the dropdown is; the aria-label still names it. */
+.cb-trigger .cb-lead { display: none; }
 /* A drawn chevron: the same two strokes as the logs drawer's. */
 .cb-trigger .cb-caret {
   flex: none; width: 7px; height: 7px; margin: 0 4px 3px auto;
@@ -444,9 +445,10 @@ body:has(#health.bad) #running:empty::before {
 /* The pickers and the buttons under them are one block of controls. */
 .pick + .actions { margin-top: -4px; padding-top: 0; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
+/* Fixed at the width of "Medium", the longest effort name, so the model dropdown gets the rest. */
+#effort, .pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
 .pick .cb-trigger:hover { background: var(--surface-hover); }
-.pick .cb-lead { flex: none; }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Lift the card with an open menu so the menu is not painted under the next card. */
 .session:has(.cb-menu:not([hidden])) { z-index: 20; }
@@ -949,7 +951,6 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-set-form { display: flex; flex-direction: column; gap: 12px; }
 .chat-set-picks { display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-set-picks .cb-select { flex: 1 1 auto; min-width: 0; }
-.chat-set-picks .cb-lead { flex: none; }
 .chat-set-picks .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-set-notes { display: flex; flex-direction: column; gap: 4px; }
 .chat-set-usage { display: flex; flex-direction: column; gap: 16px; }
