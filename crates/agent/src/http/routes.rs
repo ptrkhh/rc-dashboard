@@ -118,7 +118,7 @@ pub async fn get_browse(Query(q): Query<HashMap<String, String>>) -> Result<Resp
 }
 
 use crate::collect::places::{add_recent, toggle_favorite};
-use crate::collect::spawn::{kill_session, launch_session, purge_session, resume_session};
+use crate::collect::spawn::{delete_session, kill_session, launch_session, purge_session, resume_session};
 use crate::collect::term::{bridge, origin_allowed, parse_size};
 use crate::collect::validate::{assert_kill_name, assert_path};
 use serde::Deserialize;
@@ -512,6 +512,15 @@ pub async fn post_purge(
     Json(body): Json<SidBody>,
 ) -> Result<Response, ApiError> {
     purge_session(&ctx, &body.sid)?;
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
+}
+
+/// Unlike purge, this removes the conversation's files: there is no way back.
+pub async fn post_delete(
+    State(ctx): State<Arc<Ctx>>,
+    Json(body): Json<SidBody>,
+) -> Result<Response, ApiError> {
+    delete_session(&ctx, &body.sid).await?;
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1137,6 +1146,25 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body, "{\"ok\":true}");
         assert!(b.ctx.purged.lock().unwrap().contains(sid));
+    }
+
+    #[tokio::test]
+    async fn delete_guards_the_sid_and_removes_the_files() {
+        let dir = tempdir("delete");
+        let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        let file = dir.join("projects/-p").join(format!("{sid}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        let b = serve(cfg_for(dir)).await.unwrap();
+        let url = format!("http://{}/api/delete", b.addr);
+
+        let (status, _) = http_post(&url, "{\"sid\":\"../../etc/passwd\"}").await;
+        assert_eq!(status, 400);
+        assert!(file.exists());
+
+        let (status, body) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
+        assert_eq!((status, body.as_str()), (200, "{\"ok\":true}"));
+        assert!(!file.exists());
     }
 
     #[tokio::test]

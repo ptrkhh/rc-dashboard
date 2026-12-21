@@ -116,7 +116,7 @@ test('the old send bar stays gone: chat is a view, not a key-injecting bar', () 
 test('legacy Codex sessions do not offer unsupported terminal controls', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null };
+  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   const session = { name: 'cdash-test', dir: '/tmp/project', provider: 'codex' };
   assert.doesNotMatch(context.card(session), /data-term=/);
@@ -138,7 +138,7 @@ test('legacy Codex sessions do not offer unsupported terminal controls', () => {
 test('a card\'s title holds the session ID for copying once one exists', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null };
+  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   const session = { name: 'cdash-test', dir: '/tmp/project' };
   assert.doesNotMatch(context.card(session), /data-copy=/, 'no sid yet, nothing to hold');
@@ -179,7 +179,7 @@ test('external sessions without a link explain how to enable Remote Control inst
   const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
   const context = {
     esc: s => String(s || ''), ICONS: { spinner: '<svg class="spinner"></svg>' },
-    gitBadge: () => '', fmtUp: () => '', armedKill: null,
+    gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null,
   };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   const session = { name: 'external-test', dir: '/tmp/project', external: true, rcLink: null };
@@ -219,7 +219,7 @@ test('resumable summary uses escaped, keyboard-expandable peek and retains promp
   const context = {
     esc: s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', effortLabel: String,
-    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, holdCopy: sid => ` data-copy="${sid}"`,
+    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, armedDelete: null, holdCopy: sid => ` data-copy="${sid}"`,
   };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const session = { sid: 'one', title: 'Title', prompts: ['Earlier prompt'] };
@@ -421,7 +421,7 @@ test('changing between Claude models preserves a compatible effort', () => {
 test('inactive cards offer pin and unpin without changing Resume', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, holdCopy: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, holdCopy: () => '' };
   runInNewContext(`${card}; this.card = resumableCard;`, context);
   const s = { sid: 'one', prompts: [] };
   assert.match(context.card(s), /data-pin="one"[^>]*aria-pressed="false"[^>]*>.*Pin/s);
@@ -529,7 +529,7 @@ test('pin keeps keyboard focus unless the user focuses something else while savi
 test('only sessions with a live browser get the Browser button', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, ICONS: new Proxy({}, { get: () => '' }) };
+  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, ICONS: new Proxy({}, { get: () => '' }) };
   runInNewContext(`${card}; this.runningCard = runningCard;`, context);
   const row = { name: 'cdash-a', dir: '/x/JOBS', working: false };
   assert.match(context.runningCard({ ...row, browser: true }), /data-browser="cdash-a"/);
@@ -1169,7 +1169,7 @@ test('the composer follows the session: send, stop, or off', async () => {
 function runningCardWith(ICONS) {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS, gitBadge: () => '', fmtUp: () => '', armedKill: null };
+  const context = { esc: s => String(s || ''), ICONS, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null };
   runInNewContext(`${code}; this.card = runningCard;`, context);
   return context.card;
 }
@@ -1366,7 +1366,7 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
 test('overlay titles carry the session headline, not just its folder', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, ICONS: new Proxy({}, { get: () => '' }) };
+  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, ICONS: new Proxy({}, { get: () => '' }) };
   runInNewContext(`${card}; this.runningCard = runningCard;`, context);
   const row = {
     name: 'cdash-a', dir: '/git/rc-dashboard', displayName: '[Codex] rc-dashboard · monkey',
@@ -1410,7 +1410,7 @@ test('cards with a session id offer Rename; terminals and sid-less panes do not'
   assert.match(card({ ...base, sid: 's1' }), /<span class="session-title"[^>]*>[^<]*<\/span><button[^>]*data-rename="s1"/, 'the pencil sits right after the title');
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const res = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, holdCopy: () => '' };
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, holdCopy: () => '' };
   runInNewContext(`${res}; this.card = resumableCard;`, context);
   assert.match(context.card({ sid: 'one', prompts: [] }, true), /data-rename="one"[^>]*aria-label="Rename session"/);
   assert.match(context.card({ sid: 'one', prompts: [] }, true), /<span class="session-title"[^>]*>[^<]*<\/span>\s*<button[^>]*data-rename="one"/, 'the pencil sits right after the title');
@@ -1554,4 +1554,98 @@ test('holding a title for half a second copies its session ID; a tap, a scroll o
   on.contextmenu({ target: target(true), preventDefault: () => prevented++ });
   on.contextmenu({ target: target(false), preventDefault: () => prevented++ });
   assert.equal(prevented, 1, 'the long-press menu is suppressed on titles only');
+});
+
+test('every card offers the hold-to-delete; once armed its trash button asks to confirm', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
+  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, holdCopy: () => '' };
+  runInNewContext(`${card}; this.card = resumableCard;`, context);
+  const trash = s => context.card(s).match(/<button[^>]*data-purge[^>]*>[^<]*/)[0];
+  // Claude, Codex and OpenCode ids alike.
+  for (const sid of ['2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34', 'ses_abc']) assert.match(trash({ sid, prompts: [] }), /data-forever/);
+  context.armedDelete = 's1';
+  assert.match(trash({ sid: 's1', prompts: [] }), /class="action danger"[^>]*data-arm="1"[^>]*>Delete forever\?/);
+  assert.doesNotMatch(trash({ sid: 's1', prompts: [] }), /data-forever/);
+  assert.doesNotMatch(trash({ sid: 's3', prompts: [] }), /data-arm/, 'only the armed card changes');
+});
+
+test('a tap on the trash hides the card; once armed, the next tap deletes it for good', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = src.indexOf("document.body.addEventListener('click'");
+  const handler = src.slice(start, src.indexOf('// Resume-card dropdowns:', start));
+  const tap = async (sid, state = {}) => {
+    const calls = [];
+    let click;
+    const context = {
+      document: { body: { addEventListener: (_, callback) => { click = callback; } } },
+      api: async (path, body) => { calls.push([path, body.sid, body.pinned]); },
+      poll() {}, dismiss() {}, toast: message => assert.fail(message),
+      lastPinned: [{ sid: 'pinned' }], armedDelete: null, foreverHeld: false, ...state,
+    };
+    runInNewContext(handler, context);
+    const el = { dataset: { purge: sid }, closest: () => null };
+    await click({ target: { closest: selector => ['[data-term]', '[data-browser]', '[data-copy]', '[data-chat]'].includes(selector) ? null : el } });
+    return { calls, context };
+  };
+  assert.deepEqual((await tap('s1')).calls, [['/api/purge', 's1', undefined]]);
+  const armed = await tap('s1', { armedDelete: 's1' });
+  assert.deepEqual(armed.calls, [['/api/delete', 's1', undefined]]);
+  assert.equal(armed.context.armedDelete, null, 'one confirming tap, not a standing permission');
+  // A pinned card is unpinned first, as for a hide, or its pin would outlive it.
+  assert.deepEqual((await tap('pinned', { armedDelete: 'pinned' })).calls, [['/api/pin', 'pinned', false], ['/api/delete', 'pinned', undefined]]);
+  // Armed for one card does not delete another.
+  assert.deepEqual((await tap('s2', { armedDelete: 's1' })).calls, [['/api/purge', 's2', undefined]]);
+  // The click that ends the press which armed the delete is not the confirming tap.
+  assert.deepEqual((await tap('s1', { armedDelete: 's1', foreverHeld: true })).calls, []);
+});
+
+test('holding the trash for 600 ms arms the delete; a tap, a scroll or another button does not', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const hold = src.slice(src.indexOf('let foreverTimer;'), src.lastIndexOf('})();'));
+  const timers = [];
+  let now = 0, repaints = 0;
+  const on = {};
+  const listen = (type, callback) => (on[type] ||= []).push(callback);
+  const context = {
+    armedDelete: null, foreverHeld: false, renderResumable: () => { repaints++; },
+    document: { addEventListener: listen, body: { addEventListener: listen } },
+    setTimeout: (fn, ms = 0) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
+    clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
+  };
+  runInNewContext(hold, context);
+  const advance = ms => {
+    now += ms;
+    for (const t of timers.filter(t => t.at <= now).sort((a, b) => a.at - b.at)) { timers.splice(timers.indexOf(t), 1); t.fn(); }
+  };
+  const press = (button = 0, onTrash = true) => on.pointerdown.forEach(fn => fn({
+    button, target: { closest: selector => (onTrash && selector === '[data-forever]' ? { dataset: { purge: 'sid-1' } } : null) },
+  }));
+  const release = type => on[type].forEach(fn => fn());
+
+  press(); advance(599);
+  assert.equal(context.armedDelete, null, 'not yet');
+  advance(1);
+  assert.deepEqual([context.armedDelete, context.foreverHeld, repaints], ['sid-1', true, 1]);
+  // The click ends the press right after pointerup: the flag outlives that, then clears.
+  release('pointerup');
+  assert.equal(context.foreverHeld, true);
+  advance(0);
+  assert.equal(context.foreverHeld, false);
+  // Walking away disarms it, like Kill's "Sure?".
+  advance(3000);
+  assert.deepEqual([context.armedDelete, repaints], [null, 2]);
+
+  // Let go early (a tap), scroll away (pointercancel), the wrong button, another button: nothing arms.
+  press(); advance(300); release('pointerup'); advance(1000);
+  press(); advance(300); release('pointercancel'); advance(1000);
+  press(2); advance(1000);
+  press(0, false); advance(1000);
+  assert.deepEqual([context.armedDelete, repaints], [null, 2]);
+
+  // A long press must not open the browser's menu on that button.
+  let prevented = 0;
+  const menu = onTrash => on.contextmenu.forEach(fn => fn({ target: { closest: s => (onTrash && s === '[data-forever]' ? {} : null) }, preventDefault: () => { prevented++; } }));
+  menu(false); menu(true);
+  assert.equal(prevented, 1);
 });

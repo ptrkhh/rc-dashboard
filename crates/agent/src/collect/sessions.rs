@@ -1298,4 +1298,18 @@ mod tests {
         ctx.purged.lock().unwrap().insert("s1".into());
         assert_eq!(found(&ctx, Some("thing")).await["resumable"], serde_json::json!([]));
     }
+
+    #[tokio::test]
+    async fn a_deleted_conversation_is_gone_from_the_list_and_from_a_search() {
+        let d = tempdir("search-deleted");
+        let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        std::fs::write(d.join("history.jsonl"), said(&d, sid, "/p", 300, "the thing")).unwrap();
+        let ctx = ctx_for(d);
+        let listed = found(&ctx, Some("thing")).await;
+        assert_eq!(listed["resumable"][0]["sid"], sid);
+        crate::collect::spawn::delete_session(&ctx, sid).await.unwrap();
+        // The history line is still there; with no transcript it is a ghost, not a card.
+        assert_eq!(found(&ctx, Some("thing")).await["resumable"], serde_json::json!([]));
+        assert_eq!(found(&ctx, None).await["resumable"], serde_json::json!([]));
+    }
 }

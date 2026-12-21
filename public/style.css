@@ -213,6 +213,9 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) :is(.btn-danger, .action.danger):hover { background: var(--danger-weak); }
 /* "Sure?" fits the icon's footprint: arming must not push the row onto a second line. */
 .action.danger[data-arm="1"] { font-size: var(--fs-xs); background: var(--danger); color: #fff; }
+.actions .action.danger[data-arm="1"] { padding: 0 8px; }
+/* A long press on it arms the permanent delete: no text selection or callout. */
+.action[data-forever] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 
 .btn-sm { min-height: var(--h-sm); padding: 0 12px; font-size: var(--fs-sm); border-radius: var(--r-sm); }
 .btn-lg { min-height: var(--h-lg); padding: 0 20px; font-size: var(--fs-base); }
