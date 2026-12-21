@@ -1503,6 +1503,9 @@ document.addEventListener('visibilitychange', () => {
    Full screen on narrow windows (polling pauses, as under Terminal); beside the
    dashboard's narrow column on wide ones (polling continues). */
 const wide = matchMedia('(min-width: 900px)');
+// Wide chat starts under the header (style.css), whose height varies.
+new ResizeObserver(() => document.body.style.setProperty('--topbar-h', $('.topbar').offsetHeight + 'px'))
+  .observe($('.topbar'), { box: 'border-box' }); // the header's padding changes when chat opens
 let chatFull = false;
 let chatOpenName = null; // the session whose chat overlay is open; its running card is highlighted
 

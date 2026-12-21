@@ -1167,15 +1167,24 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
   .cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
 
-/* Wide windows: the dashboard folds into a narrow left column and chat sits on
-   the right. ponytail: the narrow launcher rules are duplicated from the
-   560px block; move both to a container query if a third copy appears. */
+/* Wide windows: the header stays full width on top, the rest of the dashboard
+   folds into a narrow left column under it and chat sits on the right. ponytail:
+   the narrow launcher rules are duplicated from the 560px block; move both to a
+   container query if a third copy appears. */
 @media (min-width: 900px) {
-  body.chat-open .app { width: 400px; max-width: 400px; margin: 0; }
-  /* 24px gutter + 400px column + 24px gutter */
-  body.chat-open .chat { left: 448px; border-left: 1px solid var(--border); }
+  body.chat-open { padding-top: 0; }
+  body.chat-open .app { max-width: none; margin: 0; }
+  body.chat-open .app > :not(.topbar, :modal) { max-width: 400px; }
+  /* The body's top gap moves into the header, so the lists scroll under it.
+     Above chat (40) for the ⋯ menu, under the terminal (50). */
+  body.chat-open .topbar {
+    position: sticky; top: 0; z-index: 45; background: var(--bg);
+    margin-bottom: 0; padding: calc(16px + env(safe-area-inset-top)) 0 16px;
+  }
+  /* 24px gutter + 400px column + 24px gutter; app.js keeps --topbar-h. */
+  body.chat-open .chat { top: var(--topbar-h, 0); height: auto; left: 448px; border-left: 1px solid var(--border); }
+  body.chat-open .chat-bar { min-height: 56px; padding-top: 8px; }
   body.chat-open .grid { grid-template-columns: 1fr; }
-  body.chat-open .brand-sub { display: none; }
   body.chat-open .cb-dir-wrap { flex-basis: 100%; }
   body.chat-open .cb-select { flex: 1 1 auto; }
   body.chat-open .cb-launch { flex: 1 1 100%; }
