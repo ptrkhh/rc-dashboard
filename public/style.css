@@ -212,12 +212,18 @@ button, input, select, textarea { font: inherit; }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 .brand-name { font: 600 var(--fs-2xl)/1.15 var(--font-serif); letter-spacing: -0.01em; }
 .brand-sub { font-size: var(--fs-sm); line-height: 1.35; color: var(--text-muted); }
-.topbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: -8px; }
+.topbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: -8px; position: relative; }
 
-.health {
+.health, .health-fail {
   display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-right: 4px;
   font-size: var(--fs-sm); color: var(--text-muted);
 }
+/* While the Servers dialog shows a failed open in its non-modal state, the
+   failure stands in for .health: the polls behind the error keep updating
+   .health, which must not overwrite it. */
+.health-fail { display: none; }
+.app:has(#servers[open]:not(:modal)) .health { display: none; }
+.app:has(#servers[open]:not(:modal)) .health-fail { display: inline-flex; }
 .dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint);
   flex: none; transition: background-color var(--dur) var(--ease);
@@ -227,9 +233,32 @@ button, input, select, textarea { font: inherit; }
 #notify-toggle[aria-checked="true"] { color: var(--accent-text); }
 #notify-toggle:disabled { cursor: not-allowed; }
 #codec-toggle { padding: 0 8px; font-size: var(--fs-sm); } /* a word, not an icon */
+/* The ⋯ menu: .cb-menu's look, hanging off .topbar-actions' right edge
+   (position: relative above), never off the page or the tabs' strip. */
+.cb-menu.more-menu { left: auto; right: 0; min-width: 220px; max-height: none; overflow: visible; }
+/* A row is its button plus a name; the <label> forwards a click on the name
+   to the button, so the rows need no click code. A hidden button hides its
+   row — that is how app.js and servers.js keep hiding buttons they no longer
+   offer. */
+.more-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 2px 12px 2px 2px; border-radius: var(--r-sm);
+  font-size: var(--fs-md); color: var(--text); cursor: pointer; white-space: nowrap;
+}
+.more-row:hover { background: var(--fill-hover); }
+.more-row:has(> [hidden]) { display: none; }
+/* An update is waiting: the dot follows the running and bundled builds; it
+   clears when the Update row or the setup dialog's close (Done, ✕, Escape) sees them equal. */
+#more { position: relative; }
+#more.has-update::after {
+  content: ""; position: absolute; top: 5px; right: 6px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+}
 @media (max-width: 560px) {
   .brand-sub { display: none; }
-  .dot.ok + #health-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The label leaves the screen but stays for screen readers (.sr-only above);
+     .health's title is the dot's tooltip in its place. */
+  #health-label, #health-fail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* ---------- Fields ---------- */
@@ -551,6 +580,15 @@ body:has(#health.bad) #running:empty::before {
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 16px; }
 .dialog-foot .btn { min-width: 96px; }
 @media (max-width: 560px) { .dialog-foot .btn { flex: 1; } }
+
+/* The servers dialog open non-modally (a tab that failed to open) sits in the
+   page's flow below the header, which stays interactive; the dashboard behind
+   it hides for as long as that state matches. */
+#servers[open]:not(:modal) { position: static; width: auto; margin: 0 0 16px; }
+#servers[open]:not(:modal) .setup-lede { overflow-wrap: anywhere; } /* a long error must wrap, not widen the panel */
+#servers[open]:not(:modal) ~ #launcher,
+#servers[open]:not(:modal) ~ #stats,
+#servers[open]:not(:modal) ~ .content { display: none; }
 
 /* Folder picker */
 .picker-tabs {
@@ -1064,15 +1102,24 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
   .cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
 
-/* Wide windows: the dashboard folds into a narrow left column and chat sits on
-   the right. ponytail: the narrow launcher rules are duplicated from the
-   560px block; move both to a container query if a third copy appears. */
+/* Wide windows: the header stays full width on top, the rest of the dashboard
+   folds into a narrow left column under it and chat sits on the right. ponytail:
+   the narrow launcher rules are duplicated from the 560px block; move both to a
+   container query if a third copy appears. */
 @media (min-width: 900px) {
-  body.chat-open .app { width: 400px; max-width: 400px; margin: 0; }
-  /* 24px gutter + 400px column + 24px gutter */
-  body.chat-open .chat { left: 448px; border-left: 1px solid var(--border); }
+  body.chat-open { padding-top: 0; }
+  body.chat-open .app { max-width: none; margin: 0; }
+  body.chat-open .app > :not(.topbar, :modal) { max-width: 400px; }
+  /* The body's top gap moves into the header, so the lists scroll under it.
+     Above chat (40) for the ⋯ menu, under the terminal (50). */
+  body.chat-open .topbar {
+    position: sticky; top: 0; z-index: 45; background: var(--bg);
+    margin-bottom: 0; padding: calc(16px + env(safe-area-inset-top)) 0 16px;
+  }
+  /* 24px gutter + 400px column + 24px gutter; app.js keeps --topbar-h. */
+  body.chat-open .chat { top: var(--topbar-h, 0); height: auto; left: 448px; border-left: 1px solid var(--border); }
+  body.chat-open .chat-bar { min-height: 56px; padding-top: 8px; }
   body.chat-open .grid { grid-template-columns: 1fr; }
-  body.chat-open .brand-sub { display: none; }
   body.chat-open .cb-dir-wrap { flex-basis: 100%; }
   body.chat-open .cb-select { flex: 1 1 auto; }
   body.chat-open .cb-launch { flex: 1 1 100%; }
