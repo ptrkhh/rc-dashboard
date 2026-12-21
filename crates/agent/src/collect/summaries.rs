@@ -80,6 +80,13 @@ fn cache_file(ctx: &Ctx, source: &Path, kind: Kind) -> PathBuf {
         .join(format!("{key}{suffix}.json"))
 }
 
+/// Drop the summary and title saved for a conversation that is being deleted.
+pub(crate) fn forget(ctx: &Ctx, source: &Path) {
+    for kind in [Kind::Summary, Kind::Title] {
+        let _ = std::fs::remove_file(cache_file(ctx, source, kind));
+    }
+}
+
 /// The saved text, and whether it is final.
 async fn saved(path: &Path, kind: Kind) -> Option<(String, bool)> {
     let value: Value = serde_json::from_str(&tokio::fs::read_to_string(path).await.ok()?).ok()?;

@@ -22,6 +22,9 @@ const MODELS = ['sonnet', 'opus', 'haiku', 'fable'].map(value => ({ value, label
 const TERMINAL = { value: 'terminal', label: 'Terminal' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 let armedKill = null; // ponytail: survives render() replacing #running.innerHTML
+// The sid whose trash button is armed ("Delete forever?"), and whether the press that armed it is still ending.
+let armedDelete = null, foreverHeld = false;
+let armedPurge = null; // the sid whose trash asks "Sure?" before it hides the card
 const picks = {}; // explicit model/effort choices on resumable cards by sid, kept across the poll's re-render
 let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it matches the server's first page
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
@@ -82,7 +85,6 @@ const ICONS = {
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>'),
   trash: svg('<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M18 7l-.8 12a2 2 0 0 1-2 1.9H8.8a2 2 0 0 1-2-1.9L6 7"/>'),
-  copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'),
   spinner: svg('<path d="M12 3a9 9 0 1 0 9 9"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
@@ -162,6 +164,15 @@ applyMode(themeMode());
    its wrapper. Fully keyboard-accessible; closes on outside click / Escape. */
 const optionsHtml = (entries, value) => entries.map(i =>
   `<li role="option" data-value="${esc(i.value)}" class="${i.value === value ? 'on' : ''}" aria-selected="${i.value === value}">${esc(i.label)}</li>`).join('');
+
+/* One open at a time: closes every open .cb-menu except `keep` (the launcher's,
+   the cards' and the ⋯ menu's all do this to each other), and resets the
+   trigger before it — a menu's previousElementSibling — of aria-expanded. */
+function closeOtherMenus(keep) {
+  document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => {
+    if (m !== keep) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); }
+  });
+}
 function buildDropdown(el, label, items, initial, onChange = () => {}) {
   let value = initial;
   const choices = items => items.map(i => typeof i === 'string' ? { value: i, label: cap(i) } : i);
@@ -181,7 +192,7 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
   const isOpen = () => !menu.hidden;
   const setActive = i => { active = i; opts.forEach((o, idx) => o.classList.toggle('active', idx === i)); if (opts[i]) opts[i].scrollIntoView({ block: 'nearest' }); };
   const open = () => {
-    document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => { if (m !== menu) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); } });
+    closeOtherMenus(menu);
     menu.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     setActive(Math.max(0, opts.findIndex(o => o.dataset.value === value)));
   };
@@ -415,10 +426,9 @@ function statTile({ label, value, pct, sub, title, level = pct }) {
   return `<div class="stat"${tip}><div class="stat-top"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>${meter}${caption}</div>`;
 }
 
-// The bare session UUID, as `/status` shows it, for handing a session to another agent.
-// A just-launched session has no sid until its transcript appears, so no button yet.
-const copyIdBtn = sid => sid
-  ? `<button class="action ghost" type="button" data-copy="${esc(sid)}" title="Copy session ID ${esc(sid)}" aria-label="Copy session ID">${ICONS.copy}</button>` : '';
+// The bare session UUID, as `/status` shows it, for handing a session to another agent:
+// press and hold the title to copy it. A just-launched session has no sid until its transcript appears.
+const holdCopy = sid => sid ? ` data-copy="${esc(sid)}" title="Hold to copy the session ID"` : '';
 
 // `remote` false: Remote Control is switched off, so its link and statuses go and the actions fit one row.
 function runningCard(r, remote = true) {
@@ -460,14 +470,12 @@ function runningCard(r, remote = true) {
     ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}" title="Browser">${ICONS.globe}<span>Browser</span></button>` : '';
   const rename = r.sid
     ? `<button class="action ghost" type="button" data-rename="${esc(r.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>` : '';
-  // One group, so a narrow card wraps all of them together, not the last one alone.
-  const icons = copyIdBtn(r.sid) + rename + kill;
-  const rows = [chatBtn + rc, termBtn + browserBtn + (icons && `<span class="action-icons">${icons}</span>`)];
+  const rows = [chatBtn + rc, termBtn + browserBtn + (kill && `<span class="action-icons">${kill}</span>`)];
   return `
     <div class="session ${status} ${r.external ? 'external' : ''}">
       <div class="session-head">
         <div class="session-headline">
-          <span class="session-title">${esc(name)}</span>
+          <span class="session-title"${holdCopy(r.sid)}>${esc(name)}</span>${rename}
         </div>
         ${r.provider === 'terminal' ? '' : `<span class="status ${r.working ? 'on' : 'off'}"><span class="dot"></span>${r.working ? 'Working' : 'Waiting'}</span>`}
       </div>
@@ -544,7 +552,8 @@ function resumableCard(s, pinned = false) {
     <div class="session resumable${pinned ? ' pinned' : ''}">
       <div class="session-head">
         <div class="session-headline">
-          <span class="session-title">${esc(name)}</span>
+          <span class="session-title"${holdCopy(s.sid)}>${esc(name)}</span>
+          <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
         </div>
         <span class="time">${fmtTs(s.ts)}</span>
       </div>
@@ -554,10 +563,12 @@ function resumableCard(s, pinned = false) {
       ${pickHtml(s)}
       <div class="actions">
         <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
-        ${copyIdBtn(s.sid)}
-        <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
         <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
-        <button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list">${ICONS.trash}</button>
+        ${s.sid === armedDelete
+          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1">Delete forever?</button>`
+          : s.sid === armedPurge
+          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1" aria-label="Sure? Tap again to hide">Sure?</button>`
+          : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list" data-forever title="Tap to hide, hold to delete forever">${ICONS.trash}</button>`}
       </div>
     </div>`;
 }
@@ -659,8 +670,6 @@ document.body.addEventListener('click', async e => {
   if (t) { openTerm(t.dataset.term, t.dataset.title); return; }
   const b = e.target.closest('[data-browser]');
   if (b) { openBrowser(b.dataset.browser, b.dataset.title); return; }
-  const c = e.target.closest('[data-copy]');
-  if (c) { copyText(c.dataset.copy); return; }
   const ch = e.target.closest('[data-chat]');
   if (ch) { openChat(ch.dataset.chat, ch.dataset.title); return; }
   const el = e.target.closest('[data-kill],[data-resume],[data-purge],[data-more],[data-pin],[data-rename]');
@@ -686,9 +695,18 @@ document.body.addEventListener('click', async e => {
     } else if (el.dataset.rename) {
       openRename(el.dataset.rename);
     } else if (el.dataset.purge) {
+      if (foreverHeld) return; // the press that just armed the delete ends in a click: not the confirming tap
+      const sid = el.dataset.purge, forever = armedDelete === sid;
+      // A hide outlives restarts (#104), so a tap first asks "Sure?", like Kill.
+      if (!forever && armedPurge !== sid) {
+        armedPurge = sid; renderResumable(); buzz();
+        setTimeout(() => { if (armedPurge === sid) { armedPurge = null; renderResumable(); } }, 3000);
+        return;
+      }
+      armedDelete = armedPurge = null; buzz(20);
       dismiss(el.closest('.session'));
-      if (lastPinned.some(s => s.sid === el.dataset.purge)) await api('/api/pin', { sid: el.dataset.purge, pinned: false });
-      await api('/api/purge', { sid: el.dataset.purge }); poll();
+      if (lastPinned.some(s => s.sid === sid)) await api('/api/pin', { sid, pinned: false });
+      await api(forever ? '/api/delete' : '/api/purge', { sid }); poll();
     } else if (el.dataset.pin) {
       if (el.dataset.busy) return;
       // Flips at once; the poll then moves the card between Pinned and Resumable.
@@ -724,7 +742,7 @@ function ddOpen(dd) {
       ddActive(dd, ddMenu(dd).querySelector('li.on'));
     });
   }
-  document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => { if (m.parentElement !== dd) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); } });
+  closeOtherMenus(ddMenu(dd));
   ddMenu(dd).hidden = false; ddTrigger(dd).setAttribute('aria-expanded', 'true');
   ddActive(dd, ddMenu(dd).querySelector('li.on'));
 }
@@ -761,6 +779,25 @@ document.addEventListener('keydown', e => {
     if (!open) ddOpen(dd); else if (lis[at]) ddPick(dd, lis[at], true);
   }
 });
+
+/* The ⋯ menu: the header's buttons behind one button. closeOtherMenus gives
+   it the dropdowns' one-open-at-a-time rule in both directions: opening Model
+   or Effort closes it, and it closes them. A row that opens a dialog closes
+   it; a switch row leaves it open, so its new state shows. */
+const more = $('#more'), moreMenu = $('#more-menu');
+const closeMore = () => { moreMenu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
+more.onclick = () => {
+  if (!moreMenu.hidden) closeMore();
+  else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
+};
+// Focus goes back to ⋯ first, so the dialog's showModal() records it as where to return (the row is hidden by then).
+for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
+document.addEventListener('click', e => {
+  // composedPath, not target: a row's own handler can replace the icon that was clicked (Theme does), which detaches e.target before this runs.
+  const path = e.composedPath();
+  if (!moreMenu.hidden && !path.includes(more) && !path.includes(moreMenu)) closeMore();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) { closeMore(); more.focus(); } });
 
 // The search box waits for a pause in typing; the clear button does not wait.
 const searchBox = $('#search'), searchClear = $('#search-clear');
@@ -1475,6 +1512,9 @@ document.addEventListener('visibilitychange', () => {
    Full screen on narrow windows (polling pauses, as under Terminal); beside the
    dashboard's narrow column on wide ones (polling continues). */
 const wide = matchMedia('(min-width: 900px)');
+// Wide chat starts under the header (style.css), whose height varies.
+new ResizeObserver(() => document.body.style.setProperty('--topbar-h', $('.topbar').offsetHeight + 'px'))
+  .observe($('.topbar'), { box: 'border-box' }); // the header's padding changes when chat opens
 let chatFull = false;
 let chatOpenName = null; // the session whose chat overlay is open; its running card is highlighted
 
@@ -1864,7 +1904,8 @@ async function tick() {
     render(data);
     flushOpen();
     $('#health').className = 'dot ok';
-    $('#health-label').textContent = 'Connected';
+    // The title is the label's tooltip where the phone width hides the label.
+    $('#health-label').textContent = $('.health').title = 'Connected';
     markConnected();
     refreshModels(g);
     checkAgent();
@@ -1877,7 +1918,7 @@ async function tick() {
     // which is user-initiated.
     outcome = cdashBackoff.outcomeFor(err.status);
     $('#health').className = 'dot bad';
-    $('#health-label').textContent = 'Disconnected';
+    $('#health-label').textContent = $('.health').title = 'Disconnected';
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
     if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
@@ -2043,10 +2084,16 @@ async function checkAgent() {
     if (!SHELL[await hostPlatform()]) return; // the agent runs in process here
     const { bundled, running } = await agentBuilds();
     if (running !== bundled) {
+      $('#more').classList.add('has-update');
       showSetup('update', `The agent running in ${SHELL[host]} (${shortBuild(running)}) is not the one this app carries (${shortBuild(bundled)}). Paste the command below to replace it.`);
     }
   } catch {}
 }
+
+/// Wherever the page learns the builds, the ⋯ dot follows them: it shows only
+/// while running differs from bundled, and clears once they are equal.
+// shortcut: if the agent is still restarting when the dialog closes, agentBuilds() fails and the dot is left as it was; resync on the next poll when that matters.
+const syncUpdateDot = () => agentBuilds().then(({ bundled, running }) => $('#more').classList.toggle('has-update', running !== bundled)).catch(() => {});
 
 // The same dialog on demand, for when the check said "up to date" and it isn't.
 $('#agent-update').innerHTML = ICONS.download;
@@ -2054,6 +2101,7 @@ $('#agent-update').onclick = async () => {
   let status = 'Reinstalls the agent this app carries and restarts it, whether or not the versions differ.';
   try {
     const { bundled, running } = await agentBuilds();
+    $('#more').classList.toggle('has-update', running !== bundled);
     status = `Running ${shortBuild(running)}; this app carries ${shortBuild(bundled)}${running === bundled ? ' — already up to date' : ''}. ${status}`;
   } catch {}
   showSetup('update', status);
@@ -2071,6 +2119,7 @@ function markConnected() {
 $('#setup-close').innerHTML = ICONS.x;
 $('#setup-close').onclick = () => { setupDismissed = true; $('#setup').close(); };
 $('#setup-retry').onclick = () => { $('#setup').close(); poll(); };
+$('#setup').addEventListener('close', syncUpdateDot);
 $('#setup-copy').onclick = async () => {
   const text = $('#setup-script').textContent;
   try {
@@ -2092,6 +2141,19 @@ $('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
 
 poll();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+// Press and hold a session's title to copy its ID; a tap on it does nothing.
+// Delegated like the clicks: render() replaces the cards every poll.
+let holdTimer;
+document.body.addEventListener('pointerdown', e => {
+  clearTimeout(holdTimer);
+  const t = e.button === 0 && e.target.closest('[data-copy]');
+  if (t) holdTimer = setTimeout(() => copyText(t.dataset.copy), 500);
+});
+// A scroll ends in pointercancel, so scrolling past a title never copies.
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => clearTimeout(holdTimer));
+// Touch browsers open a menu or select the word on a long press.
+document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-copy]')) e.preventDefault(); });
 
 // Registration lives here, not in an inline script, so it shares one pageMode.
 // Both of sw.js's assumptions (same-origin /api/, http-cache semantics) break
@@ -2116,4 +2178,27 @@ if (pageMode !== 'web') document.body.addEventListener('click', e => {
     toast(String(err?.message ?? err));
   }
 });
+
+// Press and hold a Claude card's trash button to arm "Delete forever?"; the next tap on it deletes for good.
+// A plain tap still only hides the card. Delegated like the clicks: render() replaces the cards every poll.
+let foreverTimer;
+document.body.addEventListener('pointerdown', e => {
+  clearTimeout(foreverTimer);
+  const t = e.button === 0 && e.target.closest('[data-forever]');
+  if (!t) return;
+  foreverTimer = setTimeout(() => {
+    foreverHeld = true;
+    const sid = armedDelete = t.dataset.purge;
+    renderResumable();
+    // Like Kill's "Sure?": walking away disarms it.
+    setTimeout(() => { if (armedDelete === sid) { armedDelete = null; renderResumable(); } }, 3000);
+  }, 600);
+});
+// A scroll ends in pointercancel, so scrolling past the button never arms it. The click that ends a
+// press comes right after pointerup, so the flag only needs to outlive that.
+for (const type of ['pointerup', 'pointercancel']) {
+  document.addEventListener(type, () => { clearTimeout(foreverTimer); setTimeout(() => { foreverHeld = false; }); });
+}
+// Touch browsers open a menu on a long press.
+document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-forever]')) e.preventDefault(); });
 })();

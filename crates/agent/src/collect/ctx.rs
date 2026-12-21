@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+const PURGED_FILE: &str = "cdash-purged.json";
+
 /// What the dashboard knows about a session it launched itself. Mirrors the
 /// values Node stored in `ctx.meta` (`lib/collect.js:137,149,234`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -69,6 +71,11 @@ impl Ctx {
         // cache's background task needs one. Same resolved PATH, same log
         // buffer; only the log-once set is per-runner.
         let runner = Arc::new(Runner::new(host.path.clone(), Arc::clone(&host.log)));
+        // A missing or unreadable file is an empty list: nothing was purged yet.
+        let purged = std::fs::read_to_string(claude_dir.join(PURGED_FILE))
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
         Self {
             places_file: claude_dir.join("cdash-places.json"),
             host,
@@ -76,7 +83,7 @@ impl Ctx {
             claude_dir,
             disk_extra,
             meta: Mutex::new(HashMap::new()),
-            purged: Mutex::new(HashSet::new()),
+            purged: Mutex::new(purged),
             pin_lock: tokio::sync::Mutex::new(()),
             transcripts: TranscriptCache::new(),
             search: super::search::SearchCache::default(),
@@ -127,6 +134,31 @@ impl Ctx {
 
     pub fn meta_delete(&self, name: &str) {
         self.meta.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+    }
+
+    /// Hide a session from the resumable list, or show it again, and keep that
+    /// across agent restarts (`cdash-purged.json`, beside `cdash-pins.json`).
+    /// The in-memory change stands even when the save fails; the caller says so.
+    // shortcut: a blocking write under the lock; the file holds a few UUIDs, so move it to a task only if it ever grows
+    pub fn set_purged(&self, sid: &str, purged: bool) -> std::io::Result<()> {
+        let mut set = self.purged.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = if purged { set.insert(sid.to_owned()) } else { set.remove(sid) };
+        if !changed {
+            return Ok(()); // every resume asks to un-purge; most sessions were never purged
+        }
+        let mut sids: Vec<_> = set.iter().collect();
+        sids.sort();
+        let file = self.claude_dir.join(PURGED_FILE);
+        let tmp = self.claude_dir.join(format!("{PURGED_FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_string(&sids)?)?;
+        std::fs::rename(&tmp, file)
+    }
+
+    /// A resume brings the session back. Failing to save that must not fail the resume.
+    pub fn unpurge(&self, sid: &str) {
+        if let Err(e) = self.set_purged(sid, false) {
+            self.host.log.push(format!("Could not save that {sid} is no longer purged: {e}"));
+        }
     }
 
     /// Is any connected device looking at this session right now?

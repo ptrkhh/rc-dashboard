@@ -190,9 +190,27 @@ fn agent_router(n: u32) -> Router {
             .chain(futures_util::stream::pending());
         Response::new(axum::body::Body::from_stream(chunks))
     }
+    // Small messages for as long as the visitor stays, each sent on its own as a chat
+    // that streams or a video does (the yield makes hyper write every chunk by itself).
+    async fn flood() -> Response {
+        let chunks = futures_util::stream::unfold((), |()| async {
+            tokio::task::yield_now().await;
+            Some((Ok::<_, std::convert::Infallible>(Bytes::from(vec![b'x'; 4096])), ()))
+        });
+        Response::new(axum::body::Body::from_stream(chunks))
+    }
+    // A socket the computer never reads.
+    async fn ws_deaf(up: WebSocketUpgrade) -> Response {
+        up.on_upgrade(|socket| async move {
+            let _open = socket;
+            std::future::pending().await
+        })
+    }
     Router::new()
+        .route("/deaf", get(ws_deaf))
         .route("/echo", post(echo))
         .route("/hold", get(hold))
+        .route("/flood", get(flood))
         .route("/ws", get(ws_echo))
         .fallback(move || async move { format!("host-{n}") })
 }

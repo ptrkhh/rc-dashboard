@@ -213,6 +213,9 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) :is(.btn-danger, .action.danger):hover { background: var(--danger-weak); }
 /* "Sure?" fits the icon's footprint: arming must not push the row onto a second line. */
 .action.danger[data-arm="1"] { font-size: var(--fs-xs); background: var(--danger); color: #fff; }
+.actions .action.danger[data-arm="1"] { padding: 0 8px; }
+/* A long press on it arms the permanent delete: no text selection or callout. */
+.action[data-forever] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 
 .btn-sm { min-height: var(--h-sm); padding: 0 12px; font-size: var(--fs-sm); border-radius: var(--r-sm); }
 .btn-lg { min-height: var(--h-lg); padding: 0 20px; font-size: var(--fs-base); }
@@ -244,12 +247,18 @@ button, input, select, textarea { font: inherit; }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 .brand-name { font: 600 var(--fs-2xl)/1.15 var(--font-serif); letter-spacing: -0.01em; }
 .brand-sub { font-size: var(--fs-sm); line-height: 1.35; color: var(--text-muted); }
-.topbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: -8px; }
+.topbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: -8px; position: relative; }
 
-.health {
+.health, .health-fail {
   display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-right: 4px;
   font-size: var(--fs-sm); color: var(--text-muted);
 }
+/* While the Servers dialog shows a failed open in its non-modal state, the
+   failure stands in for .health: the polls behind the error keep updating
+   .health, which must not overwrite it. */
+.health-fail { display: none; }
+.app:has(#servers[open]:not(:modal)) .health { display: none; }
+.app:has(#servers[open]:not(:modal)) .health-fail { display: inline-flex; }
 .dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint);
   flex: none; transition: background-color var(--dur) var(--ease);
@@ -259,9 +268,32 @@ button, input, select, textarea { font: inherit; }
 #notify-toggle[aria-checked="true"] { color: var(--accent-text); }
 #notify-toggle:disabled { cursor: not-allowed; }
 #codec-toggle { padding: 0 8px; font-size: var(--fs-sm); } /* a word, not an icon */
+/* The ⋯ menu: .cb-menu's look, hanging off .topbar-actions' right edge
+   (position: relative above), never off the page or the tabs' strip. */
+.cb-menu.more-menu { left: auto; right: 0; min-width: 220px; max-height: none; overflow: visible; }
+/* A row is its button plus a name; the <label> forwards a click on the name
+   to the button, so the rows need no click code. A hidden button hides its
+   row — that is how app.js and servers.js keep hiding buttons they no longer
+   offer. */
+.more-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 2px 12px 2px 2px; border-radius: var(--r-sm);
+  font-size: var(--fs-md); color: var(--text); cursor: pointer; white-space: nowrap;
+}
+:where(html:not(.touch)) .more-row:hover { background: var(--fill-hover); }
+.more-row:has(> [hidden]) { display: none; }
+/* An update is waiting: the dot follows the running and bundled builds; it
+   clears when the Update row or the setup dialog's close (Done, ✕, Escape) sees them equal. */
+#more { position: relative; }
+#more.has-update::after {
+  content: ""; position: absolute; top: 5px; right: 6px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+}
 @media (max-width: 560px) {
   .brand-sub { display: none; }
-  .dot.ok + #health-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The label leaves the screen but stays for screen readers (.sr-only above);
+     .health's title is the dot's tooltip in its place. */
+  #health-label, #health-fail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* ---------- Fields ---------- */
@@ -304,7 +336,8 @@ button, input, select, textarea { font: inherit; }
   padding: 0 10px 0 12px; font-size: var(--fs-md); font-weight: 600; white-space: nowrap; cursor: pointer;
 }
 :where(html:not(.touch)) .cb-trigger:hover { background: var(--surface-hover); }
-.cb-trigger .cb-lead { color: var(--text-muted); font-weight: 400; }
+/* The selected value says what the dropdown is; the aria-label still names it. */
+.cb-trigger .cb-lead { display: none; }
 /* A drawn chevron: the same two strokes as the logs drawer's. */
 .cb-trigger .cb-caret {
   flex: none; width: 7px; height: 7px; margin: 0 4px 3px auto;
@@ -421,7 +454,11 @@ body:has(#health.bad) #running:empty::before {
 
 .session-head { display: flex; align-items: center; gap: 8px; }
 /* The title truncates; the status pill and the time never do. */
-.session-headline { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; overflow: hidden; }
+.session-headline { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+/* Holding the title copies the session ID; the hold must not select the title text. */
+.session-title[data-copy] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* Rename pencil: a 32px target beside the title that does not make the header taller. */
+.session-headline .action.ghost { flex: none; min-height: var(--h-sm); min-width: var(--h-sm); margin: -4px 0 -4px -4px; }
 .session-title {
   font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -473,9 +510,10 @@ body:has(#health.bad) #running:empty::before {
 /* The pickers and the buttons under them are one block of controls. */
 .pick + .actions { margin-top: -4px; padding-top: 0; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
+/* Fixed at the width of "Medium", the longest effort name, so the model dropdown gets the rest. */
+#effort, .pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
 :where(html:not(.touch)) .pick .cb-trigger:hover { background: var(--surface-hover); }
-.pick .cb-lead { flex: none; }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Lift the card with an open menu so the menu is not painted under the next card. */
 .session:has(.cb-menu:not([hidden])) { z-index: 20; }
@@ -589,6 +627,15 @@ body:has(#health.bad) #running:empty::before {
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 16px; }
 .dialog-foot .btn { min-width: 96px; }
 @media (max-width: 560px) { .dialog-foot .btn { flex: 1; } }
+
+/* The servers dialog open non-modally (a tab that failed to open) sits in the
+   page's flow below the header, which stays interactive; the dashboard behind
+   it hides for as long as that state matches. */
+#servers[open]:not(:modal) { position: static; width: auto; margin: 0 0 16px; }
+#servers[open]:not(:modal) .setup-lede { overflow-wrap: anywhere; } /* a long error must wrap, not widen the panel */
+#servers[open]:not(:modal) ~ #launcher,
+#servers[open]:not(:modal) ~ #stats,
+#servers[open]:not(:modal) ~ .content { display: none; }
 
 /* Folder picker */
 .picker-tabs {
@@ -1007,7 +1054,6 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-set-form { display: flex; flex-direction: column; gap: 12px; }
 .chat-set-picks { display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-set-picks .cb-select { flex: 1 1 auto; min-width: 0; }
-.chat-set-picks .cb-lead { flex: none; }
 .chat-set-picks .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-set-notes { display: flex; flex-direction: column; gap: 4px; }
 .chat-set-usage { display: flex; flex-direction: column; gap: 16px; }
@@ -1121,15 +1167,24 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
   .cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
 
-/* Wide windows: the dashboard folds into a narrow left column and chat sits on
-   the right. ponytail: the narrow launcher rules are duplicated from the
-   560px block; move both to a container query if a third copy appears. */
+/* Wide windows: the header stays full width on top, the rest of the dashboard
+   folds into a narrow left column under it and chat sits on the right. ponytail:
+   the narrow launcher rules are duplicated from the 560px block; move both to a
+   container query if a third copy appears. */
 @media (min-width: 900px) {
-  body.chat-open .app { width: 400px; max-width: 400px; margin: 0; }
-  /* 24px gutter + 400px column + 24px gutter */
-  body.chat-open .chat { left: 448px; border-left: 1px solid var(--border); }
+  body.chat-open { padding-top: 0; }
+  body.chat-open .app { max-width: none; margin: 0; }
+  body.chat-open .app > :not(.topbar, :modal) { max-width: 400px; }
+  /* The body's top gap moves into the header, so the lists scroll under it.
+     Above chat (40) for the ⋯ menu, under the terminal (50). */
+  body.chat-open .topbar {
+    position: sticky; top: 0; z-index: 45; background: var(--bg);
+    margin-bottom: 0; padding: calc(16px + env(safe-area-inset-top)) 0 16px;
+  }
+  /* 24px gutter + 400px column + 24px gutter; app.js keeps --topbar-h. */
+  body.chat-open .chat { top: var(--topbar-h, 0); height: auto; left: 448px; border-left: 1px solid var(--border); }
+  body.chat-open .chat-bar { min-height: 56px; padding-top: 8px; }
   body.chat-open .grid { grid-template-columns: 1fr; }
-  body.chat-open .brand-sub { display: none; }
   body.chat-open .cb-dir-wrap { flex-basis: 100%; }
   body.chat-open .cb-select { flex: 1 1 auto; }
   body.chat-open .cb-launch { flex: 1 1 100%; }

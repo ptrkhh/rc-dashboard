@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
 const html = read('../public/index.html');
@@ -59,10 +60,16 @@ test('the list never builds markup from what the account says', () => {
 function page(routes, { hash = '' } = {}) {
   function el(tag) {
     const e = {
-      tag, children: [], attrs: {}, open: false, disabled: false, hidden: false, value: '',
+      tag, children: [], attrs: {}, open: false, modal: false, disabled: false, hidden: false, removed: false, value: '',
       append(...cs) { e.children.push(...cs); },
       setAttribute(k, v) { e.attrs[k] = String(v); },
-      showModal() { e.open = true; }, close() { e.open = false; }, focus() { globalThis.document.activeElement = e; },
+      // A native dialog: a show method on an already open dialog in the other mode throws.
+      showModal() { if (e.open && !e.modal) throw new Error('showModal on a shown dialog'); e.open = true; e.modal = true; },
+      show() { if (e.open && e.modal) throw new Error('show on a modal dialog'); e.open = true; },
+      close() { e.open = false; e.modal = false; e.closes = (e.closes || 0) + 1; },
+      matches: sel => sel === ':modal' && e.modal,
+      remove() { e.removed = true; },
+      focus() { globalThis.document.activeElement = e; },
     };
     let own = '';
     Object.defineProperty(e, 'textContent', {
@@ -71,8 +78,10 @@ function page(routes, { hash = '' } = {}) {
     });
     return e;
   }
-  const nodes = Object.fromEntries(['#servers', '#servers-body', '#servers-close', '#server-switch'].map(s => [s, el(s)]));
+  const nodes = Object.fromEntries(['#servers', '#servers-body', '#servers-close', '#server-switch', '#cdash-strip'].map(s => [s, el(s)]));
   nodes['#server-switch'].hidden = true;
+  let onHash = null;
+  globalThis.addEventListener = (type, f) => { if (type === 'hashchange') onHash = f; };
   globalThis.document = { querySelector: s => nodes[s], createElement: el };
   globalThis.location = { hash, pathname: '/', search: '' };
   globalThis.history = { replaceState() { globalThis.location.hash = ''; } };
@@ -95,6 +104,7 @@ function page(routes, { hash = '' } = {}) {
   return {
     calls, nodes, dialog: nodes['#servers'], text: () => nodes['#servers-body'].textContent,
     focused: () => globalThis.document.activeElement,
+    hashchange: () => onHash?.(),
     buttons: label => all().filter(e => e.tag === 'button' && e.textContent === label),
     button: label => all().find(e => e.tag === 'button' && e.textContent === label),
     find: tag => all().find(e => e.tag === tag),
@@ -105,6 +115,7 @@ function page(routes, { hash = '' } = {}) {
 const settle = () => new Promise(r => setTimeout(r, 0));
 const state = extra => ({ available: true, local: false, inproc: false, email: null, computers: [], current: null, notice: null, ...extra });
 const pc = { id: 'c1', name: 'Workstation', address: 'abcdefghij' };
+const laptop = { id: 'c2', name: 'Laptop', address: 'bbbbbbbbbb' };
 const notLinked = { available: true, via_relay: false, status: { state: 'not_linked' } };
 const linkedHere = s => ({ available: true, via_relay: false, address: 'abcdefghij.relay.test', owner_email: 'me@example.test', status: { state: s } });
 
@@ -140,6 +151,7 @@ test('my computers: not available, signed out, signed in with none, signed in wi
   p = page({
     servers_state: () => state(signedIn ? { email: 'me@example.test', computers: [pc] } : {}),
     account_sign_in: () => { signedIn = true; return 'me@example.test'; },
+    account_sign_out: () => { signedIn = false; return null; },
     account_refresh: [pc],
   });
   await S.open();
@@ -152,6 +164,12 @@ test('my computers: not available, signed out, signed in with none, signed in wi
   for (const b of ['Add a computer', 'Sign out']) assert.ok(p.button(b), b);
   assert.ok(p.labelled('Rename Workstation') && p.labelled('Remove Workstation'));
   assert.equal(p.buttons('Open').length, 1, 'no "Open" for this device when it is not in the list');
+
+  await p.button('Sign out').onclick();
+  assert.ok(p.nodes['#cdash-strip'].removed, 'the old account\'s strip goes at once');
+  assert.match(p.text(), /Sign in with Google/);
+  assert.match(p.text(), /Sign in with GitHub/);
+  assert.ok(!/Workstation/.test(p.text()));
 
   p = page({ servers_state: state({ email: 'me@example.test' }), account_refresh: [] });
   await S.open();
@@ -213,6 +231,42 @@ test('rename, remove and add a computer', async () => {
   assert.equal(p.calls.filter(c => c[0] === 'account_pairing_code').length, 1, 'a code still good is shown again');
 });
 
+/* strip.js against a small fake document: the row scrolls sideways, so the marked tab is brought into view once the strip is in the page. */
+function runStrip(current) {
+  const scrolls = [];
+  let inserted = false;
+  const el = tag => {
+    const e = { tag, children: [], attrs: {}, append(...cs) { e.children.push(...cs); }, setAttribute(k, v) { e.attrs[k] = v; },
+      addEventListener() {}, attachShadow: () => el('shadow'),
+      querySelector: sel => sel === '[aria-current]' ? e.children.find(c => c.attrs?.['aria-current']) : undefined };
+    if (tag === 'a') e.scrollIntoView = opts => scrolls.push({ opts, inserted });
+    return e;
+  };
+  const actions = { before: () => { inserted = true; } };
+  const document = { readyState: 'complete', getElementById: () => null, createElement: el,
+    querySelector: () => ({ querySelector: () => actions }) };
+  const tabs = [{ id: 'local', name: 'This device' }, { id: 'c1', name: 'Workstation' }];
+  runInNewContext(read('../crates/tauri-app/src/strip.js').replace('__CDASH__', JSON.stringify({ bundled: 'tauri://localhost/', tabs, current })), { document, location: { host: 'x' } });
+  return scrolls;
+}
+
+test('the strip scrolls the marked tab into view once it is in the page, and copes with none marked', () => {
+  const [one, ...rest] = runStrip('c1');
+  assert.deepEqual([{ ...one.opts }, one.inserted, rest.length], [{ block: 'nearest', inline: 'nearest' }, true, 0]);
+  assert.deepEqual(runStrip('gone'), []);
+});
+
+test('an engine whose :modal selector throws still opens the dialog modally', async () => {
+  const p = page({ servers_state: state({ local: true }) });
+  let shown = 0;
+  const showModal = p.dialog.showModal;
+  p.dialog.showModal = () => { shown++; showModal(); };
+  p.dialog.matches = () => { throw new SyntaxError(':modal is not a valid selector'); };
+  await S.open();
+  assert.equal(shown, 1);
+  assert.ok(p.dialog.open && p.dialog.modal);
+});
+
 test('opening a computer that does not answer offers Retry', async () => {
   let up = false;
   const p = page({
@@ -225,9 +279,11 @@ test('opening a computer that does not answer offers Retry', async () => {
   await p.button('Open').onclick();
   assert.match(p.text(), /Can't reach Workstation\./);
   assert.equal(p.focused(), p.button('Retry'));
+  assert.ok(p.dialog.open && !p.dialog.modal, 'the failed opening leaves the tabs usable, so the panel sits in flow');
   up = true;
   await p.button('Retry').onclick();
   assert.match(p.text(), /Opening Workstation…/);
+  assert.ok(p.dialog.modal, 'Retry restores the modal opening view');
   assert.equal(p.calls.filter(c => c[0] === 'computer_open').length, 2);
 });
 
@@ -258,6 +314,85 @@ test('on load, the app\'s own page: first run, the computer open last time, and 
   p = page({ servers_state: state({ local: true }) }, { hash: '#signin' });
   await S.start('bundled');
   assert.match(p.text(), /Sign in again to open your computers\./);
+});
+
+test('a server tab: #open= opens that computer, #local this device, and the same tab works twice', async () => {
+  const two = state({ local: true, computers: [pc, laptop], current: 'c2' });
+  let p = page({ servers_state: two, computer_open: null }, { hash: '#open=c1' });
+  await S.start('bundled');
+  assert.deepEqual(p.calls.filter(c => c[0] === 'computer_open'), [['computer_open', { id: 'c1' }]], 'the tapped one, not the one open last time');
+  assert.match(p.text(), /Opening Workstation…/);
+  assert.equal(globalThis.location.hash, '');
+
+  p = page({ servers_state: two, local_choose: null }, { hash: '#local' });
+  await S.start('bundled');
+  assert.ok(p.calls.some(c => c[0] === 'local_choose'));
+  assert.ok(!p.calls.some(c => c[0] === 'computer_open'));
+  assert.ok(!p.dialog.open);
+  assert.equal(globalThis.location.hash, '');
+
+  p = page({ servers_state: state({ local: true, computers: [pc] }), computer_open: null });
+  await S.start('bundled');
+  for (let i = 0; i < 2; i++) {
+    globalThis.location.hash = '#open=c1';
+    await p.hashchange();
+    await settle();
+    assert.equal(globalThis.location.hash, '', 'cleared, so the same tab fires again');
+  }
+  assert.equal(p.calls.filter(c => c[0] === 'computer_open').length, 2);
+});
+
+test('a server tab that cannot be followed shows the list', async () => {
+  let p = page({ servers_state: state({ local: false, computers: [pc] }) }, { hash: '#local' });
+  await S.start('bundled');
+  assert.ok(!p.calls.some(c => c[0] === 'local_choose'), 'a removed This device stays removed');
+  assert.ok(p.dialog.open);
+
+  for (const hash of ['#open=gone', '#open=%E0']) {
+    p = page({ servers_state: state({ local: true, computers: [pc] }) }, { hash });
+    await S.start('bundled');
+    assert.ok(!p.calls.some(c => c[0] === 'computer_open'), hash);
+    assert.ok(p.dialog.open, hash);
+  }
+});
+
+test('a remote-only phone can switch straight from an unreachable computer to another tab', async () => {
+  const p = page({
+    servers_state: state({ email: 'me@example.test', computers: [pc, laptop], current: pc.id }),
+    computer_open: ({ id }) => id === laptop.id ? Promise.reject("Can't reach Laptop.") : null,
+  }, { hash: '#open=c2' });
+  await S.start('bundled');
+  assert.match(p.text(), /Can't reach Laptop\./);
+  assert.ok(p.dialog.open && !p.dialog.modal);
+  assert.equal(p.focused(), p.button('Retry'));
+  assert.ok(p.button('All servers'));
+  assert.equal(await S.dashboardShown(), false);
+  assert.ok(p.nodes['#servers-close'].hidden);
+  globalThis.location.hash = '#open=c1';
+  await p.hashchange();
+  assert.equal(globalThis.location.hash, '');
+  assert.ok(p.dialog.modal);
+  assert.match(p.text(), /Opening Workstation…/);
+  assert.deepEqual(p.calls.filter(([cmd]) => cmd === 'computer_open').map(([, a]) => a.id), ['c2', 'c1']);
+  assert.ok(!p.calls.some(([cmd]) => cmd === 'local_choose'));
+});
+
+test('failed startup offers All servers and a usable local tab', async () => {
+  const p = page({
+    servers_state: state({ local: true, email: 'me@example.test', computers: [pc], current: pc.id }),
+    computer_open: "!Can't reach Workstation.", local_choose: null,
+  });
+  await S.start('bundled');
+  assert.ok(p.dialog.open && !p.dialog.modal);
+  await p.button('All servers').onclick();
+  assert.ok(p.dialog.modal);
+  assert.equal(p.buttons('Open').length, 2);
+  await p.buttons('Open').at(-1).onclick();
+  assert.ok(p.dialog.open && !p.dialog.modal);
+  globalThis.location.hash = '#local';
+  await p.hashchange();
+  assert.ok(!p.dialog.open && await S.dashboardShown());
+  assert.ok(p.calls.some(([cmd]) => cmd === 'local_choose'));
 });
 
 test('the switcher: hidden on the web, the list on the app\'s page, back to it from a computer\'s', async () => {
@@ -413,9 +548,11 @@ test('a slow answer from this device does not replace the view the person has mo
   const p = page({ servers_state: state({ local: true, email: 'me@example.test', computers: [pc] }), account_refresh: [pc], '/api/remote': () => hold ?? notLinked });
   await S.open();
   hold = new Promise(r => { release = r; });
-  const slow = S.open();
+  const closes = p.dialog.closes || 0;
+  const slow = S.open(); // already modal: toModal must leave it open, not close and re-show
   await p.labelled('Rename Workstation').onclick();
   release(notLinked); await slow;
+  assert.equal(p.dialog.closes || 0, closes, 'the already-modal dialog is not closed and re-opened');
   assert.ok(p.labelled('Name for this computer') && !p.button('Add a computer'), 'still renaming');
 });
 

@@ -119,7 +119,12 @@
           iconButton('pencil', 'ghost', 'Rename', c.name, msg, async () => rename(c))));
       }
       said.push(group(button('Add a computer', '', msg, add)), lede(`Signed in as ${st.email}`),
-        group(button('Sign out', '', msg, async () => { await call('account_sign_out'); pairing = null; await show(); })));
+        group(button('Sign out', '', msg, async () => {
+          await call('account_sign_out'); pairing = null;
+          // shortcut: the strip is removed here, not rebuilt; strip.js rebuilds it on the next page load.
+          $('#cdash-strip')?.remove();
+          await show();
+        })));
     }
     said.push(msg);
     render(said, [], { focus: first });
@@ -220,13 +225,21 @@
     ], [button('Done', 'btn-primary', msg, show)]);
   }
 
-  /* Opens computer `c` in the app. On success the app navigates away from this page. */
+  /* Opens computer `c` in the app. On success the app navigates away from this page.
+     Modal while it runs; on failure the error sits in the open, non-modal dialog,
+     so the tabs above stay usable. */
   async function opening(c) {
+    toModal();
     render([lede(`Opening ${c.name}…`)], []);
+    const mine = view;
     try { await call('computer_open', { id: c.id }); }
     catch (e) {
+      const dlg = $('#servers');
+      if (!dlg.open || mine !== view) return; // closed, or a newer view took over
+      dlg.close();
+      dlg.show();
       const msg = message();
-      render([lede(e.message), msg], [button('Retry', 'btn-primary', msg, () => opening(c)), button('All servers', '', msg, show)]);
+      render([lede(e.message), msg], [button('Retry', 'btn-primary', msg, () => opening(c)), button('All servers', '', msg, open)]);
     }
   }
 
@@ -265,30 +278,50 @@
     else if (failed) msg.textContent = failed;
   }
 
-  async function open(note) {
+  /* The modal transition shared by `open()` and `opening()`: an already modal
+     dialog stays, a non-modal one is closed first (the native dialog throws
+     when either show method meets the other mode). */
+  function toModal() {
     const dlg = $('#servers');
-    if (!dlg.open) dlg.showModal();
+    try { if (dlg.matches(':modal')) return; } catch {} // :modal throws on WebViews older than Chrome 105; closing then showModal() is right there
+    if (dlg.open) dlg.close();
+    dlg.showModal();
+  }
+
+  async function open(note) {
+    toModal();
     await show(note);
   }
   function close() { if (closable()) $('#servers').close(); }
 
   /* The app's own page on load: back to the computer open last time, or the
-     list when there is no dashboard on this device to show. */
+     list when there is no dashboard on this device to show. A tab's hash
+     (`#local`, `#open=…`) names the server to act on instead. */
   async function boot() {
     const hash = g.location.hash;
-    if (hash === '#servers' || hash === '#signin') g.history.replaceState(null, '', g.location.pathname + g.location.search);
+    const tabbed = isTab(hash);
+    if (tabbed || hash === '#servers' || hash === '#signin') g.history.replaceState(null, '', g.location.pathname + g.location.search);
     let st;
     ready = call('servers_state').then(s => { state = st = s; }, () => {});
     await ready;
     if (!st) return;
+    if (tabbed) return tab(hash);
     if (hash === '#signin') return open('Sign in again to open your computers.');
     const last = st.computers.find(c => c.id === st.current);
-    if (hash !== '#servers' && last) {
-      $('#servers').showModal();
-      return opening(last);
-    }
+    if (hash !== '#servers' && last) return opening(last);
     // servers_state says a notice only once, and it was this read.
     if (hash === '#servers' || !st.local) return open(st.notice ?? undefined);
+  }
+
+  const isTab = hash => hash === '#local' || hash.startsWith('#open=');
+
+  /* Follows a tab: `#local` picks This device, `#open=<id>` opens that
+     computer. An id the list does not know shows the list instead. */
+  function tab(hash) {
+    if (hash === '#local') return state.local ? useHere() : open();
+    // Comparing the encoded form means a malformed `%` in the hash cannot throw.
+    const c = state.computers.find(c => '#open=' + encodeURIComponent(c.id) === hash);
+    return c ? opening(c) : open();
   }
 
   /* Whether this device's dashboard is what the page shows, so its setup may open over it. */
@@ -303,7 +336,23 @@
     const sw = $('#server-switch');
     sw.hidden = false;
     sw.onclick = () => (mode === 'bundled' ? open() : g.cdashRemote.open({ back: () => call('servers_open').catch(() => {}) }));
-    if (mode === 'bundled') return boot();
+    if (mode === 'bundled') {
+      // A tab tapped while this page is live only changes the hash; a fresh load with one goes through boot().
+      g.addEventListener('hashchange', async () => {
+        const hash = g.location.hash;
+        if (!isTab(hash)) return;
+        g.history.replaceState(null, '', g.location.pathname + g.location.search);
+        await ready;
+        // The app's list may be newer than the one boot read, and a stale local
+        // flag must never re-enable a removed device, so the fresh state goes first.
+        let fresh;
+        try { fresh = await call('servers_state'); }
+        catch (e) { return open(e.message); }
+        state = fresh;
+        return tab(hash);
+      });
+      return boot();
+    }
   }
 
   g.cdashServers = { pageMode, start, open, close, dashboardShown, invoke: null, api: null, poll: null, icon: null };
