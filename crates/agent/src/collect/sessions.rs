@@ -87,6 +87,9 @@ pub struct SessionsResponse {
     /// The dashboard-wide switch (`collect::settings`), so every device shows it.
     #[serde(rename = "remoteControl")]
     pub remote_control: bool,
+    /// Why the switch is off and cannot be turned on; see `collect::settings::blocked`.
+    #[serde(rename = "remoteControlBlocked", skip_serializing_if = "Option::is_none")]
+    pub remote_control_blocked: Option<&'static str>,
 }
 
 fn now_ms() -> f64 {
@@ -321,7 +324,8 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
     }
 
     // Switched off, no link is coming: nothing may report "waiting for a link".
-    let remote_control = super::settings::remote_control(&ctx.claude_dir).await;
+    let remote_control = super::settings::remote_control(ctx).await;
+    let remote_control_blocked = super::settings::blocked(ctx).await;
     if !remote_control {
         for row in &mut running {
             row.rc_unavailable |= row.rc_link.is_none();
@@ -462,6 +466,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         pinned,
         resumable,
         remote_control,
+        remote_control_blocked,
         stats: Stats {
             cpu_pct: machine.cpu_pct,
             ram_used_kb: machine.ram_used_kb,
@@ -768,6 +773,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\ncase \"$1\" in\n  list-panes) echo '{pane_line}' ;;\n  *) echo '' ;;\nesac\n"
         );
+        crate::chat::tmux_io::tests::install_stub(dir, "claude", "#!/bin/sh\necho 1.0.0\n");
         crate::chat::tmux_io::tests::install_stub(dir, "tmux", &script)
     }
 
@@ -839,6 +845,29 @@ mod tests {
         crate::collect::settings::set_remote_control(&d, false).await.unwrap();
         let r = collect_sessions(&ctx, RESUMABLE_MAX, None).await;
         assert!(!r.remote_control && r.running[0].rc_unavailable && r.running[0].chat);
+    }
+
+    #[tokio::test]
+    async fn remote_control_is_off_with_the_reason_while_claude_code_cannot_be_used() {
+        for (tag, claude, blocked) in [
+            ("rc-missing", None, Some("missing")),
+            ("rc-signed-out", Some(r#"{"loggedIn":false}"#), Some("signed-out")),
+            ("rc-signed-in", Some(r#"{"loggedIn":true}"#), None),
+            ("rc-unclear", Some("error: unknown command"), None),
+        ] {
+            let d = tempdir(tag);
+            let path = fake_tmux(&d, "");
+            match claude {
+                None => std::fs::remove_file(d.join("bin/claude")).unwrap_or_default(),
+                // Signed out, the real one prints its answer and exits 1.
+                Some(says) => drop(crate::chat::tmux_io::tests::install_stub(&d, "claude",
+                    &format!("#!/bin/sh\n[ \"$*\" = 'auth status' ] && echo '{says}'\nexit 1\n"))),
+            }
+            let r = collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await;
+            let v = serde_json::to_value(&r).unwrap();
+            assert_eq!(v["remoteControl"], blocked.is_none(), "{tag}");
+            assert_eq!(v["remoteControlBlocked"].as_str(), blocked, "{tag}");
+        }
     }
 
     #[tokio::test]

@@ -360,8 +360,8 @@ pub async fn launch(
         "new-session", "-d", "-e", &agent_env, "-e", &media_env, "-s", &name, "-c", dir,
         "node", &script, "--state", &state, "--name", &name,
     ];
-    // Switched off or no `claude`: the bridge runs the session without its claude.ai runner.
-    if !super::settings::bridge_remote_control(ctx).await {
+    // Off: the bridge runs the session without its claude.ai runner.
+    if !super::settings::remote_control(ctx).await {
         args.push("--no-remote-control");
     }
     ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;

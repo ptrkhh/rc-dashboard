@@ -639,7 +639,7 @@ function render(d) {
   $('#stats').innerHTML = [hardwareTiles, usageTiles].filter(row => row.length)
     .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
 
-  paintRemoteControl(d.remoteControl);
+  paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
   $('#running').innerHTML = running.map(r => runningCard(r, remoteControl)).join('') || `<div class="empty">${searching ? 'No matches' : 'No running sessions. Choose a folder above and press Launch.'}</div>`;
   markChatCards();
   const runningSids = new Set(d.running.map(s => s.sid).filter(Boolean));
@@ -1598,17 +1598,26 @@ cdashServers.start(pageMode);
 
 /* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */
 let remoteControl = true;
-function paintRemoteControl(on) {
+// Claude Code does the registering, so without it the switch is off and cannot be turned on.
+const RC_BLOCKED = {
+  missing: 'Remote Control is off: Claude Code isn’t installed on the host. Codex and OpenCode work without it.',
+  'signed-out': 'Remote Control is off: Claude Code isn’t signed in on the host. Run “claude auth login” there.',
+};
+let rcBlocked = '';
+function paintRemoteControl(on, blocked) {
   const btn = $('#rc-toggle');
   btn.hidden = typeof on !== 'boolean'; // an agent from before the switch
   remoteControl = on !== false;
   btn.innerHTML = remoteControl ? ICONS.cloud : ICONS.cloudOff;
   btn.setAttribute('aria-checked', String(remoteControl));
-  btn.title = remoteControl
+  rcBlocked = RC_BLOCKED[blocked] || '';
+  btn.setAttribute('aria-disabled', String(!!rcBlocked));
+  btn.title = rcBlocked || (remoteControl
     ? 'Remote Control is on: sessions are registered with claude.ai and can be opened in Claude. Click to turn it off.'
-    : 'Remote Control is off: new and resumed sessions are not registered with claude.ai. Click to turn it on.';
+    : 'Remote Control is off: new and resumed sessions are not registered with claude.ai. Click to turn it on.');
 }
 $('#rc-toggle').onclick = async () => {
+  if (rcBlocked) return toast(rcBlocked); // a phone has no tooltip
   const on = !remoteControl;
   try {
     await api('/api/settings', { remoteControl: on });
