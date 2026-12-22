@@ -154,7 +154,8 @@ How it is built:
 
 It is labelled as a live demo with sample data. It stores nothing. Delays are off under
 `prefers-reduced-motion`. Everything works by keyboard, and a redraw keeps the focus where it
-was. Without JavaScript the demo is hidden and the rest of the page still reads.
+was. The demo appears only once it is drawn: without JavaScript, or if its script fails, it stays
+hidden and the rest of the page still reads. An empty box is never shown.
 
 ## How it fits what exists
 

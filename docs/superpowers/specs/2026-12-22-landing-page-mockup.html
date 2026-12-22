@@ -518,9 +518,9 @@ footer .row { gap: 24px; }
   desk.onclick = () => device(false); phone.onclick = () => device(true); small.addEventListener('change', e => device(e.matches));
   frame.addEventListener('load', () => {
     D = frame.contentDocument; root = D.documentElement; root.dataset.theme = 'light'; D.body.style.setProperty('--topbar-h', '72px'); shell(); device(small.matches);
+    box.hidden = false; // only once it is drawn: no script or a broken one leaves no empty box
     setInterval(() => { for (const s of run) if (s.w) s.since = (s.since || 0) + 1; if (view === 'chat' && cur.w && !cur.ask) D.getElementById('chat-state').textContent = `Working… ${cur.since}s`; }, 1000);
   }, { once: true });
-  box.hidden = false; // without JavaScript the page reads without the demo
   frame.srcdoc = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${box.dataset.css}"><link rel="stylesheet" href="${box.dataset.extra}"><title>Demo</title>`;
 })();
 </script>
