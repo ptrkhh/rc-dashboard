@@ -7,6 +7,14 @@
   const esc = s => s.replace(/[&<>"']/g, c => ESC[c]);
   const unesc = s => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
   const safeUrl = url => /^(https?:\/\/|mailto:)/.test(unesc(url).trim().toLowerCase());
+  // A path on the agent's machine (Codex cites files this way); the viewer cannot open it.
+  const isFile = url => /^(\/(?!\/)|file:\/\/|~\/|\.\.?\/)/.test(url);
+
+  function fileRef(label, url) {
+    const line = url.match(/(?::|#L)(\d+)(?::\d+)?$/)?.[1];
+    const name = label.replace(/<\/?code>/g, '');
+    return '<code title="' + url + '">' + name + (line && !name.includes(':' + line) ? ':' + line : '') + '</code>';
+  }
 
   // Input is already escaped. Code spans and links are set aside first so the
   // emphasis rules cannot reach inside them.
@@ -14,12 +22,17 @@
     const kept = [];
     const hold = html => '\u0000' + (kept.push(html) - 1) + '\u0000';
     t = t.replace(/`([^`]+)`/g, (_, c) => hold('<code>' + c + '</code>'));
-    t = t.replace(/\[([^[\]]*)\]\(([^()\s]*)\)/g, (m, text, url) => safeUrl(url)
-      ? hold('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + text + '</a>')
-      : m);
+    // A held label or span can sit inside a held link, so restoring recurses.
+    const restore = s => s.replace(/\u0000(\d+)\u0000/g, (_, i) => restore(kept[i]));
+    // <...> is Markdown's form for a target with spaces.
+    t = t.replace(/\[([^[\]]*)\]\((&lt;(?:(?!&gt;)[^\u0000])*&gt;|[^()\s\u0000]*)\)/g, (m, text, target) => {
+      const url = target.replace(/^&lt;(.*)&gt;$/, '$1');
+      if (safeUrl(url)) return hold('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + text + '</a>');
+      return isFile(url) ? hold(fileRef(restore(text), url)) : m;
+    });
     t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     t = t.replace(/\*([^*\s][^*]*)\*/g, '<em>$1</em>');
-    return t.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]);
+    return restore(t);
   }
 
   const FENCE = /^\s*```/;

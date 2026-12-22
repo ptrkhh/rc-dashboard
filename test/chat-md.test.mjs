@@ -33,3 +33,14 @@ test('half-written text renders without hanging or leaking', () => {
   render('*'.repeat(20000) + '['.repeat(20000));
   assert.ok(Date.now() - started < 1000, 'no catastrophic backtracking');
 });
+test('a link to a file on the agent machine shows as a file name, not as raw markdown or a dead link', () => {
+  assert.equal(render('[A.kt](/home/u/A.kt)'), '<p><code title="/home/u/A.kt">A.kt</code></p>');
+  assert.equal(render('[app.py](/p/app.py:12)'), '<p><code title="/p/app.py:12">app.py:12</code></p>');
+  assert.equal(render('[`app.py:12`](/p/app.py:12)'), '<p><code title="/p/app.py:12">app.py:12</code></p>');
+  assert.equal(render('[My Report.md](</p/My Project/My Report.md:3>)'), '<p><code title="/p/My Project/My Report.md:3">My Report.md:3</code></p>');
+  assert.ok(!render('[x](//evil.example/a)').includes('<code'));
+  assert.ok(!render('[x](/a"onmouseover="y)').includes('"onmouseover'));
+});
+test('a code span inside a link label survives', () => {
+  assert.match(render('[`x`](https://e.com)'), /<a href="https:\/\/e\.com"[^>]*><code>x<\/code><\/a>/);
+});
