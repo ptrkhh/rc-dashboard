@@ -31,8 +31,7 @@ who has Remote Control would want this.
 - The full dashboard running on sample data. The user chose a small demo in the page.
 - Analytics or trackers: the privacy page promises none.
 - User counts and testimonials: there are none to show yet.
-- A new domain, code signing, a permission-prompt setting in the app, README rewrites
-  beyond the lines named below.
+- A new domain, code signing, a permission-prompt setting in the app, README rewrites. PR #110 already corrects the install steps.
 
 ## It fails if
 
@@ -62,14 +61,15 @@ Copy is in the mockup. Order and purpose:
 1. **Header.** Icon, wordmark, "Already set up? Sign in with" Google, GitHub.
 2. **First screen.** "One remote for Claude Code, Codex and OpenCode.", one paragraph,
    **Download** (goes to section 7), **Why not just Remote Control?** (goes to section 3),
-   and the demo beside it (below it on narrow screens).
+   and the demo below at the full width of the page. Beside the text it had to lose too
+   many features.
 3. **Comparison** with Claude Remote Control and Codex on mobile, then "When you don't
    need this".
 4. **Screenshots**: old sessions, terminal on a phone, browser view, plus three short points.
 5. **Memory and disk** against Herdr TUI, Rex, Herdr World, T3 Code and Orca, from the
    README's measurements, linking to how they were measured.
 6. **How access to your computer works**: other users can't get in, nothing to open on
-   your router, Claude Code and Codex don't stop to ask permission.
+   your router, agents don't stop to ask permission.
 7. **Setup in three steps**, with the download button and both sign-in buttons again.
 8. **Fair questions**: cost, how agents are affected, sleep, iPhone, install warnings,
    relay down. The cost answer says the relay is free with no guarantees and may be slow
@@ -101,7 +101,8 @@ Do not claim RC Dashboard works with API keys or Bedrock: untested.
 About RC Dashboard, from the code:
 
 - Claude Code starts with `--dangerously-skip-permissions` and Codex with approvals `never`
-  and full access. OpenCode keeps its own permission settings and its requests are passed on.
+  and full access. OpenCode starts with `--auto`, which approves whatever its settings do not
+  explicitly deny (`opencode-remote.mjs`, and `opencode --help`).
 - Codex needs Node.js 22 and Codex 0.162.1 or later. OpenCode needs Node.js 22 and OpenCode
   2.1.4 or later within version 2. Claude Code needs Node.js only for summaries.
 - Old sessions: every Claude Code session, including those from before the install. For
@@ -112,24 +113,48 @@ About RC Dashboard, from the code:
 
 ## The demo
 
-Hand-made, plain JavaScript, no network. **One screen at a time**: a first version showed a
-window beside a phone, and the user found it weird that clicking one changed the other. What
-is clicked changes in place. A Desktop / Phone switch above it shows the same demo, with the
-same session open, in the other shape. Narrow screens get the phone shape and no switch. It
-starts with one running session per agent.
+Plain JavaScript, no network. The user asked for it to match the product without cutting too
+many features, so it uses **the dashboard's own stylesheet and page structure** with sample
+data. The mockup is the reference for what works.
 
-- **Launch**: choose a project and an agent; the new session opens in place.
-- **Resume**: an old session moves to Running, opens, and says where it left off.
-- **Open a session**: it fills the screen with Chat, Terminal and, for one of them, Browser.
-  A back arrow returns to the list, and focus returns to the card.
-- **Chat**: whatever is typed is shown as text, and the reply says it is a demo.
-- **Terminal**: the arrow keys and Enter change the model; Esc cancels. Tab, Ctrl, left
-  and right are shown and do nothing.
-- **Browser**: completing a postcode clears the error and lets the visitor continue.
+**One screen at a time.** A first version showed a window beside a phone, and the user found
+it weird that clicking one changed the other. A Desktop / Phone switch shows the same demo,
+with the same session open, in the other shape. Narrow screens get the phone and no switch.
 
-It is labelled as a demo with sample data. It stores nothing. Animations and delays are
-off under `prefers-reduced-motion`. Everything works by keyboard and has a label. Without
-JavaScript the demo is hidden and the rest of the page still reads.
+What works in it:
+
+- **Launch**: type or browse to a folder, choose a model from all three agents or a plain
+  terminal, choose the **effort** (OpenCode shows its variants instead), press Launch.
+- **Usage**: CPU, memory, disk and battery, and the Claude and Codex limits.
+- **Running**: one session per agent, with branch, status, age and last message. Chat, Open in
+  Claude, Terminal, Browser, rename, and end with "Sure?".
+- **Pinned and Resumable**: summary, model and effort, Resume, pin, hide.
+- **Search** over names, folders, branches, summaries and messages.
+- **Chat**: beside the list on a wide screen, full screen on a phone. Task list, Changes,
+  model and effort for the session, Stop, attach (nothing is uploaded), and a question card
+  to answer. Whatever is typed is shown as text, and the reply says it is a demo.
+- **Terminal**: the same conversation. Typing works, `/model` opens a menu for the arrow keys,
+  Enter and Esc. The phone shows the key bar.
+- **Browser**: two tabs; completing a postcode clears the error and continues.
+- **⋯ menu**: Remote Control, Notifications and the dark theme.
+
+Left out: servers, remote access setup, stream codec, logs, side questions and the slash
+menu. "Open in Claude" only says what it would do.
+
+How it is built:
+
+- The demo lives in an `<iframe>` filled by the page's own script through `srcdoc`, so the
+  dashboard's phone and desktop layouts respond to the frame and its styles cannot leak into
+  the landing page. It loads no page, so `X-Frame-Options: DENY` stays as it is.
+- The relay serves `public/style.css` as the demo's stylesheet, embedded from `public/` like
+  the font, not copied. Its font address has to resolve there. A second, small stylesheet
+  covers what the dashboard draws with xterm.js or video.
+- The markup is still a copy of what `public/app.js` and `public/chat/` produce. When those
+  change a lot, the demo needs a touch-up.
+
+It is labelled as a live demo with sample data. It stores nothing. Delays are off under
+`prefers-reduced-motion`. Everything works by keyboard, and a redraw keeps the focus where it
+was. Without JavaScript the demo is hidden and the rest of the page still reads.
 
 ## How it fits what exists
 
@@ -151,7 +176,8 @@ JavaScript the demo is hidden and the rest of the page still reads.
   Three change: "three scripts, in order"
   includes the demo's file; `index.html` may link to `#` anchors and name
   `github.com/ptrkhh/rc-dashboard` and its `raw.githubusercontent.com` files, nothing else;
-  the stylesheet may use `url()` for the page's own font only. Scripts, styles and images
+  the landing page's stylesheet may use `url()` for its own font only, and the
+  dashboard's stylesheet is exempt. Scripts, styles and images
   still load only from the page's own name.
 - **Existing styles.** `style.css` also styles "My computers" and Privacy, which support
   dark mode. The landing page is light only, as in the mockup; the other two keep theirs.
@@ -162,8 +188,9 @@ JavaScript the demo is hidden and the rest of the page still reads.
   is spared. Everything else the relay answers itself stays `no-store`. Answers that come
   from a computer pass through unchanged, as today.
 - **Weight.** The three screenshots are 1.4 MB as PNG. Ship them as WebP, sized for how
-  they are shown and loaded lazily. First load without them: under 700 KB before
-  compression, of which the font is 352 KB and supabase-js 223 KB.
+  they are shown and loaded lazily. First load without them: under 800 KB before
+  compression, of which the font is 352 KB, supabase-js 223 KB, the dashboard's stylesheet
+  70 KB and the demo about 40 KB.
 - **Search and sharing.** Title "RC Dashboard: one remote for Claude Code, Codex and
   OpenCode", a description, a favicon (today 404) and a share image: the retaken
   desktop screenshot at 1200 by 630, kept in `docs/screenshots` and linked from GitHub, so
@@ -200,8 +227,6 @@ section. The install-warning answer links to the README's steps.
   By this project's own trust notes, whoever controls either could also open the computers
   used through the relay. Say so there in one plain sentence, and move its "Last changed"
   date.
-- **README**, only: "Install tmux and at least one agent CLI" (twice) gains the Node.js 22
-  requirement for Codex and OpenCode, which it leaves out today.
 - **`docs/relay.md`** describes `/` as the "My computers" page. Update it.
 
 ## Checks
@@ -232,15 +257,11 @@ The mascot is modelled on Anthropic's Clawd. It is already the app's icon; a pub
 makes it more visible. Whether Anthropic allows it has not been checked. The user has been
 told.
 
-## Waiting for the user: Codex without Claude Code
+## Codex without Claude Code
 
-Launching Codex is refused unless `claude` is installed too (`codex.rs`, the check before a
-launch). It is needed only to connect the session to the Claude app, and a session can
-already run without that connection. So "whichever agents you already use" is false today
-for someone who has only Codex.
-
-Proposed: fix it in this work. When `claude` is missing, launch Codex as if Remote Control
-were switched off. Otherwise the page has to say that Codex also needs Claude Code.
+Decided by the user: fix it now. PR #110 lets Codex and OpenCode run when Claude Code is not
+installed and adds the Node.js 22 requirement to the README. The page may say "whichever
+agents you already use" only once a release contains that fix.
 
 ## Left to the builder
 
