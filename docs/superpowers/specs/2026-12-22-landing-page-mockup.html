@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Landing page: A, with live demo, v6</title>
+<title>Landing page: A, with live demo, v7</title>
 <style>
 @font-face { font-family: Inter; font-weight: 100 900; src: url(../../../public/vendor/InterVariable.woff2) format("woff2"); }
 :root { --bg: #f2f0e9; --card: #fff; --ink: #1f1e1d; --soft: #56544c; --line: #e0dccd; --clay: #ba5a38; --clay-text: #a84c2d; --tint: #f7e8e1; }
@@ -108,6 +108,11 @@ footer .row { gap: 24px; }
 .phone .dev { width: 364px; height: 720px; margin: 0 auto; border: 10px solid #101011; border-radius: 42px; } .phone .winbar { display: none; }
 @media (max-width: 1060px) { .hero h1 { font-size: 38px; } }
 @media (max-width: 700px) { .hero { text-align: left; } .hero .row { justify-content: flex-start; } .hero h1 { font-size: 33px; } .sw div { display: none; } .sw { justify-content: flex-start; } .dev { --k: 1; } .phone .dev { width: 100%; height: 640px; border-width: 6px; border-radius: 26px; } }
+.pocket .wrap { display: grid; grid-template-columns: 1fr 1.25fr; gap: 64px; align-items: start; } .pocket .soft { margin-top: 14px; } .pocket .btn { margin-top: 22px; }
+.pocket ol { list-style: none; padding: 0; } .pocket li { padding: 20px 0; border-top: 1px solid var(--line); } .pocket li:first-child { border: 0; padding-top: 4px; } .pocket li p { margin-top: 4px; color: var(--soft); } .pocket b { color: var(--ink); }
+.pocket q { display: table; quotes: none; margin: 12px 0 0 auto; padding: 9px 15px; background: var(--tint); border-radius: 16px 16px 4px 16px; font-weight: 520; } .pocket q + q { margin-top: 7px; }
+.pocket .care { padding-bottom: 0; } .pocket .care p { margin: 0; }
+@media (max-width: 1060px) { .pocket .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; } }
 </style>
 </head>
 <body>
@@ -141,6 +146,7 @@ footer .row { gap: 24px; }
       <tr><th>Resume old sessions</th><td class="us">Search the list, read a summary, tap Resume</td><td>/resume works only at the computer</td><td>Continue existing Codex chats</td></tr>
       <tr><th>The real terminal</th><td class="us">Yes, with Esc, Tab, Ctrl and arrow keys</td><td>No</td><td>Shows its output</td></tr>
       <tr><th>The agent's browser</th><td class="us">Watch it live, click and type in it</td><td>Not in its docs</td><td>Shows screenshots</td></tr>
+      <tr><th>Agents on the phone itself</th><td class="us">Yes, on Android</td><td>Not in its docs</td><td>Not in its docs</td></tr>
       <tr><th>What you need</th><td class="us">Whichever agents you already use. Linux, macOS, Windows (WSL), Android or Docker</td><td>A paid Claude plan. No API keys, Bedrock or Google Cloud</td><td>The ChatGPT desktop app on a Mac or Windows PC</td></tr>
     </tbody>
   </table></div>
@@ -166,6 +172,22 @@ footer .row { gap: 24px; }
     <figcaption><h3>Use the browser your agent is testing in</h3><p>See the page as the agent sees it. Click, drag, type and scroll when it needs a hand.</p></figcaption>
     <img src="../../screenshots/browser-view.png" alt="Browser view streaming the checkout page the agent is testing">
   </figure>
+</div></section>
+
+<section class="pocket" id="android"><div class="wrap">
+  <div>
+    <h2>No computer? An Android phone is enough.</h2>
+    <p class="soft">Claude Code, Codex and OpenCode can run on the phone itself, inside a free terminal app called Termux. RC Dashboard gives them the same session list, chat and terminal you'd have for a computer.</p>
+    <p class="soft">Link the phone and you can open its sessions from your laptop, too.</p>
+    <a class="btn" href="#">Set it up on Android</a>
+    <p class="foot">None of the three has an official Android version, so you install builds made by the community. The guide lists the ones that work.</p>
+  </div>
+  <ol>
+    <li><h3>Whole repositories</h3><p>Clone a project, change it, run it and push it. Git, Node.js and Python are one install away.</p><q>Clone my blog, fix the failing build and push it.</q></li>
+    <li><h3>The phone itself, with Shizuku</h3><p>Shizuku is a free app that lets the agent run Android's own admin commands. No root needed.</p><q>Install this APK, tap through it and tell me what breaks.</q><q>Remove the preinstalled apps I never open.</q></li>
+    <li><h3>Everything, with root</h3><p>On a rooted phone, the agent can also reach system files and other apps' data.</p><q>Back up my game saves before I reset this phone.</q></li>
+    <li class="care"><p><b>Try it on a spare phone first.</b> Agents started here don't stop to ask, and with Shizuku or root that includes changes to the phone.</p></li>
+  </ol>
 </div></section>
 
 <section class="light"><div class="wrap">
@@ -200,7 +222,7 @@ footer .row { gap: 24px; }
   <h2>Set it up once, at your computer</h2>
   <ol>
     <li><h3>Install it where your projects are</h3><p>You need tmux, Node.js 22 and at least one of the three agents, signed in.</p>
-      <div class="row"><button class="btn main small">Download for Linux</button><a href="#">Other systems</a></div></li>
+      <div class="row"><button class="btn main small">Download for Linux</button><a href="#">Other systems</a><a href="#android">On an Android phone</a></div></li>
     <li><h3>Link the computer</h3><p>Sign in and add it. Using it only on that computer? Skip this step, no account needed.</p>
       <div class="row"><button class="btn small">Sign in with Google</button><button class="btn small">GitHub</button></div></li>
     <li><h3>Open it on your phone</h3><p>Sign in here in any browser, or install the Android app. On an iPhone, add the page to your home screen.</p></li>
@@ -213,7 +235,7 @@ footer .row { gap: 24px; }
     <details open><summary>What does it cost?</summary><p>Nothing. The code is open source and the relay is free to use. The relay comes with no guarantees, so it may be slow or down at times. Your agents run on the plans you already pay for, and the session summaries use a little of your Codex or Claude plan.</p></details>
     <details><summary>Does it change how my agents work?</summary><p>It starts the claude, codex and opencode programs already on your computer and reads the sessions they save. The one difference: they run without asking permission first. Remove RC Dashboard and your sessions are still there.</p></details>
     <details><summary>What happens when my computer sleeps?</summary><p>Sessions pause and you can't reach them until it wakes. For sessions that never stop, install it on a computer that stays on, or on a server.</p></details>
-    <details><summary>Does it work on an iPhone?</summary><p>Yes, in the browser, and you can add it to your home screen. There is no App Store app.</p></details>
+    <details><summary>Does it work on an iPhone?</summary><p>Yes, in the browser, and you can add it to your home screen. There is no App Store app, and the agents themselves need a computer or an Android phone to run on.</p></details>
     <details><summary>Why does Windows or macOS warn me about the app?</summary><p>The desktop apps aren't code-signed yet. The download page shows what to click, and you can read or build the source yourself.</p></details>
     <details><summary>What if the relay is down, or goes away?</summary><p>Your sessions keep running and still open at the computer itself. You can also run your own relay.</p></details>
   </div>

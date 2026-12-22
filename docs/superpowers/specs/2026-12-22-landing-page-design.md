@@ -60,25 +60,30 @@ Copy is in the mockup. Order and purpose:
 
 1. **Header.** Icon, wordmark, "Already set up? Sign in with" Google, GitHub.
 2. **First screen.** "One remote for Claude Code, Codex and OpenCode.", one paragraph,
-   **Download** (goes to section 7), **Why not just Remote Control?** (goes to section 3),
+   **Download** (goes to section 8), **Why not just Remote Control?** (goes to section 3),
    and the demo below at the full width of the page. Beside the text it had to lose too
    many features.
 3. **Comparison** with Claude Remote Control and Codex on mobile, then "When you don't
    need this".
 4. **Screenshots**: old sessions, terminal on a phone, browser view, plus three short points.
-5. **Memory and disk** against Herdr TUI, Rex, Herdr World, T3 Code and Orca, from the
+5. **An Android phone is enough** (asked for by the user on 2026-12-22): the agents run on
+   the phone itself. Three steps up in reach, each with things you could ask: whole
+   repositories, the phone through Shizuku, everything with root. Then "Try it on a spare
+   phone first". Also a row in the comparison, a link in setup step 1 and a line in the
+   iPhone answer.
+6. **Memory and disk** against Herdr TUI, Rex, Herdr World, T3 Code and Orca, from the
    README's measurements, linking to how they were measured.
-6. **How access to your computer works**: other users can't get in, nothing to open on
+7. **How access to your computer works**: other users can't get in, nothing to open on
    your router, agents don't stop to ask permission.
-7. **Setup in three steps**, with the download button and both sign-in buttons again.
-8. **Fair questions**: cost, how agents are affected, sleep, iPhone, install warnings,
+8. **Setup in three steps**, with the download button and both sign-in buttons again.
+9. **Fair questions**: cost, how agents are affected, sleep, iPhone, install warnings,
    relay down. The cost answer says the relay is free with no guarantees and may be slow
    or down (the user's decision).
-9. **Footer**: GitHub, Security (the README's section), Privacy, Run your own relay
+10. **Footer**: GitHub, Security (the README's section), Privacy, Run your own relay
    (`docs/relay.md`), "Apache-2.0. Not affiliated with Anthropic or OpenAI."
 
 The user asked for the "You're trusting whoever runs the relay" item to be removed from
-section 6. Do not add it back to the landing page. The fact stays on the privacy page.
+section 7. Do not add it back to the landing page. The fact stays on the privacy page.
 
 ### Where each comparison claim comes from
 
@@ -96,6 +101,9 @@ launch and update the date under the table.
 - Codex: hosts are the ChatGPT desktop app on macOS or Windows; existing chats can be
   continued; terminal output and screenshots can be reviewed.
 
+- Agents on the phone itself: both products' docs mention Android only as the phone you
+  connect from. The cells say "Not in its docs".
+
 Do not claim RC Dashboard works with API keys or Bedrock: untested.
 
 About RC Dashboard, from the code:
@@ -110,6 +118,29 @@ About RC Dashboard, from the code:
   or "all your sessions". Listing the others would be a separate feature.
 - 7.5 MiB is the agent alone on Linux with no relay linked. The desktop app uses about 61 MB
   on macOS. The note beside the table says so.
+
+### What the Android section may claim
+
+- The agent runs in F-Droid Termux; the Android app gives a setup command to paste once
+  (README, "Platform notes"). A linked Android device is reachable through the relay (#100).
+- RC Dashboard has run Codex (#34) and OpenCode (#94) on a real Android device. The user's
+  earlier `termux-claude-autoremote` ran Claude Code there, with Shizuku.
+- **None of the three ships an Android build.** The page says so. RC Dashboard does not
+  install them either: never write "RC Dashboard installs Claude Code on your phone".
+- Community builds new enough on 2026-12-22: Codex 0.175.0 (`codex-android`) and 0.163.0
+  (`@mmmbuto/codex-cli-termux`, its final release); OpenCode 2.3.2
+  (`C04-wq/opencode-termux`) and 2.4.2 (`MBanucu/opencode-termux-setup`). The best-known
+  OpenCode build, `guysoft/opencode-termux`, is too old and names its command `opencode2`,
+  so it does not work here. Claude Code: `gtbuchanan/claude-code-termux`,
+  `Cir0cuit/claude-code-termux`.
+- Shizuku gives what `adb shell` can do, through its `rish` command: install and remove apps,
+  change settings, tap and take screenshots. Other apps' private data needs root.
+- The agent's browser is not mentioned for Android: untested there.
+
+**New guide, `docs/android.md`**, behind "Set it up on Android": Termux from F-Droid; which
+builds to install, and that they are not official; the app's setup command; Shizuku and
+`rish`; root; stopping Android from killing background processes (`signal 9`); and the
+spare-phone warning. Every command in it is run on a real Android device first.
 
 ## The demo
 
@@ -201,7 +232,7 @@ hidden and the rest of the page still reads. An empty box is never shown.
 
 ### Download button
 
-The first-screen button always goes to section 7, because setup happens at the computer
+The first-screen button always goes to section 8, because setup happens at the computer
 and many visitors will be on a phone. The button there names the visitor's system and
 downloads that file from `releases/latest/download/`:
 
@@ -241,6 +272,9 @@ section. The install-warning answer links to the README's steps.
 - Contrast at least 4.5:1 for text.
 
 ## Before it goes live
+
+- On a real Android device, follow `docs/android.md` from the start: launch all three agents,
+  and try each example prompt shown on the page. Remove from the page whatever does not work.
 
 - **The Mac download returns 404** on v0.14.0: in the runs checked, the Mac job was cancelled
   without ever getting a build machine. Until a release has the file, the Mac button points
