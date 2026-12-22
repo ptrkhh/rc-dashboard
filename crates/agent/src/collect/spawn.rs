@@ -222,7 +222,7 @@ async fn spawn_claude(
         None => None,
     };
     let env = hook.as_ref().map(|(_, token)| format!("CDASH_HOOK_TOKEN={token}"));
-    let remote_control = super::settings::remote_control(&ctx.claude_dir).await;
+    let remote_control = super::settings::remote_control(ctx).await;
     let settings = hook_settings(hook.as_ref().map(|(port, _)| (*port, name.as_str())), remote_control);
     // Per dashboard child only; the user's settings file stays untouched.
     // The fullscreen renderer is what makes PgUp/PgDn scroll the conversation
@@ -494,6 +494,7 @@ mod tests {
     /// A stub `tmux` whose exit status the test chooses, so both sides of the
     /// checked-subprocess branch are reachable without a real tmux server.
     fn stub_tmux(dir: &Path, exit: i32, version: &str) -> String {
+        crate::chat::tmux_io::tests::install_stub(dir, "claude", "#!/bin/sh\necho 1.0.0\n");
         crate::chat::tmux_io::tests::install_stub(
             dir,
             "tmux",

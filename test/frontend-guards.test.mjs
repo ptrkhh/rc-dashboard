@@ -1318,9 +1318,9 @@ test('with Remote Control off a running card is one row without its Claude link 
 test('the Remote Control switch shows the agent\'s setting and asks the agent to flip it', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('let remoteControl = true;'), src.indexOf('/* ---------- Notifications'));
-  const attrs = {}, posts = [];
+  const attrs = {}, posts = [], toasts = [];
   const btn = { setAttribute: (k, v) => { attrs[k] = v; } };
-  const context = { $: () => btn, ICONS: { cloud: 'on-icon', cloudOff: 'off-icon' }, toast: () => {}, poll: () => {},
+  const context = { $: () => btn, ICONS: { cloud: 'on-icon', cloudOff: 'off-icon' }, toast: t => { toasts.push(t); }, poll: () => {},
     api: async (path, body) => { posts.push([path, body]); } };
   runInNewContext(`${code}; this.paint = paintRemoteControl; this.on = () => remoteControl;`, context);
   context.paint(false);
@@ -1329,6 +1329,16 @@ test('the Remote Control switch shows the agent\'s setting and asks the agent to
   await btn.onclick();
   assert.equal(JSON.stringify(posts), '[["/api/settings",{"remoteControl":true}]]');
   assert.equal(context.on(), false, 'the switch moves when the agent reports it, not on the click');
+  for (const [blocked, why] of [['missing', /Claude Code isn’t installed/], ['signed-out', /Claude Code isn’t signed in/]]) {
+    context.paint(false, blocked);
+    assert.match(btn.title, why);
+    assert.equal(attrs['aria-disabled'], 'true');
+    await btn.onclick();
+    assert.match(toasts.at(-1), why, 'a phone has no tooltip: the tap says why');
+  }
+  assert.equal(posts.length, 1, 'nothing to switch while Claude Code cannot be used');
+  context.paint(true);
+  assert.equal(attrs['aria-disabled'], 'false');
   context.paint(undefined);
   assert.deepEqual([btn.hidden, context.on()], [true, true], 'an agent from before the switch: no button, Remote Control as before');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');

@@ -926,7 +926,8 @@ mod tests {
         assert!(v["pinned"].is_array());
         assert!(v["resumable"].is_array());
         assert!(v["stats"]["ramTotalKb"].is_number());
-        assert_eq!(v["remoteControl"], true, "on until someone switches it off");
+        // Depends on the machine running the tests: on, unless its Claude Code is missing or signed out.
+        assert_eq!(v["remoteControl"], v["remoteControlBlocked"].is_null(), "on until someone switches it off");
     }
 
     #[tokio::test]

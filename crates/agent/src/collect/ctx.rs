@@ -40,6 +40,8 @@ pub struct Ctx {
     pub codex_usage: Arc<UsageCache>,
     /// Model catalogs with the instant they go stale; a failed probe keeps the last one.
     pub codex_models: tokio::sync::Mutex<Option<(std::time::Instant, Vec<super::codex::ModelChoice>)>>,
+    /// Whether Claude Code last said it is signed out, and when; see `settings::blocked`.
+    pub claude_signed_out: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
     pub opencode_models: tokio::sync::Mutex<HashMap<String, (std::time::Instant, Vec<super::opencode::ModelChoice>)>>,
     pub opencode_threads: tokio::sync::Mutex<Option<(std::time::Instant, Vec<super::opencode::Thread>)>>,
     /// Codex's thread list as of the last read; see `codex::history`.
@@ -92,6 +94,7 @@ impl Ctx {
             usage: Arc::new(UsageCache::new()),
             codex_usage: Arc::new(UsageCache::new()),
             codex_models: tokio::sync::Mutex::new(None),
+            claude_signed_out: tokio::sync::Mutex::new(None),
             opencode_models: tokio::sync::Mutex::new(HashMap::new()),
             opencode_threads: tokio::sync::Mutex::new(None),
             codex_threads: tokio::sync::Mutex::new(None),
