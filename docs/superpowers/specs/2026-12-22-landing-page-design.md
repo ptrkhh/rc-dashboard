@@ -69,7 +69,7 @@ Copy is in the mockup. Order and purpose:
 5. **Memory and disk** against Herdr TUI, Rex, Herdr World, T3 Code and Orca, from the
    README's measurements, linking to how they were measured.
 6. **How access to your computer works**: other users can't get in, nothing to open on
-   your router, agents run without asking permission.
+   your router, Claude Code and Codex don't stop to ask permission.
 7. **Setup in three steps**, with the download button and both sign-in buttons again.
 8. **Fair questions**: cost, how agents are affected, sleep, iPhone, install warnings,
    relay down. The cost answer says the relay is free with no guarantees and may be slow
