@@ -118,7 +118,7 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access. The
 
 **Standalone agent.** For a Linux host you manage yourself, without a container.
 
-1. Install **tmux** and at least one agent CLI, and sign in to it. Node.js 22 or later adds conversation summaries.
+1. Install **tmux** and at least one agent CLI, and sign in to it. Codex (0.162.1 or later) and OpenCode (2.1.4 or later) also need **Node.js 22** or later; with Claude Code, Node.js adds conversation summaries.
 2. Download `cdash-agent-linux-x86_64` or `cdash-agent-linux-aarch64` from the [latest release](https://github.com/ptrkhh/rc-dashboard/releases/latest) and run it:
 
    ```sh
@@ -226,7 +226,7 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 
 **Android security.** Android apps share loopback access, and the local agent can control coding sessions. Use it on a phone where you trust the installed apps.
 
-**From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
+**From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for Codex, OpenCode and conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
 
 </details>
 
