@@ -92,20 +92,36 @@ launch and update the date under the table.
   only from the local CLI ("Limitations").
 - Claude, needs: Pro, Max, Ultra, Team or Enterprise; no API keys, Bedrock, Google Cloud
   or Foundry ("Requirements").
-- Claude, the agent's browser: the docs do not mention it. **The cell must say "Not in its
-  docs", not the mockup's "No".**
+- Claude, the agent's browser: the docs do not mention it. The cell says so.
 - Codex: hosts are the ChatGPT desktop app on macOS or Windows; existing chats can be
   continued; terminal output and screenshots can be reviewed.
 
 Do not claim RC Dashboard works with API keys or Bedrock: untested.
 
+About RC Dashboard, from the code:
+
+- Claude Code starts with `--dangerously-skip-permissions` and Codex with approvals `never`
+  and full access. OpenCode keeps its own permission settings and its requests are passed on.
+- Codex needs Node.js 22 and Codex 0.162.1 or later. OpenCode needs Node.js 22 and OpenCode
+  2.1.4 or later within version 2. Claude Code needs Node.js only for summaries.
+- Old sessions: every Claude Code session, including those from before the install. For
+  Codex and OpenCode, only sessions RC Dashboard started. Do not write "every past session"
+  or "all your sessions". Listing the others would be a separate feature.
+- 7.5 MiB is the agent alone on Linux with no relay linked. The desktop app uses about 61 MB
+  on macOS. The note beside the table says so.
+
 ## The demo
 
-Hand-made, plain JavaScript, no network. A window ("Your computer, in any browser") beside
-a phone. The mockup's behaviour is what the user approved seeing:
+Hand-made, plain JavaScript, no network. **One screen at a time**: a first version showed a
+window beside a phone, and the user found it weird that clicking one changed the other. What
+is clicked changes in place. A Desktop / Phone switch above it shows the same demo, with the
+same session open, in the other shape. Narrow screens get the phone shape and no switch. It
+starts with one running session per agent.
 
-- **Launch**: choose a project and an agent; a card appears and the phone shows it start.
-- **Resume**: an old session moves to Running and says where it left off.
+- **Launch**: choose a project and an agent; the new session opens in place.
+- **Resume**: an old session moves to Running, opens, and says where it left off.
+- **Open a session**: it fills the screen with Chat, Terminal and, for one of them, Browser.
+  A back arrow returns to the list, and focus returns to the card.
 - **Chat**: whatever is typed is shown as text, and the reply says it is a demo.
 - **Terminal**: the arrow keys and Enter change the model; Esc cancels. Tab, Ctrl, left
   and right are shown and do nothing.
@@ -132,20 +148,26 @@ JavaScript the demo is hidden and the rest of the page still reads.
   error appears when someone tries to sign in.
 - **House rules in `test/relay-page.test.mjs` stay**: no inline script, style or handler, no
   `innerHTML`, no origin named in the scripts or stylesheet, text from others only as text.
-  The rule "three scripts, in order" changes to include the demo's file.
+  Three change: "three scripts, in order"
+  includes the demo's file; `index.html` may link to `#` anchors and name
+  `github.com/ptrkhh/rc-dashboard` and its `raw.githubusercontent.com` files, nothing else;
+  the stylesheet may use `url()` for the page's own font only. Scripts, styles and images
+  still load only from the page's own name.
 - **Existing styles.** `style.css` also styles "My computers" and Privacy, which support
   dark mode. The landing page is light only, as in the mockup; the other two keep theirs.
 - **Files** are embedded by `crates/relay/src/page.rs`, like today. The font comes from
   `public/vendor/`, not a second copy.
 - **Caching.** The relay marks all its own answers `no-store`. Images and the font change
   to `public, max-age=86400` so Cloudflare can keep them and the operator's home connection
-  is spared. Everything else stays `no-store`, and so must every answer for a computer's
-  name.
+  is spared. Everything else the relay answers itself stays `no-store`. Answers that come
+  from a computer pass through unchanged, as today.
 - **Weight.** The three screenshots are 1.4 MB as PNG. Ship them as WebP, sized for how
   they are shown and loaded lazily. First load without them: under 700 KB before
   compression, of which the font is 352 KB and supabase-js 223 KB.
 - **Search and sharing.** Title "RC Dashboard: one remote for Claude Code, Codex and
-  OpenCode", a description, a favicon (today 404) and a share image. "My computers" sets
+  OpenCode", a description, a favicon (today 404) and a share image: the retaken
+  desktop screenshot at 1200 by 630, kept in `docs/screenshots` and linked from GitHub, so
+  the page needs no address of its own filled in. "My computers" sets
   its own title when it shows.
 - **Other people's relays** show the same page. That is accepted.
 
@@ -178,6 +200,8 @@ section. The install-warning answer links to the README's steps.
   By this project's own trust notes, whoever controls either could also open the computers
   used through the relay. Say so there in one plain sentence, and move its "Last changed"
   date.
+- **README**, only: "Install tmux and at least one agent CLI" (twice) gains the Node.js 22
+  requirement for Codex and OpenCode, which it leaves out today.
 - **`docs/relay.md`** describes `/` as the "My computers" page. Update it.
 
 ## Checks
@@ -192,8 +216,12 @@ section. The install-warning answer links to the README's steps.
 
 ## Before it goes live
 
-- **The Mac download returns 404** on v0.14.0: its build job was cancelled. Fix the release
-  or point Mac visitors to v0.13.0 first. Every download link must return 200.
+- **The Mac download returns 404** on v0.14.0: in the runs checked, the Mac job was cancelled
+  without ever getting a build machine. Until a release has the file, the Mac button points
+  to v0.13.0's. Every download link must return 200.
+- **Every new release has a gap** when "latest" has no files yet: 34 minutes for v0.13.0,
+  most of a day for part of v0.14.0. Keep a release a draft until its files are attached.
+  Check that the release workflow can attach to a draft before relying on this.
 - Real sign-in with Google and with GitHub on the deployed page.
 - Deploying means rebuilding the relay on the operator's machine, which drops open
   connections for a moment. Ask the user before doing it.
@@ -203,6 +231,16 @@ section. The install-warning answer links to the README's steps.
 The mascot is modelled on Anthropic's Clawd. It is already the app's icon; a public page
 makes it more visible. Whether Anthropic allows it has not been checked. The user has been
 told.
+
+## Waiting for the user: Codex without Claude Code
+
+Launching Codex is refused unless `claude` is installed too (`codex.rs`, the check before a
+launch). It is needed only to connect the session to the Claude app, and a session can
+already run without that connection. So "whichever agents you already use" is false today
+for someone who has only Codex.
+
+Proposed: fix it in this work. When `claude` is missing, launch Codex as if Remote Control
+were switched off. Otherwise the page has to say that Codex also needs Claude Code.
 
 ## Left to the builder
 

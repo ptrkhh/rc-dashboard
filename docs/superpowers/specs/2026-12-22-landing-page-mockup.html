@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Landing page: A, with live demo</title>
+<title>Landing page: A, with live demo, v5</title>
 <style>
 @font-face { font-family: Inter; font-weight: 100 900; src: url(/files/InterVariable.woff2) format("woff2"); }
 :root { --bg: #f2f0e9; --card: #fff; --ink: #1f1e1d; --soft: #56544c; --line: #e0dccd; --clay: #ba5a38; --clay-text: #a84c2d; --tint: #f7e8e1; }
@@ -98,42 +98,42 @@ footer .row { gap: 24px; }
   .top { height: auto; padding: 14px 0; flex-wrap: wrap; } .top .row { margin-left: 0; width: 100%; }
   .why table { min-width: 720px; } .light th, .light td { padding-inline: 8px; }
 }
-@media (min-width: 1061px) { .hero { grid-template-columns: 372px minmax(0, 1fr); gap: 20px; min-height: 532px; } .hero h1 { font-size: 41px; } }
+@media (min-width: 1061px) { .hero { grid-template-columns: 372px minmax(0, 1fr); gap: 24px; min-height: 532px; } .hero h1 { font-size: 41px; } }
+.demo { margin-right: -40px; font-size: 13px; line-height: 1.4; min-width: 0; }
 .demo small { margin: 0; }
-.demo { display: grid; grid-template-columns: minmax(0, 1fr) 236px; gap: 12px; margin-right: -44px; align-items: start; font-size: 13px; line-height: 1.4; }
 .demo button, .demo select, .demo input { font: inherit; color: inherit; }
-.win { background: #f7f5ef; border: 1px solid #d9d5c6; border-radius: 13px; box-shadow: 0 18px 46px #1c1a1724; overflow: hidden; }
-.winbar { display: flex; gap: 6px; align-items: center; background: #e5e2d8; padding: 9px 13px; font-size: 12px; color: var(--soft); }
-.winbar i { width: 10px; height: 10px; border-radius: 9px; background: #c9c4b4; } .winbar span { margin-left: 8px; }
-.inner { padding: 12px; height: 452px; overflow-y: auto; }
-.launch { display: grid; grid-template-columns: 1fr 1fr auto; gap: 7px; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 9px; }
+.sw { display: flex; align-items: center; gap: 12px; margin-bottom: 9px; color: var(--soft); }
+.sw div { display: flex; background: #e5e2d8; border-radius: 9px; padding: 3px; }
+.sw button { border: 0; background: none; border-radius: 7px; padding: 5px 14px; cursor: pointer; font-weight: 600; } .sw button[aria-pressed=true] { background: #fff; color: var(--ink); box-shadow: 0 1px 3px #1c1a1726; }
+.dev { background: #f7f5ef; overflow: hidden; box-shadow: 0 18px 46px #1c1a1730; display: flex; flex-direction: column; height: 474px; }
+.desk .dev { border: 1px solid #d9d5c6; border-radius: 13px; }
+.phone .dev { width: 292px; margin: 0 auto; border: 9px solid #101011; border-radius: 36px; }
+.winbar { display: flex; gap: 6px; align-items: center; background: #e5e2d8; padding: 9px 13px; } .winbar i { width: 10px; height: 10px; border-radius: 9px; background: #c9c4b4; } .phone .winbar { display: none; }
+.view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.inner { padding: 14px; overflow-y: auto; flex: 1; }
+.launch { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 9px; }
 .launch select { min-width: 0; height: 36px; border: 1px solid #d9d5c6; border-radius: 8px; background: #fff; padding: 0 8px; }
-.go { height: 36px; border: 0; border-radius: 8px; background: var(--clay); color: #fff !important; font-weight: 650 !important; padding: 0 15px; cursor: pointer; }
-.demo h4 { font-size: 13.5px; font-weight: 650; margin: 13px 2px 7px; } .demo h4 span { font-weight: 450; color: var(--soft); }
-.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.c { background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 10px; min-width: 0; }
-.c.on { border-color: #d97757; box-shadow: 0 0 0 3px #d9775733; }
-.c.new { animation: in .35s ease-out; } @keyframes in { from { opacity: 0; transform: translateY(-8px); } }
-@media (prefers-reduced-motion: reduce) { .c.new { animation: none; } }
+.go { height: 36px; border: 0; border-radius: 8px; background: var(--clay); color: #fff !important; font-weight: 650 !important; padding: 0 18px; cursor: pointer; } .phone .go { grid-column: 1 / -1; }
+.demo h4 { font-size: 13.5px; font-weight: 650; margin: 14px 2px 7px; } .demo h4 span { font-weight: 450; color: var(--soft); }
+.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; } .phone .cards { grid-template-columns: minmax(0, 1fr); }
+.c { background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 11px; display: flex; flex-direction: column; }
 .c header { display: flex; justify-content: space-between; gap: 6px; font-weight: 650; }
-.pill { font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 7px; background: #eaefe0; color: #55713a; } .pill.w { background: #f5ecd7; color: #7d5709; }
-.c p { color: var(--soft); font-size: 12px; margin: 2px 0 8px; }
-.c .b { display: flex; gap: 5px; } .c .b button { flex: 1; min-height: 30px; border: 1px solid #d9d5c6; background: #fff; border-radius: 7px; cursor: pointer; font-weight: 580; font-size: 12px; padding: 0 4px; }
-.c .b button:hover { border-color: #d97757; background: var(--tint); } .c .b button[aria-pressed=true] { background: var(--clay); border-color: var(--clay); color: #fff; }
-.ph { background: #101011; border-radius: 33px; padding: 8px; box-shadow: 0 18px 46px #1c1a1740; }
-.scr { height: 472px; border-radius: 26px; background: var(--bg); overflow: hidden; display: flex; flex-direction: column; }
-.phb { background: #fff; padding: 11px 15px 8px; border-bottom: 1px solid var(--line); } .phb b { display: block; } .phb small { color: var(--soft); font-size: 11.5px; }
-.body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-.me { align-self: end; background: var(--tint); border-radius: 11px 11px 3px 11px; padding: 6px 10px; max-width: 88%; } .st { color: var(--soft); font-size: 12px; } .st::before { content: "• "; }
-.say { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); background: #fff; } .say input { flex: 1; min-width: 0; border: 1px solid #d9d5c6; border-radius: 8px; padding: 6px 9px; background: #faf9f5; } .say button { border: 0; border-radius: 8px; background: var(--clay); color: #fff; font-weight: 600; padding: 0 11px; cursor: pointer; }
-.scr.dark { background: #171614; color: #e9e6dd; } .dark .phb { background: #201f1d; border-color: #383632; } .dark .phb small { color: #b0aea5; }
-.tty { flex: 1; font: 11.5px/1.55 ui-monospace, Menlo, Consolas, monospace; padding: 10px 12px; white-space: pre-wrap; overflow-y: auto; } .tty em { font-style: normal; color: #f0a98e; } .tty u { text-decoration: none; color: #94b06f; }
-.keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 7px; background: #201f1d; } .keys button { min-height: 34px; border: 1px solid #47443f; background: #2b2a27; border-radius: 6px; cursor: pointer; font-size: 12px; }
-.site { flex: 1; background: #fff; overflow-y: auto; } .site > b { display: block; background: #23412f; color: #f7f5f0; padding: 9px 12px; font: 600 14px Georgia, serif; } .site div { padding: 12px; } .site label { display: block; font-weight: 600; font-size: 12px; margin: 9px 0 3px; }
-.site input { width: 100%; border: 1.5px solid #d6d2c7; border-radius: 8px; padding: 7px 9px; } .site .bad { border-color: #c2412d; } .site small { color: #b03622; font-weight: 600; } .site small.ok { color: #2f6b45; } .site button { margin-top: 12px; width: 100%; border: 0; border-radius: 8px; background: #23412f; color: #fff; padding: 9px; font-weight: 600; cursor: pointer; }
-.demo .cap { grid-column: 1 / -1; color: var(--soft); text-align: center; }
-@media (max-width: 1060px) { .demo { margin-right: 0; } .ph { max-width: 300px; margin: 0 auto; width: 100%; } }
-@media (max-width: 700px) { .demo { grid-template-columns: minmax(0, 1fr); } .inner { height: auto; max-height: 500px; } .c .b button, .launch select, .go { min-height: 40px; } .c .b { flex-wrap: wrap; } }
+.pill { font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 7px; background: #eaefe0; color: #55713a; align-self: start; } .pill.w { background: #f5ecd7; color: #7d5709; }
+.c p { color: var(--soft); font-size: 12px; margin: 2px 0 9px; }
+.c .b { display: flex; gap: 5px; margin-top: auto; } .c .b button { flex: 1; min-height: 32px; border: 1px solid #d9d5c6; background: #fff; border-radius: 7px; cursor: pointer; font-weight: 580; font-size: 12px; padding: 0 4px; } .c .b button:hover { border-color: #d97757; background: var(--tint); }
+.phb { display: flex; align-items: center; gap: 10px; background: #fff; padding: 9px 12px; border-bottom: 1px solid var(--line); } .phone .phb { flex-wrap: wrap; }
+.phb .x { width: 32px; height: 32px; border: 1px solid #d9d5c6; background: none; border-radius: 8px; cursor: pointer; } .phb b { display: block; } .phb small { color: var(--soft); font-size: 11.5px; }
+.tabs { margin-left: auto; display: flex; gap: 4px; } .phone .tabs { margin: 0; width: 100%; } .tabs button { flex: 1; border: 1px solid #d9d5c6; background: none; border-radius: 7px; min-height: 32px; padding: 0 12px; cursor: pointer; font-weight: 580; } .tabs button[aria-pressed=true] { background: var(--clay); border-color: var(--clay); color: #fff; }
+.body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 9px; } .desk .body { font-size: 14px; padding: 18px 12%; }
+.me { align-self: end; background: var(--tint); border-radius: 11px 11px 3px 11px; padding: 7px 11px; max-width: 88%; overflow-wrap: anywhere; } .st { color: var(--soft); font-size: 12.5px; } .st::before { content: "• "; }
+.say { display: flex; gap: 6px; padding: 9px; border-top: 1px solid var(--line); background: #fff; } .desk .say { padding: 10px 12%; } .say input { flex: 1; min-width: 0; border: 1px solid #d9d5c6; border-radius: 8px; padding: 8px 10px; background: #faf9f5; } .say button { border: 0; border-radius: 8px; background: var(--clay); color: #fff; font-weight: 600; padding: 0 14px; cursor: pointer; }
+.dark { background: #171614; color: #e9e6dd; } .dark .phb { background: #201f1d; border-color: #383632; } .dark .phb small { color: #b0aea5; } .dark .x, .dark .tabs button { border-color: #47443f; }
+.tty { flex: 1; min-height: 0; font: 12.5px/1.6 ui-monospace, Menlo, Consolas, monospace; padding: 14px 16px; white-space: pre-wrap; overflow-y: auto; } .tty em { font-style: normal; color: #f0a98e; } .tty u { text-decoration: none; color: #94b06f; }
+.keys { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; padding: 8px; background: #201f1d; } .phone .keys { grid-template-columns: repeat(4, 1fr); } .keys button { min-height: 36px; border: 1px solid #47443f; background: #2b2a27; border-radius: 6px; cursor: pointer; }
+.site { flex: 1; min-height: 0; background: #fff; overflow-y: auto; } .site > b { display: block; background: #23412f; color: #f7f5f0; padding: 11px 16px; font: 600 15px Georgia, serif; } .site > div { padding: 16px; max-width: 340px; margin: 0 auto; } .site label { display: block; font-weight: 600; margin: 11px 0 4px; }
+.site input { width: 100%; border: 1.5px solid #d6d2c7; border-radius: 8px; padding: 8px 10px; } .site .bad { border-color: #c2412d; } .site small { display: block; margin-top: 5px; color: #b03622; font-weight: 600; } .site small.ok { color: #2f6b45; } .site div button { margin-top: 14px; width: 100%; border: 0; border-radius: 8px; background: #23412f; color: #fff; padding: 10px; font-weight: 600; cursor: pointer; }
+@media (max-width: 1060px) { .demo { margin-right: 0; } }
+@media (max-width: 700px) { .sw div { display: none; } .phone .dev { width: 100%; max-width: 340px; height: 540px; } .c .b button, .tabs button, .launch select, .go, .phb .x { min-height: 42px; } .demo input { font-size: 16px; } }
 </style>
 </head>
 <body>
@@ -143,21 +143,13 @@ footer .row { gap: 24px; }
   <div class="hero">
     <div>
       <h1>One remote for Claude&nbsp;Code, Codex and OpenCode.</h1>
-      <p class="soft">Start in any folder, resume any past session and type in the real terminal, from your phone or any browser. It all runs on your own computer.</p>
+      <p class="soft">Start in any folder, pick up old sessions and type in the real terminal, from your phone or any browser. It all runs on your own computer.</p>
       <div class="row"><a class="btn main" href="#start">Download</a><a class="btn" href="#why">Why not just Remote Control?</a></div>
-      <small>Free and open source. The sessions you already have show up when you install it.</small>
+      <small>Free and open source. Your Claude Code history shows up when you install it.</small>
     </div>
-    <div class="demo" role="group" aria-label="Interactive demo with sample data">
-      <div class="win">
-        <div class="winbar"><i></i><i></i><i></i><span>Your computer, in any browser</span></div>
-        <div class="inner">
-          <form class="launch" id="dl"><select id="df" aria-label="Project folder"><option>storefront</option><option>api-gateway</option><option>docs-site</option><option>infra</option></select><select id="da" aria-label="Agent"><option>Codex</option><option>Claude Code</option><option>OpenCode</option></select><button class="go">Launch</button></form>
-          <h4>Running <span id="dn"></span></h4><div class="cards" id="dr"></div>
-          <h4>Pick up an old session</h4><div class="cards" id="do"></div>
-        </div>
-      </div>
-      <div class="ph"><div class="scr" id="ds"></div></div>
-      <p class="cap">Go ahead, press things. It's a demo with sample data.</p>
+    <div class="demo desk" id="demo" role="group" aria-label="Interactive demo with sample data">
+      <div class="sw"><div><button type="button" id="sd" aria-pressed="true">Desktop</button><button type="button" id="sp" aria-pressed="false">Phone</button></div><span id="hint">Press things, it's a live demo with sample data.</span></div>
+      <div class="dev"><div class="winbar"><i></i><i></i><i></i></div><div class="view" id="dv"></div></div>
     </div>
   </div>
 </div>
@@ -172,9 +164,9 @@ footer .row { gap: 24px; }
     <tbody>
       <tr><th>Agents</th><td class="us">Claude Code, Codex and OpenCode, side by side</td><td>Claude Code</td><td>Codex</td></tr>
       <tr><th>Start a session</th><td class="us">In any folder on the computer</td><td>In folders you've made available at the computer</td><td>In projects on a connected computer</td></tr>
-      <tr><th>Resume old sessions</th><td class="us">Search them all, read a summary, tap Resume</td><td>/resume works only at the computer</td><td>Continue existing Codex chats</td></tr>
+      <tr><th>Resume old sessions</th><td class="us">Search the list, read a summary, tap Resume</td><td>/resume works only at the computer</td><td>Continue existing Codex chats</td></tr>
       <tr><th>The real terminal</th><td class="us">Yes, with Esc, Tab, Ctrl and arrow keys</td><td>No</td><td>Shows its output</td></tr>
-      <tr><th>The agent's browser</th><td class="us">Watch it live, click and type in it</td><td>No</td><td>Shows screenshots</td></tr>
+      <tr><th>The agent's browser</th><td class="us">Watch it live, click and type in it</td><td>Not in its docs</td><td>Shows screenshots</td></tr>
       <tr><th>What you need</th><td class="us">Whichever agents you already use. Linux, macOS, Windows (WSL), Android or Docker</td><td>A paid Claude plan. No API keys, Bedrock or Google Cloud</td><td>The ChatGPT desktop app on a Mac or Windows PC</td></tr>
     </tbody>
   </table></div>
@@ -184,7 +176,7 @@ footer .row { gap: 24px; }
 
 <section><div class="wrap shots">
   <figure>
-    <figcaption><h3>Every past session, whichever agent wrote it</h3><p>Search by title, folder, branch or something you typed. A short summary tells you where it stopped and what comes next.</p></figcaption>
+    <figcaption><h3>Old sessions from all three agents, in one list</h3><p>Claude Code sessions from before you installed it are there too. Search by title, folder, branch or something you typed. A short summary tells you where it stopped and what comes next.</p></figcaption>
     <img src="/files/resumable.png" alt="Resumable sessions from Claude Code, Codex and OpenCode, each with a summary">
   </figure>
   <figure class="tall">
@@ -206,7 +198,7 @@ footer .row { gap: 24px; }
   <div>
     <h2>Barely there on the machine doing the work</h2>
     <p class="soft">Other dashboards run several agents too. This one leaves the memory to your agents and your builds.</p>
-    <p class="foot">Measured on 16 December 2026 with fresh profiles and no agents running. <a href="#">How we measured</a></p>
+    <p class="foot">The background program on Linux, measured on 16 December 2026 with no agents running and no relay linked. The desktop app uses more. <a href="#">How we measured</a></p>
   </div>
   <table>
     <thead><tr><th>On the host</th><th>Idle memory</th><th>Disk</th></tr></thead>
@@ -226,14 +218,14 @@ footer .row { gap: 24px; }
   <dl>
     <div><dt>Other users can't get in</dt><dd>A linked computer opens only for the Google or GitHub account that linked it. You can sign out everywhere at once.</dd></div>
     <div><dt>Nothing to open on your router</dt><dd>Your computer calls out to the relay. It isn't listening for the internet.</dd></div>
-    <div><dt>Agents run without asking permission</dt><dd>Sessions you start here can edit files and run commands without stopping to ask. Treat access to RC Dashboard like access to your terminal.</dd></div>
+    <div><dt>Claude Code and Codex don't stop to ask</dt><dd>Sessions you start here can edit files and run commands without asking permission. OpenCode keeps its own permission settings. Treat access to RC Dashboard like access to your terminal.</dd></div>
   </dl>
 </div></section>
 
 <section class="start" id="start"><div class="wrap">
   <h2>Set it up once, at your computer</h2>
   <ol>
-    <li><h3>Install it where your projects are</h3><p>You need tmux and at least one of the three agents, signed in.</p>
+    <li><h3>Install it where your projects are</h3><p>You need tmux, Node.js 22 and at least one of the three agents, signed in.</p>
       <div class="row"><button class="btn main small">Download for Linux</button><a href="#">Other systems</a></div></li>
     <li><h3>Link the computer</h3><p>Sign in and add it. Using it only on that computer? Skip this step, no account needed.</p>
       <div class="row"><button class="btn small">Sign in with Google</button><button class="btn small">GitHub</button></div></li>
@@ -245,7 +237,7 @@ footer .row { gap: 24px; }
   <h2>Fair questions</h2>
   <div>
     <details open><summary>What does it cost?</summary><p>Nothing. The code is open source and the relay is free to use. The relay comes with no guarantees, so it may be slow or down at times. Your agents run on the plans you already pay for, and the session summaries use a little of your Codex or Claude plan.</p></details>
-    <details><summary>Does it change how my agents work?</summary><p>No. It starts the claude, codex and opencode programs already on your computer and reads the sessions they save. Remove it and your sessions are still there.</p></details>
+    <details><summary>Does it change how my agents work?</summary><p>It starts the claude, codex and opencode programs already on your computer and reads the sessions they save. The one difference: Claude Code and Codex run without asking permission first. Remove RC Dashboard and your sessions are still there.</p></details>
     <details><summary>What happens when my computer sleeps?</summary><p>Sessions pause and you can't reach them until it wakes. For sessions that never stop, install it on a computer that stays on, or on a server.</p></details>
     <details><summary>Does it work on an iPhone?</summary><p>Yes, in the browser, and you can add it to your home screen. There is no App Store app.</p></details>
     <details><summary>Why does Windows or macOS warn me about the app?</summary><p>The desktop apps aren't code-signed yet. The download page shows what to click, and you can read or build the source yourself.</p></details>
@@ -257,64 +249,78 @@ footer .row { gap: 24px; }
 
 <script>
 (() => {
-  const $ = id => document.getElementById(id), el = (tag, cls, text, on) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (on) e.onclick = on; return e; };
+  const $ = id => document.getElementById(id), el = (tag, cls, text, on) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (on) e.onclick = on; if (tag === 'button') e.type = 'button'; return e; };
   const me = t => ['me', t], say = t => ['', t], st = t => ['st', t];
+  const MODELS = { 'Claude Code': ['Opus', 'Sonnet', 'Haiku'], Codex: ['gpt-6.1-sol', 'gpt-6-luna'], OpenCode: ['big-pickle', 'Another provider'] };
   const run = [
     { n: 'storefront', a: 'Claude Code', m: 'Opus', w: 1, web: 1, log: [me('Postcode errors should show right under the field.'), say('On it. Validation lives in useCheckoutForm.'), st('Edited useCheckoutForm.ts'), st('Edited Form.tsx'), st('Running npm test')] },
     { n: 'api-gateway', a: 'Codex', m: 'gpt-6.1-sol', w: 1, log: [me('Add rate limiting to every route.'), st('Edited limits.ts'), say('Every route is covered. Writing a burst test next.')] },
+    { n: 'docs-site', a: 'OpenCode', m: 'big-pickle', w: 0, log: [me('Add a copy button to every code block.'), st('Edited CodeBlock.tsx'), say('Done, and it works from the keyboard too. Anything else?')] },
   ];
   const old = [
     { n: 'infra', a: 'OpenCode', m: 'big-pickle', ago: '3 weeks ago', sum: 'Postgres 17 runs on staging. Next: production.', next: 'Staging has been stable since. Shall I rehearse the rollback before production?' },
     { n: 'mobile-app', a: 'Claude Code', m: 'Sonnet', ago: '2 months ago', sum: 'Camera crash fixed. Next: test on a real phone.', next: 'The fix is in. It still needs a check on a real Android phone.' },
+    { n: 'data-pipeline', a: 'Codex', m: 'gpt-6.1-sol', ago: '4 days ago', sum: 'Failed batches retry now. Next: watch live runs.', next: 'Retries are in place. Want me to add an alert for batches that still fail?' },
   ];
   const wait = ms => new Promise(r => setTimeout(r, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms));
-  let cur = run[0], tab = 'chat', pick = 0;
+  let cur = null, tab = 'chat', used = false;
 
-  function cards() {
-    $('dn').textContent = run.length; $('dr').textContent = ''; $('do').textContent = '';
+  function device(k) {
+    $('demo').className = 'demo ' + k; $('sd').setAttribute('aria-pressed', k === 'desk'); $('sp').setAttribute('aria-pressed', k === 'phone');
+    $('hint').textContent = cur ? 'Same session, still running on your computer.' : used ? 'Same sessions on every device.' : "Press things, it's a live demo with sample data."; draw();
+  }
+  $('sd').onclick = () => { used = true; device('desk'); }; $('sp').onclick = () => { used = true; device('phone'); };
+  function open(s, k) { cur = s; tab = k; draw(); $('dv').querySelector('.x').focus({ preventScroll: true }); }
+  function close() { const s = cur; cur = null; draw(); [...$('dv').querySelectorAll('.b button')][run.indexOf(s) < 0 ? 0 : run.slice(0, run.indexOf(s)).reduce((n, r) => n + 2 + (r.web ? 1 : 0), 0)].focus({ preventScroll: true }); }
+  function start(s) { run.unshift(s); open(s, 'chat'); }
+  async function add(s, ...items) { s.w = 1; for (const i of items) { await wait(750); s.log.push(i); } s.w = 0; const f = document.activeElement, typing = f && f.closest('.say') && f.value; if (!cur || (cur === s && tab === 'chat')) { draw(); if (typing != null && typing !== false) { const i = $('dv').querySelector('.say input'); if (i) { i.value = typing; i.focus({ preventScroll: true }); } } } }
+  function draw() { const v = $('dv'); v.textContent = ''; v.className = 'view'; cur ? session(v) : home(v); }
+
+  function home(v) {
+    const w = el('div', 'inner'), f = el('form', 'launch'), sel = (label, opts) => { const s = el('select'); s.setAttribute('aria-label', label); opts.forEach(o => s.append(el('option', '', o))); return s; };
+    const dir = sel('Project folder', ['storefront', 'api-gateway', 'docs-site', 'infra']), ag = sel('Agent', ['Codex', 'Claude Code', 'OpenCode']), go = el('button', 'go', 'Launch'); go.type = 'submit'; f.append(dir, ag, go);
+    f.onsubmit = e => { e.preventDefault(); const s = { n: dir.value, a: ag.value, m: MODELS[ag.value][0], w: 1, log: [st(`Started in ~/projects/${dir.value}`)] }; start(s); add(s, say(`${s.a} is ready in ${s.n}. What should I work on?`)); };
+    const h = el('h4', '', 'Running '), rs = el('div', 'cards'), os = el('div', 'cards'); h.append(el('span', '', run.length));
     for (const s of run) {
-      const c = el('div', 'c' + (s === cur ? ' on' : '') + (s.fresh ? ' new' : '')), h = el('header', '', s.n), b = el('div', 'b'); s.fresh = 0;
-      h.append(el('span', 'pill' + (s.w ? '' : ' w'), s.w ? 'Working' : 'Waiting'));
-      for (const [k, l] of [['chat', 'Chat'], ['term', 'Terminal'], ...(s.web ? [['web', 'Browser']] : [])]) { const x = el('button', '', l, () => open(s, k)); x.setAttribute('aria-pressed', s === cur && tab === k); x.setAttribute('aria-label', `${l}: ${s.n}`); b.append(x); }
-      c.append(h, el('p', '', `${s.a} · ${s.m}`), b); $('dr').append(c);
+      const c = el('div', 'c'), t = el('header', '', s.n), b = el('div', 'b'); t.append(el('span', 'pill' + (s.w ? '' : ' w'), s.w ? 'Working' : 'Waiting'));
+      for (const [k, l] of tabs(s)) { const x = el('button', '', l, () => open(s, k)); x.setAttribute('aria-label', `${l}: ${s.n}`); b.append(x); }
+      c.append(t, el('p', '', `${s.a} · ${s.m}`), b); rs.append(c);
     }
     for (const s of old) {
-      const c = el('div', 'c'), b = el('div', 'b'); b.append(el('button', '', 'Resume', () => { old.splice(old.indexOf(s), 1); start({ ...s, w: 0, log: [st(`Resumed from ${s.ago}`), say(s.next)] }); }));
-      c.append(el('header', '', s.n), el('p', '', `${s.a} · ${s.ago}. ${s.sum}`), b); $('do').append(c);
+      const c = el('div', 'c'), b = el('div', 'b'), x = el('button', '', 'Resume', () => { old.splice(old.indexOf(s), 1); start({ ...s, w: 0, log: [st(`Resumed from ${s.ago}`), say(s.next)] }); });
+      x.setAttribute('aria-label', `Resume: ${s.n}`); b.append(x); c.append(el('header', '', s.n), el('p', '', `${s.a} · ${s.ago}. ${s.sum}`), b); os.append(c);
     }
-    if (!old.length) $('do').append(el('p', '', 'All picked up.'));
+    w.append(f, h, rs); if (old.length) w.append(el('h4', '', 'Pick up an old session'), os); v.append(w);
   }
-  function start(s) { s.fresh = 1; run.unshift(s); open(s, 'chat'); document.querySelector('.inner').scrollTop = 0; }
-  function open(s, k) { cur = s; tab = k; cards(); phone(); if (innerWidth <= 700) document.querySelector('.ph').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
-  async function add(s, w, ...items) { s.w = 1; for (const i of items) { await wait(700); s.log.push(i); if (s === cur && tab === 'chat') phone(); } s.w = w; cards(); if (s === cur && tab === 'chat') phone(); }
+  const tabs = s => [['chat', 'Chat'], ['term', 'Terminal'], ...(s.web ? [['web', 'Browser']] : [])];
 
-  function phone() {
-    const s = cur, scr = $('ds'), bar = el('div', 'phb'); scr.textContent = ''; scr.className = 'scr' + (tab === 'term' ? ' dark' : '');
-    bar.append(el('b', '', s.n), el('small', '', { chat: `${s.a} · ${s.w ? 'Working…' : 'Waiting for you'}`, term: `${s.a} in its real terminal`, web: 'The tab your agent is testing' }[tab])); scr.append(bar);
-    if (tab === 'chat') {
-      const b = el('div', 'body'), f = el('form', 'say'), i = el('input'); s.log.forEach(([c, t]) => b.append(el('div', c, t)));
-      i.placeholder = 'Message ' + s.a; i.setAttribute('aria-label', i.placeholder); f.append(i, el('button', '', 'Send'));
-      f.onsubmit = e => { e.preventDefault(); const t = i.value.trim(); if (!t) return; s.log.push(me(t)); phone(); $('ds').querySelector('input').focus({ preventScroll: true }); add(s, 0, say(`This is a demo, so nobody's working on that. On your computer it would have gone straight to ${s.a}.`)); };
-      scr.append(b, f); b.scrollTop = b.scrollHeight;
-    } else if (tab === 'term') {
-      const t = el('div', 'tty'), k = el('div', 'keys'), opts = { 'Claude Code': ['Opus', 'Sonnet', 'Haiku'], Codex: ['gpt-6.1-sol', 'gpt-6-luna'], OpenCode: ['big-pickle', 'Another provider'] }[s.a]; pick = Math.max(0, opts.indexOf(s.m));
-      const draw = msg => { t.textContent = ''; t.append(el('em', '', s.a), `\n~/projects/${s.n}\n\n> /model\n\nSelect a model\n`); opts.forEach((o, i) => t.append(i === pick ? el('u', '', `> ${o}\n`) : `  ${o}\n`)); t.append(msg ? '\n' + msg : '\n↑ ↓ to move, ↵ to choose'); };
-      const press = { '↑': () => { pick = (pick + opts.length - 1) % opts.length; draw(); }, '↓': () => { pick = (pick + 1) % opts.length; draw(); }, '↵': () => { s.m = opts[pick]; cards(); draw(`Model set to ${s.m}`); }, Esc: () => draw('Cancelled') };
-      for (const [x, l] of [['Esc'], ['Tab'], ['Ctrl'], ['↑', 'Up'], ['←', 'Left'], ['↓', 'Down'], ['→', 'Right'], ['↵', 'Enter']]) { const b = el('button', '', x, press[x] || (() => {})); if (l) b.setAttribute('aria-label', l); k.append(b); }
-      draw(); scr.append(t, k);
-    } else {
-      const w = el('div', 'site'), d = el('div'), i = el('input', 'bad'), m = el('small', '', 'Enter a full UK postcode'), l = el('label', '', 'Postcode'); i.value = 'BS1 4'; i.id = 'dp'; l.htmlFor = 'dp';
-      i.oninput = () => { const ok = /^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$/i.test(i.value); i.className = ok ? '' : 'bad'; m.className = ok ? 'ok' : ''; m.textContent = ok ? 'Looks good' : 'Enter a full UK postcode'; };
-      const go = el('button', '', 'Continue to payment', () => { if (m.className) { d.textContent = ''; d.append(el('b', '', 'Payment'), el('p', '', 'It works. Your agent sees this page too.')); } else i.focus(); });
-      d.append(el('b', '', 'Checkout'), el('p', '', 'Finish the postcode, for example BS1 4DJ.'), l, i, m, go); w.append(el('b', '', 'Fernhill Coffee'), d); scr.append(w);
-    }
+  function session(v) {
+    const s = cur, bar = el('div', 'phb'), x = el('button', 'x', '←', close), name = el('div'), tb = el('div', 'tabs'); x.setAttribute('aria-label', 'Back to all sessions');
+    name.append(el('b', '', s.n), el('small', '', { chat: `${s.a} · ${s.w ? 'Working…' : 'Waiting for you'}`, term: `${s.a}, in its real terminal`, web: 'The tab your agent is testing' }[tab]));
+    for (const [k, l] of tabs(s)) { const b = el('button', '', l, () => { tab = k; draw(); [...$('dv').querySelectorAll('.tabs button')].find(e => e.textContent === l).focus({ preventScroll: true }); }); b.setAttribute('aria-pressed', tab === k); tb.append(b); }
+    bar.append(x, name, tb); v.append(bar); if (tab === 'term') v.classList.add('dark');
+    ({ chat, term, web })[tab](v, s);
   }
-  $('dl').onsubmit = e => {
-    e.preventDefault(); const a = $('da').value, n = $('df').value;
-    const s = { n, a, m: { 'Claude Code': 'Opus', Codex: 'gpt-6.1-sol', OpenCode: 'big-pickle' }[a], w: 1, log: [st(`Started in ~/projects/${n}`)] };
-    start(s); add(s, 0, say(`${a} is ready in ${n}. What should I work on?`));
-  };
-  cards(); phone();
+  function chat(v, s) {
+    const b = el('div', 'body'), f = el('form', 'say'), i = el('input'), go = el('button', '', 'Send'); go.type = 'submit'; s.log.forEach(([c, t]) => b.append(el('div', c, t)));
+    i.placeholder = 'Message ' + s.a; i.setAttribute('aria-label', i.placeholder); f.append(i, go);
+    f.onsubmit = e => { e.preventDefault(); const t = i.value.trim(); if (!t) return; s.log.push(me(t)); s.w = 1; draw(); $('dv').querySelector('.say input').focus({ preventScroll: true }); add(s, say(`This is a demo, so nobody's working on that. On your computer it would have gone straight to ${s.a}.`)); };
+    v.append(b, f); b.scrollTop = b.scrollHeight;
+  }
+  function term(v, s) {
+    const t = el('div', 'tty'), k = el('div', 'keys'), opts = MODELS[s.a]; let pick = Math.max(0, opts.indexOf(s.m));
+    const show = msg => { t.textContent = ''; t.append(el('em', '', s.a), `\n~/projects/${s.n}\n\n> /model\n\nSelect a model\n`); opts.forEach((o, i) => t.append(i === pick ? el('u', '', `> ${o}\n`) : `  ${o}\n`)); t.append('\n' + (msg || 'Use the ↑ and ↓ keys below, then ↵')); };
+    const press = { '↑': () => { pick = (pick + opts.length - 1) % opts.length; show(); }, '↓': () => { pick = (pick + 1) % opts.length; show(); }, '↵': () => { s.m = opts[pick]; show(`Model set to ${s.m}`); }, Esc: () => show('Cancelled') };
+    for (const [x, l] of [['Esc'], ['Tab'], ['Ctrl'], ['↑', 'Up'], ['←', 'Left'], ['↓', 'Down'], ['→', 'Right'], ['↵', 'Enter']]) { const b = el('button', '', x, press[x] || (() => {})); if (l) b.setAttribute('aria-label', l); k.append(b); }
+    show(); v.append(t, k);
+  }
+  function web(v) {
+    const w = el('div', 'site'), d = el('div'), i = el('input', 'bad'), m = el('small', '', 'Enter a full UK postcode'), l = el('label', '', 'Postcode'); i.value = 'BS1 4'; i.id = 'dp'; l.htmlFor = 'dp';
+    i.oninput = () => { const ok = /^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$/i.test(i.value); i.className = ok ? '' : 'bad'; m.className = ok ? 'ok' : ''; m.textContent = ok ? 'Looks good' : 'Enter a full UK postcode'; };
+    const go = el('button', '', 'Continue to payment', () => { if (m.className) { d.textContent = ''; d.append(el('b', '', 'Payment'), el('p', '', 'It works. Your agent sees this page too.')); } else i.focus(); });
+    d.append(el('b', '', 'Checkout'), el('p', '', 'Finish the postcode, for example BS1 4DJ.'), l, i, m, go); w.append(el('b', '', 'Fernhill Coffee'), d); v.append(w);
+  }
+  device(innerWidth <= 700 ? 'phone' : 'desk');
 })();
 </script>
 </body>
