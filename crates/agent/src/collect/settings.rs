@@ -1,5 +1,6 @@
 use super::fsio::{read_if, write_atomic};
 use super::validate::Refused;
+use crate::host::probe::has_binary;
 use std::path::Path;
 
 const FILE: &str = "cdash-settings.json";
@@ -12,6 +13,12 @@ pub async fn remote_control(claude_dir: &Path) -> bool {
     let json = read_if(&claude_dir.join(FILE)).await;
     let v = json.and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
     v.and_then(|v| v["remoteControl"].as_bool()) != Some(false)
+}
+
+/// Whether a Codex or OpenCode bridge starts its claude.ai runner. The runner is `claude`
+/// itself, so without it installed the session runs on its own.
+pub async fn bridge_remote_control(ctx: &super::ctx::Ctx) -> bool {
+    has_binary(&ctx.host.path, "claude") && remote_control(&ctx.claude_dir).await
 }
 
 pub async fn set_remote_control(claude_dir: &Path, on: bool) -> Result<(), Refused> {

@@ -443,8 +443,8 @@ pub async fn launch(
         "new-session", "-d", "-e", &media_env, "-s", &name, "-c", dir,
         "node", &script, "--state", &state_path, "--name", &name,
     ];
-    // Switched off: the bridge runs the session without its claude.ai runner.
-    if !super::settings::remote_control(&ctx.claude_dir).await {
+    // Switched off or no `claude`: the bridge runs the session without its claude.ai runner.
+    if !super::settings::bridge_remote_control(ctx).await {
         args.push("--no-remote-control");
     }
     ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;
@@ -628,6 +628,15 @@ mod tests {
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
         assert_eq!(flagged, [false, true], "{args}");
+    }
+
+    #[tokio::test]
+    async fn without_claude_installed_the_bridge_skips_the_claude_runner() {
+        let (dir, ctx) = fixture("no-claude", true);
+        std::fs::remove_file(dir.join("bin/claude")).unwrap();
+        launch(&ctx, dir.to_str().unwrap(), "nvidia/deepseek-ai/deepseek-v4.1-flash", None, None).await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        assert!(args.trim_end().ends_with(" --no-remote-control"), "{args}");
     }
 
     #[tokio::test]
