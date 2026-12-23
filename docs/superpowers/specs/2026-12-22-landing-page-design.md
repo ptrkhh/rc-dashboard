@@ -1,7 +1,7 @@
 # Landing page with a live demo
 
-Status: draft, waiting for the user's approval. 2026-12-22, page reordered 2026-12-23 (v8)
-after an independent review the user asked for.
+Status: **approved by the user on 2026-12-23**, with three changes that are in here and in the
+mockup (v9): plain "No" in the comparison, the animal joke, and a working "Other systems".
 
 Mockup, with the exact copy and layout the user has been reacting to:
 [2026-12-22-landing-page-mockup.html](2026-12-22-landing-page-mockup.html). The mockup is a throwaway: port it, do not ship it.
@@ -62,6 +62,9 @@ Copy is in the mockup. Order and purpose:
    **Set it up** (goes to section 6), **Why not just Remote Control?** (goes to section 3),
    and beside the words **one live phone**, open on a question from OpenCode. The words come
    first on a phone. The caption says it is a demo and how to reach the rest of it.
+   Beside the phone, a short aside with an arrow: "Why “koala”? Every new session starts out
+   as an animal. A few messages in, it gets a real name." (asked for by the user on
+   2026-12-23, to sound less formal). It is the page's one joke; do not add more.
 3. **Comparison** with Claude Remote Control and Codex on mobile, then "When you don't
    need this". On a phone every row shows all three products, stacked. v7's table showed
    only RC Dashboard there, with nothing to say the others were a swipe away.
@@ -101,12 +104,13 @@ launch and update the date under the table.
   only from the local CLI ("Limitations").
 - Claude, needs: Pro, Max, Ultra, Team or Enterprise; no API keys, Bedrock, Google Cloud
   or Foundry ("Requirements").
-- Claude, the agent's browser: the docs do not mention it. The cell says so.
+- Claude, the agent's browser: the docs offer no way to watch it. They do let Claude *use*
+  Chrome on the computer (`--chrome`). The user chose a plain "No" over "Not in its docs".
 - Codex: hosts are the ChatGPT desktop app on macOS or Windows; existing chats can be
   continued; terminal output and screenshots can be reviewed.
 
 - Agents on the phone itself: both products' docs mention Android only as the phone you
-  connect from. The cells say "Not in its docs".
+  connect from. The cells say "No", for the same reason.
 
 Do not claim RC Dashboard works with API keys or Bedrock: untested.
 
@@ -124,6 +128,10 @@ About RC Dashboard, from the code:
   on macOS. The memory answer gives both.
 - "Agents don't stop to ask" was wrong: they do ask questions. They act without asking
   *permission*.
+- Names: a session starts as `project · animal`. After the third message a title of 3 to 7
+  words replaces the animal, and it is made once more at the tenth; a rename by hand always
+  wins (`names.rs`, `summaries.rs`, in releases since v0.11.0, for all three agents). Without
+  a summary model the animal stays, so do not promise the exact moment.
 - The page says only Claude Code sessions open in the Claude app, as the README does. The code
   also makes that link for Codex and OpenCode. Say so only after trying it.
 
@@ -163,7 +171,10 @@ first screen then opened on eight usage meters and showed no phone. The user agr
 every feature below, the effort dropdown included.
 
 **It opens on a question** from OpenCode, with Submit in view on a 680 px high screen. It does
-not take the focus when the page loads. Closing the chat shows the full session list.
+not take the focus when the page loads. When the visitor answers, `mobile-app · koala` becomes
+`mobile-app · Save posts offline`, the aside says "Bye, koala. That session has a real name
+now.", and the caption drops the question. Any demo session does this after three messages.
+Animals come from the app's own list of 32: "otter" and most others in v8 were not on it. Closing the chat shows the full session list.
 
 What works in it:
 
@@ -259,8 +270,10 @@ downloads that file from `releases/latest/download/`:
 | Android | `cdash-dashboard-android-arm64.apk` |
 | iPhone, iPad, unknown | "See all downloads", to the releases page |
 
-"Other systems" goes to the releases page, and "On a server or in Docker" to the README's
-section. The install-warning answer links to the README's steps.
+**"Other systems"** opens a list in place, without JavaScript (`<details>`): Windows, Windows
+on Arm, Mac with Apple silicon, Linux, Linux on Arm, a server or Docker (the README's
+section), and all files for this version (the releases page). The Android app is linked in
+step 3. All of these returned 200 on 2026-12-23. The install-warning answer links to the README's steps.
 
 ## Also in this work
 
@@ -270,7 +283,9 @@ section. The install-warning answer links to the README's steps.
   people with the next app release.
 - **Retake `docs/screenshots`** with `scripts/screenshots.mjs`: the current ones predate
   #102, #106 and #108 and show the old tagline. Add the desktop with a chat open and all
-  three agents in the list (the mockup's `-desktop.webp`). For the page, export pictures
+  three agents in the list, and a row of old sessions (the mockup's `-desktop.webp` and
+  `-history.webp`). In the script's sample data, use animals from the app's list for running
+  sessions and real titles for old ones. For the page, export pictures
   without their shadow, which stops in a hard line at the edge of the file; CSS draws it.
 - **Privacy page.** It says Cloudflare and the operator "could see what passes through".
   By this project's own trust notes, whoever controls either could also open the computers
@@ -296,9 +311,8 @@ section. The install-warning answer links to the README's steps.
   and try each example prompt shown on the page. Remove from the page whatever does not work.
 - On a real phone and a Windows computer, get a notification from a finished session: the
   README says neither has been checked yet, and the page now mentions notifications.
-- **The Mac download returns 404** on v0.14.0: in the runs checked, the Mac job was cancelled
-  without ever getting a build machine. Until a release has the file, the Mac button points
-  to v0.13.0's. Every download link must return 200.
+- **Every download link must return 200**, the list under "Other systems" included. The Mac
+  file was missing from v0.14.0 on 2026-12-22 and is there since.
 - **Every new release has a gap** when "latest" has no files yet: 34 minutes for v0.13.0,
   most of a day for part of v0.14.0. Keep a release a draft until its files are attached.
   Check that the release workflow can attach to a draft before relying on this.
