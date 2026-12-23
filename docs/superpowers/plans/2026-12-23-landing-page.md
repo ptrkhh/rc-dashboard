@@ -317,8 +317,14 @@ test('efforts per agent', () => {
 ## Before it goes live (with the user, not part of the build)
 
 1. On a real Android device, follow `docs/android.md`, launch all three agents and try the four example prompts. Remove from the page what does not work.
+   Watch three things the reviews could only read: OpenCode's start through `bun` (the agent waits
+   5 s for `--version` and 10 s for `serve`), whether a Claude session started by hand in Termux
+   is listed (its process may be named `current`), and the steps for Shizuku. Then drop the
+   guide's first line; until then the page's "The guide lists the ones that work" is a promise.
 2. A notification from a finished session on a real phone and on a Windows computer.
 3. A release containing #110 and #111, made as a draft until its files are attached, so "whichever agents you already use" is true and no download link breaks. First check that the workflow can attach to a draft.
+   Best before or together with the merge: merging publishes `docs/android.md`, and v0.14.0
+   refuses Codex without Claude Code.
 4. The comparison checked again against both products' docs, and its date.
 5. The user agrees to the deployment. It rebuilds the relay on the operator's own machine and drops open connections for a moment.
 6. On the live page: `node scripts/check-landing.mjs https://<relay-domain>/`, a real sign-in with Google and with GitHub, `/open` from a computer's address, Safari on an iPhone, Firefox.
