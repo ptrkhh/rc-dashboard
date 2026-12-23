@@ -66,7 +66,7 @@
       },
       resume(s) { drop(old, s); return start({ ...s, summary: '', pinned: false, age: '0m', working: false, peek: s.next, log: [me(s.summary.split('. ')[0] + '.'), did(`Resumed from ${s.when}`), say(s.next)] }); },
       end(s) {
-        cancel(s); drop(running, s);
+        cancel(s); drop(running, s); s.working = false;
         if (s.agent !== 'Terminal') old.push({ ...s, working: false, ask: null, when: at(0), summary: s.peek || s.log.at(-1)[1], next: 'Picking up where we stopped. What’s next?' });
         changed(s);
       },

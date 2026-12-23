@@ -65,7 +65,18 @@ test('background work finishes once, and not for a session that moved on', async
 test('an ended session gets no late reply', async () => {
   let go; const named = []; const d = create({ wait: () => new Promise(r => { go = r; }), named: a => named.push(a) });
   const s = d.running.find(s => s.ask); const answered = d.answer(s, 'SQLite'); d.end(s); go(); await answered;
+  assert.equal(s.working, false);
   assert.deepEqual(named, []); assert.equal(d.old.at(-1).title, 'mobile-app · koala'); assert.equal(s.log.at(-1)[0], 'me');
+});
+test('a second message while a reply is waiting: only the newer reply arrives', async () => {
+  const d = create(); const s = d.launch('/x', 'Claude', 'Opus', 'medium');
+  assert.deepEqual(await Promise.all([d.send(s, 'one'), d.send(s, 'two')]), [false, true]);
+  assert.deepEqual(s.log.map(([k]) => k), ['say', 'me', 'me', 'say']); assert.equal(s.working, false);
+});
+test('a name given by hand while a reply is waiting stays', async () => {
+  const named = []; const d = create({ named: a => named.push(a) }); const s = d.running.find(s => s.ask);
+  const answered = d.answer(s, 'SQLite'); d.rename(s, 'Mine'); await answered;
+  assert.equal(s.title, 'Mine'); assert.deepEqual(named, []);
 });
 test('search looks at names, agents, models, branches, summaries and messages', () => {
   const d = create(); const hits = q => [...d.find(d.running, q), ...d.find(d.old, q)].map(s => s.project);

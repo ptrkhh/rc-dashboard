@@ -12,6 +12,10 @@ const bootSrc = read('../crates/relay/page/boot.js');
 const stateSrc = read('../crates/relay/page/state.js');
 const app = read('../crates/relay/page/app.js');
 const landingSrc = read('../crates/relay/page/landing.js');
+const demoStateSrc = read('../crates/relay/page/demo-state.js');
+const demoSrc = read('../crates/relay/page/demo.js');
+const demoCss = read('../crates/relay/page/demo.css');
+const dashCss = read('../public/style.css'); // the demo's /dash.css
 const workflow = read('../.github/workflows/native-desktop.yml');
 
 await import('../crates/relay/page/boot.js');
@@ -157,7 +161,7 @@ test('a browser that blocks storage still gets the landing page', () => {
 // ------------------------------------------------------------ the files' shape
 
 test('names, addresses and emails never become markup', () => {
-  for (const [name, src] of [['app.js', app], ['state.js', stateSrc], ['landing.js', landingSrc]])
+  for (const [name, src] of [['app.js', app], ['state.js', stateSrc], ['landing.js', landingSrc], ['demo-state.js', demoStateSrc], ['demo.js', demoSrc]])
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(src), name);
 });
 
@@ -176,8 +180,8 @@ test('the page loads its scripts from its own name, in order, with nothing inlin
   assert.ok(at('/boot.js') !== -1 && at('/boot.js') < html.indexOf('</head>'), 'boot.js is the one script in the head');
   assert.ok(html.indexOf('href="/style.css"') < at('/boot.js') && html.indexOf('href="/landing.css"') < at('/boot.js'), 'after both stylesheets');
   assert.ok(at('/vendor/supabase.js') !== -1 && at('/vendor/supabase.js') < at('/state.js') && at('/state.js') < at('/app.js'));
-  assert.ok(at('/app.js') < at('/landing.js'));
-  assert.equal([...html.matchAll(/<script\b/g)].length, 5);
+  assert.ok(at('/app.js') < at('/landing.js') && at('/landing.js') < at('/demo-state.js') && at('/demo-state.js') < at('/demo.js'));
+  assert.equal([...html.matchAll(/<script\b/g)].length, 7);
   assert.ok(![...html.matchAll(/<script\b[^>]*>/g)].some(m => !/\ssrc="\/[^/]/.test(m[0])), 'every script has a src');
   assert.ok(!/<script[^>]*>\s*\S/.test(html.replace(/<script[^>]*><\/script>/g, '')), 'no inline script text');
   assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handler');
@@ -191,12 +195,20 @@ test('the page loads its scripts from its own name, in order, with nothing inlin
 
 test('no origin is named except its own: every host is built from location.host', () => {
   const own = /https:\/\/(?:raw\.githubusercontent\.com|github\.com)\/ptrkhh\/rc-dashboard/g;
-  for (const [name, src] of [['index.html', html], ['app.js', app], ['state.js', stateSrc], ['boot.js', bootSrc], ['landing.js', landingSrc], ['style.css', css], ['landing.css', landingCss]])
+  for (const [name, src] of [['index.html', html], ['app.js', app], ['state.js', stateSrc], ['boot.js', bootSrc], ['landing.js', landingSrc], ['style.css', css], ['landing.css', landingCss], ['demo-state.js', demoStateSrc], ['demo.js', demoSrc.replace(/'http:\/\/(?:www\.w3\.org\/2000\/svg|localhost:5173)'/g, "''")], ['demo.css', demoCss], ['dash.css', dashCss]])
     assert.ok(!/(?:https?:)?\/\/[A-Za-z0-9]/.test(src.replace(own, '').replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '$1')), `${name} names an origin`);
   assert.ok(!/@import|url\(/i.test(css));
   assert.equal([...landingCss.matchAll(/url\(/g)].length, 1, 'the landing page has one font, and nothing else from elsewhere');
   assert.match(landingCss, /url\(\/vendor\/InterVariable\.woff2\)/);
   assert.ok(!/\bXMLHttpRequest|WebSocket|sendBeacon|importScripts/.test(app));
+});
+
+test('the demo asks for nothing but its two stylesheets and the dashboard\'s font', () => {
+  for (const [name, src] of [['demo-state.js', demoStateSrc], ['demo.js', demoSrc]])
+    assert.ok(!/\bfetch\(|\bXMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\(/.test(src), name);
+  assert.deepEqual([...demoSrc.matchAll(/<link rel="stylesheet" href="([^"]*)">/g)].map(m => m[1]), ['/dash.css', '/demo.css']);
+  assert.ok(!/@import|url\(/i.test(demoCss));
+  assert.deepEqual([...dashCss.matchAll(/url\([^)]*\)/g)].map(m => m[0]), ['url("vendor/InterVariable.woff2")']);
 });
 
 test('every picture the page names is a file in page/img', () => {
