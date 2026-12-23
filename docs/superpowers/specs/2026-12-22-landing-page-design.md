@@ -1,11 +1,10 @@
 # Landing page with a live demo
 
-Status: draft, waiting for the user's approval. 2026-12-22.
+Status: draft, waiting for the user's approval. 2026-12-22, page reordered 2026-12-23 (v8)
+after an independent review the user asked for.
 
 Mockup, with the exact copy and layout the user has been reacting to:
-[2026-12-22-landing-page-mockup.html](2026-12-22-landing-page-mockup.html). Its
-`/files/...` images are `docs/screenshots/*.png`, `public/icon.svg` and
-`public/vendor/InterVariable.woff2`. The mockup is a throwaway: port it, do not ship it.
+[2026-12-22-landing-page-mockup.html](2026-12-22-landing-page-mockup.html). The mockup is a throwaway: port it, do not ship it.
 
 ## Why
 
@@ -60,30 +59,35 @@ Copy is in the mockup. Order and purpose:
 
 1. **Header.** Icon, wordmark, "Already set up? Sign in with" Google, GitHub.
 2. **First screen.** "One remote for Claude Code, Codex and OpenCode.", one paragraph,
-   **Download** (goes to section 8), **Why not just Remote Control?** (goes to section 3),
-   and the demo below at the full width of the page. Beside the text it had to lose too
-   many features.
+   **Set it up** (goes to section 6), **Why not just Remote Control?** (goes to section 3),
+   and beside the words **one live phone**, open on a question from OpenCode. The words come
+   first on a phone. The caption says it is a demo and how to reach the rest of it.
 3. **Comparison** with Claude Remote Control and Codex on mobile, then "When you don't
-   need this".
-4. **Screenshots**: old sessions, terminal on a phone, browser view, plus three short points.
-5. **An Android phone is enough** (asked for by the user on 2026-12-22): the agents run on
+   need this". On a phone every row shows all three products, stacked. v7's table showed
+   only RC Dashboard there, with nothing to say the others were a swipe away.
+4. **An Android phone is enough** (asked for by the user on 2026-12-22): the agents run on
    the phone itself. Three steps up in reach, each with things you could ask: whole
    repositories, the phone through Shizuku, everything with root. Then "Try it on a spare
    phone first". Also a row in the comparison, a link in setup step 1 and a line in the
-   iPhone answer.
-6. **Memory and disk** against Herdr TUI, Rex, Herdr World, T3 Code and Orca, from the
-   README's measurements, linking to how they were measured.
-7. **How access to your computer works**: other users can't get in, nothing to open on
-   your router, agents don't stop to ask permission.
-8. **Setup in three steps**, with the download button and both sign-in buttons again.
-9. **Fair questions**: cost, how agents are affected, sleep, iPhone, install warnings,
-   relay down. The cost answer says the relay is free with no guarantees and may be slow
-   or down (the user's decision).
-10. **Footer**: GitHub, Security (the README's section), Privacy, Run your own relay
+   iPhone answer. **It stays among the first sections**: the user turned down moving it
+   below setup.
+5. **Day to day**: one chat for all three agents, with notifications, beside a picture of
+   the desktop; Claude Code history; the terminal on a phone; the agent's browser; two short
+   points. On a phone the wide pictures are cut to one part that can be read.
+6. **Setup in three steps**, on a dark band, with the download button and both sign-in
+   buttons again. On a phone, step 1 says to do it at the computer and offers **Copy link**.
+   Below it, always visible: agents started here act without asking permission first.
+7. **Fair questions**: cost, who can open my computer, how agents are affected, memory,
+   sleep, iPhone, install warnings, relay down. The cost answer says the relay is free with
+   no guarantees and may be slow or down (the user's decision). Memory is one answer; the
+   table against five other tools is gone, and so is the separate access section.
+8. **Footer**: GitHub, Security (the README's section), Privacy, Run your own relay
    (`docs/relay.md`), "Apache-2.0. Not affiliated with Anthropic or OpenAI."
 
-The user asked for the "You're trusting whoever runs the relay" item to be removed from
-section 7. Do not add it back to the landing page. The fact stays on the privacy page.
+The user had "You're trusting whoever runs the relay" removed, and on 2026-12-23 also turned
+down a "What the relay can see" link. Do not add either to the landing page; the fact stays
+on the privacy page. For the same reason never write that *only* the owner's account can
+open a computer: say it opens for that account and not for other users.
 
 ### Where each comparison claim comes from
 
@@ -117,7 +121,11 @@ About RC Dashboard, from the code:
   Codex and OpenCode, only sessions RC Dashboard started. Do not write "every past session"
   or "all your sessions". Listing the others would be a separate feature.
 - 7.5 MiB is the agent alone on Linux with no relay linked. The desktop app uses about 61 MB
-  on macOS. The note beside the table says so.
+  on macOS. The memory answer gives both.
+- "Agents don't stop to ask" was wrong: they do ask questions. They act without asking
+  *permission*.
+- The page says only Claude Code sessions open in the Claude app, as the README does. The code
+  also makes that link for Codex and OpenCode. Say so only after trying it.
 
 ### What the Android section may claim
 
@@ -148,9 +156,14 @@ Plain JavaScript, no network. The user asked for it to match the product without
 many features, so it uses **the dashboard's own stylesheet and page structure** with sample
 data. The mockup is the reference for what works.
 
-**One screen at a time.** A first version showed a window beside a phone, and the user found
-it weird that clicking one changed the other. A Desktop / Phone switch shows the same demo,
-with the same session open, in the other shape. Narrow screens get the phone and no switch.
+**One phone, no switch.** A first version showed a window beside a phone, and the user found
+it weird that clicking one changed the other. v6 and v7 had a Desktop / Phone switch, but the
+first screen then opened on eight usage meters and showed no phone. The user agreed on
+2026-12-23 to one phone, with the desktop as a picture further down. The phone layout has
+every feature below, the effort dropdown included.
+
+**It opens on a question** from OpenCode, with Submit in view on a 680 px high screen. It does
+not take the focus when the page loads. Closing the chat shows the full session list.
 
 What works in it:
 
@@ -161,7 +174,7 @@ What works in it:
   Claude, Terminal, Browser, rename, and end with "Sure?".
 - **Pinned and Resumable**: summary, model and effort, Resume, pin, hide.
 - **Search** over names, folders, branches, summaries and messages.
-- **Chat**: beside the list on a wide screen, full screen on a phone. Task list, Changes,
+- **Chat**: full screen, as on a phone. Task list, Changes,
   model and effort for the session, Stop, attach (nothing is uploaded), and a question card
   to answer. Whatever is typed is shown as text, and the reply says it is a demo.
 - **Terminal**: the same conversation. Typing works, `/model` opens a menu for the arrow keys,
@@ -175,11 +188,13 @@ menu. "Open in Claude" only says what it would do.
 How it is built:
 
 - The demo lives in an `<iframe>` filled by the page's own script through `srcdoc`, so the
-  dashboard's phone and desktop layouts respond to the frame and its styles cannot leak into
-  the landing page. It loads no page, so `X-Frame-Options: DENY` stays as it is.
+  dashboard's phone layout responds to the frame and its styles cannot leak into the landing
+  page. It loads no page, so `X-Frame-Options: DENY` stays as it is.
 - The relay serves `public/style.css` as the demo's stylesheet, embedded from `public/` like
   the font, not copied. Its font address has to resolve there. A second, small stylesheet
   covers what the dashboard draws with xterm.js or video.
+- On a touch screen a swipe over the open chat moves the landing page on. Behind it the
+  session list is locked, or the swipe would scroll that instead and the page would seem stuck.
 - The markup is still a copy of what `public/app.js` and `public/chat/` produce. When those
   change a lot, the demo needs a touch-up.
 
@@ -219,7 +234,7 @@ hidden and the rest of the page still reads. An empty box is never shown.
   to `public, max-age=86400` so Cloudflare can keep them and the operator's home connection
   is spared. Everything else the relay answers itself stays `no-store`. Answers that come
   from a computer pass through unchanged, as today.
-- **Weight.** The three screenshots are 1.4 MB as PNG. Ship them as WebP, sized for how
+- **Weight.** The four pictures are over 1.4 MB as PNG. Ship them as WebP, sized for how
   they are shown and loaded lazily. First load without them: under 800 KB before
   compression, of which the font is 352 KB, supabase-js 223 KB, the dashboard's stylesheet
   70 KB and the demo about 40 KB.
@@ -232,8 +247,8 @@ hidden and the rest of the page still reads. An empty box is never shown.
 
 ### Download button
 
-The first-screen button always goes to section 8, because setup happens at the computer
-and many visitors will be on a phone. The button there names the visitor's system and
+The first-screen button says **Set it up** and goes to section 6, because setup happens at
+the computer and many visitors will be on a phone. The button there names the visitor's system and
 downloads that file from `releases/latest/download/`:
 
 | Visitor's system | File |
@@ -254,7 +269,9 @@ section. The install-warning answer links to the README's steps.
   `public/index.html` (header and description) and `public/manifest.json`. It reaches
   people with the next app release.
 - **Retake `docs/screenshots`** with `scripts/screenshots.mjs`: the current ones predate
-  #102, #106 and #108 and show the old tagline.
+  #102, #106 and #108 and show the old tagline. Add the desktop with a chat open and all
+  three agents in the list (the mockup's `-desktop.webp`). For the page, export pictures
+  without their shadow, which stops in a hard line at the edge of the file; CSS draws it.
 - **Privacy page.** It says Cloudflare and the operator "could see what passes through".
   By this project's own trust notes, whoever controls either could also open the computers
   used through the relay. Say so there in one plain sentence, and move its "Last changed"
@@ -270,12 +287,15 @@ section. The install-warning answer links to the README's steps.
 - In a real browser at 1280 and 390 px wide: no sideways scrolling, keyboard only, reduced
   motion, JavaScript off.
 - Contrast at least 4.5:1 for text.
+- At 390 px every comparison row shows all three products, and swiping over the demo moves
+  the page.
 
 ## Before it goes live
 
 - On a real Android device, follow `docs/android.md` from the start: launch all three agents,
   and try each example prompt shown on the page. Remove from the page whatever does not work.
-
+- On a real phone and a Windows computer, get a notification from a finished session: the
+  README says neither has been checked yet, and the page now mentions notifications.
 - **The Mac download returns 404** on v0.14.0: in the runs checked, the Mac job was cancelled
   without ever getting a build machine. Until a release has the file, the Mac button points
   to v0.13.0's. Every download link must return 200.

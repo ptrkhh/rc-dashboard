@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Landing page: A, with live demo, v7</title>
+<title>Landing page: A, with live demo, v8</title>
 <style>
 @font-face { font-family: Inter; font-weight: 100 900; src: url(../../../public/vendor/InterVariable.woff2) format("woff2"); }
 :root { --bg: #f2f0e9; --card: #fff; --ink: #1f1e1d; --soft: #56544c; --line: #e0dccd; --clay: #ba5a38; --clay-text: #a84c2d; --tint: #f7e8e1; }
@@ -14,105 +14,111 @@ body { font: 16px/1.55 Inter, system-ui, sans-serif; background: var(--bg); colo
 a { color: var(--clay-text); }
 :focus-visible { outline: 3px solid var(--clay); outline-offset: 3px; }
 .wrap { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
-section { padding: 72px 0; }
+section { padding: 80px 0; }
 h1, h2, h3 { text-wrap: balance; }
-h1 { font-size: 46px; line-height: 1.06; letter-spacing: -.035em; font-weight: 690; }
-h2 { font-size: 34px; line-height: 1.14; letter-spacing: -.028em; font-weight: 670; }
+h1 { font-size: 60px; line-height: 1.04; letter-spacing: -.038em; font-weight: 690; }
+h2 { font-size: 36px; line-height: 1.14; letter-spacing: -.028em; font-weight: 670; }
 h3 { font-size: 21px; line-height: 1.25; letter-spacing: -.015em; font-weight: 650; }
 .soft { color: var(--soft); }
-.btn { display: inline-flex; align-items: center; min-height: 46px; padding: 10px 19px; border-radius: 10px; font: 600 16px/1.2 Inter, sans-serif; text-decoration: none; border: 1px solid #c9c4b2; color: var(--ink); background: none; cursor: pointer; }
-.btn:hover { background: #0000000a; }
+.note { font-size: 14px; color: var(--soft); }
+.btn { display: inline-flex; align-items: center; min-height: 46px; padding: 10px 19px; border-radius: 10px; font: 600 16px/1.2 Inter, sans-serif; text-decoration: none; border: 1px solid #c9c4b2; color: inherit; background: none; cursor: pointer; }
+.btn:hover { background: #8881; }
 .btn.main { background: var(--clay); border-color: var(--clay); color: #fff; }
 .btn.main:hover { background: #a84c2d; }
 .btn.small { min-height: 36px; padding: 6px 13px; font-size: 14px; border-radius: 8px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-
 .top { display: flex; align-items: center; gap: 10px; height: 68px; }
 .top img { width: 32px; height: 32px; }
 .mark { font: 700 20px Georgia, serif; }
 .top .row { margin-left: auto; font-size: 14px; gap: 8px; }
-.hero { display: grid; grid-template-columns: 420px 1fr; gap: 8px; align-items: center; min-height: 520px; }
-.hero .soft { margin: 18px 0 26px; font-size: 17px; }
-.hero small { display: block; margin-top: 16px; font-size: 14px; color: var(--soft); }
-.hero img { width: 800px; max-width: none; margin: -20px 0 -10px; }
 
+/* first screen: words, and a phone to press */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 72px; align-items: center; padding: 14px 0 64px; }
+.hero .lead { margin: 22px 0 28px; font-size: 19px; line-height: 1.5; max-width: 33em; color: var(--soft); }
+.hero .note { margin-top: 18px; max-width: 34em; }
+.demo[hidden] { display: none; }
+.dev { --k: .88; height: clamp(540px, calc(100svh - 176px), 720px); border: 10px solid #101011; border-radius: 42px; overflow: hidden; background: #f2f0e9; box-shadow: 0 24px 60px #1c1a1733; }
+.dev iframe { display: block; border: 0; width: calc(100% / var(--k)); height: calc(100% / var(--k)); transform: scale(var(--k)); transform-origin: 0 0; }
+.demo .note { margin-top: 14px; text-align: center; text-wrap: balance; }
+
+/* comparison: a table, and stacked cards on a phone */
 .why { background: var(--card); border-block: 1px solid var(--line); }
 .why .intro { display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: end; margin-bottom: 34px; }
-.scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; vertical-align: top; padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 440; }
+th, td { text-align: left; vertical-align: top; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 tbody th { padding-left: 0; font-weight: 600; width: 21%; }
 thead th { font-weight: 600; border-bottom-color: #c9c4b2; }
-thead th:first-child { padding-left: 0; }
-.why td { width: 26%; color: var(--soft); }
-.why td.us, .why thead .us { background: var(--tint); color: var(--ink); font-weight: 560; }
-.why thead .us { border-radius: 10px 10px 0 0; color: var(--clay-text); }
-.foot { font-size: 13.5px; margin-top: 16px; color: var(--soft); }
+td { width: 26%; color: var(--soft); font-weight: 440; }
+.us { background: var(--tint); color: var(--ink); font-weight: 560; }
+thead .us { border-radius: 10px 10px 0 0; color: var(--clay-text); }
+.why .note { margin-top: 16px; }
+.skip { margin-top: 22px; max-width: 62em; }
 
-.shots { display: grid; grid-template-columns: 1fr 350px; gap: 56px 48px; }
-.shots figure { min-width: 0; }
-.shots figcaption { max-width: 34em; margin-bottom: 10px; }
-.shots figcaption p { margin-top: 6px; color: var(--soft); }
-.shots img { display: block; width: calc(100% + 60px); margin: -8px -30px -20px; }
-.shots .tall { grid-row: span 2; }
-.shots .tall img { width: 400px; margin: 6px -36px 0; }
-.shots .tall ul { margin-top: 18px; padding: 0; list-style: none; }
-.shots .tall li { padding: 13px 0; border-top: 1px solid var(--line); color: var(--soft); }
-.shots .tall li b { color: var(--ink); font-weight: 620; }
+/* Android */
+.pocket .wrap { display: grid; grid-template-columns: 1fr 1.25fr; gap: 64px; align-items: start; }
+.pocket .soft { margin-top: 14px; } .pocket .btn { margin-top: 22px; } .pocket .note { margin-top: 16px; }
+.pocket ol { list-style: none; padding: 0; }
+.pocket li { padding: 20px 0; border-top: 1px solid var(--line); } .pocket li:first-child { border: 0; padding-top: 4px; }
+.pocket li p { margin-top: 4px; color: var(--soft); } .pocket b { color: var(--ink); }
+.pocket q { display: table; quotes: none; margin: 12px 0 0 auto; padding: 9px 15px; background: var(--tint); border-radius: 16px 16px 4px 16px; font-weight: 520; } .pocket q + q { margin-top: 7px; }
+.pocket .care { padding-bottom: 0; } .pocket .care p { margin: 0; }
 
-.light { background: var(--card); border-block: 1px solid var(--line); }
-.light .wrap { display: grid; grid-template-columns: 1fr 1.25fr; gap: 64px; }
-.light p { margin-top: 14px; }
-.light table { font-variant-numeric: tabular-nums; } .light th { white-space: nowrap; }
-.light td, .light thead th:not(:first-child) { text-align: right; }
-.light tbody tr:first-child > * { color: var(--clay-text); font-weight: 680; }
+/* features. Each picture is cut to its subject and gets its frame and shadow here, not in the file. */
+.day { background: var(--card); border-block: 1px solid var(--line); }
+.day figcaption p { margin-top: 7px; color: var(--soft); }
+.day .one { display: grid; grid-template-columns: 1fr 2.2fr; gap: 48px; align-items: center; margin-top: 40px; }
+.day .strip { margin-top: 72px; } .day .strip figcaption { max-width: 46em; margin-bottom: 20px; }
+.day .two { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 40px 72px; margin-top: 72px; }
+.day .two figcaption { margin-bottom: 20px; }
+.pic { overflow: hidden; background: var(--bg); } .pic img { display: block; max-width: none; }
+.desk, .web { border-radius: 14px; box-shadow: 0 0 0 1px #d3cfc0, 0 18px 46px #1c1a1724; } .desk img { width: 100%; }
+.web img { width: calc(100% * 1914 / 1770); margin: calc(-100% * 72 / 1770); }
+.tel { border-radius: 15.2% / 6.85%; box-shadow: 0 18px 46px #1c1a1733; } .tel img { width: calc(100% * 717 / 573); margin: calc(-100% * 72 / 573); }
+.old { aspect-ratio: 1684 / 560; border-radius: 16px; border: 1px solid var(--line); } .old img { width: calc(100% * 1914 / 1684); margin: calc(-100% * 184 / 1684) 0 0 calc(-100% * 115 / 1684); }
+.day ul { margin: 34px 0 0; padding: 0; list-style: none; } .day li { padding: 13px 0; border-top: 1px solid var(--line); color: var(--soft); } .day li b { color: var(--ink); font-weight: 620; }
 
-.start ol { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin: 34px 0 0; counter-reset: s; }
-.start li { counter-increment: s; border-top: 3px solid var(--ink); padding-top: 16px; }
-.start li::before { content: counter(s); font-weight: 700; color: var(--clay-text); }
-.start li p { margin: 6px 0 16px; color: var(--soft); }
-.ask { margin-top: 16px; }
-.skip { margin-top: 22px; max-width: 62em; padding: 16px 0 0; border-top: 1px solid var(--line); }
-.trust { background: #1f1e1d; color: #f4f2ec; } .trust a { color: #f0a98e; }
-.trust h2 { max-width: 20em; }
-.trust dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px 48px; margin-top: 36px; }
-.trust dt { font-weight: 640; font-size: 18px; } .trust dd { margin: 6px 0 0; color: #c9c6bb; }
-.trust + .start { border: 0; }
-.faq { background: var(--card); border-top: 1px solid var(--line); }
+/* setup */
+.start { background: #1f1e1d; color: #f4f2ec; } .start a:not(.btn) { color: #f0a98e; }
+.start ol { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin: 36px 0 0; counter-reset: s; }
+.start li { counter-increment: s; border-top: 2px solid #6b675d; padding-top: 16px; }
+.start li::before { content: counter(s); font-weight: 700; color: #f0a98e; }
+.start li p { margin: 6px 0 16px; color: #c9c6bb; }
+.start .btn { border-color: #77736a; } .start .btn.main { border-color: var(--clay); }
+.start .care { margin-top: 36px; max-width: 54em; color: #c9c6bb; } .start .care b { color: #f4f2ec; }
+.away { display: none; }
+
 .faq .wrap { display: grid; grid-template-columns: 1fr 2fr; gap: 64px; }
 .faq details { border-bottom: 1px solid var(--line); } .faq details:first-child { border-top: 1px solid var(--line); }
 .faq summary { cursor: pointer; padding: 16px 0; font-weight: 620; font-size: 17px; }
 .faq details p { padding: 0 0 18px; color: var(--soft); max-width: 42em; }
-@media (max-width: 1060px) { .trust dl, .faq .wrap { grid-template-columns: minmax(0, 1fr); gap: 26px; } }
 footer { border-top: 1px solid var(--line); padding: 26px 0 40px; font-size: 14px; }
 footer .row { gap: 24px; }
 
 @media (max-width: 1060px) {
-  .hero, .why .intro, .shots, .light .wrap, .start ol { grid-template-columns: minmax(0, 1fr); gap: 32px; }
-  .hero { padding-top: 12px; } .hero img { width: calc(100% + 40px); margin: 0 -20px; }
-  .shots .tall { grid-row: auto; }
+  h1 { font-size: 46px; }
+  .hero { grid-template-columns: minmax(0, 1fr) 340px; gap: 40px; }
+  .why .intro, .pocket .wrap, .start ol, .faq .wrap, .day .one { grid-template-columns: minmax(0, 1fr); gap: 30px; }
+  .day .two { gap: 40px; }
 }
-@media (max-width: 560px) {
-  .wrap { padding: 0 18px; } section { padding: 52px 0; }
-  h1 { font-size: 38px; } h2 { font-size: 28px; }
+@media (max-width: 760px) {
+  .wrap { padding: 0 18px; } section { padding: 46px 0; }
+  h1 { font-size: 35px; } h2 { font-size: 28px; }
   .top { height: auto; padding: 14px 0; flex-wrap: wrap; } .top .row { margin-left: 0; width: 100%; }
-  .why table { min-width: 720px; } .light th, .light td { padding-inline: 8px; }
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 30px; padding: 12px 0 48px; }
+  .hero .lead { margin: 14px 0 18px; font-size: 17px; } .hero .note { margin-top: 14px; }
+  .hero .btn { padding: 10px 14px; font-size: 14.5px; }
+  .demo { width: calc(100% - 28px); max-width: 372px; margin: 0 auto; } /* room beside the phone to scroll the page */
+  .dev { --k: .9; height: min(620px, 82svh); border-width: 7px; border-radius: 34px; }
+  .why table, .why tbody, .why th, .why td { display: block; width: auto; } .why thead { display: none; }
+  .why tr { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; padding: 16px 0; border-top: 1px solid var(--line); }
+  .why tbody th, .why td { border: 0; padding: 0; } .why td { font-size: 14.5px; line-height: 1.45; } .why tbody th, .why td.us { grid-column: 1 / -1; }
+  .why td.us { padding: 9px 13px; border-radius: 10px; font-size: 15.5px; } .why td::before { content: attr(data-by); display: block; font-size: 13px; font-weight: 600; color: var(--ink); } .why td.us::before { color: var(--clay-text); }
+  .why .intro { margin-bottom: 22px; gap: 14px; }
+  .day .strip, .day .two { margin-top: 52px; } .day .two { grid-template-columns: minmax(0, 1fr); gap: 52px; } .tel { max-width: 300px; margin: 0 auto; aspect-ratio: 573 / 680; border-radius: 0 0 48px 48px; } .tel img { margin-top: calc(-100% * 666 / 573); }
+  .desk { aspect-ratio: 880 / 1220; } .desk img { width: calc(100% * 2560 / 880); margin-top: calc(-100% * 144 / 880); }
+  .old { aspect-ratio: 560 / 540; border: 0; } .old img { width: calc(100% * 1914 / 560); margin: calc(-100% * 194 / 560) 0 0 calc(-100% * 127 / 560); }
+  .away { display: block; } .here { display: none; }
 }
-.hero { display: block; min-height: 0; padding-top: 26px; text-align: center; } .hero h1 { font-size: 46px; max-width: none; } .hero .soft { max-width: 760px; margin: 12px auto 20px; } .hero .row { justify-content: center; } .hero > div > small { margin-top: 10px; }
-.demo[hidden] { display: none; } .demo { margin: 26px 0 64px; text-align: left; }
-.sw { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 12px; color: var(--soft); font-size: 14px; }
-.sw div { display: flex; background: #e5e2d8; border-radius: 10px; padding: 3px; } .sw button { border: 0; background: none; border-radius: 8px; padding: 7px 18px; cursor: pointer; font: 600 14px Inter, sans-serif; color: inherit; } .sw button[aria-pressed=true] { background: #fff; color: var(--ink); box-shadow: 0 1px 3px #1c1a1726; }
-.dev { --k: .88; overflow: hidden; height: 660px; border: 1px solid #d3cfc0; border-radius: 14px; box-shadow: 0 22px 60px #1c1a1730; background: #f2f0e9; display: flex; flex-direction: column; }
-.winbar { display: flex; gap: 7px; background: #e4e1d8; padding: 11px 15px; } .winbar i { width: 11px; height: 11px; border-radius: 9px; background: #c9c4b4; }
-.scr { flex: 1; min-height: 0; overflow: clip; } .scr iframe { display: block; border: 0; width: calc(100% / var(--k)); height: calc(100% / var(--k)); transform: scale(var(--k)); transform-origin: 0 0; }
-.phone .dev { width: 364px; height: 720px; margin: 0 auto; border: 10px solid #101011; border-radius: 42px; } .phone .winbar { display: none; }
-@media (max-width: 1060px) { .hero h1 { font-size: 38px; } }
-@media (max-width: 700px) { .hero { text-align: left; } .hero .row { justify-content: flex-start; } .hero h1 { font-size: 33px; } .sw div { display: none; } .sw { justify-content: flex-start; } .dev { --k: 1; } .phone .dev { width: 100%; height: 640px; border-width: 6px; border-radius: 26px; } }
-.pocket .wrap { display: grid; grid-template-columns: 1fr 1.25fr; gap: 64px; align-items: start; } .pocket .soft { margin-top: 14px; } .pocket .btn { margin-top: 22px; }
-.pocket ol { list-style: none; padding: 0; } .pocket li { padding: 20px 0; border-top: 1px solid var(--line); } .pocket li:first-child { border: 0; padding-top: 4px; } .pocket li p { margin-top: 4px; color: var(--soft); } .pocket b { color: var(--ink); }
-.pocket q { display: table; quotes: none; margin: 12px 0 0 auto; padding: 9px 15px; background: var(--tint); border-radius: 16px 16px 4px 16px; font-weight: 520; } .pocket q + q { margin-top: 7px; }
-.pocket .care { padding-bottom: 0; } .pocket .care p { margin: 0; }
-@media (max-width: 1060px) { .pocket .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; } }
 </style>
 </head>
 <body>
@@ -122,56 +128,36 @@ footer .row { gap: 24px; }
   <div class="hero">
     <div>
       <h1>One remote for Claude&nbsp;Code, Codex and OpenCode.</h1>
-      <p class="soft">Start in any folder, pick up old sessions and type in the real terminal, from your phone or any browser. It all runs on your own computer.</p>
-      <div class="row"><a class="btn main" href="#start">Download</a><a class="btn" href="#why">Why not just Remote Control?</a></div>
-      <small>Free and open source. Your Claude Code history shows up when you install it.</small>
+      <p class="lead">Start in any folder, pick up old sessions and type in the real terminal, from your phone or any browser. It all runs on your own computer.</p>
+      <div class="row"><a class="btn main" href="#start">Set it up</a><a class="btn" href="#why">Why not just Remote Control?</a></div>
+      <p class="note">Free and open source, for Linux, macOS, Windows and Android. Your Claude Code history shows up when you install it.</p>
     </div>
     <div class="demo" id="demo" hidden data-css="../../../public/style.css" data-extra="2026-12-22-landing-page-mockup-frame.css" data-light="../../../public/icon-light.svg" data-dark="../../../public/icon.svg">
-      <div class="sw"><div role="group" aria-label="Show the demo as"><button type="button" aria-pressed="true">Desktop</button><button type="button" aria-pressed="false">Phone</button></div><span>This is a live demo with sample data. Press anything.</span></div>
-      <div class="dev"><div class="winbar"><i></i><i></i><i></i></div><div class="scr"><iframe id="df" title="Live demo of RC Dashboard with sample data"></iframe></div></div>
+      <div class="dev"><iframe id="df" title="Live demo of RC Dashboard with sample data"></iframe></div>
+      <p class="note">Live demo with sample data. OpenCode is asking: pick an answer, or close the chat to see every session.</p>
     </div>
   </div>
 </div>
 
 <section class="why" id="why"><div class="wrap">
   <div class="intro">
-    <h2>You already have Claude Remote Control. Here's what it leaves out.</h2>
+    <h2>Already have Claude Remote Control? Here's what this adds.</h2>
     <p class="soft">Answering Claude from your phone is solved, and you can keep doing it: your Claude Code sessions here still open in the Claude app. RC Dashboard is for everything around that.</p>
   </div>
-  <div class="scroll" tabindex="0" role="region" aria-label="Comparison"><table>
-    <thead><tr><th><span hidden>Feature</span></th><th class="us">RC Dashboard</th><th>Claude Remote Control</th><th>Codex on mobile</th></tr></thead>
-    <tbody>
-      <tr><th>Agents</th><td class="us">Claude Code, Codex and OpenCode, side by side</td><td>Claude Code</td><td>Codex</td></tr>
-      <tr><th>Start a session</th><td class="us">In any folder on the computer</td><td>In folders you've made available at the computer</td><td>In projects on a connected computer</td></tr>
-      <tr><th>Resume old sessions</th><td class="us">Search the list, read a summary, tap Resume</td><td>/resume works only at the computer</td><td>Continue existing Codex chats</td></tr>
-      <tr><th>The real terminal</th><td class="us">Yes, with Esc, Tab, Ctrl and arrow keys</td><td>No</td><td>Shows its output</td></tr>
-      <tr><th>The agent's browser</th><td class="us">Watch it live, click and type in it</td><td>Not in its docs</td><td>Shows screenshots</td></tr>
-      <tr><th>Agents on the phone itself</th><td class="us">Yes, on Android</td><td>Not in its docs</td><td>Not in its docs</td></tr>
-      <tr><th>What you need</th><td class="us">Whichever agents you already use. Linux, macOS, Windows (WSL), Android or Docker</td><td>A paid Claude plan. No API keys, Bedrock or Google Cloud</td><td>The ChatGPT desktop app on a Mac or Windows PC</td></tr>
+  <table role="table">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader"><span hidden>Feature</span></th><th role="columnheader" class="us">RC Dashboard</th><th role="columnheader">Claude Remote Control</th><th role="columnheader">Codex on mobile</th></tr></thead>
+    <tbody role="rowgroup">
+      <tr role="row"><th role="rowheader">Agents</th><td role="cell" class="us" data-by="RC Dashboard">Claude Code, Codex and OpenCode, side by side</td><td role="cell" data-by="Claude Remote Control">Claude Code</td><td role="cell" data-by="Codex on mobile">Codex</td></tr>
+      <tr role="row"><th role="rowheader">Start a session</th><td role="cell" class="us" data-by="RC Dashboard">In any folder on the computer</td><td role="cell" data-by="Claude Remote Control">In folders you've made available at the computer</td><td role="cell" data-by="Codex on mobile">In projects on a connected computer</td></tr>
+      <tr role="row"><th role="rowheader">Resume old sessions</th><td role="cell" class="us" data-by="RC Dashboard">Search, read a summary, tap Resume. For Codex and OpenCode, sessions started here</td><td role="cell" data-by="Claude Remote Control">/resume works only at the computer</td><td role="cell" data-by="Codex on mobile">Continue existing Codex chats</td></tr>
+      <tr role="row"><th role="rowheader">The real terminal</th><td role="cell" class="us" data-by="RC Dashboard">Yes, with Esc, Tab, Ctrl and arrow keys</td><td role="cell" data-by="Claude Remote Control">No</td><td role="cell" data-by="Codex on mobile">Shows its output</td></tr>
+      <tr role="row"><th role="rowheader">The agent's browser</th><td role="cell" class="us" data-by="RC Dashboard">Watch it live, click and type in it</td><td role="cell" data-by="Claude Remote Control">Not in its docs</td><td role="cell" data-by="Codex on mobile">Shows screenshots</td></tr>
+      <tr role="row"><th role="rowheader">Agents on the phone itself</th><td role="cell" class="us" data-by="RC Dashboard">Yes, on Android</td><td role="cell" data-by="Claude Remote Control">Not in its docs</td><td role="cell" data-by="Codex on mobile">Not in its docs</td></tr>
+      <tr role="row"><th role="rowheader">What you need</th><td role="cell" class="us" data-by="RC Dashboard">Whichever agents you already use. Linux, macOS, Windows (WSL), Android or Docker</td><td role="cell" data-by="Claude Remote Control">A paid Claude plan. No API keys, Bedrock or Google Cloud</td><td role="cell" data-by="Codex on mobile">The ChatGPT desktop app on a Mac or Windows PC</td></tr>
     </tbody>
-  </table></div>
-  <p class="foot">From the Claude Code and Codex documentation, 22 December 2026.</p>
+  </table>
+  <p class="note">From the Claude Code and Codex documentation, 22 December 2026.</p>
   <p class="skip"><b>When you don't need this:</b> you only use Claude Code, you start your sessions at your desk, and chat is all you want on your phone. Remote Control does that well.</p>
-</div></section>
-
-<section><div class="wrap shots">
-  <figure>
-    <figcaption><h3>Old sessions from all three agents, in one list</h3><p>Claude Code sessions from before you installed it are there too. Search by title, folder, branch or something you typed. A short summary tells you where it stopped and what comes next.</p></figcaption>
-    <img src="../../screenshots/resumable.png" alt="Resumable sessions from Claude Code, Codex and OpenCode, each with a summary">
-  </figure>
-  <figure class="tall">
-    <figcaption><h3>The real terminal, on your phone</h3><p>Not a copy of it. The keys a phone keyboard lacks are there too.</p></figcaption>
-    <img src="../../screenshots/phone-terminal.png" alt="Claude Code in the phone terminal, with Esc, Tab, Ctrl and arrow keys under it">
-    <ul>
-      <li><b>Both limits in view.</b> Claude and Codex usage sit next to each other, so you know which one to give the next job.</li>
-      <li><b>Close the lid on your laptop, not the session.</b> On a server, sessions keep running whatever you close.</li>
-      <li><b>No open port.</b> Your computer connects out to the relay. You can also run your own.</li>
-    </ul>
-  </figure>
-  <figure>
-    <figcaption><h3>Use the browser your agent is testing in</h3><p>See the page as the agent sees it. Click, drag, type and scroll when it needs a hand.</p></figcaption>
-    <img src="../../screenshots/browser-view.png" alt="Browser view streaming the checkout page the agent is testing">
-  </figure>
 </div></section>
 
 <section class="pocket" id="android"><div class="wrap">
@@ -180,60 +166,62 @@ footer .row { gap: 24px; }
     <p class="soft">Claude Code, Codex and OpenCode can run on the phone itself, inside a free terminal app called Termux. RC Dashboard gives them the same session list, chat and terminal you'd have for a computer.</p>
     <p class="soft">Link the phone and you can open its sessions from your laptop, too.</p>
     <a class="btn" href="#">Set it up on Android</a>
-    <p class="foot">None of the three has an official Android version, so you install builds made by the community. The guide lists the ones that work.</p>
+    <p class="note">None of the three has an official Android version, so you install builds made by the community. The guide lists the ones that work.</p>
   </div>
   <ol>
     <li><h3>Whole repositories</h3><p>Clone a project, change it, run it and push it. Git, Node.js and Python are one install away.</p><q>Clone my blog, fix the failing build and push it.</q></li>
     <li><h3>The phone itself, with Shizuku</h3><p>Shizuku is a free app that lets the agent run Android's own admin commands. No root needed.</p><q>Install this APK, tap through it and tell me what breaks.</q><q>Remove the preinstalled apps I never open.</q></li>
     <li><h3>Everything, with root</h3><p>On a rooted phone, the agent can also reach system files and other apps' data.</p><q>Back up my game saves before I reset this phone.</q></li>
-    <li class="care"><p><b>Try it on a spare phone first.</b> Agents started here don't stop to ask, and with Shizuku or root that includes changes to the phone.</p></li>
+    <li class="care"><p><b>Try it on a spare phone first.</b> Agents started here act without asking permission, and with Shizuku or root that includes changes to the phone.</p></li>
   </ol>
 </div></section>
 
-<section class="light"><div class="wrap">
-  <div>
-    <h2>Barely there on the machine doing the work</h2>
-    <p class="soft">Other dashboards run several agents too. This one leaves the memory to your agents and your builds.</p>
-    <p class="foot">The background program on Linux, measured on 16 December 2026 with no agents running and no relay linked. The desktop app uses more. <a href="#">How we measured</a></p>
+<section class="day"><div class="wrap">
+  <h2>What it's like day to day</h2>
+  <figure class="one">
+    <figcaption><h3>One chat for all three agents</h3><p>Questions arrive as cards you tap. Attach a screenshot, or queue your next message while the agent works.</p><p>Turn on notifications to hear when a session finishes, fails or asks you something.</p></figcaption>
+    <div class="pic desk"><img src="2026-12-22-landing-page-mockup-desktop.webp" alt="RC Dashboard on a computer: Claude Code, OpenCode and Codex sessions in one list, with a chat open beside them"></div>
+  </figure>
+  <figure class="strip">
+    <figcaption><h3>Your Claude Code history, ready to resume</h3><p>Sessions from before you installed it are there too, each with a short summary of where it stopped and what comes next. Codex and OpenCode sessions you start here join the same list.</p></figcaption>
+    <div class="pic old"><img src="../../screenshots/resumable.png" alt="Old sessions as cards, each with a summary, model, effort and a Resume button"></div>
+  </figure>
+  <div class="two">
+    <figure>
+      <figcaption><h3>The real terminal, on your phone</h3><p>Not a copy of it. The keys a phone keyboard lacks are there too.</p></figcaption>
+      <div class="pic tel"><img src="../../screenshots/phone-terminal.png" alt="Claude Code in the phone terminal, with Esc, Tab, Ctrl and arrow keys under it"></div>
+    </figure>
+    <figure>
+      <figcaption><h3>Use the browser your agent is testing in</h3><p>See the page as the agent sees it. Click, drag, type and scroll when it needs a hand.</p></figcaption>
+      <div class="pic web"><img src="../../screenshots/browser-view.png" alt="Browser view streaming the checkout page the agent is testing"></div>
+      <ul>
+        <li><b>Both limits in view.</b> Claude and Codex usage sit next to each other, so you know which one to give the next job.</li>
+        <li><b>Runs without your laptop.</b> Put it on a server and sessions keep running when your laptop is closed.</li>
+      </ul>
+    </figure>
   </div>
-  <table>
-    <thead><tr><th>On the host</th><th>Idle memory</th><th>Disk</th></tr></thead>
-    <tbody>
-      <tr><th>RC Dashboard</th><td>7.5 MiB</td><td>28 MiB</td></tr>
-      <tr><th>Herdr TUI</th><td>16 MiB</td><td>29 MiB</td></tr>
-      <tr><th>Rex</th><td>46 MiB</td><td>50 MiB</td></tr>
-      <tr><th>Herdr World</th><td>89 MiB</td><td>159 MiB</td></tr>
-      <tr><th>T3 Code</th><td>331 MiB</td><td>515 MiB</td></tr>
-      <tr><th>Orca</th><td>496 MiB</td><td>180 MiB</td></tr>
-    </tbody>
-  </table>
-</div></section>
-
-<section class="trust" id="trust"><div class="wrap">
-  <h2>How access to your computer works</h2>
-  <dl>
-    <div><dt>Other users can't get in</dt><dd>A linked computer opens only for the Google or GitHub account that linked it. You can sign out everywhere at once.</dd></div>
-    <div><dt>Nothing to open on your router</dt><dd>Your computer calls out to the relay. It isn't listening for the internet.</dd></div>
-    <div><dt>Agents don't stop to ask</dt><dd>Sessions you start here can edit files and run commands without asking permission first. OpenCode still refuses anything you've told it to deny. Treat access to RC Dashboard like access to your terminal.</dd></div>
-  </dl>
 </div></section>
 
 <section class="start" id="start"><div class="wrap">
   <h2>Set it up once, at your computer</h2>
   <ol>
-    <li><h3>Install it where your projects are</h3><p>You need tmux, Node.js 22 and at least one of the three agents, signed in.</p>
-      <div class="row"><button class="btn main small">Download for Linux</button><a href="#">Other systems</a><a href="#android">On an Android phone</a></div></li>
+    <li><h3>Install it where your projects are</h3><p>You need tmux, Node.js 22 and at least one of the three agents, signed in. On Windows, you also need WSL 2.</p>
+      <div class="row here"><button class="btn main small">Download for Linux</button><a href="#">Other systems</a><a href="#android">On an Android phone</a></div>
+      <div class="away"><p>Do this step at your computer. Send yourself the link:</p><div class="row"><button class="btn main small" id="copy">Copy link</button><a href="#android">Or use an Android phone</a></div></div></li>
     <li><h3>Link the computer</h3><p>Sign in and add it. Using it only on that computer? Skip this step, no account needed.</p>
       <div class="row"><button class="btn small">Sign in with Google</button><button class="btn small">GitHub</button></div></li>
     <li><h3>Open it on your phone</h3><p>Sign in here in any browser, or install the Android app. On an iPhone, add the page to your home screen.</p></li>
   </ol>
+  <p class="care"><b>Good to know:</b> agents started here act without asking permission first. Treat access to RC Dashboard like access to your terminal.</p>
 </div></section>
 
 <section class="faq"><div class="wrap">
   <h2>Fair questions</h2>
   <div>
     <details open><summary>What does it cost?</summary><p>Nothing. The code is open source and the relay is free to use. The relay comes with no guarantees, so it may be slow or down at times. Your agents run on the plans you already pay for, and the session summaries use a little of your Codex or Claude plan.</p></details>
-    <details><summary>Does it change how my agents work?</summary><p>It starts the claude, codex and opencode programs already on your computer and reads the sessions they save. The one difference: they run without asking permission first. Remove RC Dashboard and your sessions are still there.</p></details>
+    <details><summary>Who can open my computer?</summary><p>It's linked to your account: it opens for the Google or GitHub account that linked it, not for other users. Your computer calls out to the relay, so there's nothing to open on your router. You can sign out everywhere at once.</p></details>
+    <details><summary>Does it change how my agents work?</summary><p>It starts the claude, codex and opencode programs already on your computer and reads the sessions they save. The one difference: they act without asking permission first, though OpenCode still refuses anything you've told it to deny. Remove RC Dashboard and your sessions are still there.</p></details>
+    <details><summary>How heavy is it?</summary><p>On a Linux server, it uses about 7.5 MiB of memory when idle. The Mac app uses about 61 MB. <a href="#">How we measured</a></p></details>
     <details><summary>What happens when my computer sleeps?</summary><p>Sessions pause and you can't reach them until it wakes. For sessions that never stop, install it on a computer that stays on, or on a server.</p></details>
     <details><summary>Does it work on an iPhone?</summary><p>Yes, in the browser, and you can add it to your home screen. There is no App Store app, and the agents themselves need a computer or an Android phone to run on.</p></details>
     <details><summary>Why does Windows or macOS warn me about the app?</summary><p>The desktop apps aren't code-signed yet. The download page shows what to click, and you can read or build the source yourself.</p></details>
@@ -303,7 +291,7 @@ footer .row { gap: 24px; }
       log: [me('What’s left before checkout v2 can ship?'), say('Three things: postcode validation, Apple Pay on Safari, and a test for expired cards. Want me to start with validation?'), me('Yes. UK and US formats, with the error shown right under the field.'), say('On it. First I’ll find where checkout validates its fields.'), did('Searched validate'), did('Read 2 files'), say('Validation lives in `useCheckoutForm`. I’ll add a `postcode` rule there for UK and US formats.'), did('Edited useCheckoutForm.ts +6 −0'), did('Edited Form.tsx +2 −1'), busy('npm test -- checkout')] },
     { t: 'mobile-app · koala', d: 'mobile-app', a: 'OpenCode', m: 'big-pickle', e: '', br: 'offline-drafts', mark: '', age: '19m', w: 0,
       peek: 'Drafts only live in memory today. Where should offline drafts be stored? I need your call before I build sync.',
-      ask: { head: 'Offline drafts', q: 'Where should drafts be stored while the phone is offline?', opts: [['SQLite (recommended)', 'Survives restarts and app updates; easy to query when syncing.'], ['Plain files', 'One JSON file per draft. Simplest to build.'], ['Keep them in memory', 'No offline support; drafts are lost when the app closes.']] },
+      ask: { head: 'Offline drafts', q: 'Where should offline drafts be stored?', opts: [['SQLite (recommended)', 'Survives restarts and app updates.'], ['Plain files', 'One JSON file per draft. Simplest to build.']] },
       log: [me('Let people keep writing posts offline and sync them when they’re back online.'), say('I’ll start with how drafts are saved today.'), did('Searched saveDraft'), did('Read 2 files'), say('Drafts only live in memory right now, so they vanish when the app closes. Before I build sync I need one decision from you.')] },
     { t: 'api-gateway · fox', d: 'api-gateway', a: 'Codex', m: 'gpt-6.1-sol', e: 'high', br: 'main', mark: ' ↑2', age: '1h 13m', w: 1, since: 128,
       peek: 'Rate limiting now covers every route. Writing a burst-traffic test next.',
@@ -535,14 +523,13 @@ footer .row { gap: 24px; }
   }
 
   /* ---- the device around it ---- */
-  const small = matchMedia('(max-width: 700px)'), [desk, phone] = box.querySelectorAll('.sw button');
-  function device(k) { box.classList.toggle('phone', k); desk.setAttribute('aria-pressed', String(!k)); phone.setAttribute('aria-pressed', String(k)); root?.classList.toggle('as-phone', k); if (view === 'chat') chat(); if (view === 'term') term(); }
-  desk.onclick = () => device(false); phone.onclick = () => device(true); small.addEventListener('change', e => device(e.matches));
   frame.addEventListener('load', () => {
-    D = frame.contentDocument; root = D.documentElement; root.dataset.theme = 'light'; D.body.style.setProperty('--topbar-h', '72px'); shell(); device(small.matches);
-    box.hidden = false; // only once it is drawn: no script or a broken one leaves no empty box
+    D = frame.contentDocument; root = D.documentElement; root.dataset.theme = 'light'; D.body.style.setProperty('--topbar-h', '72px'); root.classList.add('as-phone'); shell();
+    cur = run.find(s => s.ask); view = 'chat'; chat(); cards(); // starts on a waiting question, without taking the focus
+    box.hidden = false; D.getElementById('chat-log').scrollTop = 1e6; // only once it is drawn: no script or a broken one leaves no empty box
     setInterval(() => { for (const s of run) if (s.w) s.since = (s.since || 0) + 1; if (view === 'chat' && cur.w && !cur.ask) D.getElementById('chat-state').textContent = `Working… ${cur.since}s`; }, 1000);
   }, { once: true });
+  document.getElementById('copy').onclick = async e => { try { await navigator.clipboard.writeText('https://rcdashboard.dpdns.org/'); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'rcdashboard.dpdns.org'; } };
   frame.srcdoc = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${box.dataset.css}"><link rel="stylesheet" href="${box.dataset.extra}"><title>Demo</title>`;
 })();
 </script>
