@@ -1,5 +1,7 @@
 /* The app's own styles, only while the app is the view on screen: the landing page has
    landing.css. privacy.html wears no data-view, so it reads this the way it did before. */
+html:not([data-view="landing"]) #landing { display: none; } /* outside the nesting: a browser without CSS nesting must still hide one of the two views */
+
 html:not([data-view="landing"]) {
   color-scheme: light dark;
   --bg: #fff; --fg: #1b1f24; --muted: #57606a; --line: #d0d7de; --accent: #0b5cad;
@@ -38,7 +40,6 @@ html:not([data-view="landing"]) {
     display: block; margin: .5rem 0; padding: .5rem .75rem; border-radius: .4rem; border: 1px solid var(--line);
     font: 1rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; user-select: all;
   }
-  & #landing { display: none; }
 
   @media (prefers-color-scheme: dark) {
     & {

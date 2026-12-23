@@ -201,6 +201,14 @@ test('every picture the page names is a file in page/img', () => {
   for (const src of found) assert.ok(existsSync(new URL(`../crates/relay/page${src}`, import.meta.url)), src);
 });
 
+test('the landing page\'s two message regions come before the page itself, never hidden', () => {
+  const before = html.indexOf('<div id="landing">');
+  assert.ok(before !== -1);
+  assert.ok(html.indexOf('id="landing-alert"') < before, 'the alert is one of the first two children of body');
+  assert.ok(html.indexOf('id="landing-status"') < before, 'the status too, so neither is display:none when text goes in');
+  assert.ok(html.includes('<span hidden>Feature</span>'), 'the table\'s hidden heading is still hidden');
+});
+
 // ------------------------------------------------ app.js against fakes (no network)
 
 const COLUMNS = 'id,name,address,created_at,last_seen';
@@ -420,11 +428,48 @@ test('a visitor who scrolls while the settings load stays where they are', async
   });
 });
 
+test('coming back from a sign-in says whether it finished', async () => {
+  for (const search of ['?code=x', '?error=access_denied']) {
+    await visit({ session: null, at: ['/', search] }, async w => {
+      assert.equal(w.landingAlert.textContent, "That sign-in didn't finish. Try again.");
+      assert.equal(w.landingStatus.textContent, '');
+    });
+  }
+  // A stored session that has ended, found out at the start: the news goes to the status.
+  await visit({ session: null, localStorageKeys: ['sb-acct-auth-token'] }, async w => {
+    assert.equal(w.landingStatus.textContent, 'You were signed out. Sign in again to carry on.');
+    assert.equal(w.landingAlert.textContent, '');
+  });
+  // /open without a session shows the short view's own words and no message.
+  await visit({ session: null, at: ['/open', `?host=${H}`] }, async w => {
+    assert.equal(w.landingAlert.textContent, '');
+    assert.equal(w.landingStatus.textContent, '');
+    assert.match(w.root.textContent, /Sign in to open your computer\./);
+  });
+  // A stranger's first visit still says nothing.
+  await visit({ session: null }, async w => {
+    assert.equal(w.landingAlert.textContent, '');
+    assert.equal(w.landingStatus.textContent, '');
+  });
+});
+
+test('a signed-in visitor whose settings fail keeps the app\'s title from the first moment', async () => {
+  await visit({ localStorageKeys: ['sb-acct-auth-token'], config: () => new TypeError('Failed to fetch') }, async w => {
+    assert.equal(w.title(), 'My computers');
+    assert.equal(w.landingAlert.textContent, '');
+    assert.match(w.root.textContent, /couldn't load its settings/);
+  });
+});
+
 test('a double press, or one before the settings have loaded, starts one sign-in', async () => {
   let load; const config = () => new Promise(r => { load = () => r({ url: 'https://acct.example.test', key: 'public-key' }); });
   await visit({ session: null, config }, async w => {
-    const b = w.signIn('google'); const first = b.click(); b.click(); load(); await first;
+    const b = w.signIn('google'); const first = b.click(); b.click();
+    assert.equal(b.disabled, true, 'the pressed button gives a sign while the sign-in is under way');
+    assert.equal(w.signIn('github').disabled, true, 'all four do');
+    load(); await first;
     assert.equal(w.did('oauth').length, 1);
+    assert.equal(b.disabled, false, 'and they are up again when it ends');
   });
 });
 
@@ -435,12 +480,14 @@ test('signed out: a service that is down is said so, and the sign-in does not st
     await visit({ session: null, service }, async w => {
       await w.signIn('github').click();
       assert.deepEqual(w.did('probe').map(c => [c[1], c[2].headers]), [['https://acct.example.test/auth/v1/settings', { apikey: 'public-key' }]]);
-      assert.deepEqual(w.timeouts, [5000], 'a silent service is given up on after 5 s');
+      assert.deepEqual(w.timeouts, [5000, 5000], 'the settings request and the check each run out after 5 s');
       assert.equal(w.landingAlert.textContent, "The account service can't be reached.");
       assert.ok(!w.text().includes('TypeError'));
       assert.equal(w.did('oauth').length, 0, 'the browser is not sent anywhere');
       assert.equal(w.navigations().length, 0);
       assert.equal(w.signIn('github').disabled, false, 'can try again');
+      await w.signIn('github').click();
+      assert.equal(w.did('probe').length, 2, 'the second press asks the service again');
     });
   }
 });
@@ -548,6 +595,7 @@ test('a sign-in that has ended goes back to the signed-out view and clears the s
     assert.deepEqual(w.did('signOut'), [['signOut', { scope: 'local' }]]);
     assert.equal(w.navigations().length, 0);
     assert.match(w.text(), /You were signed out\./);
+    assert.equal(w.all().filter(e => e.attrs.role === 'status')[0].textContent, '', 'no "Opening your computer…" left in the app behind the landing page');
   });
   await visit({ selectResult: () => ({ data: null, error: { message: 'JWT expired', code: 'PGRST301' }, status: 401 }) }, async w => {
     await w.landed();
@@ -570,7 +618,7 @@ test('the list: names as text, state from asking each computer, in parallel, wit
     for (const [, , o] of w.did('fetch')) {
       assert.equal(o.mode, 'cors'); assert.equal(o.credentials, 'omit'); assert.ok(o.signal);
     }
-    assert.deepEqual(w.timeouts, [5000, 5000], 'a silent address is given up on after 5 s');
+    assert.deepEqual(w.timeouts, [5000, 5000, 5000], 'the settings request and each address is given up on after 5 s');
     assert.match(w.row('Laptop').textContent, /Checking/);
     pending.get('https://abcdefghij.relay.test/api/health')(true);
     pending.get('https://klmnopqrst.relay.test/api/health')(false);

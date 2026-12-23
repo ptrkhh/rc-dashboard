@@ -3,13 +3,13 @@
    data-view="landing". "My computers" and the privacy page keep style.css, scoped the other way. */
 @font-face { font-family: Inter; font-weight: 100 900; src: url(/vendor/InterVariable.woff2) format("woff2"); }
 
+html[data-view="landing"] #app-view { display: none; } /* outside the nesting: a browser without CSS nesting must still hide one of the two views */
+
 html[data-view="landing"] {
   color-scheme: light;
   --bg: #f2f0e9; --card: #fff; --ink: #1f1e1d; --soft: #56544c; --line: #e0dccd; --clay: #ba5a38; --clay-text: #a84c2d; --tint: #f7e8e1;
   scroll-behavior: smooth;
   overflow-x: clip;
-
-  & #app-view { display: none; }
 
   &, & * { box-sizing: border-box; margin: 0; }
 
@@ -28,13 +28,16 @@ html[data-view="landing"] {
   & h3 { font-size: 21px; line-height: 1.25; letter-spacing: -.015em; font-weight: 650; }
   & .soft { color: var(--soft); }
   & .note { font-size: 14px; color: var(--soft); }
-  & .notice { margin: .75rem 0; font-weight: 600; }
-  & .notice:empty { margin: 0; }
+  /* A message on the landing page is a bar at the top of the window; an empty one takes no room. */
+  & .notice { position: sticky; top: 0; z-index: 5; margin: 0; padding: 12px 20px; text-align: center; background: var(--clay-text); color: #fff; font-weight: 600; }
+  & .notice:empty { padding: 0; } /* not display: none: a screen reader misses text put in as its region appears */
   & .btn { display: inline-flex; align-items: center; min-height: 46px; padding: 10px 19px; border-radius: 10px; font: 600 16px/1.2 Inter, sans-serif; text-decoration: none; border: 1px solid #c9c4b2; color: inherit; background: none; cursor: pointer; }
   & .btn:hover { background: #8881; }
   & .btn.main { background: var(--clay); border-color: var(--clay); color: #fff; }
   & .btn.main:hover { background: #a84c2d; }
   & .btn.small { min-height: 36px; padding: 6px 13px; font-size: 14px; border-radius: 8px; }
+  & .btn:disabled { opacity: .6; cursor: default; }
+  & [hidden] { display: none !important; }
   & .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   & .top { display: flex; align-items: center; gap: 10px; height: 68px; }
   & .top img { width: 32px; height: 32px; }
@@ -45,7 +48,6 @@ html[data-view="landing"] {
   & .hero { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 72px; align-items: center; padding: 14px 0 64px; }
   & .hero .lead { margin: 22px 0 28px; font-size: 19px; line-height: 1.5; max-width: 33em; color: var(--soft); }
   & .hero .note { margin-top: 18px; max-width: 34em; }
-  & .demo[hidden] { display: none; }
   & .dev { --k: .88; height: clamp(540px, calc(100svh - 176px), 720px); border: 10px solid #101011; border-radius: 42px; overflow: hidden; background: #f2f0e9; box-shadow: 0 24px 60px #1c1a1733; }
   & .dev iframe { display: block; border: 0; width: calc(100% / var(--k)); height: calc(100% / var(--k)); transform: scale(var(--k)); transform-origin: 0 0; }
   & .demo { position: relative; }
@@ -133,7 +135,7 @@ html[data-view="landing"] {
     & .why .intro { margin-bottom: 22px; gap: 14px; }
     & .day .strip, & .day .two { margin-top: 52px; } & .day .two { grid-template-columns: minmax(0, 1fr); gap: 52px; }
     /* The phone picture is shown whole: the mockup cropped it to one part of a taller shot. */
-    & .tel { max-width: 300px; margin: 0 auto; border-radius: 0 0 48px 48px; }
+    & .tel { max-width: 300px; margin: 0 auto; }
     & .desk { aspect-ratio: 880 / 1220; } & .desk img { width: calc(100% * 2560 / 880); margin-top: calc(-100% * 144 / 880); }
     & .old { aspect-ratio: 413 / 399.5; border: 0; } & .old img { width: calc(100% * 1208 / 413); }
     & .away { display: block; } & .here { display: none; }
