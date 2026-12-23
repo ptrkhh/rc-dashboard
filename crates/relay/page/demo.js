@@ -104,11 +104,11 @@
   }
   const act = (cls, ic, text, props) => h('button.action' + cls, props, icon(ic), text && h('span', null, text));
   function head(s, right) {
-    return [h('div.session-head', null, h('div.session-headline', null, h('span.session-title', null, s.title), act('.ghost', 'pencil', '', { 'data-k': key(s, 'rename'), 'aria-label': `Rename ${s.title}`, title: 'Rename session', onclick: () => rename(s) })), right),
+    return [h('div.session-head', null, h('div.session-headline', null, h('span.session-title', { 'data-copy': true }, s.title), act('.ghost', 'pencil', '', { 'data-k': key(s, 'rename'), 'aria-label': `Rename ${s.title}`, title: 'Rename session', onclick: () => rename(s) })), right),
       h('div.session-meta', null, [s.agent, s.model, effortLabel(s.agent, s.effort)].filter(Boolean).map(x => h('span.chip', null, x)), s.branch && h('span.branch', null, s.branch + (s.mark || '')), s.age && h('span.time', null, s.age))];
   }
   function runningCard(s) {
-    const shell = s.agent === 'Terminal', open = (v, text, ic, cls = '') => act(cls, ic, text, { 'data-k': key(s, v), 'aria-label': `${text}: ${s.title}`, onclick: () => go(s, v) });
+    const shell = s.agent === 'Terminal', open = (v, text, ic, cls = '') => act(cls, ic, text, { 'data-k': key(s, v), [`data-${v === 'web' ? 'browser' : v}`]: true, 'aria-label': `${text}: ${s.title}`, onclick: () => go(s, v) });
     const kill = h('button.action.danger', { 'data-k': key(s, 'kill'), 'data-kill': true, 'data-arm': armed === s ? '1' : null, 'aria-label': `End ${s.title}`, onclick: () => { if (armed !== s) { armed = s; cards(); find(key(s, 'kill')).focus({ preventScroll: true }); } else end(s); } }, armed === s ? 'Sure?' : icon('x'));
     const top = shell ? [] : [open('chat', 'Chat', 'chat', '.primary'), remote && act('', 'external', 'Open in Claude', { 'data-k': key(s, 'claude'), 'aria-label': `Open in Claude: ${s.title}`, onclick: () => claude(s) })];
     const low = [open('term', 'Terminal', 'terminal'), s.web && open('web', 'Browser', 'globe'), h('span.action-icons', null, kill)];
@@ -121,7 +121,7 @@
     return h('div.session.resumable' + (s.pinned ? '.pinned' : ''), null, head(s, h('span.time', null, s.when)),
       h('details.peek.summary', null, h('summary.peek-text', { 'data-k': key(s, 'summary') }, s.summary)),
       h('div.pick', null, Object.assign(pick('model', 'Model', of(s.agent).map(m => [m[1], s.agent === 'Claude' ? 'Claude ' + m[1] : m[1]]), s.model, v => { s.model = v; })), pick('effort', s.agent === 'OpenCode' ? 'Variant' : 'Effort', effortsFor(s.agent), s.effort, v => { s.effort = v; })),
-      h('div.actions', null, act('', 'refresh', 'Resume', { 'data-k': key(s, 'resume'), 'aria-label': `Resume ${s.title}`, onclick: () => enter(demo.resume(s)) }), act('.pin', 'pin', '', { 'data-k': key(s, 'pin'), 'aria-pressed': String(!!s.pinned), 'aria-label': `${s.pinned ? 'Unpin' : 'Pin'} ${s.title}`, onclick: () => { s.pinned = !s.pinned; cards(); } }), act('.ghost', 'trash', '', { 'data-k': key(s, 'hide'), 'aria-label': `Hide ${s.title}`, onclick: () => { demo.hide(s); toast(`${s.title} is hidden from the list`); } })));
+      h('div.actions', null, act('', 'refresh', 'Resume', { 'data-k': key(s, 'resume'), 'aria-label': `Resume ${s.title}`, onclick: () => enter(demo.resume(s)) }), act('.pin', 'pin', '', { 'data-k': key(s, 'pin'), 'aria-pressed': String(!!s.pinned), 'aria-label': `${s.pinned ? 'Unpin' : 'Pin'} ${s.title}`, onclick: () => { s.pinned = !s.pinned; cards(); } }), act('.ghost', 'trash', '', { 'data-k': key(s, 'hide'), 'data-forever': true, 'aria-label': `Hide ${s.title}`, onclick: () => { demo.hide(s); toast(`${s.title} is hidden from the list`); } })));
   }
   // A redraw replaces the focused control: call the result afterwards to put the focus, and the caret, on its twin.
   function hold() {
@@ -235,6 +235,7 @@
       h('p.dim', null, plain ? `dev@laptop:~/projects/${s.project}` : `${{ Claude: 'Claude Code', Codex: 'OpenAI Codex', OpenCode: 'OpenCode' }[s.agent]}  ~/projects/${s.project}`), s.log.map(([k, t]) => line(k, t)),
       s.pick != null && h('div.menu', null, h('p', null, h('b', null, 'Select a model')), opts.map((o, i) => h('p' + (i === s.pick ? '.on' : ''), null, `${i === s.pick ? '>' : ' '} ${o[1]}`)), h('p.dim', null, 'Up and Down to move, Enter to choose, Esc to cancel')),
       h('div.prompt' + (plain ? '.plain' : ''), null, plain ? '$ ' : '> ', input), !plain && h('p.mode', null, s.agent === 'Claude' ? 'bypass permissions on (shift+tab to cycle)' : [s.model, s.effort, `~/projects/${s.project}`].filter(Boolean).join(' · ')));
+    const bottom = () => { D.querySelector('.tty').scrollTop = 1e6; };
     const press = k => {
       const picking = s.pick != null, n = opts.length;
       if (k === 'up' || k === 'down') { if (picking) s.pick = (s.pick + (k === 'up' ? n - 1 : 1)) % n; else s.typed = k === 'up' ? s.log.findLast(l => l[0] === 'me')?.[1] || '' : ''; }
@@ -245,10 +246,11 @@
         const t = input.value.trim(); s.typed = '';
         if (picking) { s.model = opts[s.pick][1]; s.pick = null; s.log.push(['out', `  Model set to ${s.model}`]); cards(); }
         else if (t === '/model' && !plain) s.pick = Math.max(0, opts.findIndex(o => o[1] === s.model));
-        else if (t) return demo.send(s, t); // which redraws
-      } else return;
+        else if (t) { demo.send(s, t); return bottom(); } // which redraws
+      } else return bottom();
       term();
       const next = D.querySelector('.tty input'); next.focus({ preventScroll: true }); next.setSelectionRange(next.value.length, next.value.length); // a recalled line is typed on at its end
+      bottom();
     };
     const keys = [['esc', 'Esc'], ['tab', 'Tab'], ['stab', '⇧Tab', 'Shift Tab'], ['ctrl', 'Ctrl'], ['pgup', 'PgUp'], ['pgdn', 'PgDn'], ['ctrlc', '^C', 'Control C'], ['left', '←', 'Left'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['right', '→', 'Right'], ['enter', '⏎', 'Enter']];
     const pane = h('div.term', { id: 'term' }, h('div.term-bar', null, h('span.term-title', null, `[${s.agent}] ${s.title}`), h('span.term-status'), h('button.icon-btn', { id: 'term-close', 'aria-label': 'Close terminal', onclick: () => leave() }, icon('x'))), h('div.term-screen', null, scr), h('div.term-keys', null, keys.map(([k, t, l]) => h('button', { 'aria-label': l || t, onclick: () => press(k) }, t))));

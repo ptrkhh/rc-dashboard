@@ -304,8 +304,9 @@ async function demoPage() {
   const chat = async name => { await list(); await button(`Chat: ${name}`).click(); };
   const send = async text => { await f.locator('#chat-input').fill(text); await f.locator('#chat-input').press('Enter'); };
   const replied = () => until(() => f.locator('#chat-log').innerText(), /nobody is working on that/, 'the reply');
+  const waiting = async (where = '#chat-log') => assert.doesNotMatch(await f.locator(where).innerText(), /nobody is working on that/, 'the reply came before the action: the check tests nothing');
   const renameTo = async (from, to) => { await press(button(`Rename ${from}`)); await f.locator('.rename-input').fill(to); await f.locator('.rename-input').press('Enter'); };
-  return { page, f, errors, focused, button, press, list, chat, send, replied, renameTo };
+  return { page, f, errors, focused, button, press, list, chat, send, replied, waiting, renameTo };
 }
 const redraw = run => async () => { const d = await demoPage(); await run(d); assert.deepEqual(d.errors, []); };
 const PANDA = 'storefront · panda';
@@ -339,6 +340,7 @@ const redraws = [
     await d.chat(PANDA);
     await d.send('hello');
     await d.press(d.f.locator(opener));
+    await d.waiting();
     await d.replied();
     await d.page.keyboard.press('Escape');
     await until(() => d.f.locator('dialog').count(), 0);
@@ -350,6 +352,7 @@ const redraws = [
     await d.list();
     const effort = d.f.locator('.resumable', { hasText: 'Easier start guide' }).locator('.cb-trigger').nth(1);
     await d.press(effort);
+    await d.waiting('#running');
     await until(() => d.f.locator('#running').innerText(), /nobody is working on that/);
     assert.equal(await effort.getAttribute('aria-expanded'), 'true');
     assert.ok(await effort.evaluate(e => e === document.activeElement), 'the focus left the dropdown');
@@ -389,6 +392,7 @@ const redraws = [
     const input = d.f.locator('#chat-input');
     await input.fill('half typed');
     await input.evaluate(e => e.setSelectionRange(4, 4));
+    await d.waiting();
     await d.replied();
     assert.deepEqual(await input.evaluate(e => [e.value, e.selectionStart, e === document.activeElement]), ['half typed', 4, true]);
   })],
@@ -400,10 +404,46 @@ const redraws = [
     await d.f.locator('.tty input').press('Enter');
     assert.ok(await tty.evaluate(e => e.scrollHeight - e.clientHeight > 100), 'the terminal has something to scroll');
     await tty.evaluate(e => { e.scrollTop = 0; });
+    await d.waiting('.tty');
     await until(() => tty.innerText(), /nobody is working on that/);
     assert.equal(await tty.evaluate(e => e.scrollTop), 0);
   })],
+  ['a key in a scrolled-up terminal shows the prompt', redraw(async d => {
+    await d.chat(PANDA);
+    await d.f.locator('#chat-term').click();
+    const tty = d.f.locator('.tty');
+    await d.f.locator('.tty input').fill('hello '.repeat(200));
+    await d.f.locator('.tty input').press('Enter');
+    await until(() => tty.innerText(), /nobody is working on that/);
+    const below = () => tty.evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop);
+    const top = () => tty.evaluate(e => { e.scrollTop = 0; });
+    await top();
+    await d.button('PgDn').click();
+    assert.ok(await below() > 8, 'PgDn pages, it does not jump to the end');
+    for (const key of ['Up', 'Left', 'Esc', 'Enter']) {
+      await top();
+      await d.button(key).click();
+      assert.ok(await below() < 8, `${key}: the prompt is out of sight`);
+    }
+  })],
 ];
+
+/* Remote Control off puts a card's buttons in one row, which the dashboard's stylesheet shrinks to fit. */
+async function oneRow() {
+  await Promise.all([{ width: 320, height: 700 }, PHONE, DESK].map(async viewport => {
+    const { page, f, errors } = await open({ viewport });
+    await f.locator('.chat-card-opt').first().waitFor();
+    await toDemo(page);
+    for (const control of ['#chat-close', '#more', '#rc', '#search']) await f.locator(control).click();
+    await noSideways(page, `${viewport.width} px, Remote Control off`);
+    const ends = await f.locator('#running .session').evaluateAll(cards => cards.map(card => {
+      const c = card.getBoundingClientRect(), e = card.querySelector('[data-kill]').getBoundingClientRect();
+      return e.left >= c.left && e.right <= c.right;
+    }));
+    assert.deepEqual(ends, [true, true, true], `${viewport.width} px: End inside its card`);
+    assert.deepEqual(errors, []);
+  }));
+}
 
 async function noScript() {
   const { page } = await open({ javaScriptEnabled: false });
@@ -603,6 +643,7 @@ const checks = [
   ['keyboard only, reduced motion', keyboard],
   ['JavaScript off', noScript],
   ...redraws,
+  ['End stays on the card with Remote Control off', oneRow],
   ['demo.js broken three ways', allBroken, 'answers'],
   ['one swipe over the chat moves the page', swipe],
   ['no sideways scroll at 320 px, 390 px and on its side', narrow],
