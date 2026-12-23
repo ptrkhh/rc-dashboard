@@ -43,6 +43,11 @@
   let cur = null, view = '', remote = true, notify = true, dark = false, query = '', armed = null, todoOpen = false;
 
   /* ---- shared pieces ---- */
+  // A redraw replaces controls and titles change, so each gets a `data-k` of its session and its role.
+  const numbers = new WeakMap();
+  let count = 0;
+  const key = (s, role) => { if (!numbers.has(s)) numbers.set(s, ++count); return `${numbers.get(s)}-${role}`; };
+  const find = k => D.querySelector(`[data-k="${k}"]`);
   // The dashboard's dropdown: a button-like trigger and a listbox, by mouse or keyboard.
   function dropdown(name, items, value, pick) {
     let i = Math.max(0, items.findIndex(x => x[0] === value));
@@ -61,7 +66,8 @@
   }
   function closeMenus(keep) { D.querySelectorAll('.cb-menu:not([hidden])').forEach(m => { if (keep && m.parentElement.contains(keep)) return; m.hidden = true; m.parentElement.querySelector('[aria-expanded]')?.setAttribute('aria-expanded', 'false'); }); }
   function dialog(title, body, foot) {
-    const d = h('dialog.dialog', { 'aria-label': title, onclose: () => d.remove() }, h('div.dialog-body', null,
+    const back = hold();
+    const d = h('dialog.dialog', { 'aria-label': title, onclose: () => { d.remove(); back(); } }, h('div.dialog-body', null,
       h('div.dialog-head', null, h('h2.dialog-title', null, title), h('button.icon-btn', { 'aria-label': 'Close', onclick: () => d.close() }, icon('x'))), body, foot && h('div.dialog-foot', null, foot)));
     D.body.append(d); d.showModal(); return d;
   }
@@ -98,32 +104,44 @@
   }
   const act = (cls, ic, text, props) => h('button.action' + cls, props, icon(ic), text && h('span', null, text));
   function head(s, right) {
-    return [h('div.session-head', null, h('div.session-headline', null, h('span.session-title', null, s.title), act('.ghost', 'pencil', '', { 'aria-label': `Rename ${s.title}`, title: 'Rename session', onclick: () => rename(s) })), right),
+    return [h('div.session-head', null, h('div.session-headline', null, h('span.session-title', null, s.title), act('.ghost', 'pencil', '', { 'data-k': key(s, 'rename'), 'aria-label': `Rename ${s.title}`, title: 'Rename session', onclick: () => rename(s) })), right),
       h('div.session-meta', null, [s.agent, s.model, effortLabel(s.agent, s.effort)].filter(Boolean).map(x => h('span.chip', null, x)), s.branch && h('span.branch', null, s.branch + (s.mark || '')), s.age && h('span.time', null, s.age))];
   }
   function runningCard(s) {
-    const shell = s.agent === 'Terminal', open = (v, text, ic, cls = '') => act(cls, ic, text, { [`data-${v}`]: s.title, 'aria-label': `${text}: ${s.title}`, onclick: () => go(s, v) });
-    const kill = h('button.action.danger', { 'data-kill': s.title, 'data-arm': armed === s ? '1' : null, 'aria-label': `End ${s.title}`, onclick: () => { if (armed !== s) { armed = s; cards(); D.querySelector(`[data-kill="${s.title}"]`).focus({ preventScroll: true }); } else end(s); } }, armed === s ? 'Sure?' : icon('x'));
-    const top = shell ? [] : [open('chat', 'Chat', 'chat', '.primary'), remote && act('', 'external', 'Open in Claude', { 'aria-label': `Open in Claude: ${s.title}`, onclick: () => claude(s) })];
+    const shell = s.agent === 'Terminal', open = (v, text, ic, cls = '') => act(cls, ic, text, { 'data-k': key(s, v), 'aria-label': `${text}: ${s.title}`, onclick: () => go(s, v) });
+    const kill = h('button.action.danger', { 'data-k': key(s, 'kill'), 'data-kill': true, 'data-arm': armed === s ? '1' : null, 'aria-label': `End ${s.title}`, onclick: () => { if (armed !== s) { armed = s; cards(); find(key(s, 'kill')).focus({ preventScroll: true }); } else end(s); } }, armed === s ? 'Sure?' : icon('x'));
+    const top = shell ? [] : [open('chat', 'Chat', 'chat', '.primary'), remote && act('', 'external', 'Open in Claude', { 'data-k': key(s, 'claude'), 'aria-label': `Open in Claude: ${s.title}`, onclick: () => claude(s) })];
     const low = [open('term', 'Terminal', 'terminal'), s.web && open('web', 'Browser', 'globe'), h('span.action-icons', null, kill)];
     return h(`div.session.${s.working ? 'working' : 'idle'}${cur === s && view === 'chat' ? '.chat-active' : ''}`, null, head(s, !shell && h(`span.status.${s.working ? 'on' : 'off'}`, null, h('span.dot'), s.working ? 'Working' : 'Waiting')),
       s.peek && h('div.peek', { onclick: e => e.currentTarget.classList.toggle('open') }, h('span.peek-text', null, s.peek)),
       h('div.actions.actions-stack' + (remote ? '' : '.actions-one'), null, (remote && !shell ? [top, low] : [[...top, ...low]]).map(r => h('div.actions-row', null, r))));
   }
   function oldCard(s) {
+    const pick = (role, ...args) => { const d = dropdown(...args); d.firstChild.dataset.k = key(s, role); return d; };
     return h('div.session.resumable' + (s.pinned ? '.pinned' : ''), null, head(s, h('span.time', null, s.when)),
-      h('details.peek.summary', null, h('summary.peek-text', null, s.summary)),
-      h('div.pick', null, Object.assign(dropdown('Model', of(s.agent).map(m => [m[1], s.agent === 'Claude' ? 'Claude ' + m[1] : m[1]]), s.model, v => { s.model = v; })), dropdown(s.agent === 'OpenCode' ? 'Variant' : 'Effort', effortsFor(s.agent), s.effort, v => { s.effort = v; })),
-      h('div.actions', null, act('', 'refresh', 'Resume', { 'aria-label': `Resume ${s.title}`, onclick: () => enter(demo.resume(s)) }), act('.pin', 'pin', '', { 'aria-pressed': String(!!s.pinned), 'aria-label': `${s.pinned ? 'Unpin' : 'Pin'} ${s.title}`, onclick: () => { s.pinned = !s.pinned; cards(); } }), act('.ghost', 'trash', '', { 'aria-label': `Hide ${s.title}`, onclick: () => { demo.hide(s); toast(`${s.title} is hidden from the list`); } })));
+      h('details.peek.summary', null, h('summary.peek-text', { 'data-k': key(s, 'summary') }, s.summary)),
+      h('div.pick', null, Object.assign(pick('model', 'Model', of(s.agent).map(m => [m[1], s.agent === 'Claude' ? 'Claude ' + m[1] : m[1]]), s.model, v => { s.model = v; })), pick('effort', s.agent === 'OpenCode' ? 'Variant' : 'Effort', effortsFor(s.agent), s.effort, v => { s.effort = v; })),
+      h('div.actions', null, act('', 'refresh', 'Resume', { 'data-k': key(s, 'resume'), 'aria-label': `Resume ${s.title}`, onclick: () => enter(demo.resume(s)) }), act('.pin', 'pin', '', { 'data-k': key(s, 'pin'), 'aria-pressed': String(!!s.pinned), 'aria-label': `${s.pinned ? 'Unpin' : 'Pin'} ${s.title}`, onclick: () => { s.pinned = !s.pinned; cards(); } }), act('.ghost', 'trash', '', { 'data-k': key(s, 'hide'), 'aria-label': `Hide ${s.title}`, onclick: () => { demo.hide(s); toast(`${s.title} is hidden from the list`); } })));
   }
-  // A redraw replaces the focused control: call the result afterwards to put the focus back on its twin.
+  // A redraw replaces the focused control: call the result afterwards to put the focus, and the caret, on its twin.
   function hold() {
-    const a = D.activeElement, k = a?.id ? '#' + a.id : a?.getAttribute('aria-label') && `[aria-label="${CSS.escape(a.getAttribute('aria-label'))}"]`;
-    return () => { if (k && !a.isConnected) D.querySelector(k)?.focus({ preventScroll: true }); };
+    const a = D.activeElement, label = a?.getAttribute('aria-label');
+    const k = a?.id ? '#' + a.id : a?.dataset.k ? `[data-k="${a.dataset.k}"]` : label && `[aria-label="${CSS.escape(label)}"]`;
+    const from = a?.selectionStart, to = a?.selectionEnd;
+    return () => {
+      const twin = k && !a.isConnected && D.querySelector(k);
+      if (!twin) return;
+      twin.focus({ preventScroll: true });
+      if (from != null) twin.setSelectionRange(from, to);
+    };
   }
   function cards() {
     const back = hold();
-    const fill = (id, list, card) => { const n = demo.find(list, query), g = D.getElementById(id); D.getElementById('n' + id).textContent = n.length; g.replaceChildren(...n.map(card)); g.parentElement.hidden = !n.length && id !== 'running'; if (!n.length && id === 'running') g.append(h('div.empty', null, query.trim() ? 'No matches' : 'No running sessions. Choose a folder above and press Launch.')); };
+    const fill = (id, list, card) => {
+      const n = demo.find(list, query), g = D.getElementById(id), shown = n.map(s => key(s, s.title)).join();
+      // An open dropdown would close with its card: a section that lists the same sessions stays as it is.
+      if (g.dataset.shown === shown && g.querySelector('.cb-menu:not([hidden])')) return;
+      g.dataset.shown = shown; D.getElementById('n' + id).textContent = n.length; g.replaceChildren(...n.map(card)); g.parentElement.hidden = !n.length && id !== 'running'; if (!n.length && id === 'running') g.append(h('div.empty', null, query.trim() ? 'No matches' : 'No running sessions. Choose a folder above and press Launch.')); };
     fill('running', demo.running, runningCard); fill('pinned', demo.old.filter(s => s.pinned), oldCard); fill('resumable', demo.old.filter(s => !s.pinned), oldCard);
     [...D.querySelectorAll('.pick .cb-select:first-child')].forEach(e => { e.dataset.pick = 'model'; }); back();
   }
@@ -161,7 +179,7 @@
   function go(s, v) { leave(true); cur = s; view = v; todoOpen = false; ({ chat, term, web })[v](); lock(true); cards(); D.querySelector('#chat-close, #term-close, #browser-close').focus({ preventScroll: true }); if (v === 'chat' && s.todo && s.working) demo.finish(s); }
   function leave(quiet) {
     const s = cur, v = view; cur = null; view = ''; D.querySelectorAll('#chat, #term, #browser').forEach(e => e.remove()); D.body.classList.remove('chat-open'); lock(false);
-    if (!quiet && s) { cards(); (D.querySelector(`[data-${v}="${s.title}"]`) || D.getElementById('search')).focus({ preventScroll: true }); }
+    if (!quiet && s) { cards(); (find(key(s, v)) || D.getElementById('search')).focus({ preventScroll: true }); }
   }
   const refresh = s => { cards(); if (cur === s) ({ chat, term, web: () => {} })[view](); };
   function named(animal) {
@@ -171,10 +189,10 @@
   const finished = s => { if (notify && cur !== s) toast(`${s.title} finished`); };
 
   function chat() {
-    const back = hold(), s = cur, was = D.getElementById('chat'), typing = was && D.activeElement === was.querySelector('textarea'), hadLog = was?.querySelector('#chat-log'), top = hadLog && hadLog.scrollTop + hadLog.clientHeight < hadLog.scrollHeight - 40 ? hadLog.scrollTop : null;
+    const back = hold(), s = cur, was = D.getElementById('chat'), hadLog = was?.querySelector('#chat-log'), top = hadLog && hadLog.scrollTop + hadLog.clientHeight < hadLog.scrollHeight - 40 ? hadLog.scrollTop : null;
     const bar = (id, ic, text, on) => h('button.chat-bar-btn', { id, 'aria-label': text, onclick: on }, icon(ic), h('span.chat-bar-label', null, text));
     const state = h(`span.chat-state${s.working ? '.working' : ''}`, { id: 'chat-state', role: 'status' }, s.ask ? 'Needs an answer' : s.working ? `Working… ${s.since || 0}s` : 'Waiting for you');
-    const chip = h('button.chat-chip', { title: 'Session settings', 'aria-label': 'Session settings', onclick: () => settings(s) }, [s.model, effortLabel(s.agent, s.effort)?.toLowerCase()].filter(Boolean).join(' · '));
+    const chip = h('button.chat-chip', { 'data-k': key(s, 'chip'), title: 'Session settings', 'aria-label': 'Session settings', onclick: () => settings(s) }, [s.model, effortLabel(s.agent, s.effort)?.toLowerCase()].filter(Boolean).join(' · '));
     const log = h('div.chat-log', { id: 'chat-log', 'aria-live': 'polite' }, s.log.map(([k, t]) => k === 'me' ? h('div.chat-user.chat-sent', null, h('div.chat-bubble', null, t)) : k === 'say' ? h('div.chat-text', null, h('p', null, t.split('`').map((x, i) => i % 2 ? h('code', null, x) : x)))
       : h('div.chat-tool' + (k === 'busy' ? '.running' : ''), null, h(k === 'busy' ? 'span.chat-spinner' : 'span.chat-tool-dot'), h('span.chat-tool-label', null, k === 'busy' ? ['Running ', h('code', null, t)] : t))));
     const input = h('textarea', { id: 'chat-input', rows: 1, 'aria-label': 'Message', disabled: !!s.ask, placeholder: s.ask ? 'Answer the card first' : s.working ? 'Queue a message…' : 'Message…', oninput: () => { s.draft = input.value; paint(); }, onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } } });
@@ -186,16 +204,17 @@
     paint();
     const pane = h('div.chat', { id: 'chat' }, h('div.chat-bar', null, h('button.icon-btn', { id: 'chat-close', 'aria-label': 'Close chat', onclick: () => leave() }, icon('x')), h('div.chat-heading', null, h('span.chat-title', null, s.title), h('span.chat-sub', null, state, chip)),
       s.diff && bar('chat-changes', 'diff', 'Changes', () => changes(s)), bar('chat-term', 'terminal', 'Terminal', () => go(s, 'term')), remote && bar('chat-rc', 'external', 'Open in Claude', () => claude(s))),
-      s.todo && h('div.chat-todo', null, h('button.chat-todo-sum', { 'aria-expanded': String(todoOpen), onclick: () => { todoOpen = !todoOpen; chat(); D.querySelector('.chat-todo-sum').focus(); } }, `${s.done} of 5 done`), todoOpen && h('ul.chat-todo-list', null, s.todo.map((t, i) => h('li' + (i < s.done ? '.done' : ''), null, h('span.chat-todo-mark', null, i < s.done ? '✓' : i === s.done ? '•' : '○'), h('span', null, t))))),
+      s.todo && h('div.chat-todo', null, h('button.chat-todo-sum', { id: 'chat-todo-sum', 'aria-expanded': String(todoOpen), onclick: () => { todoOpen = !todoOpen; chat(); D.querySelector('.chat-todo-sum').focus(); } }, `${s.done} of 5 done`), todoOpen && h('ul.chat-todo-list', null, s.todo.map((t, i) => h('li' + (i < s.done ? '.done' : ''), null, h('span.chat-todo-mark', null, i < s.done ? '✓' : i === s.done ? '•' : '○'), h('span', null, t))))),
       log, s.ask && h('div.chat-cards', null, askCard(s)), h('form.chat-form', { id: 'chat-form', onsubmit: e => { e.preventDefault(); submit(); } }, h('button.btn.btn-quiet.btn-icon.btn-lg.chat-attach', { 'aria-label': 'Attach files', disabled: !!s.ask, onclick: () => file.click() }, icon('clip')), file, input, btn));
     was ? was.replaceWith(pane) : D.body.append(pane); D.body.classList.add('chat-open');
-    log.scrollTop = top ?? log.scrollHeight; if (typing) { input.focus({ preventScroll: true }); input.selectionStart = input.value.length; } else back();
+    back(); log.scrollTop = top ?? log.scrollHeight;
   }
   function askCard(s) {
-    let pick = '';
-    const other = h('input.chat-card-other', { type: 'text', placeholder: 'Other answer', 'aria-label': 'Other answer', oninput: () => { pick = other.value.trim(); mark(); } }), ok = h('button', { disabled: true, onclick: () => { demo.answer(s, pick); D.getElementById('chat-input').focus({ preventScroll: true }); } }, 'Submit');
-    const opts = s.ask.opts.map(([t, d]) => h('button.chat-card-opt', { 'aria-pressed': 'false', onclick: () => { pick = t.replace(' (recommended)', ''); other.value = ''; mark(); } }, t, h('span.chat-card-desc', null, d)));
-    const mark = () => { opts.forEach((o, i) => o.setAttribute('aria-pressed', String(s.ask.opts[i][0].replace(' (recommended)', '') === pick && !other.value))); ok.disabled = !pick; };
+    const pick = () => s.other?.trim() || s.choice || '';
+    const other = h('input.chat-card-other', { type: 'text', placeholder: 'Other answer', 'aria-label': 'Other answer', oninput: () => { s.other = other.value; s.choice = ''; mark(); } }), ok = h('button', { 'data-k': key(s, 'answer'), onclick: () => { demo.answer(s, pick()); D.getElementById('chat-input').focus({ preventScroll: true }); } }, 'Submit');
+    const opts = s.ask.opts.map(([t, d], i) => h('button.chat-card-opt', { 'data-k': key(s, `option${i}`), onclick: () => { s.choice = t.replace(' (recommended)', ''); s.other = other.value = ''; mark(); } }, t, h('span.chat-card-desc', null, d)));
+    const mark = () => { opts.forEach((o, i) => o.setAttribute('aria-pressed', String(s.ask.opts[i][0].replace(' (recommended)', '') === s.choice))); ok.disabled = !pick(); };
+    other.value = s.other || ''; mark();
     return h('div.chat-card', null, h('div.chat-card-q', null, h('div.chat-card-head', null, s.ask.head), h('div.chat-card-text', null, s.ask.q), h('div.chat-card-opts', null, opts), other), h('div.chat-card-actions', null, ok));
   }
   function changes(s) {
@@ -208,7 +227,7 @@
   }
 
   function term() {
-    const back = hold(), s = cur, was = D.getElementById('term'), typing = was && D.activeElement === was.querySelector('.tty input'), opts = of(s.agent), plain = s.agent === 'Terminal';
+    const back = hold(), s = cur, was = D.getElementById('term'), had = was?.querySelector('.tty'), top = had && had.scrollTop + had.clientHeight < had.scrollHeight - 40 ? had.scrollTop : null, opts = of(s.agent), plain = s.agent === 'Terminal';
     const line = (k, t) => k === 'me' ? h('p.u', null, `${plain ? '$' : '>'} ${t}`) : k === 'out' ? h('p', null, t) : h('p', null, h('i' + (k === 'busy' ? '.b' : ''), null, '● '), k === 'say' ? t.replaceAll('`', '') : h('b', null, k === 'busy' ? `Running ${t}…` : t));
     const input = h('input', { 'aria-label': 'Terminal input', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', placeholder: s.pick != null ? '' : plain ? '' : 'Type here, or try /model', onkeydown: e => { const k = { Enter: 'enter', Escape: 'esc', ArrowUp: 'up', ArrowDown: 'down', Tab: input.value.startsWith('/') && 'tab' }[e.key] || (e.ctrlKey && e.key === 'c' && 'ctrlc'); if (k) { e.preventDefault(); press(k); } }, oninput: () => { s.typed = input.value; } });
     input.value = s.typed || '';
@@ -228,11 +247,12 @@
         else if (t === '/model' && !plain) s.pick = Math.max(0, opts.findIndex(o => o[1] === s.model));
         else if (t) return demo.send(s, t); // which redraws
       } else return;
-      term(); D.querySelector('.tty input').focus({ preventScroll: true });
+      term();
+      const next = D.querySelector('.tty input'); next.focus({ preventScroll: true }); next.setSelectionRange(next.value.length, next.value.length); // a recalled line is typed on at its end
     };
     const keys = [['esc', 'Esc'], ['tab', 'Tab'], ['stab', '⇧Tab', 'Shift Tab'], ['ctrl', 'Ctrl'], ['pgup', 'PgUp'], ['pgdn', 'PgDn'], ['ctrlc', '^C', 'Control C'], ['left', '←', 'Left'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['right', '→', 'Right'], ['enter', '⏎', 'Enter']];
     const pane = h('div.term', { id: 'term' }, h('div.term-bar', null, h('span.term-title', null, `[${s.agent}] ${s.title}`), h('span.term-status'), h('button.icon-btn', { id: 'term-close', 'aria-label': 'Close terminal', onclick: () => leave() }, icon('x'))), h('div.term-screen', null, scr), h('div.term-keys', null, keys.map(([k, t, l]) => h('button', { 'aria-label': l || t, onclick: () => press(k) }, t))));
-    was ? was.replaceWith(pane) : D.body.append(pane); scr.scrollTop = scr.scrollHeight; if (typing) input.focus({ preventScroll: true }); else back();
+    was ? was.replaceWith(pane) : D.body.append(pane); back(); scr.scrollTop = top ?? scr.scrollHeight;
   }
 
   function web() {

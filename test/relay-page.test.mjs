@@ -203,10 +203,11 @@ test('no origin is named except its own: every host is built from location.host'
   assert.ok(!/\bXMLHttpRequest|WebSocket|sendBeacon|importScripts/.test(app));
 });
 
-test('the demo asks for nothing but its two stylesheets and the dashboard\'s font', () => {
+test('the demo loads its two stylesheets and two icons, and calls nothing', () => {
   for (const [name, src] of [['demo-state.js', demoStateSrc], ['demo.js', demoSrc]])
     assert.ok(!/\bfetch\(|\bXMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\(/.test(src), name);
-  assert.deepEqual([...demoSrc.matchAll(/<link rel="stylesheet" href="([^"]*)">/g)].map(m => m[1]), ['/dash.css', '/demo.css']);
+  // Every address of a file in the script: what it loads. The font comes with /dash.css, below.
+  assert.deepEqual([...demoSrc.matchAll(/["'`](\/[\w./-]*\.\w+)["'`]/g)].map(m => m[1]), ['/icon-light.svg', '/icon.svg', '/dash.css', '/demo.css']);
   assert.ok(!/@import|url\(/i.test(demoCss));
   assert.deepEqual([...dashCss.matchAll(/url\([^)]*\)/g)].map(m => m[0]), ['url("vendor/InterVariable.woff2")']);
 });

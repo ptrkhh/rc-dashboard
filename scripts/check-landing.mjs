@@ -26,13 +26,15 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME || un
 
 async function answer(route, edit) {
   const { pathname } = new URL(route.request().url());
-  if (pathname === '/config.json') return route.fulfill({ json: { url: ACCOUNTS, key: 'made-up' } });
+  // The relay's own headers: nothing it answers may be framed, and only pictures and the font are kept.
+  const headers = { 'x-frame-options': 'DENY', ...(/\.(webp|svg|woff2)$/.test(pathname) ? {} : { 'cache-control': 'no-store' }) };
+  if (pathname === '/config.json') return route.fulfill({ headers, json: { url: ACCOUNTS, key: 'made-up' } });
   const path = pathname === '/' ? '/index.html' : pathname;
   const file = PUBLIC[path] ? join(ROOT, 'public', PUBLIC[path]) : join(ROOT, 'crates/relay/page', path);
   let body;
-  try { body = await readFile(file); } catch { return route.fulfill({ status: 404, body: '' }); }
+  try { body = await readFile(file); } catch { return route.fulfill({ headers, status: 404, body: '' }); }
   if (edit?.[path]) body = edit[path](body.toString());
-  return route.fulfill({ contentType: TYPES[extname(path)], body });
+  return route.fulfill({ headers, contentType: TYPES[extname(path)], body });
 }
 
 /* A page of its own context, at the landing page. `errors` and `offsite` fill as it runs. */
@@ -79,8 +81,12 @@ const noSideways = async (page, what) => {
   assert.deepEqual(await page.evaluate(sticking), [], `${what}: sideways`);
   const inner = page.frames()[1];
   // the demo's views are fixed panels, which add nothing to its scrollWidth: look at the boxes there too
-  if (inner && await page.locator('#demo').isVisible()) assert.deepEqual(await inner.evaluate(sticking), [], `${what}: the demo sideways`);
+  if (inner && await page.locator('#demo').isVisible()) assert.deepEqual([...await inner.evaluate(sticking), ...await inner.evaluate(overflowing)], [], `${what}: the demo sideways`);
 };
+
+/* The demo's boxes that scroll or clip hide what sticks out of them: they must have nothing sideways. */
+const overflowing = () => [...document.querySelectorAll('.chat-log, .chat-cards, .tty, .browser-stage')]
+  .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => `.${e.className} ${e.scrollWidth} of ${e.clientWidth}`);
 
 /* html scrolls smoothly, which a click inside the frame does not wait for: bring the demo in first. */
 const toDemo = page => page.evaluate(() => document.querySelector('.dev').scrollIntoView({ block: 'nearest', behavior: 'instant' }));
@@ -97,7 +103,7 @@ async function clickThrough(viewport) {
     await f.locator('.chat-card-opt').first().waitFor();
     await has('#chat', /Where should offline drafts be stored\?/);
     assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY', 'the page keeps the focus');
-    assert.ok(await f.locator('.chat-card-actions button').evaluate(b => { const r = b.getBoundingClientRect(); return r.bottom <= b.closest('.chat-cards').getBoundingClientRect().bottom + 1 && r.bottom <= innerHeight; }), 'Submit in view');
+    assert.ok(await f.locator('.chat-card-actions button').evaluate(b => { const r = b.getBoundingClientRect(); return r.bottom <= b.closest('.chat-cards').getBoundingClientRect().bottom + 1 && r.bottom <= innerHeight; }), 'Submit in view with no scrolling inside the demo');
     await noSideways(page, 'first view');
 
     step = 'answer';
@@ -140,6 +146,7 @@ async function clickThrough(viewport) {
     await button('Chat: storefront · panda').click();
     await f.locator('.chat-todo-sum').click();
     await has('.chat-todo-list', /postcode rules/);
+    await noSideways(page, 'a chat');
     await f.locator('#chat-changes').click();
     await has('dialog', /US_ZIP/);
     await f.locator('dialog [aria-label=Close]').click();
@@ -151,6 +158,7 @@ async function clickThrough(viewport) {
     await has('.chat-chip', /opus · max/i);
 
     step = 'a draft survives a redraw';
+    assert.doesNotMatch(await text('#chat')(), /All 21/, 'the reply came before the typing began: nothing is redrawn under it');
     await f.locator('#chat-input').fill('half typed');
     await has('#chat', /All 21 checkout tests pass/);
     assert.equal(await f.locator('#chat-input').inputValue(), 'half typed');
@@ -170,6 +178,7 @@ async function clickThrough(viewport) {
     step = 'terminal';
     await f.locator('#chat-term').click();
     await has('#term', /Stopped/);
+    await noSideways(page, 'the terminal');
     const tty = f.locator('.tty input');
     await tty.fill('/model');
     for (const key of ['Enter', 'ArrowDown', 'Enter']) await tty.press(key);
@@ -185,6 +194,7 @@ async function clickThrough(viewport) {
     await has('#browser', /It works/);
     await f.locator('[role=tab]').nth(1).click();
     await has('#browser', /#1042/);
+    await noSideways(page, 'the browser');
     await f.locator('#browser-close').click();
 
     step = 'search';
@@ -283,6 +293,118 @@ async function keyboard() {
   assert.deepEqual(errors, []);
 }
 
+/* A redraw, by a click or by a reply that arrives, leaves focus, typed text and place where they were. */
+async function demoPage() {
+  const { page, f, errors } = await open();
+  await f.locator('.chat-card-opt').first().waitFor();
+  const focused = () => page.evaluate(() => { const a = document.getElementById('df').contentDocument.activeElement; return a.getAttribute('aria-label') || a.id || a.tagName; });
+  const button = name => f.locator(`[aria-label="${name}"]`);
+  const press = async (control, key = 'Enter') => { await control.focus(); await page.keyboard.press(key); };
+  const list = () => f.locator('#chat-close').click();
+  const chat = async name => { await list(); await button(`Chat: ${name}`).click(); };
+  const send = async text => { await f.locator('#chat-input').fill(text); await f.locator('#chat-input').press('Enter'); };
+  const replied = () => until(() => f.locator('#chat-log').innerText(), /nobody is working on that/, 'the reply');
+  const renameTo = async (from, to) => { await press(button(`Rename ${from}`)); await f.locator('.rename-input').fill(to); await f.locator('.rename-input').press('Enter'); };
+  return { page, f, errors, focused, button, press, list, chat, send, replied, renameTo };
+}
+const redraw = run => async () => { const d = await demoPage(); await run(d); assert.deepEqual(d.errors, []); };
+const PANDA = 'storefront · panda';
+const redraws = [
+  ['focus stays through a rename', redraw(async d => {
+    await d.list();
+    await d.renameTo('docs-site · Easier start guide', 'Docs');
+    await until(d.focused, 'Rename Docs');
+  })],
+  ['focus stays through a pin', redraw(async d => {
+    await d.list();
+    await d.press(d.button('Pin infra · Staging to Postgres 17'));
+    await until(d.focused, 'Unpin infra · Staging to Postgres 17');
+  })],
+  ['focus stays on a session a reply renames', redraw(async d => {
+    await d.f.locator('.chat-card-opt').first().click();
+    await d.f.locator('.chat-card-actions button').click();
+    await d.list();
+    assert.equal(await d.focused(), 'Chat: mobile-app · koala');
+    await until(() => d.f.locator('#running').innerText(), /Save posts offline/);
+    assert.equal(await d.focused(), 'Chat: mobile-app · Save posts offline');
+  })],
+  ['focus stays on the task list through a reply', redraw(async d => {
+    await d.chat(PANDA);
+    await d.send('hello');
+    await d.f.locator('.chat-todo-sum').focus();
+    await d.replied();
+    assert.equal(await d.focused(), 'chat-todo-sum');
+  })],
+  ...[['Changes', '#chat-changes'], ['Session settings', '.chat-chip']].map(([title, opener]) => [`closing ${title} after a reply goes back to its button`, redraw(async d => {
+    await d.chat(PANDA);
+    await d.send('hello');
+    await d.press(d.f.locator(opener));
+    await d.replied();
+    await d.page.keyboard.press('Escape');
+    await until(() => d.f.locator('dialog').count(), 0);
+    await until(() => d.f.locator(opener).evaluate(e => e === document.activeElement), true, 'the focus is not back on the button');
+  })]),
+  ['an open dropdown stays open through a reply', redraw(async d => {
+    await d.chat(PANDA);
+    await d.send('hello');
+    await d.list();
+    const effort = d.f.locator('.resumable', { hasText: 'Easier start guide' }).locator('.cb-trigger').nth(1);
+    await d.press(effort);
+    await until(() => d.f.locator('#running').innerText(), /nobody is working on that/);
+    assert.equal(await effort.getAttribute('aria-expanded'), 'true');
+    assert.ok(await effort.evaluate(e => e === document.activeElement), 'the focus left the dropdown');
+  })],
+  ['a title with quotes can be opened, closed and ended', redraw(async d => {
+    await d.list();
+    await d.renameTo('api-gateway · fox', 'say "hi"');
+    await d.press(d.f.getByRole('button', { name: 'Chat: say "hi"' }));
+    await d.page.keyboard.press('Enter'); // Close chat has the focus
+    await until(d.focused, 'Chat: say "hi"');
+    await d.press(d.f.getByRole('button', { name: 'End say "hi"' }));
+    await until(d.focused, 'End say "hi"');
+    await d.page.keyboard.press('Enter');
+    await until(() => d.f.locator('#resumable').innerText(), /say "hi"/);
+  })],
+  ['"Other answer" survives Session settings', redraw(async d => {
+    await d.f.locator('.chat-card-other').fill('Both');
+    await d.f.locator('.chat-chip').click();
+    await d.f.locator('text=Apply').click();
+    assert.equal(await d.f.locator('.chat-card-other').inputValue(), 'Both');
+    assert.ok(await d.f.locator('.chat-card-actions button').isEnabled());
+  })],
+  ['"Other answer" survives a reply', redraw(async d => {
+    await d.f.locator('#chat-term').click();
+    await d.f.locator('.tty input').fill('hello');
+    await d.f.locator('.tty input').press('Enter');
+    await d.f.locator('#term-close').click();
+    await d.button('Chat: mobile-app · koala').click();
+    await d.f.locator('.chat-card-other').pressSequentially('Both');
+    await d.replied();
+    assert.equal(await d.f.locator('.chat-card-other').inputValue(), 'Both');
+    assert.ok(await d.f.locator('.chat-card-other').evaluate(e => e === document.activeElement), 'the focus left the field');
+  })],
+  ['a reply leaves the caret where it was', redraw(async d => {
+    await d.chat(PANDA);
+    await d.send('hello');
+    const input = d.f.locator('#chat-input');
+    await input.fill('half typed');
+    await input.evaluate(e => e.setSelectionRange(4, 4));
+    await d.replied();
+    assert.deepEqual(await input.evaluate(e => [e.value, e.selectionStart, e === document.activeElement]), ['half typed', 4, true]);
+  })],
+  ['a reply leaves a scrolled-up terminal where it was', redraw(async d => {
+    await d.chat(PANDA);
+    await d.f.locator('#chat-term').click();
+    const tty = d.f.locator('.tty');
+    await d.f.locator('.tty input').fill('hello '.repeat(200)); // long enough to scroll
+    await d.f.locator('.tty input').press('Enter');
+    assert.ok(await tty.evaluate(e => e.scrollHeight - e.clientHeight > 100), 'the terminal has something to scroll');
+    await tty.evaluate(e => { e.scrollTop = 0; });
+    await until(() => tty.innerText(), /nobody is working on that/);
+    assert.equal(await tty.evaluate(e => e.scrollTop), 0);
+  })],
+];
+
 async function noScript() {
   const { page } = await open({ javaScriptEnabled: false });
   assert.match(await page.locator('#landing').innerText(), /One remote for[\s\S]*Fair questions/);
@@ -346,12 +468,12 @@ async function narrow() {
 async function comparison() {
   const { page } = await open({ viewport: PHONE });
   const rows = await page.locator('.why tbody tr').evaluateAll(rows => rows.map(tr => [...tr.querySelectorAll('td')]
-    .filter(td => td.checkVisibility() && td.getBoundingClientRect().height > 0 && getComputedStyle(td, '::before').content === `"${td.dataset.by}"`).map(td => td.dataset.by).join()));
+    .filter(td => td.checkVisibility() && td.getBoundingClientRect().height > 0 && (b => b.content === `"${td.dataset.by}"` && b.display !== 'none')(getComputedStyle(td, '::before'))).map(td => td.dataset.by).join()));
   assert.ok(rows.length >= 7);
   for (const row of rows) assert.equal(row, 'RC Dashboard,Claude Remote Control,Codex on mobile');
 }
 
-/* Text against what is painted behind it, in the page and in the demo's first view. */
+/* Text against what is painted behind it, in whichever document this runs. */
 const faint = () => {
   const paint = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   const rgba = c => { paint.clearRect(0, 0, 1, 1); paint.fillStyle = c; paint.fillRect(0, 0, 1, 1); const d = paint.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
@@ -375,7 +497,15 @@ async function contrast() {
     await f.locator('.chat-card-opt').first().waitFor();
     await page.locator('.faq details').evaluateAll(all => all.forEach(d => { d.open = true; }));
     await page.locator('.start details').evaluate(d => { d.open = true; });
-    assert.deepEqual(await page.evaluate(faint), [], `${viewport.width} px, ${colorScheme}`);
+    const inner = page.frames()[1], where = `${viewport.width} px, ${colorScheme}`;
+    assert.deepEqual(await page.evaluate(faint), [], `the page, ${where}`);
+    assert.deepEqual(await inner.evaluate(faint), [], `the demo's first view, ${where}`);
+    await toDemo(page);
+    await f.locator('#chat-close').click();
+    await f.locator('[aria-label="Chat: storefront · panda"]').click();
+    await f.locator('#chat-changes').click();
+    await f.locator('dialog .diff-hunk').first().waitFor();
+    assert.deepEqual(await inner.evaluate(faint), [], `Changes, ${where}`);
   })));
 }
 
@@ -472,6 +602,7 @@ const checks = [
   ['demo at 390×844', () => clickThrough(PHONE)],
   ['keyboard only, reduced motion', keyboard],
   ['JavaScript off', noScript],
+  ...redraws,
   ['demo.js broken three ways', allBroken, 'answers'],
   ['one swipe over the chat moves the page', swipe],
   ['no sideways scroll at 320 px, 390 px and on its side', narrow],
