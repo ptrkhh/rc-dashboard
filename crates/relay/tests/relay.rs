@@ -583,6 +583,7 @@ async fn the_page_is_served_on_the_relays_own_name() {
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["x-frame-options"], "DENY");
     assert!(body.contains(&format!(r#"<a href="mailto:{CONTACT}">{CONTACT}</a>"#)), "{body}");
+    assert!(body.contains("whoever controls either could also open the computers you use through this relay"), "{body}");
 
     let (status, headers, body) = v.get("relay.test", "/config.json").await;
     assert_eq!(status, StatusCode::OK);

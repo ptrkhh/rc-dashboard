@@ -1,10 +1,11 @@
 # Running the relay
 
 The relay lets a computer running `cdash-agent` be reached from any browser at
-`https://<label>.<relay-domain>/`, and serves the "My computers" page at
-`https://<relay-domain>/`. It runs as a container on the operator's own machine,
-beside its own `cloudflared`, with no published port. Accounts live in a Supabase
-project; the relay holds nothing secret and keeps nothing on disk.
+`https://<label>.<relay-domain>/`. At `https://<relay-domain>/` it serves a
+landing page, and "My computers" once you are signed in. It runs as a container
+on the operator's own machine, beside its own `cloudflared`, with no published
+port. Accounts live in a Supabase project; the relay holds nothing secret and
+keeps nothing on disk.
 
 Everything below is set up once. `<relay-domain>` is the domain you chose for it.
 
@@ -114,4 +115,9 @@ video included. Visitors share its upload speed.
   shows the relay's "This computer isn't connected" page, not Cloudflare's.
 - That page's source has no `cloudflareinsights` script.
 - `https://<relay-domain>/privacy` names your `CONTACT` address.
+- In a private window, `https://<relay-domain>/` shows the landing page with a
+  working demo.
+- Signing in with Google and with GitHub ends on My computers.
+- `node scripts/check-landing.mjs https://<relay-domain>` passes. It needs
+  Playwright, set up as for `scripts/screenshots.mjs`.
 - A linked computer left alone stays Online for an hour.
