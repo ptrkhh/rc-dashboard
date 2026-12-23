@@ -2,17 +2,21 @@
 // fake account service, a fake DOM and a fake network (there is no real Supabase project here).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
 const html = read('../crates/relay/page/index.html');
 const css = read('../crates/relay/page/style.css');
+const landingCss = read('../crates/relay/page/landing.css');
+const bootSrc = read('../crates/relay/page/boot.js');
 const stateSrc = read('../crates/relay/page/state.js');
 const app = read('../crates/relay/page/app.js');
 
+await import('../crates/relay/page/boot.js');
 await import('../crates/relay/page/state.js');
 const P = globalThis.cdashPage;
 const H = '7d0c5f0e-8f0a-4c1e-9b7a-2f4d6c8e1a3b';
+const LANDING_TITLE = 'RC Dashboard: one remote for Claude Code, Codex and OpenCode';
 
 // ---------------------------------------------------------------- pure logic
 
@@ -126,6 +130,27 @@ test('what the account service says becomes a sentence, never the raw error', ()
   }
 });
 
+// ---------------------------------------------------------------- first paint
+
+test('the first paint: the landing page for strangers, never for someone signed in or on the way', () => {
+  const at = o => globalThis.cdashBoot.viewFor({ path: '/', search: '', keys: [], pending: null, ...o });
+  assert.equal(at({}), 'landing');
+  assert.equal(at({ keys: ['sb-abc-auth-token'] }), 'app');
+  assert.equal(at({ keys: ['sb-abc-auth-token.0', 'x'] }), 'app', 'a session stored in parts');
+  assert.equal(at({ keys: ['sb-abc-auth-token-code-verifier', 'x'] }), 'landing', 'a sign-in that was given up');
+  assert.equal(at({ search: '?code=abc' }), 'app', 'back from Google or GitHub');
+  assert.equal(at({ search: '?error=access_denied' }), 'landing');
+  assert.equal(at({ path: '/open', search: `?host=${H}` }), 'app');
+  assert.equal(at({ pending: `host=${H}&next=%2F` }), 'app');
+});
+
+test('a browser that blocks storage still gets the landing page', () => {
+  const blocked = { get localStorage() { throw new Error('denied'); }, get sessionStorage() { throw new Error('denied'); } };
+  const doc = { documentElement: { dataset: { view: 'landing' } } };
+  assert.doesNotThrow(() => globalThis.cdashBoot.apply(doc, { pathname: '/', search: '' }, blocked));
+  assert.equal(doc.documentElement.dataset.view, 'landing');
+});
+
 // ------------------------------------------------------------ the files' shape
 
 test('names, addresses and emails never become markup', () => {
@@ -143,23 +168,37 @@ test('app.js asks only for columns the owner may read, and writes nothing back',
   assert.ok(/\.delete\(\)\.eq\('id', /.test(app));
 });
 
-test('the page loads three scripts from its own name, in order, with nothing inline', () => {
+test('the page loads its scripts from its own name, in order, with nothing inline', () => {
   const at = s => html.indexOf(`<script src="${s}"></script>`);
+  assert.ok(at('/boot.js') !== -1 && at('/boot.js') < html.indexOf('</head>'), 'boot.js is the one script in the head');
+  assert.ok(html.indexOf('href="/style.css"') < at('/boot.js') && html.indexOf('href="/landing.css"') < at('/boot.js'), 'after both stylesheets');
   assert.ok(at('/vendor/supabase.js') !== -1 && at('/vendor/supabase.js') < at('/state.js') && at('/state.js') < at('/app.js'));
-  assert.equal([...html.matchAll(/<script\b/g)].length, 3);
+  assert.equal([...html.matchAll(/<script\b/g)].length, 4);
   assert.ok(![...html.matchAll(/<script\b[^>]*>/g)].some(m => !/\ssrc="\/[^/]/.test(m[0])), 'every script has a src');
   assert.ok(!/<script[^>]*>\s*\S/.test(html.replace(/<script[^>]*><\/script>/g, '')), 'no inline script text');
   assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handler');
   assert.ok(!/\sstyle\s*=|<style/i.test(html), 'no inline style');
-  for (const m of html.matchAll(/\s(?:src|href)="([^"]*)"/g)) assert.match(m[1], /^\/(?!\/)/, m[1]);
+  for (const m of html.matchAll(/\s(?:src|href)="([^"]*)"/g))
+    assert.ok(/^\/(?!\/)/.test(m[1]) || m[1].startsWith('#') || m[1].startsWith('https://github.com/ptrkhh/rc-dashboard'), m[1]);
+  for (const m of html.matchAll(/\scontent="([^"]*)"/g))
+    assert.ok(!/(?:https?:)?\/\//.test(m[1]) || m[1].startsWith('https://raw.githubusercontent.com/ptrkhh/rc-dashboard/'), m[1]);
   assert.ok(html.includes('id="app"'));
 });
 
 test('no origin is named except its own: every host is built from location.host', () => {
-  for (const [name, src] of [['index.html', html], ['app.js', app], ['state.js', stateSrc], ['style.css', css]])
-    assert.ok(!/(?:https?:)?\/\/[A-Za-z0-9]/.test(src.replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '$1')), `${name} names an origin`);
+  const own = /https:\/\/(?:raw\.githubusercontent\.com|github\.com)\/ptrkhh\/rc-dashboard/g;
+  for (const [name, src] of [['index.html', html], ['app.js', app], ['state.js', stateSrc], ['boot.js', bootSrc], ['style.css', css], ['landing.css', landingCss]])
+    assert.ok(!/(?:https?:)?\/\/[A-Za-z0-9]/.test(src.replace(own, '').replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '$1')), `${name} names an origin`);
   assert.ok(!/@import|url\(/i.test(css));
+  assert.equal([...landingCss.matchAll(/url\(/g)].length, 1, 'the landing page has one font, and nothing else from elsewhere');
+  assert.match(landingCss, /url\(\/vendor\/InterVariable\.woff2\)/);
   assert.ok(!/\bXMLHttpRequest|WebSocket|sendBeacon|importScripts/.test(app));
+});
+
+test('every picture the page names is a file in page/img', () => {
+  const found = [...html.matchAll(/\ssrc="(\/img\/[^"]*)"/g)].map(m => m[1]);
+  assert.ok(found.length >= 4, found.join(' '));
+  for (const src of found) assert.ok(existsSync(new URL(`../crates/relay/page${src}`, import.meta.url)), src);
 });
 
 // ------------------------------------------------ app.js against fakes (no network)
@@ -199,13 +238,21 @@ const storage = () => {
 
 let runs = 0;
 /* Runs app.js once against a page `at` (path and search), `session` (null: signed out), and the
-   account service's answers `rpc` by function name, `computers`, `health` per address, and `service`
-   (the status its own address answers with, or an Error). */
+   account service's answers `rpc` by function name, `computers`, `health` per address, `service`
+   (the status its own address answers with, or an Error), `config` (what /config.json answers:
+   the JSON object, a promise of it, or an Error to throw) and `localStorageKeys` (there before
+   the page loads). The page is counted as settled as soon as the landing view stands, even while
+   the settings have not answered; otherwise it must have drawn. */
 async function visit(opts, body) {
   const { at = ['/', ''], session = { user }, rpc = {}, computers = [A()], health = () => true, service = () => 200,
-    sessionStorage: ss = storage(), confirm = () => true, prompt = () => null,
+    sessionStorage: ss = storage(), confirm = () => true, prompt = () => null, config, localStorageKeys = [],
     writes = {}, selectResult = () => ok(computers.map(c => ({ ...c }))) } = opts;
   const root = el('main');
+  const landingAlert = el('p'); landingAlert.setAttribute('role', 'alert');
+  const landingStatus = el('p'); landingStatus.setAttribute('role', 'status');
+  const signInButtons = ['google', 'github', 'google', 'github'].map(p => {
+    const b = el('button'); b.dataset = { signin: p }; return b;
+  });
   const calls = [];
   const timers = [];
   const unexpected = [];
@@ -240,16 +287,33 @@ async function visit(opts, body) {
     },
   };
   const lastCreate = [];
+  let view = cdashBoot.viewFor({ path: at[0], search: at[1], keys: localStorageKeys, pending: ss.getItem('cdash-open') });
+  const documentElement = { dataset: {} };
+  Object.defineProperty(documentElement.dataset, 'view', { get: () => view, set: v => { log('view', v); view = v; } });
+  let title = LANDING_TITLE;
+  const ls = storage();
+  for (const k of localStorageKeys) ls.setItem(k, 'session');
   const globals = {
-    document: { querySelector: s => (s === '#app' ? root : null), createElement: el },
+    document: {
+      querySelector: s => (s === '#app' ? root : s === '#landing-alert' ? landingAlert : s === '#landing-status' ? landingStatus : null),
+      querySelectorAll: s => (s === '[data-signin]' ? signInButtons : []),
+      createElement: el,
+      documentElement,
+      get title() { return title; },
+      set title(v) { title = v; },
+    },
     location: {
       host: 'relay.test', pathname: at[0], search: at[1],
       assign: u => log('navigate', 'assign', u), replace: u => log('navigate', 'replace', u),
     },
-    localStorage: storage(), sessionStorage: ss,
+    localStorage: ls, sessionStorage: ss,
     supabase: { createClient: (url, key, o) => { lastCreate.push([url, key, o]); return db; } },
     fetch: async (url, o) => {
-      if (url === '/config.json') return { ok: true, json: async () => ({ url: 'https://acct.example.test', key: 'public-key' }) };
+      if (url === '/config.json') {
+        const r = config ? config() : { url: 'https://acct.example.test', key: 'public-key' };
+        if (r instanceof Error) throw r;
+        return { ok: true, json: async () => r };
+      }
       if (url.endsWith('/auth/v1/settings')) {
         log('probe', url, o);
         const status = await service(url, o);
@@ -265,6 +329,7 @@ async function visit(opts, body) {
     prompt: (msg, v) => { log('prompt', msg, v); return prompt(msg, v); },
     setInterval: (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; },
     clearInterval: id => { if (timers[id - 1]) timers[id - 1].cleared = true; },
+    scrollTo: (x, y) => log('scrollTo', x, y),
   };
   const saved = {};
   for (const k of Object.keys(globals)) saved[k] = Object.getOwnPropertyDescriptor(globalThis, k);
@@ -276,16 +341,20 @@ async function visit(opts, body) {
     await import(`../crates/relay/page/app.js?run=${++runs}`);
     const all = (n = root) => [n, ...n.children.filter(c => typeof c !== 'string').flatMap(all)];
     const w = {
-      root, calls, timers, timeouts, lastCreate, db, sessionStorage: ss, localStorage: globals.localStorage,
-      text: () => root.textContent,
+      root, calls, timers, timeouts, lastCreate, db, sessionStorage: ss, localStorage: ls,
+      text: () => root.textContent + landingAlert.textContent + landingStatus.textContent,
       all, find: (tag, text) => all().filter(e => e.tag === tag && (text === undefined || e.textContent === text)),
       button: (text, within = root) => all(within).find(e => e.tag === 'button' && e.textContent === text),
       row: name => all().find(e => e.tag === 'li' && e.textContent.includes(name)),
       did: kind => calls.filter(c => c[0] === kind),
       navigations: () => calls.filter(c => c[0] === 'navigate'),
+      signIn: provider => signInButtons.find(b => b.dataset.signin === provider),
+      signInButtons, landingAlert, landingStatus, title: () => title,
+      landed: () => until(() => view === 'landing', 'the landing page'),
       until, tick,
     };
-    await until(() => root.textContent !== '' && !root.textContent.includes('Loading…'), 'the page draws');
+    await tick(); // the page starts before it is counted as settled
+    await until(() => view === 'landing' || (root.textContent !== '' && !root.textContent.includes('Loading…')), 'the page settles');
     await body(w);
     assert.deepEqual(unexpected, [], 'rpc calls nobody planned for');
   } finally {
@@ -297,21 +366,65 @@ async function visit(opts, body) {
   }
 }
 
-test('signed out: both providers, and the return address is exactly /', async () => {
+test('signed out: the landing page stays, and all four buttons sign in', async () => {
   await visit({ session: null }, async w => {
     assert.deepEqual(w.lastCreate[0][0], 'https://acct.example.test');
     assert.equal(w.lastCreate[0][1], 'public-key');
     assert.equal(w.lastCreate[0][2].auth.flowType, 'pkce');
     assert.equal(w.lastCreate[0][2].auth.storage, w.localStorage);
-    assert.ok(w.button('Sign in with Google') && w.button('Sign in with GitHub'));
+    assert.deepEqual(w.did('view'), [], 'never switched');
+    for (const b of w.signInButtons) await b.click();
+    assert.deepEqual(w.did('oauth').map(c => c[1].provider).sort(), ['github', 'github', 'google', 'google']);
+    assert.ok(w.did('oauth').every(c => c[1].options.redirectTo === 'https://relay.test/'));
     assert.ok(!w.text().includes('owner@example.test'));
-    await w.button('Sign in with Google').click();
-    await w.button('Sign in with GitHub').click();
-    assert.deepEqual(w.did('oauth').map(c => c[1]), [
-      { provider: 'google', options: { redirectTo: 'https://relay.test/' } },
-      { provider: 'github', options: { redirectTo: 'https://relay.test/' } },
-    ]);
+    assert.equal(w.root.textContent, 'My computers', 'the app keeps only its own heading: nothing of the signed-out account stays');
     assert.equal(w.did('select').length, 0, 'nothing is asked of the account while signed out');
+  });
+});
+
+test('signed in: My computers from the start, with its own title', async () => {
+  await visit({ localStorageKeys: ['sb-acct-auth-token'] }, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    assert.ok(!w.did('view').some(c => c[1] === 'landing'));
+    assert.equal(w.title(), 'My computers');
+  });
+});
+
+test('signing out shows the landing page from the top, with the news announced there', async () => {
+  await visit({ localStorageKeys: ['sb-acct-auth-token'], rpc: { sign_out: ok({ ok: true }) } }, async w => {
+    await w.until(() => w.row('Laptop'), 'the list');
+    await w.button('Sign out').click();
+    assert.equal(w.did('view').at(-1)[1], 'landing');
+    assert.match(w.landingStatus.textContent, /^You are signed out\./);
+    assert.deepEqual(w.did('scrollTo').at(-1), ['scrollTo', 0, 0]);
+    assert.match(w.title(), /^RC Dashboard: one remote/);
+  });
+});
+
+test('settings that will not load: the landing page stays quiet until someone signs in', async () => {
+  await visit({ session: null, config: () => new TypeError('Failed to fetch') }, async w => {
+    assert.equal(w.landingAlert.textContent, '');
+    await w.signIn('google').click();
+    assert.equal(w.landingAlert.textContent, "This page couldn't load its settings. Reload to try again.");
+  });
+});
+
+test('a visitor who scrolls while the settings load stays where they are', async () => {
+  let load; const config = () => new Promise(r => { load = () => r({ url: 'https://acct.example.test', key: 'public-key' }); });
+  await visit({ session: null, config }, async w => {
+    assert.deepEqual(w.did('scrollTo'), [], 'nothing scrolled while the settings are still out');
+    load();
+    await w.tick();
+    assert.deepEqual(w.did('view'), [], 'the page was the landing page from the start: nothing switched');
+    assert.deepEqual(w.did('scrollTo'), [], 'no jump to its top');
+  });
+});
+
+test('a double press, or one before the settings have loaded, starts one sign-in', async () => {
+  let load; const config = () => new Promise(r => { load = () => r({ url: 'https://acct.example.test', key: 'public-key' }); });
+  await visit({ session: null, config }, async w => {
+    const b = w.signIn('google'); const first = b.click(); b.click(); load(); await first;
+    assert.equal(w.did('oauth').length, 1);
   });
 });
 
@@ -320,14 +433,14 @@ const alertText = w => w.all().filter(e => e.attrs.role === 'alert').map(e => e.
 test('signed out: a service that is down is said so, and the sign-in does not start', async () => {
   for (const service of [() => new TypeError('Failed to fetch'), () => 500, () => 503]) {
     await visit({ session: null, service }, async w => {
-      await w.button('Sign in with GitHub').click();
+      await w.signIn('github').click();
       assert.deepEqual(w.did('probe').map(c => [c[1], c[2].headers]), [['https://acct.example.test/auth/v1/settings', { apikey: 'public-key' }]]);
       assert.deepEqual(w.timeouts, [5000], 'a silent service is given up on after 5 s');
-      assert.equal(alertText(w), "The account service can't be reached.");
+      assert.equal(w.landingAlert.textContent, "The account service can't be reached.");
       assert.ok(!w.text().includes('TypeError'));
       assert.equal(w.did('oauth').length, 0, 'the browser is not sent anywhere');
       assert.equal(w.navigations().length, 0);
-      assert.equal(w.button('Sign in with GitHub').disabled, false, 'can try again');
+      assert.equal(w.signIn('github').disabled, false, 'can try again');
     });
   }
 });
@@ -335,16 +448,16 @@ test('signed out: a service that is down is said so, and the sign-in does not st
 test('signed out: any answer from the service means it is up, and the sign-in starts', async () => {
   for (const status of [200, 401, 404]) {
     await visit({ session: null, service: () => status }, async w => {
-      await w.button('Sign in with Google').click();
+      await w.signIn('google').click();
       // The library sends the browser on itself; nothing is asked of it but the provider and the return address.
       assert.deepEqual(w.did('oauth').map(c => c[1]), [{ provider: 'google', options: { redirectTo: 'https://relay.test/' } }]);
-      assert.equal(alertText(w), '');
+      assert.equal(w.landingAlert.textContent, '');
     });
   }
   // A sign-in the library itself refuses is said in plain words too.
   await visit({ session: null, writes: { oauth: { data: null, error: { message: 'nope', status: 400 } } } }, async w => {
-    await w.button('Sign in with Google').click();
-    assert.match(alertText(w), /Something went wrong/);
+    await w.signIn('google').click();
+    assert.match(w.landingAlert.textContent, /Something went wrong/);
   });
 });
 
@@ -431,13 +544,13 @@ test('the account service being down reads as one sentence, never the raw error'
 
 test('a sign-in that has ended goes back to the signed-out view and clears the stale one', async () => {
   await visit({ at: ['/open', `?host=${H}`], rpc: { issue_signin_code: ok({ error: 'signed_out' }) } }, async w => {
-    await w.until(() => w.button('Sign in with Google'), 'the signed-out view');
+    await w.landed();
     assert.deepEqual(w.did('signOut'), [['signOut', { scope: 'local' }]]);
     assert.equal(w.navigations().length, 0);
     assert.match(w.text(), /You were signed out\./);
   });
   await visit({ selectResult: () => ({ data: null, error: { message: 'JWT expired', code: 'PGRST301' }, status: 401 }) }, async w => {
-    await w.until(() => w.button('Sign in with Google'), 'the signed-out view');
+    await w.landed();
   });
 });
 
@@ -719,8 +832,9 @@ test('messages go to two regions made once: errors to the alert, plain news to t
     await w.button('Sign out').click();
     assert.equal(regions('alert')[0], alertEl, 'the same element after the view changed');
     assert.equal(regions('status')[0], statusEl);
-    assert.match(statusEl.textContent, /^You are signed out\./);
+    assert.match(w.landingStatus.textContent, /^You are signed out\./, 'the news goes to the view on screen');
     assert.equal(alertEl.textContent, '');
+    assert.equal(statusEl.textContent, '', 'the view behind it is cleared');
   });
 });
 
@@ -741,7 +855,7 @@ test('signing out while "Add a computer" is open stops its timer', async () => {
     await w.button('Add a computer').click();
     await w.button('Sign out').click();
     assert.equal(w.timers[0].cleared, true);
-    await w.until(() => w.button('Sign in with Google'), 'signed out');
+    await w.landed();
     assert.ok(!w.text().includes('ABCD-EFGH-JKMN') && !w.text().includes('Laptop'));
   });
 });
@@ -764,7 +878,7 @@ test('Sign out: tells the computers first, then this browser; says "up to 5 minu
     assert.match(w.text(), /up to 5 minutes/);
     await w.button('Sign out').click();
     assert.deepEqual(w.calls.filter(c => c[0] === 'rpc' || c[0] === 'signOut'), [['rpc', 'sign_out'], ['signOut', { scope: 'local' }]]);
-    await w.until(() => w.button('Sign in with Google'), 'signed out');
+    await w.landed();
     assert.match(w.text(), /up to 5 minutes/, 'still said after signing out');
     assert.ok(!/within/.test(w.text()));
   });
@@ -775,7 +889,7 @@ test('Sign out everywhere: the same, globally', async () => {
     await w.until(() => w.row('Laptop'), 'the list');
     await w.button('Sign out everywhere').click();
     assert.deepEqual(w.calls.filter(c => c[0] === 'rpc' || c[0] === 'signOut'), [['rpc', 'sign_out_everywhere'], ['signOut', { scope: 'global' }]]);
-    await w.until(() => w.button('Sign in with Google'), 'signed out');
+    await w.landed();
   });
 });
 
