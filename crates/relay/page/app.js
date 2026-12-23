@@ -61,7 +61,8 @@
   // the person is coming back from a sign-in, and the view has to decide before it is gone.
   const back = new URLSearchParams(location.search);
   const returned = back.has('code') || back.has('error');
-  const startedInApp = viewName() === 'app';
+  let stored = false; // was a session stored as the page loaded? read now: the account library drops an ended one
+  try { stored = g.cdashBoot.hasSession(Object.keys(localStorage)); } catch { /* storage blocked: there is none */ }
   const quiet = () => { for (const r of [alertBox, statusBox, landingAlert, landingStatus]) r.textContent = ''; };
   const say = text => { quiet(); (viewName() === 'landing' ? landingAlert : alertBox).textContent = text; };
   const tell = text => { quiet(); (viewName() === 'landing' ? landingStatus : statusBox).textContent = text; };
@@ -109,7 +110,7 @@
   const ready = () => readyPromise ??= (async () => {
     config = await (await fetch('/config.json', { signal: AbortSignal.timeout(PROBE) })).json();
     db = supabase.createClient(config.url, config.key, { auth: { flowType: 'pkce', storage: localStorage } });
-  })();
+  })().catch(e => { readyPromise = null; throw e; }); // the next press asks again
 
   let signing = false;
   /* One sign-in at a time, however many buttons are pressed. signInWithOAuth only builds a link
@@ -120,7 +121,8 @@
     if (signing) return;
     signing = true;
     const buttons = document.querySelectorAll('[data-signin]');
-    for (const b of buttons) b.disabled = true;
+    const busy = on => { for (const b of buttons) { b.disabled = on; b.setAttribute('aria-busy', String(on)); } };
+    busy(true);
     say('');
     try {
       try { await ready(); } catch { return say(SETTINGS); }
@@ -129,7 +131,7 @@
       await failed(await ask(db.auth.signInWithOAuth({ provider, options: { redirectTo: `https://${location.host}/` } })));
     } finally {
       signing = false;
-      for (const b of buttons) b.disabled = false;
+      busy(false);
     }
   }
 
@@ -366,8 +368,10 @@
       const why = got.error && explain(got);
       signedOut();
       if (why && why.down) say(why.text); // the service-down message goes before both
-      else if (returned) say("That sign-in didn't finish. Try again.");
-      else if (startedInApp && !pendingOpen(sessionStorage.getItem(PENDING) || '')) tell(SIGNED_OUT); // a stored session that has ended
+      else if (returned) {
+        say("That sign-in didn't finish. Try again.");
+        history.replaceState(null, '', '/'); // or every reload says it again
+      } else if (stored && !pendingOpen(sessionStorage.getItem(PENDING) || '')) tell(SIGNED_OUT); // a stored session that has ended
       return;
     }
     signedIn(session.user.email || 'your account');
@@ -375,8 +379,10 @@
   }
 
   // The landing page's sign-in buttons, in its header and in the setup steps.
+  // They ship disabled: a press before this script runs would do nothing.
   for (const b of document.querySelectorAll('[data-signin]')) {
     b.addEventListener('click', () => signIn(b.dataset.signin));
+    b.disabled = false;
   }
 
   start().catch(() => { show(); say(GENERIC); });

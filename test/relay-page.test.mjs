@@ -226,6 +226,20 @@ test('the landing page\'s two message regions come before the page itself, never
   assert.ok(html.includes('<span hidden>Feature</span>'), 'the table\'s hidden heading is still hidden');
 });
 
+test('the sign-in buttons are off until app.js runs, and look no different meanwhile', () => {
+  const buttons = [...html.matchAll(/<button\b[^>]*\sdata-signin=[^>]*>/g)].map(m => m[0]);
+  assert.equal(buttons.length, 4);
+  for (const b of buttons) assert.match(b, /\sdisabled[\s>]/, b);
+  assert.ok(!/\.btn:disabled\s*\{[^}]*opacity/.test(landingCss), 'disabled alone must not fade a button: that flashes at load');
+  assert.match(landingCss, /\.btn\[aria-busy="true"\]\s*\{[^}]*opacity/);
+});
+
+test('text shows before the font has arrived', () => {
+  const faces = [landingCss, css, dashCss].flatMap(c => c.match(/@font-face\s*\{[^}]*\}/g) ?? []);
+  assert.ok(faces.length >= 2);
+  for (const f of faces) assert.match(f, /font-display:\s*swap/, f);
+});
+
 // ------------------------------------------------------------ the download button
 
 test('the download button names the visitor\'s system', () => {
@@ -342,7 +356,7 @@ async function visit(opts, body) {
   const landingAlert = el('p'); landingAlert.setAttribute('role', 'alert');
   const landingStatus = el('p'); landingStatus.setAttribute('role', 'status');
   const signInButtons = ['google', 'github', 'google', 'github'].map(p => {
-    const b = el('button'); b.dataset = { signin: p }; return b;
+    const b = el('button'); b.dataset = { signin: p }; b.disabled = true; return b; // as index.html ships them
   });
   const calls = [];
   const timers = [];
@@ -383,7 +397,7 @@ async function visit(opts, body) {
   Object.defineProperty(documentElement.dataset, 'view', { get: () => view, set: v => { log('view', v); view = v; } });
   let title = LANDING_TITLE;
   const ls = storage();
-  for (const k of localStorageKeys) ls.setItem(k, 'session');
+  for (const k of localStorageKeys) { ls.setItem(k, 'session'); ls[k] = 'session'; } // Object.keys lists them, as in a browser
   const globals = {
     document: {
       querySelector: s => (s === '#app' ? root : s === '#landing-alert' ? landingAlert : s === '#landing-status' ? landingStatus : null),
@@ -398,6 +412,7 @@ async function visit(opts, body) {
       assign: u => log('navigate', 'assign', u), replace: u => log('navigate', 'replace', u),
     },
     localStorage: ls, sessionStorage: ss,
+    history: { replaceState: (state, unused, url) => log('replaceState', url) },
     supabase: { createClient: (url, key, o) => { lastCreate.push([url, key, o]); return db; } },
     fetch: async (url, o) => {
       if (url === '/config.json') {
@@ -500,6 +515,18 @@ test('settings that will not load: the landing page stays quiet until someone si
   });
 });
 
+test('settings that failed once are asked for again on the next press', async () => {
+  let asked = 0; // the page's own start and the first press fail
+  const config = () => (++asked < 3 ? new TypeError('Failed to fetch') : { url: 'https://acct.example.test', key: 'public-key' });
+  await visit({ session: null, config }, async w => {
+    await w.signIn('google').click();
+    assert.match(w.landingAlert.textContent, /couldn't load its settings/);
+    await w.signIn('google').click();
+    assert.equal(w.landingAlert.textContent, '');
+    assert.equal(w.did('oauth').length, 1);
+  });
+});
+
 test('a visitor who scrolls while the settings load stays where they are', async () => {
   let load; const config = () => new Promise(r => { load = () => r({ url: 'https://acct.example.test', key: 'public-key' }); });
   await visit({ session: null, config }, async w => {
@@ -516,6 +543,7 @@ test('coming back from a sign-in says whether it finished', async () => {
     await visit({ session: null, at: ['/', search] }, async w => {
       assert.equal(w.landingAlert.textContent, "That sign-in didn't finish. Try again.");
       assert.equal(w.landingStatus.textContent, '');
+      assert.deepEqual(w.did('replaceState'), [['replaceState', '/']], 'said once: a reload must not say it again');
     });
   }
   // A stored session that has ended, found out at the start: the news goes to the status.
@@ -528,6 +556,13 @@ test('coming back from a sign-in says whether it finished', async () => {
     assert.equal(w.landingAlert.textContent, '');
     assert.equal(w.landingStatus.textContent, '');
     assert.match(w.root.textContent, /Sign in to open your computer\./);
+  });
+  // A link to /open that names no computer tells a stranger nothing; a stored session that has ended still hears it.
+  await visit({ session: null, at: ['/open', '?host=bad'] }, async w => {
+    assert.equal(w.landingAlert.textContent + w.landingStatus.textContent, '');
+  });
+  await visit({ session: null, at: ['/open', '?host=bad'], localStorageKeys: ['sb-acct-auth-token.0'] }, async w => {
+    assert.equal(w.landingStatus.textContent, 'You were signed out. Sign in again to carry on.');
   });
   // A stranger's first visit still says nothing.
   await visit({ session: null }, async w => {
@@ -550,7 +585,9 @@ test('a double press, or one before the settings have loaded, starts one sign-in
     const b = w.signIn('google'); const first = b.click(); b.click();
     assert.equal(b.disabled, true, 'the pressed button gives a sign while the sign-in is under way');
     assert.equal(w.signIn('github').disabled, true, 'all four do');
+    assert.ok(w.signInButtons.every(b => b.attrs['aria-busy'] === 'true'), 'and look it');
     load(); await first;
+    assert.ok(w.signInButtons.every(b => b.attrs['aria-busy'] === 'false'));
     assert.equal(w.did('oauth').length, 1);
     assert.equal(b.disabled, false, 'and they are up again when it ends');
   });

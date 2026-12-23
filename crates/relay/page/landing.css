@@ -1,7 +1,7 @@
 /* The landing page: light only, on any device — one set to dark still gets the light page.
    The mockup's styles, scoped to the view: everything here applies only while <html> wears
    data-view="landing". "My computers" and the privacy page keep style.css, scoped the other way. */
-@font-face { font-family: Inter; font-weight: 100 900; src: url(/vendor/InterVariable.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 100 900; src: url(/vendor/InterVariable.woff2) format("woff2"); font-display: swap; }
 
 html[data-view="landing"] #app-view { display: none; } /* outside the nesting: a browser without CSS nesting must still hide one of the two views */
 
@@ -31,12 +31,14 @@ html[data-view="landing"] {
   /* A message on the landing page is a bar at the top of the window; an empty one takes no room. */
   & .notice { position: sticky; top: 0; z-index: 5; margin: 0; padding: 12px 20px; text-align: center; background: var(--clay-text); color: #fff; font-weight: 600; }
   & .notice:empty { padding: 0; } /* not display: none: a screen reader misses text put in as its region appears */
+  & #landing-status { position: static; } /* a sign-out's news is read at the top; stuck, it would cover what a link jumps to */
   & .btn { display: inline-flex; align-items: center; min-height: 46px; padding: 10px 19px; border-radius: 10px; font: 600 16px/1.2 Inter, sans-serif; text-decoration: none; border: 1px solid #c9c4b2; color: inherit; background: none; cursor: pointer; }
   & .btn:hover { background: #8881; }
   & .btn.main { background: var(--clay); border-color: var(--clay); color: #fff; }
   & .btn.main:hover { background: #a84c2d; }
   & .btn.small { min-height: 36px; padding: 6px 13px; font-size: 14px; border-radius: 8px; }
-  & .btn:disabled { opacity: .6; cursor: default; }
+  & .btn:disabled { cursor: default; }
+  & .btn[aria-busy="true"] { opacity: .6; } /* a sign-in under way; disabled alone is also how the buttons ship, and must not show */
   & [hidden] { display: none !important; }
   & .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   & .top { display: flex; align-items: center; gap: 10px; height: 68px; }

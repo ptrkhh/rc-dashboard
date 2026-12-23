@@ -120,7 +120,7 @@
     const pick = (role, ...args) => { const d = dropdown(...args); d.firstChild.dataset.k = key(s, role); return d; };
     return h('div.session.resumable' + (s.pinned ? '.pinned' : ''), null, head(s, h('span.time', null, s.when)),
       h('details.peek.summary', null, h('summary.peek-text', { 'data-k': key(s, 'summary') }, s.summary)),
-      h('div.pick', null, Object.assign(pick('model', 'Model', of(s.agent).map(m => [m[1], s.agent === 'Claude' ? 'Claude ' + m[1] : m[1]]), s.model, v => { s.model = v; })), pick('effort', s.agent === 'OpenCode' ? 'Variant' : 'Effort', effortsFor(s.agent), s.effort, v => { s.effort = v; })),
+      h('div.pick', null, pick('model', 'Model', of(s.agent).map(m => [m[1], s.agent === 'Claude' ? 'Claude ' + m[1] : m[1]]), s.model, v => { s.model = v; }), pick('effort', s.agent === 'OpenCode' ? 'Variant' : 'Effort', effortsFor(s.agent), s.effort, v => { s.effort = v; })),
       h('div.actions', null, act('', 'refresh', 'Resume', { 'data-k': key(s, 'resume'), 'aria-label': `Resume ${s.title}`, onclick: () => enter(demo.resume(s)) }), act('.pin', 'pin', '', { 'data-k': key(s, 'pin'), 'aria-pressed': String(!!s.pinned), 'aria-label': `${s.pinned ? 'Unpin' : 'Pin'} ${s.title}`, onclick: () => { s.pinned = !s.pinned; cards(); } }), act('.ghost', 'trash', '', { 'data-k': key(s, 'hide'), 'data-forever': true, 'aria-label': `Hide ${s.title}`, onclick: () => { demo.hide(s); toast(`${s.title} is hidden from the list`); } })));
   }
   // A redraw replaces the focused control: call the result afterwards to put the focus, and the caret, on its twin.
@@ -229,7 +229,9 @@
   function term() {
     const back = hold(), s = cur, was = D.getElementById('term'), had = was?.querySelector('.tty'), top = had && had.scrollTop + had.clientHeight < had.scrollHeight - 40 ? had.scrollTop : null, opts = of(s.agent), plain = s.agent === 'Terminal';
     const line = (k, t) => k === 'me' ? h('p.u', null, `${plain ? '$' : '>'} ${t}`) : k === 'out' ? h('p', null, t) : h('p', null, h('i' + (k === 'busy' ? '.b' : ''), null, '● '), k === 'say' ? t.replaceAll('`', '') : h('b', null, k === 'busy' ? `Running ${t}…` : t));
-    const input = h('input', { 'aria-label': 'Terminal input', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', placeholder: s.pick != null ? '' : plain ? '' : 'Type here, or try /model', onkeydown: e => { const k = { Enter: 'enter', Escape: 'esc', ArrowUp: 'up', ArrowDown: 'down', Tab: input.value.startsWith('/') && 'tab' }[e.key] || (e.ctrlKey && e.key === 'c' && 'ctrlc'); if (k) { e.preventDefault(); press(k); } }, oninput: () => { s.typed = input.value; } });
+    // Tab is taken from the page only when it completes "/model" and changes the text.
+    const completes = () => input.value.startsWith('/') && input.value !== '/model' && '/model'.startsWith(input.value);
+    const input = h('input', { 'aria-label': 'Terminal input', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', placeholder: s.pick != null ? '' : plain ? '' : 'Type here, or try /model', onkeydown: e => { const k = { Enter: 'enter', Escape: 'esc', ArrowUp: 'up', ArrowDown: 'down', Tab: !e.shiftKey && completes() && 'tab' }[e.key] || (e.ctrlKey && e.key === 'c' && 'ctrlc'); if (k) { e.preventDefault(); press(k); } }, oninput: () => { s.typed = input.value; } });
     input.value = s.typed || '';
     const scr = h('div.tty', { onclick: () => { if (!D.getSelection().toString()) input.focus({ preventScroll: true }); } },
       h('p.dim', null, plain ? `dev@laptop:~/projects/${s.project}` : `${{ Claude: 'Claude Code', Codex: 'OpenAI Codex', OpenCode: 'OpenCode' }[s.agent]}  ~/projects/${s.project}`), s.log.map(([k, t]) => line(k, t)),
@@ -240,7 +242,7 @@
       const picking = s.pick != null, n = opts.length;
       if (k === 'up' || k === 'down') { if (picking) s.pick = (s.pick + (k === 'up' ? n - 1 : 1)) % n; else s.typed = k === 'up' ? s.log.findLast(l => l[0] === 'me')?.[1] || '' : ''; }
       else if (k === 'esc' || k === 'ctrlc') { s.pick = null; s.typed = ''; }
-      else if (k === 'tab') { if ('/model'.startsWith(input.value || '-')) s.typed = '/model'; }
+      else if (k === 'tab') { if (completes()) s.typed = '/model'; }
       else if (k === 'pgup' || k === 'pgdn') return scr.scrollBy(0, k === 'pgup' ? -200 : 200);
       else if (k === 'enter') {
         const t = input.value.trim(); s.typed = '';

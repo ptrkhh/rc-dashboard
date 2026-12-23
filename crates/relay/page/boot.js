@@ -6,6 +6,8 @@
   // The PKCE code verifier (`sb-<ref>-auth-token-code-verifier`) is not a session.
   const SESSION = /^sb-.+-auth-token(?:\.\d+)?$/;
 
+  const hasSession = keys => (keys || []).some(k => SESSION.test(k));
+
   /* 'landing' or 'app' from what is readable before the first paint. A missing value reads as
      none: only what is there counts. */
   function viewFor({ path, search, keys, pending } = {}) {
@@ -13,7 +15,7 @@
     if (q.has('code')) return 'app'; // back from Google or GitHub with a sign-in
     if (path === '/open' && q.has('host')) return 'app'; // on the way to a computer
     if (pending) return 'app'; // an open that waits for a sign-in
-    return (keys || []).some(k => SESSION.test(k)) ? 'app' : 'landing';
+    return hasSession(keys) ? 'app' : 'landing';
   }
 
   /* Reads the storage (which a strict browser may block) and sets the view on <html>. */
@@ -27,6 +29,6 @@
     doc.documentElement.dataset.view = viewFor({ path: loc.pathname, search: loc.search, keys, pending });
   }
 
-  g.cdashBoot = { viewFor, apply };
+  g.cdashBoot = { viewFor, apply, hasSession };
   if (typeof document !== 'undefined') apply(document, location, window);
 })(globalThis);

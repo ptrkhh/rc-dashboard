@@ -96,3 +96,22 @@ test('efforts per agent', () => {
   assert.deepEqual(names('OpenCode'), ['Default', 'high']); assert.deepEqual(names('Terminal'), []);
   assert.deepEqual([['Claude', 'xhigh'], ['OpenCode', 'high'], ['OpenCode', ''], ['Terminal', '']].map(a => cdashDemo.effortLabel(...a) || null), ['xHigh', 'Variant: high', null, null]);
 });
+
+// The demo is drawn with the dashboard's stylesheet (/dash.css is public/style.css), so a change there can break it.
+test('every class the demo draws with has a rule', () => {
+  const js = read('../crates/relay/page/demo.js');
+  const css = (read('../public/style.css') + read('../crates/relay/page/demo.css')).replace(/\/\*[\s\S]*?\*\//g, '');
+  const used = new Set();
+  const add = names => names.split(/[.\s]+/).filter(Boolean).forEach(n => used.add(n));
+  // 'tag.a.b' and '.a' literals, as h() and its helpers take them; a `${…}` part is read by the next two.
+  for (const [, , s] of js.matchAll(/(['`])([a-z0-9]*(?:\.[a-zA-Z][\w-]*)+)(?=\1|\.?\$\{)/g)) add(s.slice(s.indexOf('.')));
+  for (const [, a, b] of js.matchAll(/\.\$\{[^}?]*\? '([\w-]+)' : '([\w-]+)'\}/g)) add(`${a} ${b}`);
+  for (const [, s] of js.matchAll(/classList\.(?:add|toggle)\('([\w -]+)'/g)) add(s);
+  for (const [, rest] of js.matchAll(/className = ([^;\n]*)/g)) for (const [, s] of rest.matchAll(/'([\w-]+)'/g)) add(s);
+  for (const n of ['chat', 'chat-user', 'on', 'off', 'working', 'idle', 'primary', 'stop', 'bad', 'as-phone']) assert.ok(used.has(n), `the scan misses .${n}`);
+  // Markers with no look of their own: a sent message looks like .chat-user, a typed line like any other in .tty,
+  // and public/app.js writes .idle and .pinned with no rule too (only .working and the section differ).
+  const known = ['chat-sent', 'u', 'idle', 'pinned'];
+  const missing = [...used].filter(n => !known.includes(n) && !new RegExp(`\\.${n}(?![\\w-])`).test(css));
+  assert.deepEqual(missing, [], `no rule for .${missing.join(', .')} in public/style.css or demo.css: the landing page's demo is drawn with the dashboard's stylesheet. Fix it there, then run scripts/check-landing.mjs`);
+});

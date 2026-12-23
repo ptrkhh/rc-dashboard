@@ -290,6 +290,16 @@ async function keyboard() {
     await page.keyboard.press('Enter');
     await until(at, button);
   }
+  // In the demo's terminal Tab completes "/model"; any other Tab, and every Shift+Tab, leaves the field.
+  await tabTo('Terminal: storefront · panda', 'Shift+Tab');
+  await page.keyboard.press('Enter');
+  await until(at, 'Close terminal');
+  const tty = f.locator('.tty input');
+  for (const [typed, key, then, stays] of [['/mo', 'Tab', '/model', true], ['/mo', 'Shift+Tab', '/mo', false], ['/model', 'Tab', '/model', false], ['/x', 'Tab', '/x', false], ['/x', 'Shift+Tab', '/x', false]]) {
+    await tty.fill(typed);
+    await page.keyboard.press(key);
+    assert.deepEqual([await tty.inputValue(), await at() === 'Terminal input'], [then, stays], `${key} on "${typed}": the text, and whether the field keeps the focus`);
+  }
   assert.deepEqual(errors, []);
 }
 
@@ -619,6 +629,11 @@ async function signOut() {
   await button.click();
   await seen(page, '#landing-status', /^You are signed out\./);
   assert.equal(await page.evaluate(() => scrollY), 0);
+  // The news stays where it is said: stuck to the window, it would cover the heading a link jumps to.
+  await page.getByRole('link', { name: 'Set it up', exact: true }).click();
+  await until(() => page.locator('#start').evaluate(e => Math.abs(e.getBoundingClientRect().top) < 2), true, 'the page did not get to the setup steps');
+  assert.equal(await page.locator('#start h2').evaluate(h => { const r = h.getBoundingClientRect(); return document.elementFromPoint(r.left + 5, r.top + 2) === h; }), true, 'the heading is covered');
+  await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
   await f.locator('.chat-card-opt').first().waitFor(); // the demo was drawn while out of sight
   const log = f.locator('#chat-log');
   assert.ok(await log.evaluate(e => e.scrollHeight > e.clientHeight), 'the chat has something to scroll');
