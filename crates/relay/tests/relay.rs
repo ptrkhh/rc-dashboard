@@ -558,6 +558,8 @@ async fn the_page_is_served_on_the_relays_own_name() {
         ("/state.js", "javascript", include_str!("../page/state.js")),
         ("/vendor/supabase.js", "javascript", include_str!("../page/vendor/supabase.js")),
         ("/style.css", "text/css", include_str!("../page/style.css")),
+        ("/boot.js", "javascript", include_str!("../page/boot.js")),
+        ("/landing.css", "text/css", include_str!("../page/landing.css")),
     ] {
         let (status, headers, body) = v.get("relay.test", path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -595,6 +597,40 @@ async fn the_page_is_served_on_the_relays_own_name() {
         assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"), "{path}");
         assert!(headers.get("cache-control").is_none(), "{path}: {headers:?}");
     }
+}
+
+#[tokio::test]
+async fn pictures_and_the_font_may_be_kept_for_a_day_and_nothing_else() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut v = Visitor::open(&relay).await;
+    let files: [(&str, &str, &[u8]); 7] = [
+        ("/img/desktop.webp", "image/webp", include_bytes!("../page/img/desktop.webp")),
+        ("/img/history.webp", "image/webp", include_bytes!("../page/img/history.webp")),
+        ("/img/terminal.webp", "image/webp", include_bytes!("../page/img/terminal.webp")),
+        ("/img/browser.webp", "image/webp", include_bytes!("../page/img/browser.webp")),
+        ("/icon.svg", "image/svg+xml", include_bytes!("../../../public/icon.svg")),
+        ("/icon-light.svg", "image/svg+xml", include_bytes!("../../../public/icon-light.svg")),
+        ("/vendor/InterVariable.woff2", "font/woff2", include_bytes!("../../../public/vendor/InterVariable.woff2")),
+    ];
+    for (path, kind, file) in files {
+        // HEAD: the visitor reads bodies as text, and these are not.
+        let (status, headers, _) = v.send(Method::HEAD, "relay.test", path, &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(headers["content-type"], kind, "{path}");
+        assert_eq!(headers["content-length"], file.len().to_string(), "{path}");
+        assert_eq!(headers["cache-control"], "public, max-age=86400", "{path}");
+        assert_eq!(headers.get_all("cache-control").iter().count(), 1, "{path}");
+        assert_eq!(headers["x-frame-options"], "DENY", "{path}");
+
+        // Under a computer's name the same path is the computer's.
+        let (status, headers, body) = v.get(HOST_A, path).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"), "{path}");
+        assert!(headers.get("cache-control").is_none(), "{path}: {headers:?}");
+    }
+    let (status, headers, _) = v.post("relay.test", "/img/desktop.webp", "").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers["cache-control"], "no-store");
 }
 
 #[tokio::test]
