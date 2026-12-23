@@ -231,15 +231,38 @@ async function clickThrough(viewport) {
 async function keyboard() {
   const { page, f, errors } = await open({ reducedMotion: 'reduce' });
   await f.locator('.chat-card-opt').first().waitFor();
-  await page.focus('.hero a[href="#why"]');
-  const at = () => page.evaluate(() => { let a = document.activeElement; if (a.id === 'df') a = a.contentDocument.activeElement; return (a.getAttribute('aria-label') || a.textContent || a.id).trim(); });
-  // As in the mockup, the list behind an open view still takes the focus, so the chat comes after it.
+  // What has the focus: its name, and where it is (the view it is in, 'list', or the landing page).
+  const focus = () => page.evaluate(() => {
+    let a = document.activeElement, place = 'page';
+    if (a.id === 'df') { a = a.contentDocument.activeElement; place = a.closest('#chat, #term, #browser')?.id ?? (a.closest('.app') ? 'list' : 'frame'); }
+    return { name: (a.getAttribute('aria-label') || a.textContent || a.id).trim().slice(0, 40), place };
+  });
+  const at = async () => (await focus()).name;
   const tabTo = async (name, key = 'Tab') => {
     for (let i = 0; i < 80; i++) { await page.keyboard.press(key); if (await at() === name) return; }
     assert.fail(`${key} never reaches ${name}`);
   };
-  await tabTo('Close chat');
+  /* Tab both ways until it leaves the demo: the list behind the open view never gets the focus. */
+  const confined = async view => {
+    for (const [out, back] of [['Shift+Tab', 'Tab'], ['Tab', 'Shift+Tab']]) {
+      let now = await focus();
+      for (let i = 0; i < 80 && now.place !== 'page'; i++) {
+        assert.notEqual(now.place, 'list', `${view} open, ${out}: the list has the focus, on ${now.name}`);
+        await page.keyboard.press(out);
+        now = await focus();
+      }
+      assert.equal(now.place, 'page', `${view} open: ${out} never leaves the demo`);
+      await page.keyboard.press(back);
+      assert.equal((await focus()).place, view, `${back} from the page lands in the open view`);
+    }
+  };
+  await page.focus('.hero a[href="#why"]');
+  await page.keyboard.press('Tab');
+  assert.equal((await focus()).place, 'chat', 'Tab from the page lands in the open chat');
+  await confined('chat');
+  await tabTo('Close chat', 'Shift+Tab');
   await page.keyboard.press('Enter');
+  await until(at, 'Chat: mobile-app · koala');
   await tabTo('Chat: storefront · panda', 'Shift+Tab');
   await page.keyboard.press('Enter');
   await until(at, 'Close chat');
@@ -248,6 +271,15 @@ async function keyboard() {
   assert.ok(Date.now() - asked < 3000, 'reduced motion: no waiting');
   await page.keyboard.press('Enter');
   await until(at, 'Chat: storefront · panda');
+  for (const [view, button, close] of [['term', 'Terminal: storefront · panda', 'Close terminal'], ['browser', 'Browser: storefront · panda', 'Close browser']]) {
+    await tabTo(button);
+    await page.keyboard.press('Enter');
+    await until(at, close);
+    await confined(view);
+    await tabTo(close, 'Shift+Tab');
+    await page.keyboard.press('Enter');
+    await until(at, button);
+  }
   assert.deepEqual(errors, []);
 }
 
@@ -418,6 +450,9 @@ async function signOut() {
   await seen(page, '#landing-status', /^You are signed out\./);
   assert.equal(await page.evaluate(() => scrollY), 0);
   await f.locator('.chat-card-opt').first().waitFor(); // the demo was drawn while out of sight
+  const log = f.locator('#chat-log');
+  assert.ok(await log.evaluate(e => e.scrollHeight > e.clientHeight), 'the chat has something to scroll');
+  await until(() => log.evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop < 8), true, 'the first chat does not show the end of its log');
 }
 
 async function outsideLinks() {

@@ -156,9 +156,11 @@
   }
 
   /* ---- a session ---- */
-  function go(s, v) { leave(true); cur = s; view = v; todoOpen = false; ({ chat, term, web })[v](); cards(); D.querySelector('#chat-close, #term-close, #browser-close').focus({ preventScroll: true }); if (v === 'chat' && s.todo && s.working) demo.finish(s); }
+  // The list behind an open view is out of reach: its scrolling is locked by demo.css, its focus here.
+  const lock = on => { D.querySelector('.app').inert = on; };
+  function go(s, v) { leave(true); cur = s; view = v; todoOpen = false; ({ chat, term, web })[v](); lock(true); cards(); D.querySelector('#chat-close, #term-close, #browser-close').focus({ preventScroll: true }); if (v === 'chat' && s.todo && s.working) demo.finish(s); }
   function leave(quiet) {
-    const s = cur, v = view; cur = null; view = ''; D.querySelectorAll('#chat, #term, #browser').forEach(e => e.remove()); D.body.classList.remove('chat-open');
+    const s = cur, v = view; cur = null; view = ''; D.querySelectorAll('#chat, #term, #browser').forEach(e => e.remove()); D.body.classList.remove('chat-open'); lock(false);
     if (!quiet && s) { cards(); (D.querySelector(`[data-${v}="${s.title}"]`) || D.getElementById('search')).focus({ preventScroll: true }); }
   }
   const refresh = s => { cards(); if (cur === s) ({ chat, term, web: () => {} })[view](); };
@@ -254,8 +256,11 @@
   frame.addEventListener('load', () => {
     demo = globalThis.cdashDemo.create({ wait, changed: refresh, named, finished });
     D = frame.contentDocument; root = D.documentElement; root.dataset.theme = 'light'; D.body.style.setProperty('--topbar-h', '72px'); root.classList.add('as-phone'); shell();
-    cur = demo.running.find(s => s.ask); view = 'chat'; chat(); cards(); // starts on a waiting question, without taking the focus
-    box.hidden = false; D.getElementById('chat-log').scrollTop = 1e6; // only once it is drawn: no script or a broken one leaves no empty box
+    cur = demo.running.find(s => s.ask); view = 'chat'; chat(); lock(true); cards(); // starts on a waiting question, without taking the focus
+    box.hidden = false; // only once it is drawn: no script or a broken one leaves no empty box
+    // To the end of the chat. A frame drawn on a hidden page has no size to scroll yet: then once it gets one.
+    const toEnd = () => { const log = D.getElementById('chat-log'); if (log) log.scrollTop = 1e6; };
+    if (frame.clientHeight) toEnd(); else frame.contentWindow.addEventListener('resize', toEnd, { once: true });
     setInterval(() => { for (const s of demo.running) if (s.working) s.since = (s.since || 0) + 1; if (view === 'chat' && cur.working && !cur.ask) D.getElementById('chat-state').textContent = `Working… ${cur.since}s`; }, 1000);
   }, { once: true });
   frame.srcdoc = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/dash.css"><link rel="stylesheet" href="/demo.css"><title>Demo</title>`;
