@@ -152,6 +152,7 @@ About RC Dashboard, from the code:
 - Shizuku gives what `adb shell` can do, through its `rish` command: install and remove apps,
   change settings, tap and take screenshots. Other apps' private data needs root.
 - The agent's browser is not mentioned for Android: untested there.
+- 2026-12-23: Termux now packages Codex 0.180.0 and OpenCode 2.6.7 itself, and the guide uses those.
 
 **New guide, `docs/android.md`**, behind "Set it up on Android": Termux from F-Droid; which
 builds to install, and that they are not official; the app's setup command; Shizuku and

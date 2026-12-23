@@ -367,7 +367,7 @@ The macOS DMG and the Windows installers are unsigned; [On your own device](#on-
 
 **Branding.** RC Dashboard uses the pixel Clawd mascot and S2 broadcast signal. Launcher icons use the fixed ink-and-apricot palette; the header and favicon follow the selected light or dark theme. The editable web sources are **public/icon.svg** and **public/icon-light.svg**. The Tauri icon manifest is **crates/tauri-app/icons/source.json**. Regenerate native assets with the pinned Tauri CLI 2.12.1. Keep the PWA maskable artwork and Android foreground inside their safe regions.
 
-**Screenshots.** `node scripts/screenshots.mjs` regenerates every image in **docs/screenshots** from the real dashboard fed sample data; nothing touches a running agent. It needs Playwright (`npm i --no-save playwright && npx playwright install chromium`). It also writes the landing page's pictures in **crates/relay/page/img**, and `node scripts/check-landing.mjs` checks the landing page in a real browser, or a deployed one when given its address.
+**Screenshots.** `node scripts/screenshots.mjs` regenerates every image in **docs/screenshots** from the real dashboard fed sample data; nothing touches a running agent. It needs Playwright (`npm i --no-save playwright && npx playwright install chromium`). It also writes the landing page's pictures in **crates/relay/page/img**, and `node scripts/check-landing.mjs` checks the landing page, or a deployed one when given its address, in a real browser.
 
 </details>
 

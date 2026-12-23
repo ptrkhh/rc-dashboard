@@ -108,6 +108,9 @@ branch on devices.
 Every visit crosses the operator's connection in and out, the remote browser's
 video included. Visitors share its upload speed.
 
+The landing page's pictures keep fixed names and are kept for a day, by browsers
+and by Cloudflare: after changing one, purge it in Cloudflare or wait a day.
+
 ## Checks at deployment
 
 - `https://<relay-domain>/healthz` says `ok`.
@@ -119,5 +122,6 @@ video included. Visitors share its upload speed.
   working demo.
 - Signing in with Google and with GitHub ends on My computers.
 - `node scripts/check-landing.mjs https://<relay-domain>` passes. It needs
-  Playwright, set up as for `scripts/screenshots.mjs`.
+  Playwright, set up as for `scripts/screenshots.mjs`. It loads the page about 33
+  times, so a slow uplink can fail it.
 - A linked computer left alone stays Online for an hour.

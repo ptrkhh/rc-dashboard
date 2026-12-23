@@ -11,7 +11,7 @@ Agents started by RC Dashboard act without asking for permission. A wrong step i
 - The agent on the phone asks for no password. Android lets apps on the same phone reach each other, so any installed app could drive your agents, and through them whatever Shizuku or root allows.
 - With [Shizuku](#let-the-agents-control-the-phone-shizuku), agents can remove apps, change settings, tap and take screenshots. That means they can act inside any app you are signed in to.
 - Once Termux may read your files (`termux-setup-storage`, used in the Shizuku steps), agents can read and delete your photos and downloads.
-- With [root](#if-your-phone-is-rooted), it includes everything on the phone.
+- With [root](#if-your-phone-is-rooted), agents can do anything on the phone.
 
 Use a spare phone, with no banking apps and without your main account signed in. Install only apps you trust on it.
 
@@ -29,7 +29,7 @@ Get Termux from [F-Droid](https://f-droid.org/en/packages/com.termux/). You can 
 
 Do not use the Google Play version. It cannot run the RC Dashboard agent from its private app directory. If you have it, uninstall it first; this deletes its files.
 
-If Termux shows an error the first time you open it, before you see the `$` prompt, your phone may use 16 KB memory pages. A community project [saw Termux 0.118.3 fail this way](https://github.com/Ameer-Jamal/codex-android#what-you-need) on an Android 17 emulator with such pages.
+If Termux shows an error the first time you open it, before you see the `$` prompt, your phone may use 16 KB memory pages. A community project [saw Termux 0.118.3 fail this way](https://github.com/Ameer-Jamal/codex-android#what-you-need) on an Android 17 emulator with such pages. This guide does not work on such a phone for now. Use another one.
 
 Open Termux and update it. You type each command and press Enter. If it asks a question, pressing Enter keeps the default answer.
 
@@ -47,7 +47,7 @@ It ends back at the `$` prompt with no error.
 
 ## Install the agents
 
-Anthropic, OpenAI and the OpenCode team do not offer Android versions. These builds are made by the community. Install only the agents you want.
+Anthropic, OpenAI and the OpenCode team do not offer Android versions. These builds are made by the community. Install only the agents you want. To use Codex with RC Dashboard 0.14.0 or older, install Claude Code as well.
 
 ### Claude Code
 
@@ -73,7 +73,7 @@ pkg uninstall claude-code-termux
 npm install -g @anthropic-ai/claude-code@2.1.112
 ```
 
-Then start Claude Code, sign in as it asks, and leave it with `/exit`:
+Either way, start Claude Code, sign in as it asks, and leave it with `/exit`:
 
 ```sh
 claude
@@ -143,16 +143,16 @@ The older, well-known [guysoft/opencode-termux](https://github.com/guysoft/openc
 
 1. Download the [Android app](https://github.com/ptrkhh/rc-dashboard/releases/latest/download/cdash-dashboard-android-arm64.apk) and install it. Android asks you to allow installing apps from your browser.
 2. Open it and tap **Use this device**. A window titled **Can't reach the agent** shows a setup command.
-3. Put RC Dashboard and Termux side by side (split-screen). The app must stay on screen: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen.
+3. Put RC Dashboard and Termux side by side (on most phones, open the recent apps, tap an app's icon and choose **Split screen**). The app must stay on screen: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen.
 4. Tap **Copy**, paste into Termux (press and hold, then **Paste**) and press Enter.
 5. If Android asks whether Termux may ignore battery optimisation, allow it. This keeps the agent running.
 6. Back in the app, tap **Try again** if the window is still open. The dashboard appears.
 
-If Termux says it could not reach the app, open RC Dashboard again, copy the command and paste it with the app still on screen. If you closed the window with **X**, open the **⋯** menu and tap **Update the agent** to get it back.
+If Termux says it could not reach the app, open RC Dashboard again, copy the command and paste it with the app still on screen. If you closed the window with **X**, open the **⋯** menu and tap **Update the agent** to get it back. In that window the button reads **Done**, not **Try again**.
 
 The command also makes Termux start the agent whenever you open it. Keep Termux running; after restarting the phone, open Termux once.
 
-Now pick a project and tap **Launch**.
+Now pick a project and tap **Launch**. If the phone has no project yet, clone one in Termux first (`git clone <repository address>`) and pick its folder. Launching in a folder that does not exist fails: RC Dashboard does not create it.
 
 ## Open the phone's sessions from your laptop
 
@@ -178,7 +178,7 @@ Skip this if the agents only need to work on code. [Shizuku](https://shizuku.rik
 
 On Android 10 or earlier you need a computer with Google's [platform tools](https://developer.android.com/tools/releases/platform-tools). Connect the phone with USB debugging on, tap **View command** in Shizuku and run that command on the computer.
 
-Shizuku stops when the phone restarts, or if you turn off Developer options or USB debugging. Start it again. On Android 13 and later, Shizuku can do this by itself when the phone joins a Wi-Fi network you trust. Android turns **Wireless debugging** off when the network changes, so turn it on again before starting Shizuku by hand. [Shizuku's setup guide](https://shizuku.rikka.app/guide/setup/) covers problems with particular phone brands.
+Shizuku stops when the phone restarts, or if you turn off Developer options or USB debugging. Start it again. On Android 13 and later, after a restart Shizuku can start again by itself if the phone is on a Wi-Fi network you trust. Android turns **Wireless debugging** off when the network changes, so turn it on again before starting Shizuku by hand. [Shizuku's setup guide](https://shizuku.rikka.app/guide/setup/) covers problems with particular phone brands.
 
 ### Give Termux the `rish` command
 
@@ -225,7 +225,7 @@ Tell an agent to use `rish` when a task needs the phone, for example: "Use rish 
 
 ## If your phone is rooted
 
-Shizuku can then start directly with root, without pairing. If you do that and allow Termux in Shizuku, `rish` is root: every agent has root, whatever your root manager says. To avoid this, start Shizuku through wireless debugging instead.
+Shizuku can then start directly with root, without pairing. If you do that and allow Termux in Shizuku, `rish` is root: every agent has root, whatever your root manager says. To avoid this, start Shizuku through wireless debugging instead, which needs Android 11 or later. If your Shizuku already runs as root, first take away its root access in your root manager, then restart the phone and start it through wireless debugging. Without the first step it starts as root again by itself.
 
 Separately, if your root manager asks whether Termux may have root, saying yes lets every agent on the phone do anything: read and delete system files and other apps' data, or leave the phone unable to start. Say no unless a task needs it.
 
