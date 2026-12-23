@@ -11,8 +11,11 @@ const landingCss = read('../crates/relay/page/landing.css');
 const bootSrc = read('../crates/relay/page/boot.js');
 const stateSrc = read('../crates/relay/page/state.js');
 const app = read('../crates/relay/page/app.js');
+const landingSrc = read('../crates/relay/page/landing.js');
+const workflow = read('../.github/workflows/native-desktop.yml');
 
 await import('../crates/relay/page/boot.js');
+await import('../crates/relay/page/landing.js');
 await import('../crates/relay/page/state.js');
 const P = globalThis.cdashPage;
 const H = '7d0c5f0e-8f0a-4c1e-9b7a-2f4d6c8e1a3b';
@@ -154,7 +157,7 @@ test('a browser that blocks storage still gets the landing page', () => {
 // ------------------------------------------------------------ the files' shape
 
 test('names, addresses and emails never become markup', () => {
-  for (const [name, src] of [['app.js', app], ['state.js', stateSrc]])
+  for (const [name, src] of [['app.js', app], ['state.js', stateSrc], ['landing.js', landingSrc]])
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(src), name);
 });
 
@@ -173,7 +176,8 @@ test('the page loads its scripts from its own name, in order, with nothing inlin
   assert.ok(at('/boot.js') !== -1 && at('/boot.js') < html.indexOf('</head>'), 'boot.js is the one script in the head');
   assert.ok(html.indexOf('href="/style.css"') < at('/boot.js') && html.indexOf('href="/landing.css"') < at('/boot.js'), 'after both stylesheets');
   assert.ok(at('/vendor/supabase.js') !== -1 && at('/vendor/supabase.js') < at('/state.js') && at('/state.js') < at('/app.js'));
-  assert.equal([...html.matchAll(/<script\b/g)].length, 4);
+  assert.ok(at('/app.js') < at('/landing.js'));
+  assert.equal([...html.matchAll(/<script\b/g)].length, 5);
   assert.ok(![...html.matchAll(/<script\b[^>]*>/g)].some(m => !/\ssrc="\/[^/]/.test(m[0])), 'every script has a src');
   assert.ok(!/<script[^>]*>\s*\S/.test(html.replace(/<script[^>]*><\/script>/g, '')), 'no inline script text');
   assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handler');
@@ -187,7 +191,7 @@ test('the page loads its scripts from its own name, in order, with nothing inlin
 
 test('no origin is named except its own: every host is built from location.host', () => {
   const own = /https:\/\/(?:raw\.githubusercontent\.com|github\.com)\/ptrkhh\/rc-dashboard/g;
-  for (const [name, src] of [['index.html', html], ['app.js', app], ['state.js', stateSrc], ['boot.js', bootSrc], ['style.css', css], ['landing.css', landingCss]])
+  for (const [name, src] of [['index.html', html], ['app.js', app], ['state.js', stateSrc], ['boot.js', bootSrc], ['landing.js', landingSrc], ['style.css', css], ['landing.css', landingCss]])
     assert.ok(!/(?:https?:)?\/\/[A-Za-z0-9]/.test(src.replace(own, '').replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '$1')), `${name} names an origin`);
   assert.ok(!/@import|url\(/i.test(css));
   assert.equal([...landingCss.matchAll(/url\(/g)].length, 1, 'the landing page has one font, and nothing else from elsewhere');
@@ -207,6 +211,72 @@ test('the landing page\'s two message regions come before the page itself, never
   assert.ok(html.indexOf('id="landing-alert"') < before, 'the alert is one of the first two children of body');
   assert.ok(html.indexOf('id="landing-status"') < before, 'the status too, so neither is display:none when text goes in');
   assert.ok(html.includes('<span hidden>Feature</span>'), 'the table\'s hidden heading is still hidden');
+});
+
+// ------------------------------------------------------------ the download button
+
+test('the download button names the visitor\'s system', () => {
+  const see = ['See all downloads', null];
+  for (const [who, ua, touchPoints, [label, file]] of [
+    ['Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 0,
+      ['Download for Windows', 'cdash-tauri-windows-x64.exe']],
+    ['Mac', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15', 0,
+      ['Download for Mac with Apple silicon', 'cdash-tauri-macos-arm64.dmg']],
+    ['Linux', 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0', 0,
+      ['Download for Linux', 'cdash-tauri-linux-x64.AppImage']],
+    ['Android', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36', 5,
+      ['Download for Android', 'cdash-dashboard-android-arm64.apk']],
+    ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1', 5, see],
+    ['iPad', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15', 5, see],
+    ['ChromeOS', 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 0, see],
+    ['empty', '', 0, see],
+  ])
+    assert.deepEqual(globalThis.cdashLanding.downloadFor({ ua, touchPoints }), { label, file }, who);
+});
+
+test('every file on the page is one the release makes', () => {
+  const made = ['x64', 'arm64'].map(a => workflow.replaceAll('${{ matrix.arch }}', a)).join('\n');
+  const linked = [...html.matchAll(/releases\/latest\/download\/([\w.-]+)/g)].map(m => m[1]);
+  const built = [...landingSrc.matchAll(/cdash-[\w-]+\.(?:exe|dmg|AppImage|apk)/g)].map(m => m[0]);
+  assert.ok(linked.length >= 6 && built.length === 4, `${linked} | ${built}`);
+  for (const file of [...linked, ...built]) assert.ok(made.includes(file), file);
+});
+
+/* Runs landing.js once against the two elements it touches. */
+function landing({ ua = '', writeText }) {
+  const releases = 'https://github.com/ptrkhh/rc-dashboard/releases/latest';
+  const download = el('a'); download.href = releases; download.textContent = 'See all downloads';
+  const copy = el('button'); copy.hidden = true; copy.textContent = 'Copy link';
+  const document = { querySelector: s => ({ '#download': download, '#copy': copy })[s] };
+  new Function('document', 'location', 'navigator', landingSrc)(
+    document, { origin: 'https://relay.test' }, { userAgent: ua, maxTouchPoints: 0, clipboard: writeText && { writeText } });
+  return { releases, download, copy };
+}
+
+test('the button leads to the visitor\'s file, or stays the list of all of them', () => {
+  const w = landing({ ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+  assert.equal(w.download.textContent, 'Download for Windows');
+  assert.equal(w.download.href, `${w.releases}/download/cdash-tauri-windows-x64.exe`);
+  const other = landing({});
+  assert.equal(other.download.textContent, 'See all downloads');
+  assert.equal(other.download.href, other.releases);
+});
+
+test('Copy link appears with the script and copies the page\'s own address', async () => {
+  const copied = [];
+  const w = landing({ writeText: async t => void copied.push(t) });
+  assert.equal(w.copy.hidden, false);
+  await w.copy.click();
+  assert.deepEqual(copied, ['https://relay.test/']);
+  assert.equal(w.copy.textContent, 'Copied');
+});
+
+test('a browser that refuses to copy gets the address to read', async () => {
+  for (const writeText of [async () => { throw new Error('denied'); }, undefined]) {
+    const w = landing({ writeText });
+    await w.copy.click();
+    assert.equal(w.copy.textContent, 'https://relay.test/');
+  }
 });
 
 // ------------------------------------------------ app.js against fakes (no network)

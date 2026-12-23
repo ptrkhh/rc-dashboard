@@ -559,6 +559,7 @@ async fn the_page_is_served_on_the_relays_own_name() {
         ("/vendor/supabase.js", "javascript", include_str!("../page/vendor/supabase.js")),
         ("/style.css", "text/css", include_str!("../page/style.css")),
         ("/boot.js", "javascript", include_str!("../page/boot.js")),
+        ("/landing.js", "javascript", include_str!("../page/landing.js")),
         ("/landing.css", "text/css", include_str!("../page/landing.css")),
     ] {
         let (status, headers, body) = v.get("relay.test", path).await;
