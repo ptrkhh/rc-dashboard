@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-/* Regenerates the README screenshots in docs/screenshots/.
+/* Regenerates the README screenshots in docs/screenshots/, and the landing
+   page's pictures in crates/relay/page/img/.
 
    The real dashboard (public/) runs in Chromium with every /api request and
    WebSocket answered here from sample data, so no agent or session is touched.
@@ -9,14 +10,16 @@
 
    PLAYWRIGHT points at another playwright(-core) entry file, CHROME at another
    Chromium. Text renders in the system's fonts; the published shots used Inter
-   as system-ui, Georgia, Cascadia Code and Segoe UI Symbol. */
-import { readFile } from 'node:fs/promises';
+   as system-ui, Gelasio for Georgia, Cascadia Code, and Noto Sans Symbols for
+   the terminal's marks. */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const OUT = join(ROOT, 'docs/screenshots');
+const IMG = join(ROOT, 'crates/relay/page/img');
 // Loopback keeps it a secure context. Nothing needs to listen there: every request is answered below.
 const ORIGIN = 'http://127.0.0.1:23999';
 const NOW = Date.parse('2026-12-01T09:41:00Z');
@@ -28,11 +31,11 @@ const GB = 1048576; // the agent reports KB
 const P = '/home/dev/projects';
 const rc = id => `https://claude.ai/code/session_${id}`;
 const RUNNING = [
-  { name: 'cdash-storefront-otter', displayName: '[Claude] storefront · otter', dir: `${P}/storefront`, sid: 'f3a1c2d4-5b6e-4f70-8a91-b2c3d4e5f601',
+  { name: 'cdash-storefront-panda', displayName: '[Claude] storefront · panda', dir: `${P}/storefront`, sid: 'f3a1c2d4-5b6e-4f70-8a91-b2c3d4e5f601',
     model: 'opus', effort: 'high', git: { branch: 'feat/checkout', dirty: 3 }, uptimeSec: 2580, working: true, chat: true, browser: true,
-    rcLink: rc('01StorefrontOtter'), lastMessage: 'Postcode validation is in. Running the checkout tests before I touch the payment step.' },
-  { name: 'cdash-mobile-koala', displayName: '[Claude] mobile-app · koala', dir: `${P}/mobile-app`, sid: '7d2e9f10-3a4b-4c5d-9e6f-0a1b2c3d4e5f',
-    model: 'sonnet', effort: 'medium', git: { branch: 'offline-drafts' }, uptimeSec: 1140, working: false, chat: true,
+    rcLink: rc('01StorefrontPanda'), lastMessage: 'Postcode validation is in. Running the checkout tests before I touch the payment step.' },
+  { name: 'cdash-mobile-koala', displayName: '[OpenCode] mobile-app · koala', provider: 'opencode', nativeTerminal: true, dir: `${P}/mobile-app`, sid: '7d2e9f10-3a4b-4c5d-9e6f-0a1b2c3d4e5f',
+    model: 'opencode/big-pickle', git: { branch: 'offline-drafts' }, uptimeSec: 1140, working: false, chat: true,
     rcLink: rc('01MobileAppKoala'), lastMessage: 'Drafts only live in memory today. Where should offline drafts be stored? I need your call before I build sync.' },
   { name: 'cdash-api-fox', displayName: '[Codex] api-gateway · fox', dir: `${P}/api-gateway`, sid: '0193a8e2-7c41-7d10-b2f4-9e8d7c6b5a40', provider: 'codex', nativeTerminal: true,
     model: 'gpt-6.1-sol', effort: 'high', git: { branch: 'main', ahead: 2 }, uptimeSec: 4380, working: true, chat: true,
@@ -42,22 +45,22 @@ const past = (displayName, dir, model, effort, modelId, branch, hoursAgo, summar
   ({ displayName, sid: `${dir}-${hoursAgo}`, dir: `${P}/${dir}`, model, effort, modelId, branch, ts: ago(hoursAgo * 60), summary, prompts: [], ...extra });
 // Summaries follow the agent's format: four sentences, on the goal, the work, the status and what is next.
 const PINNED = [
-  past('[Claude] storefront · heron', 'storefront', 'opus', 'high', 'opus', 'release/2.4', 26,
+  past('[Claude] storefront · Ship release 2.4', 'storefront', 'opus', 'high', 'opus', 'release/2.4', 26,
     'Prepare release 2.4 of the storefront app, covering payments, emailed receipts, analytics events and the listings for both app stores. Finished and merged payments, receipts and analytics events, then set up the release branch to build signed packages for both stores. Latest result: the release candidate passed the full test suite and a manual checkout on two phones, but the store screenshots are still missing. Awaiting team approval of the final build before capturing new store screenshots and submitting the release for review.'),
 ];
 const RESUMABLE = [
-  past('[Claude] docs-site · lynx', 'docs-site', 'sonnet', 'medium', 'sonnet', 'main', 3,
+  past('[Claude] docs-site · Easier start guide', 'docs-site', 'sonnet', 'medium', 'sonnet', 'main', 3,
     'Make the documentation site friendlier for newcomers, focusing on the getting-started guide and the code examples across every page. Rewrote the guide around a five-minute first project and added a copy button with keyboard support to every code block. The site builds cleanly and all link checks pass locally, but nobody has read the new guide on a phone yet. Check the guide on a phone, replace the outdated install screenshots, then publish the updated site.'),
-  past('[OpenCode] infra · moose', 'infra', 'opencode/big-pickle', null, 'opencode:opencode/big-pickle', null, 5,
+  past('[OpenCode] infra · Staging to Postgres 17', 'infra', 'opencode/big-pickle', null, 'opencode:opencode/big-pickle', null, 5,
     'Move the staging database from Postgres 15 to 17 without losing data or breaking the nightly reporting jobs that read from it. Wrote a dump-and-restore migration script, added a version check to the deploy pipeline and documented a rollback runbook. Staging now runs Postgres 17 and one nightly reporting run has passed, but production has not been migrated yet. Awaiting a production migration window; rehearse the rollback runbook on a fresh staging copy before then.',
     { variant: 'default' }),
-  past('[Codex] api-gateway · wolf', 'api-gateway', 'gpt-6.1-sol', 'medium', 'codex:gpt-6.1-sol', 'main', 20,
+  past('[Codex] api-gateway · One login check', 'api-gateway', 'gpt-6.1-sol', 'medium', 'codex:gpt-6.1-sol', 'main', 20,
     'Simplify authentication in the API gateway so every route reads the signed-in user the same way instead of checking tokens itself. Moved token checks from individual handlers into one middleware and switched twelve routes to read the user from the request context. Unit and contract tests pass locally, but the load test against the staging gateway has not been run yet. Run the staging load test, then delete the old per-route token helper if latency looks normal.'),
-  past('[Claude] mobile-app · panda', 'mobile-app', 'opus', 'xhigh', 'opus', 'main', 28,
+  past('[Claude] mobile-app · Camera crash on Android 15', 'mobile-app', 'opus', 'xhigh', 'opus', 'main', 28,
     'Fix the Android 15 crash that happens when people open the camera after denying camera access in the system settings. Made the camera screen check permission before starting the preview and explain the problem, with a button that opens the app settings. Latest result: a regression test reproduces the original crash and now passes, but the fix was only checked on an Android 15 emulator. Confirm the fix on a physical Android 15 phone before it goes into the next beta.'),
-  past('[Claude] storefront · finch', 'storefront', 'haiku', 'low', 'haiku', 'main', 50,
+  past('[Claude] storefront · Faster home page', 'storefront', 'haiku', 'low', 'haiku', 'main', 50,
     'Speed up the storefront home page, which loaded slowly on phones because product photos were stored at full resolution. Product photos are now resized and compressed on upload, and a one-off background job reprocessed every existing photo. The home page loads about 40% faster in local Lighthouse runs, but no real-user metrics have been collected yet. No further action was agreed beyond watching real-user load times after the next deploy.'),
-  past('[Codex] data-pipeline · bison', 'data-pipeline', 'gpt-6.1-sol', 'low', 'codex:gpt-6.1-sol', 'main', 70,
+  past('[Codex] data-pipeline · Keep failed exports', 'data-pipeline', 'gpt-6.1-sol', 'low', 'codex:gpt-6.1-sol', 'main', 70,
     'Stop the nightly export from silently dropping batches whenever the warehouse connection times out under heavy load. Failed batches now retry three times with backoff, and anything still failing lands in a dead-letter table with its error. Latest result: the retry path passes its tests and survived two simulated timeouts locally, but it has not seen production traffic. Watch the first three production runs and alert the data team if the dead-letter table grows.'),
 ];
 const SESSIONS = {
@@ -79,7 +82,7 @@ const SESSIONS = {
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const claude = (value, label) => ({ value, label, model: `claude-${value}`, efforts: EFFORTS, defaultEffort: 'medium' });
 const MODELS = [
-  claude('opus', 'Claude Opus 5.5'), claude('sonnet', 'Claude Sonnet 5.5'), claude('haiku', 'Claude Haiku 5.5'), claude('fable', 'Claude Fable 5.1'),
+  claude('opus', 'Claude Opus 5.6'), claude('sonnet', 'Claude Sonnet 5.6'), claude('haiku', 'Claude Haiku 5.5'), claude('fable', 'Claude Fable 5.2'),
   { value: 'codex:gpt-6.1-sol', model: 'gpt-6.1-sol', label: 'Codex: GPT-6.1-Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
   { value: 'opencode:opencode/big-pickle', model: 'opencode/big-pickle', label: 'OpenCode: Big Pickle', provider: 'opencode', variants: [], defaultVariant: null },
 ];
@@ -95,7 +98,7 @@ const done = (id, content) => ({ type: 'user', message: { content: [{ type: 'too
 const file = f => `${P}/storefront/src/checkout/${f}`;
 
 const CHATS = {
-  'cdash-storefront-otter': {
+  'cdash-storefront-panda': {
     events: [
       user('What’s left before checkout v2 can ship?', 14),
       say('Three things: postcode validation, Apple Pay on Safari, and a test for expired cards. Want me to start with validation?', 13),
@@ -142,7 +145,7 @@ const CHATS = {
       call('k3', 'Read', { file_path: `${P}/mobile-app/src/editor/drafts.ts` }, 8), done('k3', '…'),
       say('Drafts only live in memory right now, so they vanish when the app closes. Before I build sync I need one decision from you.', 7),
     ],
-    state: { waiting: true, settings: { model: 'claude-sonnet-5-5', effort: 'medium' },
+    state: { waiting: true, settings: { model: 'opencode/big-pickle' },
       asks: [{ id: 'ask1', kind: 'question', questions: [{
         id: 'storage', header: 'Offline drafts', question: 'Where should drafts be stored while the phone is offline?', other: true,
         options: [
@@ -331,14 +334,18 @@ const phone = (png, w) => `<div class="phone" style="--p:${w}px"><div class="scr
 /* ---------- Shots ---------- */
 const BELL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
 const DESKTOP = { width: 1280, height: 860 };
-const STREAM = { width: DESKTOP.width, height: DESKTOP.height - 101 }; // the Browser view's stage: the window minus its title bar and tabs (the key row is touch-only)
+let STREAM = { width: DESKTOP.width, height: DESKTOP.height - 101 }; // the Browser view's stage, guessed here and measured below once the view is open
 const PHONE = { width: 430, height: 932 };
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
-const streamPage = await browser.newPage({ viewport: STREAM });
-await streamPage.setContent(CHECKOUT_PAGE);
-const jpeg = await streamPage.screenshot({ type: 'jpeg', quality: 92 });
-await streamPage.close();
+const shootStream = async viewport => {
+  const page = await browser.newPage({ viewport });
+  await page.setContent(CHECKOUT_PAGE);
+  const jpeg = await page.screenshot({ type: 'jpeg', quality: 92 });
+  await page.close();
+  return jpeg;
+};
+let jpeg = await shootStream(STREAM);
 
 async function dashboard({ viewport, dark = false }) {
   const context = await browser.newContext({
@@ -370,6 +377,22 @@ async function openChat(page, name) {
   await page.waitForTimeout(1200);
 }
 
+{
+  // The Browser view's stage decides the stream's frame: measure it with the
+  // view open, and take the picture at the stage's own size, so it fills it.
+  const page = await dashboard({ viewport: DESKTOP });
+  await page.click('[data-browser="cdash-storefront-panda"]');
+  await page.waitForSelector('#browser-screen[src]');
+  await settle(page);
+  STREAM = await page.evaluate(() => {
+    const s = document.querySelector('#browser-stage');
+    return { width: s.clientWidth, height: s.clientHeight };
+  });
+  await page.context().close();
+  jpeg = await shootStream(STREAM);
+  console.log('stage', `${STREAM.width}x${STREAM.height}`);
+}
+
 const shots = {};
 for (const dark of [false, true]) {
   const page = await dashboard({ viewport: DESKTOP, dark });
@@ -377,7 +400,7 @@ for (const dark of [false, true]) {
   shots[dark ? 'deskDark' : 'desk'] = await shoot(page);
   await page.context().close();
   const phonePage = await dashboard({ viewport: PHONE, dark });
-  await openChat(phonePage, 'cdash-storefront-otter');
+  await openChat(phonePage, 'cdash-storefront-panda');
   shots[dark ? 'chatWorkDark' : 'chatWork'] = await shoot(phonePage);
   await phonePage.context().close();
 }
@@ -390,19 +413,20 @@ for (const dark of [false, true]) {
   shots.launch = await shoot(page);
   await page.keyboard.press('Escape');
   await openChat(page, 'cdash-mobile-koala');
+  await page.waitForSelector('.chat-card-q'); // the question card, which the phone's chat picture shows
   await page.click('.chat-card-opt >> nth=0');
   await settle(page);
   shots.ask = await shoot(page);
   await page.evaluate(() => history.back());
   await page.waitForSelector('#chat', { state: 'hidden' });
-  await page.click('[data-term="cdash-storefront-otter"]');
+  await page.click('[data-term="cdash-storefront-panda"]');
   await page.waitForTimeout(1000);
   shots.term = await shoot(page);
   await page.context().close();
 }
 {
   const page = await dashboard({ viewport: DESKTOP });
-  await page.click('[data-browser="cdash-storefront-otter"]');
+  await page.click('[data-browser="cdash-storefront-panda"]');
   await page.waitForSelector('#browser-screen[src]');
   await settle(page);
   shots.browser = await shoot(page);
@@ -420,13 +444,57 @@ for (const dark of [false, true]) {
   await settle(page);
   const box = await page.locator('section:has(#resumable)').boundingBox();
   shots.resumable = await shoot(page, { fullPage: true, clip: { x: 0, y: box.y - 28, width: DESKTOP.width, height: box.height + 48 } });
+  // The landing page's history picture: one row of the three, 14 px of margin
+  // around it — and only 10 below, so the next row's cards stay out.
+  const cards = await page.evaluate(() => [...document.querySelectorAll('#resumable .session')].slice(0, 3)
+    .map(e => { const r = e.getBoundingClientRect(); return [r.left + scrollX, r.top + scrollY, r.width, r.height]; }));
+  const [x, y] = cards[0];
+  shots.history = await shoot(page, { fullPage: true, clip: { x: x - 14, y: y - 14, width: cards[2][0] + cards[2][2] - x + 28, height: Math.max(...cards.map(c => c[3])) + 24 } });
   await page.context().close();
+}
+{
+  // The landing page's desktop scene, at the two viewports it ships in: the
+  // plain dashboard, no frame, its list scrolled to the running sessions and
+  // storefront's chat open beside them.
+  const scene = async viewport => {
+    const page = await dashboard({ viewport });
+    await openChat(page, 'cdash-storefront-panda');
+    await settle(page);
+    await page.evaluate(() => { const y = document.querySelector('section:has(#running)').getBoundingClientRect().top + scrollY; scrollTo(0, y - 96); });
+    await settle(page);
+    const shot = await shoot(page);
+    await page.context().close();
+    return shot;
+  };
+  shots.desktop = await scene({ width: 1280, height: 800 });
+  shots.share = await scene({ width: 1200, height: 630 });
 }
 
 /* ---------- Compose and write ---------- */
 const sheet = await browser.newPage({ deviceScaleFactor: 1.5, viewport: { width: 1700, height: 1400 } });
-async function compose(file, body) {
-  await sheet.setContent(`<!doctype html><style>${CHROME_CSS}</style><div class="stage">${body}</div>`);
+await mkdir(IMG, { recursive: true });
+// The sheet page's canvas writes WebP, so the script needs no image tool.
+async function toWebp(png) {
+  const url = await sheet.evaluate(async b64 => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    c.getContext('2d').drawImage(img, 0, 0);
+    return c.toDataURL('image/webp', .82);
+  }, png.toString('base64'));
+  return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
+}
+async function write(file, png) {
+  const webp = file.endsWith('.webp');
+  await writeFile(webp ? join(IMG, file) : join(OUT, file), webp ? await toWebp(png) : png);
+  console.log('wrote', file);
+}
+async function compose(file, body, flat = false) {
+  // flat cuts to the frame's edge: no stage padding, no shadow around the frame.
+  const css = CHROME_CSS + (flat ? '\n  .stage { padding: 0; } .stage .win, .stage .phone { box-shadow: none; }' : '');
+  await sheet.setContent(`<!doctype html><style>${css}</style><div class="stage">${body}</div>`);
   await sheet.evaluate(async () => {
     await Promise.all([...document.images].map(i => i.decode()));
     for (const s of document.querySelectorAll('.screen')) {
@@ -436,8 +504,7 @@ async function compose(file, body) {
       Object.assign(s.querySelector('.status').style, { background: `rgb(${r},${g},${b})`, color: r * .3 + g * .59 + b * .11 > 140 ? '#1f1e1d' : '#f4f2ec' });
     }
   });
-  await sheet.locator('.stage').screenshot({ path: join(OUT, file), omitBackground: true });
-  console.log('wrote', file);
+  await write(file, await sheet.locator('.stage').screenshot({ omitBackground: true }));
 }
 const hero = (desk, chat, bar) =>
   `<div style="padding:0 180px 120px 0">${win(desk, 1180, bar)}</div><div class="over">${phone(chat, 330)}</div>`;
@@ -446,7 +513,25 @@ await compose('hero-dark.png', hero(shots.deskDark, shots.chatWorkDark, '#2b2a27
 await compose('phone-launch.png', phone(shots.launch, 360));
 await compose('phone-chat.png', phone(shots.ask, 360));
 await compose('phone-terminal.png', phone(shots.term, 360));
+await compose('terminal.webp', phone(shots.term, 360), true);
 await compose('browser-view.png', win(shots.browser, 1180, '#e4e1d8'));
+await compose('browser.webp', win(shots.browser, 1180, '#e4e1d8'), true);
 await compose('folder-picker.png', win(shots.picker, 1180, '#e4e1d8'));
 await compose('resumable.png', win(shots.resumable, 1180, '#e4e1d8'));
+await write('desktop.webp', shots.desktop);
+await write('history.webp', shots.history);
+{
+  // The share picture: the 1200x630 scene drawn down to its own pixels.
+  const png = await sheet.evaluate(async b64 => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = 1200; c.height = 630;
+    c.getContext('2d').drawImage(img, 0, 0, 1200, 630);
+    return c.toDataURL('image/png');
+  }, shots.share.toString('base64'));
+  await writeFile(join(OUT, 'share.png'), Buffer.from(png.slice(png.indexOf(',') + 1), 'base64'));
+  console.log('wrote', 'share.png');
+}
 await browser.close();

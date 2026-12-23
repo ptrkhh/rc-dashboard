@@ -20,7 +20,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
-  <img src="docs/screenshots/hero-light.png" alt="The dashboard on a desktop with Claude Code and Codex sessions running, and the chat of one session open on a phone">
+  <img src="docs/screenshots/hero-light.png" alt="The dashboard on a desktop with Claude Code, OpenCode and Codex sessions running, and the chat of one session open on a phone">
 </picture>
 
 ## Why RC Dashboard
