@@ -174,7 +174,8 @@ every feature below, the effort dropdown included.
 not take the focus when the page loads. When the visitor answers, `mobile-app · koala` becomes
 `mobile-app · Save posts offline`, the aside says "Bye, koala. That session has a real name
 now.", and the caption drops the question. Any demo session does this after three messages.
-Animals come from the app's own list of 32: "otter" and most others in v8 were not on it. Closing the chat shows the full session list.
+Animals come from the app's own list of 32: "otter" and most others in v8 were not on it.
+Closing the chat shows the full session list.
 
 What works in it:
 
