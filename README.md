@@ -118,7 +118,7 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access. The
 
 **Standalone agent.** For a Linux host you manage yourself, without a container.
 
-1. Install **tmux** and at least one agent CLI, and sign in to it. Node.js 22 or later adds conversation summaries.
+1. Install **tmux** and at least one agent CLI, and sign in to it. Codex (0.162.1 or later) and OpenCode (2.1.4 or later) also need **Node.js 22** or later; with Claude Code, Node.js adds conversation summaries.
 2. Download `cdash-agent-linux-x86_64` or `cdash-agent-linux-aarch64` from the [latest release](https://github.com/ptrkhh/rc-dashboard/releases/latest) and run it:
 
    ```sh
@@ -226,7 +226,7 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 
 **Android security.** Android apps share loopback access, and the local agent can control coding sessions. Use it on a phone where you trust the installed apps.
 
-**From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
+**From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for Codex, OpenCode and conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
 
 </details>
 
@@ -332,7 +332,7 @@ What Claude Code, Codex or OpenCode copies while Terminal is open goes to the cl
 
 **Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. Your code, tools and environment stay on the host; keep it on and reachable while you work remotely. A Claude Code card whose Remote Control link has not arrived 30 seconds after launch says the link is unavailable instead of waiting; Chat and Terminal still work. External sessions without a Claude link show instructions instead: run `/remote-control` in that session's original terminal, and the card shows **Open in Claude** once the CLI publishes its link.
 
-The cloud button in the top bar turns Remote Control off for the host, on every device: new and resumed sessions are then not registered with claude.ai, and **Open in Claude** and its link notices are hidden. Sessions already running stay registered until they are restarted. A Codex session started before Terminal was available for Codex keeps its link, because it has no other control.
+The cloud button in the **⋯** menu turns Remote Control off for the host, on every device: new and resumed sessions are then not registered with claude.ai, and **Open in Claude** and its link notices are hidden. Sessions already running stay registered until they are restarted. A Codex session started before Terminal was available for Codex keeps its link, because it has no other control. While Claude Code is not installed or not signed in on the host, the button shows off and says why.
 
 **Claude Code sessions.** Choose a model and effort level when launching or resuming. When the Claude account supports usage lookup, meters use the same undocumented OAuth endpoint as the CLI; that endpoint may change. Missing credentials hide usage meters without blocking session controls.
 
