@@ -35,7 +35,19 @@
       <img class="brand-light" src="icon-light.svg" width="28" height="28" alt="">
       <img class="brand-dark" src="icon.svg" width="28" height="28" alt="">
       <span>RC Dashboard</span>
+      <button id="server" type="button" aria-expanded="false" aria-controls="panel" hidden><span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     </h1>
+    <!-- After the name, so that Tab goes from it into the panel (home/panel.js). -->
+    <div id="panel">
+      <div id="panel-veil"></div>
+      <div class="p-fold">
+        <div class="p-in">
+          <nav id="panel-servers" aria-label="Servers" hidden><h2>Servers</h2><div></div></nav>
+          <div id="panel-usage"></div>
+        </div>
+        <button class="p-grab" type="button" aria-label="Close"></button>
+      </div>
+    </div>
     <div class="tabs-wrap"><div id="tabs" role="tablist" aria-label="Projects"></div><div id="edges"></div></div>
     <div id="find" role="search" hidden>
       <input type="search" id="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off">
@@ -354,6 +366,7 @@
 <script src="home/html.js"></script>
 <script src="home/live.js"></script>
 <script src="home/popup.js"></script>
+<script src="home/panel.js"></script>
 <script src="home/home.js"></script>
 <script src="remote.js"></script>
 <script src="servers.js"></script>

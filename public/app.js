@@ -384,20 +384,6 @@ async function api(path, body, signal) {
   return data;
 }
 
-// Three significant figures at most: 410 MB, 13.4 GB, 612 GB, 3.3 TB.
-const fmtKb = k => { const u = k >= 1073741824 ? [1073741824, 'TB'] : k >= 1048576 ? [1048576, 'GB'] : [1024, 'MB']; const v = k / u[0]; return `${v >= 100 || u[1] === 'MB' ? Math.round(v) : +v.toFixed(1)} ${u[1]}`; };
-const fmtReset = iso => { const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
-
-// `level` colours the meter when fullness is not the worry (a battery is fine at 100%).
-function statTile({ label, value, pct, sub, title, level = pct }) {
-  const cls = level == null ? '' : level >= 90 ? 'crit' : level >= 75 ? 'warn' : '';
-  const meter = pct == null ? ''
-    : `<div class="meter"><div class="meter-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>`;
-  const caption = sub ? `<div class="stat-sub">${esc(sub)}</div>` : '';
-  const tip = title ? ` title="${esc(title)}"` : '';
-  return `<div class="stat"${tip}><div class="stat-top"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>${meter}${caption}</div>`;
-}
-
 let listed = false; // a session list has arrived (render sets it; `polled` also counts failures)
 let lastRunning = []; // the last poll's running sessions, for the chat header's Claude link
 let lastStats = null; // the last poll's stats, for the chat's usage sheet
@@ -473,36 +459,9 @@ async function findMore(most) {
   return err;
 }
 
-// Not on the page for now: the panel under the title takes them.
-function statsHtml(st) {
-  const hardwareTiles = [
-    ...(Number.isFinite(st.cpuPct) ? [{ label: 'CPU', value: `${st.cpuPct}<span class="unit">%</span>`, pct: st.cpuPct }] : []),
-    { label: 'RAM', value: `${fmtKb(st.ramUsedKb)}<span class="unit"> / ${fmtKb(st.ramTotalKb)}</span>`, pct: st.ramTotalKb ? Math.round(st.ramUsedKb / st.ramTotalKb * 100) : null },
-    ...st.disks.map(x => ({ label: `Disk ${esc(x.mount)}`, value: `${fmtKb(x.freeKb)}<span class="unit"> free</span>`, pct: x.totalKb ? Math.round((x.totalKb - x.freeKb) / x.totalKb * 100) : null })),
-    ...(Number.isFinite(st.battery?.pct) && st.battery.pct >= 0 && st.battery.pct <= 100 && typeof st.battery.plugged === 'boolean' ? [{
-      label: 'Battery', value: `${st.battery.pct}<span class="unit">%</span>`,
-      pct: st.battery.pct,
-      level: st.battery.plugged ? 0 : 100 - st.battery.pct, // only a draining battery warns
-      sub: st.battery.plugged ? 'Plugged in' : 'Unplugged',
-    }] : []),
-  ];
-  // Absent for API-key users and until the first background refresh lands.
-  const usageTiles = [
-    ...(st.claudeUsage || []).map(u => ({ ...u, short: `Claude ${u.short}`, long: `Claude: ${u.long}` })),
-    ...(st.codexUsage || []),
-  ].map(u => ({
-    label: esc(u.short),
-    value: `${u.pct}<span class="unit">% used</span>`,
-    pct: u.pct,
-    sub: u.resetsAt ? `Resets ${fmtReset(u.resetsAt)}` : null,
-    title: u.long,
-  }));
-  return [hardwareTiles, usageTiles].filter(row => row.length)
-    .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
-}
-
 function render(d) {
   lastStats = d.stats;
+  cdashPanel.stats(d.stats);
   lastRunning = d.running;
   for (const s of d.running) delete picks[s.sid]; // resumed with them, or elsewhere without
   listed = true;
@@ -2075,7 +2034,7 @@ $('#setup-copy').onclick = async () => {
   }
 };
 
-const over = () => term || browserView || $('dialog[open]'); // whether anything lies on top
+const over = () => term || browserView || $('dialog[open], #panel.on'); // whether anything lies on top
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));

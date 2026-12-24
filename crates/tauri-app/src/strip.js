@@ -1,8 +1,8 @@
 /* The server tabs, so there is always a way between the person's computers:
-   in a dashboard's header (.topbar-actions) when the page has one, else a dark
-   "‹ Servers" bar on top of the page. The app runs it after each page load,
-   with the placeholder on the last line replaced by the strip's data as a
-   JSON string. */
+   in the panel under the dashboard's title (public/home/panel.js), in the
+   header (.topbar-actions) of an older dashboard, else in a dark "‹ Servers"
+   bar on top of the page. The app runs it after each page load, with the
+   placeholder on the last line replaced by the strip's data as a JSON string. */
 (function (cdash) {
   const bundled = cdash.bundled;
 
@@ -42,6 +42,7 @@
     'background:#1f2937;color:#e5e7eb}a{color:#93c5fd;text-decoration:none}a:focus-visible{outline:2px solid #93c5fd}';
 
   function add() {
+    if (globalThis.cdashPanel) return globalThis.cdashPanel.servers(cdash);
     if (document.getElementById('cdash-strip')) return;
     const actions = document.querySelector('header.topbar')?.querySelector(':scope > .topbar-actions');
     if (actions && !cdash.tabs.length) return; // a dashboard with no tabs gets nothing, as today

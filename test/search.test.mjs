@@ -13,7 +13,7 @@ const context = {
   $: selector => nodes[selector] ||= { innerHTML: '' },
   esc: s => s,
   poll: () => { pollCount++; },
-  cdashHome: { update: d => painted.push(d) },
+  cdashHome: { update: d => painted.push(d) }, cdashPanel: { stats() {} },
   retitleOverlays() {}, paintRemoteControl() {},
   query: '', findLimit: 20,
 };

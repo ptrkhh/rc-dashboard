@@ -1391,6 +1391,189 @@ async function pastMenus() {
   assert.deepEqual(page.errors, []);
 }
 
+/* ---------- The panel under the title ---------- */
+const STRIP = await readFile(join(ROOT, 'crates/tauri-app/src/strip.js'), 'utf8');
+const SERVERS = ['Desktop', 'Laptop', 'A server with a name that is longer than a phone is wide, and then some', 'Build box', 'Old tower', 'Phone'];
+// What the app runs after each page load. An `older` one does not know the panel, and draws its tabs into the header.
+const app = (page, count, older) => page.evaluate(([code, older]) => {
+  const panel = window.cdashPanel;
+  if (older) delete window.cdashPanel;
+  try { (0, eval)(code); } finally { window.cdashPanel = panel; }
+}, [STRIP.replace('__CDASH__', JSON.stringify({ bundled: `${ORIGIN}/`, tabs: SERVERS.slice(0, count).map((name, i) => ({ id: i ? `s${i}` : 'local', name })), current: count ? 'local' : null })), older]);
+const FULL = { ...stats, battery: { pct: 84, plugged: true }, disks: [{ mount: '/', freeKb: 612e6, totalKb: 1e9 }, { mount: '/data', freeKb: 1e6, totalKb: 1e9 }], claudeUsage: ['Session', 'Week', 'Opus'].map((short, i) => ({ short, long: short, pct: 34 + 30 * i, resetsAt: new Date(NOW + (i ? i * DAY : 130) * 60_000).toISOString() })), codexUsage: ['Session', 'Week'].map(short => ({ short: `Codex ${short}`, long: short, pct: 8 })) };
+const isOpen = page => page.locator('#server').getAttribute('aria-expanded').then(on => on === 'true');
+const box = (page, s) => page.locator(s).evaluate(e => { const { left, top, right, bottom } = e.getBoundingClientRect(); return { left, top, right, bottom, high: Math.round(bottom - top) }; });
+const still2 = page => page.evaluate(() => Promise.all(document.getAnimations({ subtree: true }).filter(a => a.effect.getComputedTiming().iterations === 1).map(a => a.finished.catch(() => {}))));
+// One finger that goes down at the first point and over the others, 16 ms each by its own clock. It stays there, unless it is let `go`.
+async function drag(page, points, { go = true } = {}) {
+  const cdp = page.cdp ||= await page.context().newCDPSession(page);
+  let timestamp = Date.now() / 1000;
+  page.touches = (type, ...at) => cdp.send('Input.dispatchTouchEvent', { type, timestamp: timestamp += 0.016, touchPoints: at.map(([x, y], i) => ({ x, y, id: i + 1 })) });
+  await page.touches('touchStart', points[0]);
+  for (const p of points.slice(1)) { await page.touches('touchMove', p); await page.evaluate(() => new Promise(requestAnimationFrame)); }
+  if (go) await page.touches('touchEnd');
+}
+const line = (x, from, to, step) => Array.from({ length: Math.floor(Math.abs(to - from) / step) + 1 }, (_, i) => [x, from + Math.sign(to - from) * step * i]);
+
+/* With real touches on a phone: under the finger, and where it goes when that lets go. */
+async function pulls() {
+  const page = await open(390, { data: { ...DAYS.usual, stats: FULL } }), lift = () => page.touches('touchEnd'), high = async () => (await box(page, '.p-fold')).high;
+  await app(page, 3);
+  const TOP = 54, steps = () => page.evaluate(() => history.length), before = await steps();
+  await page.evaluate(() => { window.sameLoad = true; });
+  // Slowly, on the name itself.
+  await drag(page, [...line(80, 28, 48, 4), ...line(80, 60, 180, 20), ...line(80, 182, 188, 2)], { go: false });
+  const pulled = await high(), handle = await box(page, '.p-grab');
+  assert.ok(pulled >= 138 && pulled <= 154, `a finger 160 px down has pulled out ${pulled}`);  // the browser keeps the first 15 px to itself
+  assert.ok(Math.abs(handle.bottom - (TOP + pulled)) <= 1, 'the handle stands at the lower edge');
+  assert.ok((await box(page, '#panel-servers a >> nth=0')).bottom <= handle.top, 'a short pull shows the first server');
+  assert.equal(await isOpen(page), false);
+  const full = await page.locator('.p-fold').evaluate(e => { const was = e.style.height; e.style.height = ''; const all = e.offsetHeight; e.style.height = was; return all; });
+  await lift(); await still2(page);
+  assert.deepEqual([await isOpen(page), await high(), await steps()], [pulled / full > 0.25, pulled / full > 0.25 ? full : 0, before + (pulled / full > 0.25)], `let go at ${pulled} of ${full}`);
+  if (await isOpen(page)) { await page.goBack(); await still2(page); }
+  // Let go early, up again in the middle, and a flick.
+  await drag(page, [...line(80, 28, 78, 10), ...line(80, 80, 88, 2)]); await still2(page);
+  assert.deepEqual([await isOpen(page), await high()], [false, 0], 'let go early it rolls back');
+  await drag(page, [...line(200, 28, 588, 80), ...line(200, 588, 68, 40), [200, 66]]); await still2(page);
+  assert.deepEqual([await isOpen(page), await high()], [false, 0], 'pushed up again it stays closed');
+  const found = page.locator('#find-open'), { x, y } = await found.boundingBox();
+  await drag(page, [[x + 22, y + 22], [x + 22, y + 40], [x + 22, y + 70]]); await still2(page);
+  assert.deepEqual([await isOpen(page), await high(), await page.locator('#find').isVisible()], [true, full, false], 'a flick opens it, and the button under it is not tapped');
+  // Pushing up closes it: from its middle, and by its handle.
+  const middle = Math.min(500, TOP + full - 60);
+  await page.locator('.p-in').evaluate(e => { e.scrollTop = e.scrollHeight; });
+  await drag(page, line(200, middle, middle - 200, 40)); await still2(page);
+  assert.deepEqual([await isOpen(page), await high()], [false, 0], 'pushed up');
+  await until(() => page.evaluate(() => 'panel' in history.state), false, 'its step has gone');
+  await found.tap();
+  await until(() => page.locator('#find').isVisible(), true, 'a tap on Search is still one');
+  await page.goBack();
+  await page.locator('#server').tap(); await still2(page);
+  assert.equal(await isOpen(page), true, 'a tap on the name');
+  await drag(page, line(195, TOP + full - 17, TOP + full - 17 - full * 0.6, 50)); await still2(page);
+  assert.equal(await isOpen(page), false, 'by its handle');
+  // A second finger, and a turned phone.
+  for (const [how, stop] of [['a second finger', () => page.touches('touchStart', [80, 88], [200, 400])], ['a turned phone', () => page.setViewportSize({ width: 844, height: 390 })], ['a cancelled touch', () => page.touches('touchCancel')]]) {
+    await drag(page, line(80, 28, 88, 12), { go: false });
+    await stop(); await still2(page);
+    await until(high, 0, `${how} leaves it closed`);
+    if (how !== 'a cancelled touch') await lift();
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
+  assert.deepEqual([await page.evaluate(() => window.sameLoad), page.errors], [true, []], 'the page was not loaded again');
+}
+
+/* By the name, with a mouse, a finger or a key, and the ways out. */
+async function panelOpens(width, height) {
+  const page = await open(width, { height, data: { ...DAYS.usual, stats: FULL } }), name = page.locator('#server'), hit = l => (width < 700 ? l.tap() : l.click());
+  const closed = async how => { await until(() => isOpen(page), false, how); await still2(page); assert.equal((await box(page, '.p-fold')).high, 0, how); await until(() => focus(page), 'server', `${how}: the name has the focus`); await until(() => page.evaluate(() => 'panel' in history.state), false, `${how}: no step is left`); };
+  assert.match(await page.locator('#title').innerText(), /^\s*RC Dashboard\s*$/);
+  await app(page, 6);
+  assert.match(await page.locator('#title').innerText(), /^\s*Desktop\s*$/);
+  assert.equal(await page.getByRole('button', { name: 'Desktop, servers and usage' }).count(), 1);
+  assert.equal(await page.getByRole('link', { name: 'Laptop' }).count(), 0, 'closed, nothing in it is read out');
+  const ways = [['Back', () => page.goBack()], ['Escape', () => page.keyboard.press('Escape')], ['a tap outside', () => (width < 700 ? page.touchscreen.tap(width / 2, height - 6) : page.mouse.click(width - 40, height - 40))], ['the current server', () => hit(page.locator('#panel-servers [aria-current]'))], ['the name', () => hit(name)]];
+  for (const [i, [how, leave]] of ways.entries()) {
+    if (i % 2) { await name.focus(); await page.keyboard.press('Enter'); } else await hit(name);
+    await until(() => isOpen(page), true, 'open');
+    await still2(page);
+    await leave();
+    await closed(how);
+    assert.equal(await page.locator('#chat').isVisible(), false, `${how} opens nothing under it`);
+    if (how !== 'Back') continue;
+    await page.goForward();
+    await until(() => page.evaluate(() => 'panel' in history.state), false, 'Forward leaves its step');
+    assert.equal(await isOpen(page), false, 'and opens nothing');
+  }
+  await hit(name); await still2(page);
+  const { left, top, right, bottom, high } = await box(page, '.p-fold'), title = await box(page, '#server');
+  if (width < 720) assert.deepEqual([left, top, right], [0, 54, width], 'as wide as the phone, under the title line');
+  else assert.ok(right - left === 344 && top >= title.bottom - 1 && Math.abs(left - title.left) < 60, `a box below the name: ${left}, ${top}, ${right}`);
+  assert.ok(bottom <= height - 23, `it ends at ${bottom} of ${height}`);
+  for (const a of await page.locator('#panel-servers a').all()) assert.ok((await a.boundingBox()).height >= 44, 'large enough for a finger');
+  const wide = await page.locator('#panel').evaluate(e => [...e.querySelectorAll('.p-in, .p-in *')].filter(x => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).overflowX !== 'hidden' && x.clientWidth).map(x => x.className || x.tagName));
+  assert.deepEqual(wide, [], 'nothing sticks out');
+  // It scrolls to its end, and an update leaves it there.
+  const inner = page.locator('.p-in'), [all, seen] = await inner.evaluate(e => [e.scrollHeight, e.clientHeight]);
+  if (height < 700) assert.ok(all > seen, `all of it cannot fit into ${height} px`);
+  await inner.evaluate(e => { e.scrollTop = 40; });
+  await page.locator('#panel-servers a').nth(1).focus();
+  const at = await inner.evaluate(e => e.scrollTop);
+  await page.evaluate(d => window.cdashPanel.stats(d), { ...FULL, cpuPct: 97 });
+  assert.match(await page.locator('#panel-usage').innerText(), /97%/);
+  assert.deepEqual([await inner.evaluate(e => e.scrollTop), await page.evaluate(() => document.activeElement.textContent.trim()), (await box(page, '.p-fold')).high], [at, 'Laptop', high], 'in place');
+  await inner.evaluate(e => { e.scrollTop = e.scrollHeight; });
+  assert.ok(await page.locator('.p-meter').last().evaluate(e => { const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + 5, r.bottom - 4)); }), 'the last value can be scrolled into sight');
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `panel-${width}x${height}.png`) });
+  // What opens from elsewhere closes it, and Back does not open it again.
+  await page.evaluate(() => window.cdashOpenChat('storefront-checkout-v2'));
+  await page.locator('#chat').waitFor();
+  assert.equal(await isOpen(page), false);
+  await page.goBack();
+  await shut(page, 'Back');
+  assert.equal(await isOpen(page), false);
+  assert.deepEqual(page.errors, []);
+}
+
+/* Tab goes from the name through the panel; behind its end it closes. The ⋯ menu and a pull do not lie on each other. */
+async function panelKeys() {
+  const page = await open(1280, { data: { ...DAYS.usual, stats: FULL } });
+  await app(page, 2);
+  await page.locator('#server').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => !document.querySelector('#panel').contains(document.activeElement)), true, 'closed, Tab passes it');
+  await page.locator('#server').press('Enter');
+  for (const want of ['Desktop', 'Laptop']) { await page.keyboard.press('Tab'); assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), want); }
+  await page.keyboard.press('Tab');
+  await until(() => isOpen(page), false, 'behind its end');
+  assert.equal(await page.evaluate(() => document.activeElement.closest('#tabs') !== null), true, 'the focus goes on');
+  await page.locator('#server').click(); await page.locator('#more').click();
+  await until(async () => `${await isOpen(page)} ${await page.locator('#more-menu').isVisible()}`, 'false true', 'the menu takes its place');
+  await page.locator('#logs-open').click();
+  await page.locator('#logs-dialog').waitFor();
+  await page.goBack();
+  await until(async () => `${await page.locator('#logs-dialog').isVisible()} ${await isOpen(page)}`, 'false false', 'Back from the logs');
+  await page.locator('#home [data-chat="storefront-checkout-v2"]').click();
+  await page.locator('#chat').waitFor();
+  await page.locator('#server').click(); await still2(page);
+  assert.ok(await page.evaluate(() => document.elementFromPoint(900, 500).id === 'panel-veil'), 'the veil lies over the chat too');
+  await page.keyboard.press('Escape');
+  await until(() => isOpen(page), false, 'Escape');
+  assert.equal(await page.locator('#chat').isVisible(), true, 'Escape closes the panel and not the chat');
+  // While the Servers dialog stands in for the dashboard no server is on screen, and its own link leads back.
+  await page.locator('#chat-close').click(); await shut(page, 'the ×');
+  await page.evaluate(() => document.querySelector('#servers').show());
+  await until(() => page.locator('#server').innerText(), 'Servers', 'the name');
+  await page.locator('#server').click(); await still2(page);
+  assert.equal(await page.locator('#panel-servers [aria-current]').count(), 0);
+  await page.locator('#panel-servers a').first().click();
+  await until(() => page.evaluate(() => location.hash), '#local', 'the link is followed');
+  assert.equal(await isOpen(page), false);
+}
+
+/* What stands in the title line never lies on each other. */
+async function titleLine(width) {
+  const page = await open(width, { data: { ...DAYS.usual, stats: undefined } }), name = page.locator('#server');
+  const steps = {
+    'nothing to show': async () => assert.equal(await name.isVisible(), false, 'plain text'),
+    'usage only': () => page.evaluate(d => window.cdashPanel.stats(d), FULL),
+    'a long name': () => page.evaluate(tabs => window.cdashPanel.servers({ bundled: '/', tabs, current: 'x' }), [{ id: 'x', name: SERVERS[2] }, { id: 'y', name: 'Laptop' }]),
+    'an error': () => page.evaluate(() => { document.querySelector('#health').className = 'dot bad'; document.querySelector('#health-label').textContent = 'Agent unreachable'; }),
+    'an older app': async () => { await page.evaluate(() => { window.cdashPanel.servers(null); document.querySelector('#health').className = 'dot ok'; }); await app(page, 6, true); assert.match(await page.locator('#title').innerText(), /^\s*RC Dashboard\s*$/); },
+  };
+  for (const [what, step] of Object.entries(steps)) {
+    await step();
+    const boxes = await page.evaluate(() => [...document.querySelectorAll('#title > img, #title > span, #server, #cdash-strip, .tabs-wrap, .health, #find-open, #more')].map(e => [e.id || e.className || e.tagName, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height).map(([id, r]) => ({ id, l: r.left, t: r.top, r: r.right, b: r.bottom })));
+    for (const [i, a] of boxes.entries()) {
+      assert.ok(a.l >= 0 && a.r <= width, `${what}: ${a.id} from ${a.l} to ${a.r}`);
+      for (const b of boxes.slice(i + 1)) assert.ok(a.r <= b.l + 1 || b.r <= a.l + 1 || a.b <= b.t + 2 || b.b <= a.t + 2, `${what}: ${a.id} lies on ${b.id}: ${JSON.stringify([a, b])}`);
+    }
+    if (what === 'usage only') assert.ok(await name.locator('span').evaluate(e => e.scrollWidth <= e.clientWidth), 'its own name is not cut');
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `title-${width}-${slug(what)}.png`) });
+  }
+}
+
 const checks = [
   ...[390, 1280].flatMap(width => [
     [`all 65 past sessions, once each, at ${width} px`, () => wholePast(width)],
@@ -1440,6 +1623,10 @@ const checks = [
   ['Enter launches at once, with the model chosen last', fastEnter],
   ['Forward leaves the step of what was closed', forward],
   ['logs, servers', tools],
+  ['the panel follows a finger on the title line', pulls],
+  ...[[320, 480], [390, 844], [720, 900], [844, 390], [1280, 900]].map(([w, h]) => [`the panel opens by its name and closes at ${w} × ${h} px`, () => panelOpens(w, h)]),
+  ['the panel with the keyboard, the ⋯ menu and beside a chat', panelKeys],
+  ...[320, 390, 720, 1280].map(width => [`the title line has room for all in it at ${width} px`, () => titleLine(width)]),
 ];
 const passed = await Promise.all(checks.map(async ([name, check]) => {
   try { await check(); console.log(`ok   ${name}`); return true; }

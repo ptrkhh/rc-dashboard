@@ -9,57 +9,6 @@ import { runInNewContext } from 'node:vm';
 await import('../public/home/sessions.js');
 const { cdashSessions } = globalThis;
 
-function statsRenderer() {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = [['function statTile(', 'let listed ='], ['function statsHtml(', 'function render(d) {']]
-    .map(([from, to]) => src.slice(src.indexOf(from), src.indexOf(to))).join('\n');
-  const context = { esc: s => s, fmtKb: String, fmtReset: String };
-  runInNewContext(`${code}; this.html = statsHtml;`, context);
-  return stats => context.html({ cpuPct: 1, ramUsedKb: 1, ramTotalKb: 2, disks: [], ...stats });
-}
-
-test('battery tile shows percentage, meter and connection only with both readings', () => {
-  const render = statsRenderer();
-  const show = battery => render({ battery });
-  for (const battery of [undefined, null, {}, { pct: 50 }, { pct: null, plugged: true }, { pct: -1, plugged: false }, { pct: 101, plugged: true }])
-    assert.ok(!show(battery).includes('Battery'));
-  assert.match(show({ pct: 100, plugged: true }), /Battery.*100.*Plugged in/);
-  assert.match(show({ pct: 0, plugged: false }), /Battery.*0.*Unplugged/);
-  for (const pct of [0, 50, 100]) {
-    const tile = show({ pct, plugged: false }).split('Battery')[1];
-    assert.match(tile, new RegExp(`class="meter-fill [^"]*" style="width:${pct}%"`));
-  }
-  assert.ok(!show(undefined).includes('Battery'), 'tile disappears if a later poll loses readings');
-});
-
-test('CPU tile is hidden when the server cannot read a load average', () => {
-  const render = statsRenderer();
-  assert.match(render({ cpuPct: 0 }), /CPU/);
-  assert.ok(!render({ cpuPct: null }).includes('CPU'));
-});
-
-test('hardware and usage tiles stay in separate rows as optional readings disappear', () => {
-  const show = statsRenderer();
-  const stats = {
-    disks: [{ mount: '/', freeKb: 50, totalKb: 100 }, { mount: '/data', freeKb: 25, totalKb: 100 }],
-    battery: { pct: 50, plugged: true },
-    claudeUsage: [{ short: '5h', long: 'Five hours', pct: 25 }],
-    codexUsage: [{ short: 'Codex 5h', long: 'Codex five hours', pct: 75 }],
-  };
-  const rows = html => html.split('<div class="stats-row">').slice(1);
-  const both = rows(show(stats));
-  assert.equal(both.length, 2);
-  assert.match(both[0], /CPU.*RAM.*\/.*\/data.*Battery/);
-  assert.doesNotMatch(both[0], /Claude|Codex/);
-  assert.match(both[1], /Claude 5h.*Codex 5h/);
-  const claudeOnly = rows(show({ ...stats, battery: null, codexUsage: [] }));
-  assert.equal(claudeOnly.length, 2);
-  assert.doesNotMatch(claudeOnly[0], /Battery/);
-  assert.match(claudeOnly[1], /Claude 5h/);
-  assert.doesNotMatch(claudeOnly[1], /Codex/);
-  assert.equal(rows(show({})).length, 1, 'no empty usage row');
-});
-
 test('app.js is wrapped so a second evaluation cannot throw', () => {
   // The page evaluated app.js twice on Android. Top-level `const`s are
   // instantiated before any statement runs, so the re-run died at parse time
@@ -1343,14 +1292,6 @@ test('open overlays take a session\'s new name on the next poll', () => {
   chat = 'kept';
   runInNewContext(`${code}; retitleOverlays();`, { ...context, chatOpenName: 'gone', term: null });
   assert.equal(chat, 'kept', 'an ended session leaves the open overlay alone');
-});
-
-test('sizes read in the largest sensible unit', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const context = {};
-  runInNewContext(`${src.slice(src.indexOf('const fmtKb ='), src.indexOf('const fmtReset ='))}; this.fmtKb = fmtKb;`, context);
-  const GB = 1048576;
-  assert.deepEqual([0.4, 13.4, 32, 612, 3400].map(g => context.fmtKb(g * GB)), ['410 MB', '13.4 GB', '32 GB', '612 GB', '3.3 TB']);
 });
 
 test('hover looks apply only while the input is not a finger', () => {

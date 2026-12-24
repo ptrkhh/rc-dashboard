@@ -8,12 +8,13 @@
   display: flex; flex-wrap: wrap; align-items: center; background: var(--bg); border-bottom: 1px solid var(--border);
   font-size: 15px; line-height: 1.45; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
-#title { flex: 1 1 28px; display: flex; align-items: center; gap: 16px; min-width: 28px; margin: 0 8px 0 18px; font-size: 18px; font-weight: 650; letter-spacing: -0.014em; }
+#title { flex: 1 1 28px; display: flex; align-items: center; gap: 16px; min-width: calc(28px + var(--name, 0px)); margin: 0 8px 0 18px; font-size: 18px; font-weight: 650; letter-spacing: -0.014em; }
+@media (max-width: 340px) { #title { margin: 0 0 0 14px; } }
 #title img { flex: none; }
 #title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand-dark, [data-theme="dark"] .brand-light { display: none; }
 [data-theme="dark"] .brand-dark { display: block; }
-.topbar-actions { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 54px); padding: 6px 10px 6px 0; }
+.topbar-actions { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 54px - var(--name, 0px)); padding: 6px 10px 6px 0; }
 .topbar-actions > .icon-btn { flex: none; min-width: 44px; min-height: 44px; }
 
 /* Only while something is wrong. On a narrow phone the name gives way to it. */
@@ -22,7 +23,16 @@
 .health:has(.dot.ok), .health-fail { display: none; }
 @media (max-width: 420px) { .app:has(#health.bad, > #servers[open]:not(:modal)) #title span { font-size: 0; } }
 
-/* The app's server tabs (tauri-app/src/strip.js). Up to 560 px it gives them a line of their own. */
+/* The name opens the panel. It is there only when that has something to show, and then never narrower than its arrow. */
+.topbar:has(#server:not([hidden])) { --name: 52px; }
+#server {
+  display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 44px; min-height: 44px; margin-left: -8px; padding: 0 8px;
+  font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; border-radius: var(--r-md); cursor: pointer;
+}
+#server svg { flex: none; color: var(--text-muted); transition: rotate 200ms; }
+#server[aria-expanded="true"] svg { rotate: 180deg; }
+
+/* An older app draws its server tabs here (tauri-app/src/strip.js). Up to 560 px it gives them a line of their own. */
 #cdash-strip { margin: 0 14px; }
 @media (max-width: 560px) { #cdash-strip { margin-bottom: 9px; } }
 
@@ -65,6 +75,47 @@
 #search::-webkit-search-cancel-button { display: none; }
 #search:focus { outline: 2px solid var(--text); outline-offset: -1px; }
 #search-clear { position: absolute; top: 2px; right: 14px; min-width: 44px; min-height: 44px; }
+
+/* ---------- The panel under the title ----------
+   Its box unfolds to the height of what is in it, or to where the finger is. The title line stays above it. */
+/* --line: where the tabs begin on a phone. Without the overscroll, pulling the title line down does not load the page again. */
+:root { --line: calc(54px + env(safe-area-inset-top)); overscroll-behavior: none; }
+.topbar { position: relative; z-index: 2; }
+#title, .topbar-actions, #panel-veil, .p-grab { touch-action: none; }
+#panel-veil {
+  position: fixed; inset: var(--line) 0 0; z-index: 1; background: rgba(10, 9, 8, 0.5); opacity: 0; visibility: hidden;
+  transition: opacity 240ms, visibility 0s 240ms;  /* the second tap of two still lands on it */
+}
+#panel:is(.on, .drag) > #panel-veil { visibility: visible; transition-delay: 0s; }
+#panel.on > #panel-veil { opacity: 1; }
+#panel.drag > #panel-veil { transition: none; }
+#panel:is(.on, .drag)::before { content: ""; position: absolute; inset: 0 0 auto; z-index: -1; height: var(--line); background: var(--surface); }
+.p-fold { position: fixed; inset: var(--line) 0 auto; z-index: 1; overflow: hidden; background: var(--surface); border-radius: 0 0 26px 26px; }
+#panel:not(.on, .drag) > .p-fold { height: 0; visibility: hidden; }
+.p-in {
+  max-height: calc(100dvh - var(--line) - 60px); margin-bottom: 36px; overflow: hidden auto; overscroll-behavior: contain;
+  padding: 0 max(10px, env(safe-area-inset-right)) 12px max(10px, env(safe-area-inset-left));
+}
+.p-grab { position: absolute; inset: auto 0 0; display: grid; place-items: center; width: 100%; height: 44px; padding: 0; background: var(--surface); border: 0; box-shadow: 0 -4px 8px var(--surface); cursor: pointer; }
+.p-grab::before { content: ""; width: 38px; height: 5px; border-radius: 3px; background: var(--text-faint); opacity: 0.6; }
+#panel h2 { padding: 14px 12px 6px; font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; }
+#panel a {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 9px 12px;
+  font-size: 16px; text-decoration: none; overflow-wrap: anywhere; border-radius: var(--r-md);
+}
+#panel a > span { min-width: 0; }
+#panel a[aria-current] { font-weight: 650; background: var(--bg); }
+#panel a svg { flex: none; }
+#panel a:not([aria-current]) svg { display: none; }
+#panel :is(a, .p-grab):focus-visible { outline-offset: -2px; }
+.p-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 22px; padding: 0 12px; }
+.p-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 4px 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.p-meter b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+.p-meter i { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.p-meter u { display: block; height: 100%; border-radius: 2px; background: var(--text-muted); }
+.p-meter.bad u { background: var(--danger); }
+.p-meter small { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); }
+.p-meter small:empty { display: none; }
 
 /* ---------- The list ---------- */
 #home {
@@ -223,10 +274,10 @@ html.touch .no-ring :focus-visible { outline: none; }
 }
 
 /* ---------- Hover and press ---------- */
-:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-row:not([aria-disabled], [aria-current], [aria-expanded="true"]), .h-quiet, .h-more, .h-web, .h-menu), a.h-claude):hover {
+:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #server, #panel a:not([aria-current]), #home :is(.h-row:not([aria-disabled], [aria-current], [aria-expanded="true"]), .h-quiet, .h-more, .h-web, .h-menu), a.h-claude):hover {
   background: var(--fill-hover); --text-muted: var(--text); --you: var(--you-ink);  /* muted text and the orange label are too faint on it */
 }
-:is(#tabs button, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web, .h-resume, .h-menu), a.h-claude, #new-fab):active, #edges button:active span {
+:is(#tabs button, #server, #panel a, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web, .h-resume, .h-menu), a.h-claude, #new-fab):active, #edges button:active span {
   --press: color-mix(in srgb, currentColor 10%, transparent);
   background-image: linear-gradient(var(--press), var(--press));
 }
@@ -235,7 +286,7 @@ html.touch .no-ring :focus-visible { outline: none; }
 
 /* ---------- Beside a chat, and the wide title line ---------- */
 @media (min-width: 720px) {
-  :root { --left: calc(clamp(304px, 29vw, 380px) + env(safe-area-inset-left)); --head: calc(58px + env(safe-area-inset-top)); }
+  :root { --left: calc(clamp(304px, 29vw, 380px) + env(safe-area-inset-left)); --head: calc(58px + env(safe-area-inset-top)); --line: var(--head); }
   .app.open { grid-template-columns: var(--left) minmax(0, 1fr); }
   .app.open .h-claude { display: none; }
   .app.open #home :is(.h-item > button, .h-quiet) { padding-right: 12px; }
@@ -243,9 +294,13 @@ html.touch .no-ring :focus-visible { outline: none; }
   .app.open #home { padding-right: 14px; }
   .app.open #new-fab { margin-right: 16px; }
   .app, .topbar { background: var(--surface-2); }
-  #title { flex: 0 1 auto; }
+  #title { flex: 0 1 auto; max-width: min(40%, 360px); }
   .topbar-actions { margin-left: auto; }
-  .topbar { grid-column: 1 / -1; flex-wrap: nowrap; height: var(--head); position: relative; z-index: 45; }  /* its menu lies over the chat */
+  .topbar { grid-column: 1 / -1; flex-wrap: nowrap; height: var(--head); z-index: 45; }  /* its menu and the panel lie over the chat */
+  #panel:is(.on, .drag)::before, .p-grab { display: none; }
+  .p-fold { inset: var(--line) auto auto calc(12px + env(safe-area-inset-left)); width: 344px; border-radius: var(--r-lg); }
+  #panel:is(.on, .drag) > .p-fold { box-shadow: var(--shadow-lg), 0 0 0 1px var(--border); }
+  .p-in { max-height: calc(100dvh - var(--line) - 24px); margin-bottom: 0; padding: 0 10px 12px; }
   .tabs-wrap, #find { order: 0; flex: 1 1 0; margin: 0 10px; padding: 0; }
   .tabs-wrap { margin: 0 6px; }
   #tabs { padding: 4px; }

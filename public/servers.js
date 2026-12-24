@@ -121,7 +121,8 @@
       said.push(group(button('Add a computer', '', msg, add)), lede(`Signed in as ${st.email}`),
         group(button('Sign out', '', msg, async () => {
           await call('account_sign_out'); pairing = null;
-          // shortcut: the strip is removed here, not rebuilt; strip.js rebuilds it on the next page load.
+          // shortcut: the list under the title, or an older app's strip, is emptied and not rebuilt; strip.js does that on the next page load.
+          g.cdashPanel?.servers(null);
           $('#cdash-strip')?.remove();
           await show();
         })));
