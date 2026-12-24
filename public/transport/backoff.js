@@ -2,7 +2,9 @@
    exercise it. Loaded as a classic script by index.html; the IIFE form makes
    the same file a valid side-effect ES module under node --test. */
 (function (g) {
-  const LADDER = [60000, 120000, 240000];
+  // The first is the wait while all is well. After a failure the next try comes soon, then
+  // backs off to 30 s: a page that lost its connection finds it again without a reload.
+  const LADDER = [60000, 2000, 5000, 10000, 30000];
   g.cdashBackoff = {
     initial: () => ({ i: 0, halted: false }),
     next(state, outcome) {

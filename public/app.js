@@ -368,7 +368,7 @@ function sessionLost() {
   toast('The server still refuses after signing in', { label: 'Sign in again', run: () => location.reload() });
 }
 
-async function api(path, body) {
+async function api(path, body, signal) {
   if (pageMode === 'bundled') {
     let res;
     try {
@@ -389,7 +389,7 @@ async function api(path, body) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
-  const res = await fetch(path, opts);
+  const res = await fetch(path, { ...opts, signal });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) sessionLost();
@@ -831,6 +831,33 @@ function termUrl(name, cols, rows) {
   return wsUrl(`/api/term?name=${encodeURIComponent(name)}&cols=${cols}&rows=${rows}`);
 }
 
+// A dial into a network that swallows it can stay unanswered for minutes: closing it hands over to the retry.
+const DIAL_WAIT = 15000;
+function dial(url) {
+  const ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  setTimeout(() => { if (ws.readyState === WebSocket.CONNECTING) ws.close(); }, DIAL_WAIT);
+  return ws;
+}
+
+/* A terminal or browser socket the network dropped (agent restart and sleep too) dials
+   again by itself: at once when the page is shown or the network returns, else on the
+   poll's failure ladder, which starts over once data arrives. */
+let redialTimer = null; // one is enough: only one of the two overlays is open at a time
+function redial() {
+  if (document.hidden) return; // the next visibilitychange asks again
+  if (term?.retry && !term.ws) termConnect();
+  if (browserView?.retry && !browserView.ws) browserConnect();
+}
+function redialLater(o) {
+  o.retry = true;
+  o.bk = cdashBackoff.next(o.bk ?? cdashBackoff.initial(), 'fail');
+  clearTimeout(redialTimer);
+  redialTimer = setTimeout(redial, cdashBackoff.delay(o.bk));
+}
+document.addEventListener('visibilitychange', redial);
+addEventListener('online', redial);
+
 function termStatus(text, reconnect) {
   $('#term-status').textContent = text;
   $('#term-reconnect').hidden = !reconnect;
@@ -843,25 +870,24 @@ function termSend(data) {
 async function termConnect() {
   const t = term;
   t.retry = false;
-  t.xterm.reset();
   termStatus('Connecting…', false);
   let url;
   try { url = await termUrl(t.name, t.xterm.cols, t.xterm.rows); }
   catch (e) { termStatus(String(e?.message ?? e), true); return; }
   if (term !== t) return; // closed while resolving the URL
-  const ws = new WebSocket(url);
-  ws.binaryType = 'arraybuffer';
+  const ws = dial(url);
   t.ws = ws;
   let opened = false;
   ws.onopen = () => {
     opened = true;
+    t.xterm.reset(); // not before: the last screen stays readable while the connection is down
     termStatus('', false);
     // onResize drops sizes while connecting, and the keyboard that focus()
     // opens usually lands then; send the size the screen has now.
     ws.send(JSON.stringify({ resize: [t.xterm.cols, t.xterm.rows] }));
     ws.send(JSON.stringify({ t: 'focus', on: cdashChat.focusNow() }));
   };
-  ws.onmessage = e => { if (typeof e.data !== 'string') t.xterm.write(new Uint8Array(e.data)); };
+  ws.onmessage = e => { t.bk = null; if (typeof e.data !== 'string') t.xterm.write(new Uint8Array(e.data)); };
   ws.onclose = e => {
     if (term !== t || t.ws !== ws) return; // the UI closed it, or a newer socket replaced it
     // A refused upgrade says nothing but 1006, and polling pauses under an overlay: ask over fetch, which 401s into a reload.
@@ -869,10 +895,9 @@ async function termConnect() {
     t.ws = null;
     if (e.code === 4000) return termStatus('Session ended', false);
     if (e.code === 4001) return termStatus('Disconnected', true);
-    // Unexpected: network, agent restart, phone sleep. One automatic retry
-    // when the page is next visible; the button covers the rest.
     termStatus(e.reason || (opened ? 'Disconnected' : 'Couldn’t connect'), true);
-    t.retry = true;
+    // The agent's own refusal, which has a reason, is tried again only when the page is next shown.
+    if (e.reason) t.retry = true; else redialLater(t);
   };
 }
 
@@ -969,9 +994,6 @@ $('#term-keys').addEventListener('pointerdown', e => {
   if (term.ctrl) setCtrl(false); // Ctrl applies to the next typed character only
   termSend(cdashKeys.KEYS[k]);
   if (document.activeElement !== term.xterm.textarea) term.xterm.focus();
-});
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && term?.retry && !term.ws) termConnect();
 });
 
 /* ---------- Browser: a session's Chromium tab over a WebSocket ----------
@@ -1244,6 +1266,7 @@ function browserTabs(v, tabs, active) {
 
 function browserOnMessage(v, ws, data) {
   if (browserView !== v || v.ws !== ws) return;
+  v.bk = null;
   if (typeof data === 'string') {
     let m;
     try { m = JSON.parse(data); } catch { return; }
@@ -1280,8 +1303,7 @@ async function browserConnect() {
   try { url = await wsUrl(`/api/browser?name=${encodeURIComponent(v.name)}&ack=1${video ? `&video=${video}` : ''}`); }
   catch (e) { browserStatus(String(e?.message ?? e), true); return; }
   if (browserView !== v) return; // closed while resolving the URL
-  const ws = new WebSocket(url);
-  ws.binaryType = 'arraybuffer';
+  const ws = dial(url);
   v.ws = ws;
   let opened = false;
   ws.onopen = () => { opened = true; browserStatus('', false); browserSync(); };
@@ -1297,7 +1319,7 @@ async function browserConnect() {
     const known = BROWSER_CLOSED[e.code];
     if (known) return browserStatus(known, e.code !== 4004);
     browserStatus(opened ? 'Disconnected' : 'Couldn’t connect', true);
-    v.retry = true; // network, agent restart, phone sleep: one retry when next visible
+    redialLater(v);
   };
 }
 
@@ -1503,7 +1525,6 @@ $('#browser-keys').addEventListener('click', e => {
 document.addEventListener('visibilitychange', () => {
   const v = browserView;
   if (!v || document.hidden) return;
-  if (v.retry && !v.ws) return browserConnect();
   // The frame that came while hidden was never answered: answering it restarts the stream.
   if (v.owed != null && v.ws) { const seq = v.owed; v.owed = null; browserAck(v, v.ws, seq); }
 });
@@ -1898,6 +1919,9 @@ function arm(delay = cdashBackoff.delay(bk)) {
   timer = setTimeout(tick, delay);
 }
 
+// A request left over from before a sleep may never be answered, and the next poll waits for this one.
+const pollSignal = () => AbortSignal.timeout?.(30000);
+
 async function tick() {
   if (term || browserView || chatFull) return; // closing a full-screen overlay restarts polling
   const g = gen;
@@ -1908,7 +1932,7 @@ async function tick() {
   if (document.hidden && polled) { arm(); return; }
   let outcome, waitingForLink = false;
   try {
-    const data = await api(`/api/sessions?resumable=${resLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
+    const data = await api(`/api/sessions?resumable=${resLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     render(data);
     flushOpen();
@@ -1935,7 +1959,7 @@ async function tick() {
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.
   if ($('#logbox').open && outcome === 'ok') {
-    try { $('#logs').textContent = (await api('/api/logs')).lines.join('\n'); } catch {}
+    try { $('#logs').textContent = (await api('/api/logs', undefined, pollSignal())).lines.join('\n'); } catch {}
   }
   if (g !== gen) return;
   polled = true;
@@ -1951,6 +1975,7 @@ function poll() {
   bk = cdashBackoff.initial();
   return tick(); // awaited where a button waits for the repaint
 }
+addEventListener('online', poll);
 
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
