@@ -143,12 +143,20 @@ test('a resize places it again, a phone’s keyboard folds as it opens', () => {
   assert.equal(menu.hidden, true, 'unless the anchor went with the new size');
 });
 
-test('it goes when what holds the anchor scrolls, not when something else does', () => {
+test('it goes when a scroll moves the anchor, and only then', () => {
   const a = anchor();
+  const moveTo = top => { a.rect = { ...a.rect, top, bottom: top + 44 }; };
+  const scroll = holds => listeners.scroll({ target: { contains: n => holds && n === a } });
   open(a, [{ label: 'a' }]);
-  listeners.scroll({ target: { contains: () => false } });
-  assert.equal(menu.hidden, false);
-  listeners.scroll({ target: { contains: n => n === a } });
+  scroll(true);
+  assert.equal(menu.hidden, false, 'a fixed bar stays where it is while the page behind scrolls');
+  moveTo(100.6); scroll(true);
+  assert.equal(menu.hidden, false, 'less than a pixel is rounding');
+  moveTo(300); listeners.resize(); scroll(true);
+  assert.equal(menu.hidden, false, 'a taller window moved it, and the menu went along');
+  moveTo(260); scroll(false);
+  assert.equal(menu.hidden, false, 'something else scrolled');
+  scroll(true);
   assert.equal(menu.hidden, true);
 });
 

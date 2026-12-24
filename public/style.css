@@ -383,6 +383,7 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) .cb-menu li:hover { background: var(--surface-hover); color: var(--text); }
 .cb-launch svg { width: 14px; height: 14px; }
 /* The small ⋯ menu (home/popup.js). The veil under it takes the touch outside, so nothing there is pressed. */
+#popup-say { position: fixed; }  /* .sr-only is absolute, and at the body's end that can add a pixel of scroll */
 #popup-veil { position: fixed; inset: 0; z-index: 199; touch-action: none; }
 #popup {
   position: fixed; z-index: 200; top: max(var(--y), 8px + env(safe-area-inset-top));
@@ -404,8 +405,8 @@ button, input, select, textarea { font: inherit; }
 #popup [aria-disabled] { opacity: 0.5; cursor: default; background: none; }
 /* The second step, in the menu or on a button of its own (cdashPopup.sure). */
 /* #popup in the :is() lends both halves an id's weight, over every button's hover. */
-:is(button, #popup button).armed { background: var(--surface); border: 1px solid var(--border-strong); box-shadow: var(--shadow-sm); color: var(--danger); font-weight: 600; }
-#popup button.armed { background: var(--danger); border-color: transparent; box-shadow: none; color: var(--bg); }
+:is(button, #popup button).armed { background: var(--surface); box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-sm); color: var(--danger); font-weight: 600; }
+#popup button.armed { background: var(--danger); box-shadow: none; color: var(--bg); }
 @media (max-width: 899px) {
   .cb-dir-wrap { flex-basis: 100%; }
   .cb-select { flex: 1 1 auto; }

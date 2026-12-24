@@ -3,7 +3,7 @@
   const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4;
   const doc = g.document;
   const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil'), say = doc.getElementById('popup-say');
-  let at = null, watch = null;  // the anchor of the open menu
+  let at = null, watch = null, y = 0;  // the anchor of the open menu, and the height it was placed at
   let held = null;  // the key whose repeats are swallowed until it is pressed anew
   const buzz = ms => { try { g.navigator?.vibrate?.(ms); } catch {} };
 
@@ -65,6 +65,7 @@
     const under = a.bottom + GAP;
     menu.style.left = `${clamp(a.right - w, doc.documentElement.clientWidth - w)}px`;
     menu.style.setProperty('--y', `${clamp(under + h > g.innerHeight - EDGE ? a.top - GAP - h : under, g.innerHeight - h)}px`);
+    y = a.top;
   }
 
   const shown = el => el.getClientRects().length > 0;  // neither removed nor hidden, itself or around it
@@ -117,7 +118,8 @@
   doc.addEventListener('keydown', key, true);
   // a phone's keyboard folds as the menu takes the focus, and that resizes the window
   g.addEventListener('resize', () => { follow(); place(); });
-  doc.addEventListener('scroll', e => { if (at && e.target.contains(at)) close(); }, true);
+  // A taller window shortens what can scroll, so a folding keyboard scrolls too: only a moved anchor counts.
+  doc.addEventListener('scroll', e => { if (at && e.target.contains(at) && Math.abs(at.getBoundingClientRect().top - y) >= 1) close(); }, true);
 
   g.cdashPopup = { open, close, sure };
 })(typeof globalThis === 'undefined' ? this : globalThis);
