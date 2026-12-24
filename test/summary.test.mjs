@@ -156,7 +156,7 @@ else {
     child.on('error', reject);
     child.on('exit', code => code ? reject(Error(stderr)) : done(JSON.parse(stdout)));
   });
-  const events = async () => (await readFile(wire, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  const events = async () => (await readFile(wire, 'utf8')).split('\n').slice(0, -1).map(JSON.parse);
   return { dir, wire, source, cache, run, events };
 }
 

@@ -150,7 +150,7 @@ createInterface({input:process.stdin}).on('line',line=>{
 });
 
 `, { mode: 0o700 });
-  const messages = async () => (await readFile(wire, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  const messages = async () => (await readFile(wire, 'utf8')).split('\n').slice(0, -1).map(JSON.parse);
   const waitFor = async condition => {
     const deadline = Date.now() + 10_000;
     while (!await condition()) {

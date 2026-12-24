@@ -94,7 +94,7 @@ setInterval(()=>{const marker=process.env.CDASH_CHECK_ROOT+'/stop-remote';if(fs.
   let output = '';
   child.stdout.on('data',b=>{output+=b;});
   child.stderr.on('data',b=>{output+=b;});
-  const messages = async () => (await readFile(wire,'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  const messages = async () => (await readFile(wire,'utf8')).split('\n').slice(0, -1).map(JSON.parse);
   const alive = pid => { try { process.kill(pid,0); return true; } catch { return false; } };
   t.after(async () => {
     // The supervisor writes into `dir` while it shuts down: rm only once it has exited.
@@ -115,7 +115,7 @@ setInterval(()=>{const marker=process.env.CDASH_CHECK_ROOT+'/stop-remote';if(fs.
     await rename(marker + '.tmp', marker);
     await wait(() => !existsSync(marker));
   };
-  const rpc = method => readFileSync(wire, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  const rpc = method => readFileSync(wire, 'utf8').split('\n').slice(0, -1).map(JSON.parse)
     .filter(m => m.rpc?.method === method).at(-1)?.rpc;
   return { dir, state, messages, child, wait, alive, output:()=>output, native, inject, rpc };
 }

@@ -119,7 +119,7 @@ else {
   let rows = [];
   try {
     for (let i=0;i<100;i++) {
-      rows = (await readFile(log, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(JSON.parse);
+      rows = (await readFile(log, 'utf8').catch(() => '')).split('\n').slice(0, -1).map(JSON.parse);
       if (rows.some(row => row.kind === 'tui')) break;
       if (child.exitCode !== null) throw Error(`supervisor exited: ${stderr}`);
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -135,7 +135,7 @@ else {
     assert.equal(JSON.parse(await readFile(join(dir, 'ses_fixture.owned.json'), 'utf8')).sid, 'ses_fixture');
     assert.equal(JSON.parse(await readFile(join(dir, 'pane.native'), 'utf8')).sid, 'ses_fixture');
     for (let i = 0; i < 60; i++) {
-      rows = (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+      rows = (await readFile(log, 'utf8')).split('\n').slice(0, -1).map(JSON.parse);
       if (rows.filter(row => row.kind === 'claude').length >= 2) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
@@ -163,7 +163,7 @@ else {
     });
     child.stderr.on('data', data => stderr += data);
     for (let i = 0; i < 100; i++) {
-      rows = (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+      rows = (await readFile(log, 'utf8')).split('\n').slice(0, -1).map(JSON.parse);
       if (rows.filter(row => row.kind === 'tui').length === 2) break;
       if (child.exitCode !== null) throw Error(`resume exited: ${stderr}`);
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -243,7 +243,7 @@ else {
   let output = '';
   child.stdout.on('data', b => { output += b; });
   child.stderr.on('data', b => { output += b; });
-  const rows = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+  const rows = () => readFileSync(log, 'utf8').split('\n').slice(0, -1).map(JSON.parse);
   t.after(async () => {
     if (child.exitCode === null) { const exit = new Promise(r => child.once('exit', r)); child.kill('SIGTERM'); await exit; }
     for (const row of rows().filter(r => r.pid)) { try { process.kill(row.pid, 'SIGKILL'); } catch {} }
