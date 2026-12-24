@@ -39,6 +39,7 @@
       const lost = () => {
         if (mine !== turn) return;
         ws = null; busy = false;
+        clearTimeout(timer);
         timer = setTimeout(connect, LADDER[step]);
         step = Math.min(step + 1, LADDER.length - 1);
         if (opened) onChange();
@@ -48,7 +49,10 @@
         if (mine !== turn) return;
         ws = dial(to);
       } catch { return lost(); }
-      ws.onopen = () => { opened = true; step = 0; };
+      ws.onopen = () => {
+        opened = true;
+        timer = setTimeout(() => { step = 0; }, LADDER.at(-1));  // not at once: some sockets open only to close
+      };
       // The first one comes on opening, and counts: it stands for what changed since the page last asked.
       ws.onmessage = e => { if (JSON.parse(e.data).t === 'changed') onChange(); };
       ws.onclose = lost;

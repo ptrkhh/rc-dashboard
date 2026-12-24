@@ -394,7 +394,7 @@ test('the setup dialog offers the tools on Android only, and ticking one rewrite
   const $ = id => els[id] ||= { dataset: {}, showModal() {} };
   const document = { querySelectorAll: sel => sel === '[name="setup-tool"]:checked' ? boxes.filter(b => b.checked) : [] };
   let answer = async () => ({ kind: 'curl', source: 'http://127.0.0.1:1/cdash-agent', port: PORT });
-  const context = { $, document, invoke: () => answer(), SHELL: {}, host: 'android', setupDismissed: false };
+  const context = { $, document, invoke: () => answer(), SHELL: {}, host: 'android', setupDismissed: false, chatOpenName: null };
   const wiring = js.match(/^\$\('#setup-tools'\)\.onchange = .*$/m)?.[0];
   vm.runInNewContext(`${code}; globalThis.showSetup = showSetup; ${wiring}`, context);
   const script = () => $('#setup-script').textContent;

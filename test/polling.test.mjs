@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { runInContext, runInNewContext } from 'node:vm';
 
 await import('../public/transport/backoff.js');
 await import('../public/home/live.js');
@@ -150,20 +150,99 @@ test('polling goes on under a chat, full-screen too', async () => {
   assert.equal(d.calls(), 2, 'the number beside its arrow needs it');
 });
 
-test('the setup dialog never opens over a chat', async () => {
-  let shown = 0;
+// The bundled page of an app, with its real setup dialog and update check.
+const setup = source.slice(source.indexOf('async function showSetup('), source.indexOf("if (pageMode === 'bundled') hostPlatform()"));
+function app(overrides) {
+  const asked = { handoff: 0, build: 0 }, more = new Set();
   const d = dashboard({ external: true }, {
-    pageMode: 'bundled', SHELL: { android: 'Termux' }, hostPlatform: async () => 'android',
-    cdashServers: { dashboardShown: async () => true }, showSetup: () => { shown++; },
+    pageMode: 'bundled', SHELL: { android: 'Termux' }, host: 'android', hostPlatform: async () => 'android',
+    setupDismissed: false, showSetupScript() {}, ICONS: {}, cdashServers: { dashboardShown: async () => true },
+    invoke: async cmd => { if (cmd === 'agent_build') { asked.build++; return 'new-build'; } if (cmd === 'agent_handoff') { asked.handoff++; await d.preparing; return { kind: 'curl', port: 1 }; } },
+    ...overrides,
   });
+  d.context.document.querySelectorAll = () => [];
+  const dialog = d.nodes['#setup'] = { open: false, dataset: {}, showModal() { this.open = true; } };
+  d.nodes['#more'] = { classList: { add: c => more.add(c), contains: c => more.has(c), toggle: (c, on) => (on ? more.add(c) : more.delete(c)) } };
+  runInContext(setup, d.context);
+  return Object.assign(d, { asked, dialog, dot: () => more.has('has-update'), settle: () => new Promise(setImmediate) });
+}
+
+test('no setup dialog opens over a chat, also one opened while it was being prepared', async () => {
+  const d = app();
+  d.context.checkAgent = () => {};
   await d.poll();
   d.context.openChat('cdash-new', 'New');
   d.fail();
-  await d.advance(60000);
-  assert.deepEqual([d.nodes['#health-label'].textContent, shown], ['Disconnected', 0], 'the chat says so itself');
+  await d.advance(60000 + 2000 + 5000);
+  assert.deepEqual([d.nodes['#health-label'].textContent, d.dialog.open, d.asked.handoff], ['Disconnected', false, 0], 'the chat says so itself');
+  let ready;
+  d.preparing = new Promise(done => { ready = done; });
   d.context.closeChat();
+  await d.settle();
+  assert.equal(d.asked.handoff, 1);
+  d.context.openChat('cdash-new', 'New');
+  ready();
+  await d.settle();
+  assert.equal(d.dialog.open, false);
+  d.context.closeChat();
+  await d.settle();
+  assert.deepEqual([d.dialog.open, d.dialog.dataset.mode], [true, 'down']);
+});
+
+test('"Update the agent" waits for the chat to close, its dot and the user\'s own press do not', async () => {
+  const d = app({ api: async path => path === '/api/hostinfo' ? { build: 'old-build' } : { running: [] } });
+  d.context.openChat('cdash-new', 'New'); // a notification started the app
+  await d.poll();
+  await d.advance(120000);
+  assert.deepEqual([d.dot(), d.dialog.open, d.asked.build], [true, false, 1], 'checked once, not at every poll');
+  await d.nodes['#agent-update'].onclick();
+  await d.settle();
+  assert.equal(d.dialog.open, true, 'asked for');
+  d.dialog.open = false;
+  d.context.closeChat();
+  await d.settle();
+  assert.deepEqual([d.dialog.open, d.dialog.dataset.mode], [true, 'update']);
+  d.dialog.open = false;
+  await d.advance(120000);
+  assert.equal(d.dialog.open, false, 'once per launch');
+});
+
+test('an agent that only restarts brings up no dialog, one that stays away does', async () => {
+  let up = false, shown = 0;
+  const d = dashboard({}, {
+    pageMode: 'bundled', SHELL: { android: 'Termux' }, hostPlatform: async () => 'android',
+    cdashServers: { dashboardShown: async () => true }, showSetup: () => { shown++; },
+    api: async () => { if (!up) throw Error('offline'); return { running: [], projects: [] }; },
+  });
+  await d.poll();
+  assert.equal(shown, 1, 'no answer yet: at the first failure');
+  up = true;
+  await d.advance(2000);
+  for (const [away, dialogs] of [[1000, 1], [3000, 2]]) {
+    d.sockets.at(-1).onopen();
+    up = false;
+    d.sockets.at(-1).onclose({});
+    await d.advance(away);
+    assert.equal(d.nodes['#health-label'].textContent, 'Disconnected');
+    up = true;
+    await d.advance(20000);
+    assert.deepEqual([d.nodes['#health-label'].textContent, shown], ['Connected', dialogs]);
+  }
+});
+
+test('when the network returns the socket is dialled anew, even one that still looks open', async () => {
+  let calls = 0;
+  const d = dashboard({}, { api: async () => { calls++; return { running: [], projects: [] }; } });
+  await d.poll();
+  d.sockets[0].onopen();
+  d.listeners.online();
   await new Promise(setImmediate);
-  assert.equal(shown, 1);
+  assert.deepEqual([d.sockets.length, d.sockets[0].closed, calls], [2, true, 2]);
+  d.context.document.hidden = true;
+  d.listeners.visibilitychange();
+  d.listeners.online();
+  await new Promise(setImmediate);
+  assert.equal(d.sockets.length, 2, 'not for a hidden page');
 });
 
 test('a stale search response is dropped', async () => {

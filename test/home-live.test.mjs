@@ -149,19 +149,35 @@ test('a lost socket asks once, and the next one says what was missed', async () 
   assert.equal(p.changes, 2);
 });
 
-test('an agent that refuses is asked ever less often, and an open socket starts the ladder over', async () => {
+test('an agent that refuses, or drops each socket at once, is asked ever less often', async () => {
+  for (const opens of [false, true]) {
+    const p = page();
+    await p.sync();
+    for (const ms of [1000, 2000, 5000, 10000, 10000]) {
+      if (opens) p.last().onopen();
+      p.last().lose();
+      await p.advance(ms);
+    }
+    assert.deepEqual(p.dialled, [0, 1000, 3000, 8000, 18000, 28000]);
+    assert.equal(p.changes, opens ? 5 : 0, 'a socket that never opened is not a lost one');
+  }
+});
+
+test('a socket that stayed open for 10 seconds starts the ladder over', async () => {
   const p = page();
   await p.sync();
-  for (const ms of [1000, 2000, 5000, 10000, 10000]) {
-    p.last().lose();
-    await p.advance(ms);
-  }
-  assert.deepEqual(p.dialled, [0, 1000, 3000, 8000, 18000, 28000]);
-  assert.equal(p.changes, 0, 'a socket that never opened is not a lost one');
+  for (const ms of [1000, 2000, 5000]) { p.last().lose(); await p.advance(ms); }
   p.last().onopen();
+  await p.advance(9999);
+  p.last().lose();
+  await p.advance(9999);
+  assert.equal(p.sockets.length, 4, 'not long enough');
+  await p.advance(1);
+  p.last().onopen();
+  await p.advance(10000);
   p.last().lose();
   await p.advance(1000);
-  assert.equal(p.dialled.at(-1), 29000);
+  assert.equal(p.sockets.length, 6);
 });
 
 test('no address, or one the browser refuses, is a failed dial', async () => {

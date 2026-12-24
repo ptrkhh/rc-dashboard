@@ -1949,7 +1949,8 @@ async function tick() {
     $('#health-label').textContent = $('.health').title = 'Disconnected';
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
-    if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p] && !chatOpenName) showSetup(); })); // a chat shows its own connection state
+    // One that answered before may be restarting: only the second failure in a row counts.
+    if (pageMode === 'bundled' && (!live || bk.i)) cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
   }
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.
@@ -1971,7 +1972,8 @@ function poll() {
   overtake();
   return ticking = tick(); // awaited where a button waits for the repaint
 }
-addEventListener('online', poll);
+// A socket that died with the network can look open for minutes, so it is dialled anew.
+addEventListener('online', () => { poll(); live?.stop(); live?.sync(); });
 
 // The agent says something changed. Unlike poll(), this drops no answer and ends no halt.
 async function refresh() {
@@ -2126,10 +2128,13 @@ function showSetupScript() {
 }
 
 /// `mode` is 'down' (no agent answering) or 'update' (one answers, but not the
-/// one this app carries); `status` is the update dialog's first line.
-async function showSetup(mode = 'down', status = '') {
+/// one this app carries); `status` is the update dialog's first line. Unless
+/// the user `asked`, it never opens over a chat, which shows its own connection
+/// state; preparing it takes a while, so that is checked again at the end.
+async function showSetup(mode = 'down', status = '', asked = false) {
   const dlg = $('#setup');
-  if (dlg.open || (mode === 'down' && setupDismissed)) return;
+  const blocked = () => dlg.open || (chatOpenName && !asked);
+  if (blocked() || (mode === 'down' && setupDismissed)) return;
   dlg.dataset.mode = mode;
   $('#setup-title').textContent = mode === 'update' ? 'Update the agent' : 'Can’t reach the agent';
   $('#setup-status').textContent = status;
@@ -2148,7 +2153,7 @@ async function showSetup(mode = 'down', status = '') {
     $('#setup-script').textContent = String(e?.message ?? e);
   }
   $('#setup-tools').hidden = handoff?.kind !== 'curl'; // these are Termux packages
-  if (!dlg.open) dlg.showModal();
+  if (!blocked()) dlg.showModal();
 }
 
 /* ---------- Is the agent the one this app carries? ----------
@@ -2172,15 +2177,17 @@ async function agentBuilds() {
 let agentChecked = false;
 /// Once per launch, after the first good poll. Anything that stops the check
 /// from finishing is "can't tell", which is not "out of date" — stay quiet.
+/// A dialog held back by a chat comes with the first good poll after it.
 async function checkAgent() {
-  if (agentChecked) return;
+  if (agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
   agentChecked = true;
   try {
     if (!SHELL[await hostPlatform()]) return; // the agent runs in process here
     const { bundled, running } = await agentBuilds();
     if (running !== bundled) {
       $('#more').classList.add('has-update');
-      showSetup('update', `The agent running in ${SHELL[host]} (${shortBuild(running)}) is not the one this app carries (${shortBuild(bundled)}). Paste the command below to replace it.`);
+      await showSetup('update', `The agent running in ${SHELL[host]} (${shortBuild(running)}) is not the one this app carries (${shortBuild(bundled)}). Paste the command below to replace it.`);
+      agentChecked = $('#setup').open;
     }
   } catch {}
 }
@@ -2199,7 +2206,7 @@ $('#agent-update').onclick = async () => {
     $('#more').classList.toggle('has-update', running !== bundled);
     status = `Running ${shortBuild(running)}; this app carries ${shortBuild(bundled)}${running === bundled ? ' — already up to date' : ''}. ${status}`;
   } catch {}
-  showSetup('update', status);
+  showSetup('update', status, true);
 };
 if (pageMode === 'bundled') hostPlatform().then(p => { if (SHELL[p]) $('#agent-update').hidden = false; });
 
