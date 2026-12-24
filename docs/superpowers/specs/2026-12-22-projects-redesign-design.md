@@ -12,8 +12,8 @@
 - The streamed browser belongs to the folder, so its button is on the project,
   and in the chat's bar.
 - All past sessions, whatever their project, can be scrolled through in one
-  list. Each shows its summary below its title, and a long one can be opened
-  in place.
+  list. Each shows its summary below its title. It has no page of its own: it
+  opens where it stands.
 - The tabs are the projects, on the phone and on desktop, where they run along
   the top of the whole window. "All" scrolls with the others.
 - New things move to the left and what is left alone drifts to the right, plus
@@ -296,10 +296,15 @@ have a second line.
 **A past session** in Earlier, on All and in a project's tab: title and time, on
 All its project, then its summary. Four lines of it show, which is its first
 sentence even on a phone: what the session was about **(my call; today's cards
-show two)**. A tap on a longer one opens it in place and another closes it, as
-today; it stays open through refreshes. A tap on the title opens the session's
-page. Without a summary the prompts stand there, as today, in up to two lines.
-A summary written while the list is on screen appears by itself.
+show two)**. Without a summary the prompts stand there, as today, in up to two
+lines. A summary written while the list is on screen appears by itself.
+
+**It has no page of its own.** A tap opens it where it stands and another
+closes it; the list stays where it is and only scrolls as far as needed to show
+all of it. Open, it is raised and has the whole title and summary, the tool and
+branch, Model and Effort (or Variant), **Resume** and a ⋯ menu. Several can be
+open at once, and they stay open through refreshes and other tabs. An open chat
+stays beside the list.
 
 **Earlier goes on while the user scrolls**, on All and in a project's tab: the
 next 20 are fetched before the end is reached, down to the oldest session. A
@@ -310,7 +315,7 @@ failed attempt.
 
 Chat, Terminal and Browser stay full-screen and slide in as today.
 
-**Back** from a chat or past session returns to the tab and scroll position it
+**Back** from a chat returns to the tab and scroll position it
 was opened from, so several questions can be answered in a row from All. While
 other sessions wait, their number stands beside the arrow.
 
@@ -341,7 +346,7 @@ other sessions wait, their number stands beside the arrow.
   quiet ones and Earlier each run in columns of at least 340 px, left to right in
   their usual order. A project's tab has its running sessions and Earlier side
   by side **(my call on the columns)**.
-- **Opening a chat or a past session** puts it on the right and the main screen
+- **Opening a chat** puts it on the right and the main screen
   on the left in one column: 29% of the window, at least 304 px, because a
   narrower one cuts project names, and at most 380 px **(my call)**. Nothing
   opens there by itself.
@@ -367,10 +372,12 @@ other sessions wait, their number stands beside the arrow.
 | has a chat | its chat; a waiting one at its card |
 | plain terminal | its Terminal |
 | started outside the dashboard | its claude.ai page; without a link, today's hint about `/remote-control` as a toast |
-| past | its page: facts, summary, Model and Effort (or Variant), **Resume**, and a ⋯ menu |
+| past | nothing: it unfolds in the list |
 
-After Resume or Launch the project's page shows the session at the top as
-"Starting…" until it reports; the chat does not open by itself **(my call)**.
+After Launch the project's tab shows the session at the top as "Starting…" until
+it reports. After Resume the list stays where it is: the session leaves Earlier,
+stands in its project as "Starting…", and a toast says it is running, with
+**Open** for its chat. Neither opens the chat by itself **(my call)**.
 
 ## Where everything goes
 
@@ -624,7 +631,7 @@ Each is its own pull request, works alone and leaves nothing half-done.
    replies that ask something, notify as "needs an answer", and that a plain
    terminal's card keeps the folder it was started in.
 2. **Main screen.** One screen for every size, the chat beside or over it, the
-   New session dialog, the past session's page, search, the panel under the
+   New session dialog, past sessions that open in the list, search, the panel under the
    title (with its part in the app), the new colours.
 3. **Everything else.** Terminal, Browser, folder picker, session settings,
    servers and remote-access dialogs get the same look; README screenshots are

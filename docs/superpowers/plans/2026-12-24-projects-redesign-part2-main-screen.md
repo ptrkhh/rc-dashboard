@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - No UI framework, no build step, no new dependency.
-- **One screen, not two.** The same elements, functions and history for every size. Only CSS knows the width. The main screen fills the window; from **720 px** an open chat or past session stands beside it, and the main screen is then `clamp(304px, 29vw, 380px)` wide.
+- **One screen, not two.** The same elements, functions and history for every size. Only CSS knows the width. The main screen fills the window; from **720 px** an open chat stands beside it, and the main screen is then `clamp(304px, 29vw, 380px)` wide.
 - "Orange means the user, and nothing else is orange."
 - Colours exactly as in the spec's table under "The look". Red is `#a81f3d` light, `#f58a9c` dark.
 - Inter only, weights 400, 560, 600, 650. Text sizes as in the spec.
@@ -37,7 +37,7 @@
 ## Review Focus
 
 1. A list update lands between touching a row and letting go: the tap opens the row that was touched (Task 8).
-2. A session ends or is renamed while its chat, menu or past page is open: no error, the page says so and closes it (Tasks 7, 10, 13).
+2. A session ends or is renamed while its chat or menu is open, or a past one while it is unfolded: no error, the page says so and closes it (Tasks 7, 10, 13).
 3. Folder names that collide, `/`, no folder at all, and names with markup in them (Tasks 3, 6).
 4. The device's clock is behind the agent's: times read "now", never "-3m" (Task 3).
 5. A double tap on Resume, or Resume on two devices: one session, not two on one conversation (Task 1).
@@ -237,11 +237,11 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
 
 **Interfaces:**
 - Consumes: Task 3's model.
-- Produces `cdashHtml = { esc, mark, all, tabs, project, results, ICON }`. `chat` and `past` say what is open, `tab` is a dir or `null` for All:
-  - `all(model, { chat, past, order, moreNeeds, allQuiet, earlier, now })`
+- Produces `cdashHtml = { esc, mark, all, tabs, project, results, ICON }`. `chat` is the open chat, `opened` a Set with the sids of unfolded past sessions, `tab` is a dir or `null` for All:
+  - `all(model, { chat, opened, order, moreNeeds, allQuiet, earlier, now })`
   - `tabs(model, { tab, order })`
-  - `project(model, dir, { chat, past, earlier, starting, now })`
-- What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude`, `data-web` (session name), `data-past` (sid), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
+  - `project(model, dir, { chat, opened, earlier, starting, now })`
+- What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude`, `data-web` (session name), `data-past` (sid, folds and unfolds), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
 - A row or card and its shortcut are neighbours in a `.h-item`, never one inside the other: `<button data-chat=…>` and `<a data-claude=… href target="_blank" rel="noopener" aria-label="Open <title> in Claude" title="Open in Claude">`.
 
 - [ ] **Step 1: Failing tests** (assertions on the string)
@@ -253,7 +253,7 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
   - Open in Claude: on every row and card with `rcLink`; faint and without a link ("Waiting for link…") while neither `rcLink` nor `rcUnavailable` is set; none for terminals, with `rcUnavailable`, or with Remote Control off.
   - Browser: a globe beside the project's name, "Browser" beside its path, once per project and only with `web`.
   - Quiet: three, then "All projects". Below them Earlier, as in a project's tab, each row with its project's name as the second line.
-  - A past session: a button with the title, the time and on All the project; below it, as its neighbour, `<details class="h-sum" data-summary="<sid>"><summary>` with the summary cut to four lines by CSS until it is open. Without a summary `<p class="h-prompts">` with "↳ " and the prompts joined by " · ", or "No conversation preview available". In search results the matched line stands there instead.
+  - A past session: `<button data-past aria-expanded>` with the title, the time, on All the project, and the summary, cut to four lines by CSS until it is unfolded; named by its title and described by its summary (`aria-labelledby`, `aria-describedby`). Without a summary "↳ " and the prompts joined by " · ", or "No conversation preview available", in two lines. In search results the matched line stands there instead. Unfolded, a neighbour follows with the tool, branch, Model and Effort (or Variant), Resume and ⋯; a folded one has none of that in its markup.
   - Tabs: All first, with the number of waiting sessions; `role="tab"`, `aria-selected`, one `tabindex="0"`; a quiet project has a tab only while it is open.
   - Project page: path; rows with second lines, "still running in background" and the branch; "Starting…" on top; "Earlier" with pins first and "Show more" when there is more; no "Earlier" heading when there is none.
   - `<img src=x onerror=alert(1)>` as title, folder, branch, message and need text stays text everywhere.
@@ -270,9 +270,9 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
 
 **Interfaces:**
 - Consumes: Tasks 3 to 6.
-- Produces `cdashHome = { start(deps), update(data), go(where), where(), chatClosed() }`. `where` is `{ tab, chat, past }`: `tab` a dir or `null` for All, `chat` a session name, `past` a sid. `go` changes only the parts it is given, so another tab leaves the chat open, and a chat leaves the tab as it is.
+- Produces `cdashHome = { start(deps), update(data), go(where), where(), chatClosed() }`. `where` is `{ tab, chat }`: `tab` a dir or `null` for All, `chat` a session name. `go` changes only the parts it is given, so another tab leaves the chat open, and a chat leaves the tab as it is.
 - `deps` from `app.js`: `{ api, toast, openChat, closeChat, openTerm, openBrowser, poll }`. Later tasks add to it.
-- Produces for later tasks: `#home` (All, a project or search results), `#tabs`, `#find`, `#side` (a past session), `#new-fab`.
+- Produces for later tasks: `#home` (All, a project or search results), `#tabs`, `#find`, `#new-fab`.
 
 **The elements, for every size:**
 
@@ -297,7 +297,7 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
 .tabs-wrap, #find { order: 1; flex: 1 0 100%; min-width: 0; }   /* the phone: a line of their own */
 @media (min-width: 720px) {
   :root { --left: clamp(304px, 29vw, 380px); }
-  .app.open { grid-template-columns: var(--left) minmax(0, 1fr); }  /* a chat or a past session is open */
+  .app.open { grid-template-columns: var(--left) minmax(0, 1fr); }  /* a chat is open */
   .app.open .h-claude { display: none; }
   .topbar { grid-column: 1 / -1; flex-wrap: nowrap; }
   .tabs-wrap, #find { order: 0; flex: 1 1 0; }
@@ -310,10 +310,8 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
 .h-cols.fit { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }  /* a project's tab: running, Earlier */
 ```
 
-Below 720 px `#side` covers the screen like a chat.
-
 - [ ] **Step 1: The browser check.** `scripts/check-dashboard.mjs`, built like `check-landing.mjs` (same `PLAYWRIGHT` and `CHROME` settings, everything answered from files, done within a minute, pages side by side). It answers `/api/sessions`, `/api/past` and the live socket from sample data: a usual day, 14 running, none running, ten questions left for days, an older agent. First checks: at 320, 390, 719, 720, 1024 and 1440 px in both themes nothing scrolls sideways and nothing sticks out; a long project name is cut, not wrapped; no errors in the console; a session row opens its chat and Back returns to the same tab and scroll position; at 1280 px All has three columns, one column beside a chat, and three again after the ×; the Claude icon is a 44 px target that opens the link and no chat. They fail.
-- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back or `#chat-close` closes it; `.app` has `open` exactly while a chat or past session is open; opening scrolls its row into view, closing returns to the scroll position from before unless the tab changed; another tab leaves the chat open; a chat whose session is gone closes; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`; a tap on `data-claude` posts `/api/opened` and opens no chat; `data-web` calls `openBrowser` with the project's name as title.
+- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back or `#chat-close` closes it; `.app` has `open` exactly while a chat is open; opening scrolls its row into view, closing returns to the scroll position from before unless the tab changed; another tab leaves the chat open; a chat whose session is gone closes; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`; a tap on `data-claude` posts `/api/opened` and opens no chat; `data-web` calls `openBrowser` with the project's name as title.
 - [ ] **Step 3: Page.** The markup above; `#launcher` moves unchanged into `<dialog id="new">` (Task 9 finishes it); `#logs` moves into `<dialog id="logs-dialog">`, opened by a new last row "Logs" in the ⋯ menu.
 - [ ] **Step 4: `home.js`.** One `where`, one `paint()`. After each paint every working mark's animation gets `startTime = 0`, so they turn in step and a repaint does not restart them. The page starts on All with nothing open. While a link is still being made, the poll keeps today's 2 s (`waitingForLink`). A repaint every 30 s keeps the times right.
 - [ ] **Step 5: `app.js`.** `render(d)` keeps `lastRunning`, `lastStats`, `paintRemoteControl`, `retitleOverlays` and calls `cdashHome.update(d)`. Remove `statTile`, `gitBadge`, `runningCard`, `resumableCard`, `renderResumable`, `markChatCards`, the body click delegation, the `.pick-dd` code, `--topbar-h` and `chatFull`. `wide`, which chat still asks for, is 720 px. A tapped notification goes through `cdashHome.go({ chat })`.
@@ -345,29 +343,29 @@ Below 720 px `#side` covers the screen like a chat.
 - Modify: `public/index.html`, `public/app.js` (launcher submit, folder list), `home.js`, `home.css`, `scripts/check-dashboard.mjs`, `test/home.test.mjs`
 
 **Interfaces:**
-- Produces: `cdashHome.started({ name, dir, title })`, and `openNew(dir)` in `deps`.
+- Produces: `cdashHome.started({ name, dir, title, stay })`, and `openNew(dir)` in `deps`.
 
-- [ ] **Step 1: Failing tests:** `started` opens the project's tab and shows "Starting…" on top of the project's page until the running list has that name with a `displayName` or `sid`, at most 30 s; when the agent reports the session under another folder (a symlink was typed), the tab moves to that project; launching does not open the chat; a refused launch keeps the dialog open with what was typed.
+- [ ] **Step 1: Failing tests:** `started` opens the project's tab (not with `stay`, which Resume uses in Task 10) and shows "Starting…" on top of the project's page until the running list has that name with a `displayName` or `sid`, at most 30 s; when the agent reports the session under another folder (a symlink was typed), the tab moves to that project; launching does not open the chat; a refused launch keeps the dialog open with what was typed.
 - [ ] **Step 2: Browser check:** the plus opens the dialog with the open project's folder, and empty from All; focus stays inside and returns to the plus; the folder picker opens above it and fills the field; at 320 px it fits.
 - [ ] **Step 3:** Write it. The folder field stays typeable, with the picker button. Its suggestions are the `projects` list. Launch is off while the field is empty.
 - [ ] **Step 4:** Pass. Commit `feat(ui): New session is a dialog`.
 
 ---
 
-### Task 10: Earlier, and a past session's page
+### Task 10: Earlier, with past sessions that unfold
 
 **Files:**
-- Modify: `home.js`, `html.js` (`past(session, { now })`), `home.css`, `app.js`, their tests, `scripts/check-dashboard.mjs`
+- Modify: `home.js`, `html.js` (`past(session, { opened, now })`), `home.css`, `app.js`, their tests, `scripts/check-dashboard.mjs`
 
 **Interfaces:**
 - Consumes: `GET /api/past?dir=&before=` → `{ pinned, sessions, more }`; `cdashPopup`.
 - `deps` gains `dropdown` (`buildDropdown`), `pickState`, `resumePayload`, `picks`, `openRename({ sid, tool, dir, name })`, `copy`.
 
-- [ ] **Step 1: Failing tests:** opening a project's tab, or All (without `dir`), asks for its first page once; "Show more" asks with the last session's raw `ts`, by a tap or when it comes within 600 px of the visible part (one `IntersectionObserver` on `#home`), never twice for one page; it goes when `more` is false; after a failed request it stays and only a tap asks again; All and each project keep their own pages; the first page is asked again when the running sessions of that tab change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; the past page of a session that now runs closes, and an action the agent refuses as "unknown session" says so and closes it too.
-  Summaries: an open one stays open, and keeps the focus, through a repaint, another page and a change of tab (one set of open sids in `home.js`); a tap on it opens no page. A loaded page with a row that has no summary is asked again on an update, at most every 30 s; a page without such a row is not.
+- [ ] **Step 1: Failing tests:** opening a project's tab, or All (without `dir`), asks for its first page once; "Show more" asks with the last session's raw `ts`, by a tap or when it comes within 600 px of the visible part (one `IntersectionObserver` on `#home`), never twice for one page; it goes when `more` is false; after a failed request it stays and only a tap asks again; All and each project keep their own pages; the first page is asked again when the running sessions of that tab change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; an unfolded session that now runs leaves the list without an error, and one the agent refuses as "unknown session" says so and leaves it too.
+  Unfolding: a tap unfolds and another folds, with no history entry and no change to an open chat; several can be unfolded; they stay so, with the focus, through a repaint, another page and a change of tab (one set of sids in `home.js`). While a Model, Effort or Variant menu is open or has the focus, `#home` is not repainted by an update, which lands afterwards (today's rule, `app.js:659`). A loaded page with a row that has no summary is asked again on an update, at most every 30 s; a page without such a row is not.
   Moved from `frontend-guards.test.mjs`: the summary tests (lines 236, 535 and 577), the payloads of Resume for Claude, Codex and OpenCode, saved variants, and the prompts shown when there is no summary.
-- [ ] **Step 2: Browser check:** scrolling All to its end lists all 65 past sessions of the sample once each, newest first, at 390 and 1280 px; an update during it moves nothing on screen; a summary of 700 characters shows four lines, all of it after a tap, and four again after another. The past session's page shows title, tool, model, branch, time, summary, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). It opens in `#side`: over the main screen on the phone, beside it from 720 px. Back closes it, with the main screen where it was. Resume closes it and shows "Starting…" in the project's tab. An open Model menu survives a refresh.
-- [ ] **Step 3:** Write it. The past page is painted when it opens and after its own actions, not by the poll. Hiding or deleting closes it. Deleting a pinned one unpins it first, as today.
+- [ ] **Step 2: Browser check:** scrolling All to its end lists all 65 past sessions of the sample once each, newest first, at 390 and 1280 px; an update during it moves nothing on screen; a summary of 700 characters shows four lines, all of it after a tap, and four again after another, with the scroll position unchanged unless the row did not fit, and never under the plus button. Unfolded it has tool, branch, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). Resume leaves the list where it is: the row goes, the session stands in its project as "Starting…", and a toast says "<title> is running" with Open, which opens its chat. After Hide or Delete forever the focus is on the next row. An open Model menu survives a refresh.
+- [ ] **Step 3:** Write it. After a tap on a row `scrollIntoView({ block: 'nearest' })`, with a `scroll-margin` for the plus button. Deleting a pinned one unpins it first, as today.
 - [ ] **Step 4:** Remove the hold-to-delete code (`data-forever`) and its tests; holding the title to copy stays.
 - [ ] **Step 5:** Pass. Commit `feat(ui): past sessions live in their project`.
 
