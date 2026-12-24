@@ -289,9 +289,17 @@ a running session in the folder, and several folders can share one browser.
 - The open tab is scrolled to the middle, so a pointer does not cover its name.
 
 **A project's tab**: its folder path; its running sessions,
-those that need the user first, then newest; then **Earlier**, its past
+those that need the user first, then pinned ones, then newest; then **Earlier**, its past
 sessions, newest first with pinned ones on top. Running sessions here
 have a second line.
+
+**Pins.** A running session can be pinned like a past one. The pin belongs to the
+conversation: when the session ends it stands among the pinned ones in Earlier,
+also if it is a short one, and when it is resumed it is still pinned. A
+small pin stands before the time. Among its project's running sessions a pinned
+one comes after those that need the user and before the rest; tabs, projects and
+"Needs you" keep their order **(my call)**. A plain terminal has no conversation
+and cannot be pinned.
 
 **A past session** in Earlier, on All and in a project's tab: title and time, on
 All its project, then its summary. Four lines of it show, which is its first
@@ -392,6 +400,7 @@ Nothing on today's page is dropped.
 | Hold the title to copy the session ID | stays, on the chat's title; also "Copy session ID" in ⋯ |
 | Branch, changes, tool, model, effort, uptime | tool, model and effort in the chat's sub-line; branch and its counts on the project page's rows, left out for the default branch with no changes; uptime in ⋯ **(my call)** |
 | Pinned section | pinned ones first under Earlier, on All and in their project |
+| Pin (running, new) | the chat's ⋯ menu, or the Terminal's for sessions without a chat |
 | Pin, Rename, hide, delete forever (past) | the past session's ⋯ menu, each with today's confirmation |
 | Resumable section | Earlier, on All for every project and in each project's tab |
 | Search box | a magnifier in the title line; the field opens in place of the tabs. Covers everything; results are grouped by project |
@@ -568,7 +577,7 @@ sessions and when it was last used, from the histories it already reads. It
 must not open conversation files for this during a refresh. A folder whose
 sessions were all hidden or deleted is not returned.
 
-A past session counts only with three or more replies (`collect/sessions.rs`),
+A past session counts only when it is pinned or has three or more replies (`collect/sessions.rs`),
 which only its conversation file tells, so some folders would open empty.
 Folders are checked in the background, again when their history changes or
 after a day (Claude deletes conversations after 30 idle days and leaves the

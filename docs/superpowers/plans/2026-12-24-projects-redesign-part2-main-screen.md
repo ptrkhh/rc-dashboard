@@ -65,11 +65,12 @@
 ### Task 1: Agent leftovers
 
 **Files:**
-- Modify: `crates/agent/src/collect/spawn.rs` (`resume_session`), `collect/ctx.rs`, `collect/cache.rs`, `parse/transcript.rs`, `chat/claude.rs` (the `ALIVE_EVERY` block), `collect/past.rs`, `collect/summaries.rs`, `http/routes.rs` (`get_past`)
+- Modify: `crates/agent/src/collect/spawn.rs` (`resume_session`), `collect/ctx.rs`, `collect/cache.rs`, `parse/transcript.rs`, `chat/claude.rs` (the `ALIVE_EVERY` block), `collect/past.rs`, `collect/pins.rs`, `collect/external.rs` (`Session`), `collect/sessions.rs`, `collect/summaries.rs`, `http/routes.rs` (`get_past`)
 
 **Interfaces:**
 - Produces: `POST /api/resume` for a session that already runs answers `{"name": <the running one>}` and starts nothing. For one running outside the dashboard: 400, "This session is open in another terminal."
 - Produces: `GET /api/past` without `dir` answers for all folders, in the same shape; `dir=` (empty) stays "without a folder".
+- Produces: a running row has `pinned: true` when its `sid` is pinned, and no such field otherwise.
 - Produces: `parse::transcript::parse_transcript_lines(impl BufRead) -> Transcript`; `parse_transcript(&str)` calls it.
 
 - [ ] **Step 1: Failing tests**
@@ -97,13 +98,16 @@ In `parse/transcript.rs`: `a_line_that_is_no_text_is_skipped_and_the_rest_counts
 
 In `collect/past.rs`: `all_past_sessions_come_in_pages_to_the_oldest`: 45 sessions over three folders with 200 ghosts (history without a conversation) between them come in pages of 20, 20 and 5, pins of every folder first and only on the first page, each session once, `more` false only on the last; `a_summary_a_list_asked_for_is_reported_when_it_is_saved` (in `collect/summaries.rs`): `ctx.changes` goes up once for a job queued by `attach`, and not for one from `fill_in`, of which hundreds can run in a row; and `a_page_leaves_the_summaries_queue_alone`: asking for a page does not replace what `fill_in` was given by the last list. In `http/routes.rs`, `past_needs_a_folder_and_a_number` becomes `past_takes_a_folder_or_none_and_a_number`.
 
+Pins, in `collect/sessions.rs`: `a_running_session_can_be_pinned_and_stays_so_when_it_ends`: `set_pin` on a running Claude session with one reply gives its row `pinned: true` and leaves `pinned` (the past ones) empty; once it no longer runs it is in `pinned` of `/api/sessions` and of `/api/past`, and its folder is in `projects`; unpinned it is in none of them. The same `pinned: true` for a Codex and an OpenCode row; a plain terminal has no such field. In `collect/pins.rs`: `a_pin_is_reported_to_every_device`: `ctx.changes` goes up after a saved pin, not after a refused one.
+
 - [ ] **Step 2:** `cargo test --locked -p cdash-agent --lib` fails on the new tests and only on them.
 - [ ] **Step 3: One resume at a time.** Add `resumed: tokio::sync::Mutex<HashMap<String, (Instant, String)>>` to `Ctx`, held for all of `resume_session`. In order: an entry younger than 30 s whose tmux session still exists answers its name; then `collect_sessions(ctx, 0, None)` and a running row with this `sid` answers its name (or the 400 when `external`); then today's code, which stores the new name. This covers Claude, Codex and OpenCode.
 - [ ] **Step 4: Line by line.** `parse_transcript_lines` reads with `read_until(b'\n')` and `serde_json::from_slice`; `TranscriptCache::get` calls it on a `BufReader` in `spawn_blocking`, like `enough_replies`.
 - [ ] **Step 5: Ask the process first.** In the `ALIVE_EVERY` block: while `rustix::process::test_kill_process(pid)` succeeds, run `has-session` only every 30 s; else as today.
 - [ ] **Step 6: Pages over all folders.** `page(ctx, dir: Option<&str>, before)`. `Want` gains `page: bool`, set by `page` only: it takes the place of `dir.is_none()` in the two checks in `past_sessions`, so a page is scanned to its end (no budget of three per entry) and does not call `fill_in`. In `collect/summaries.rs` a finished job that came from `state.queue` calls `ctx.changed()`.
-- [ ] **Step 7:** Full Rust tests and clippy pass. Measure in a dev agent with 15 stub sessions: tmux calls per minute before and after, in the report.
-- [ ] **Step 8:** Commit `fix(agent): resuming a running session opens it, and big transcripts are read line by line`.
+- [ ] **Step 7: Pins on running sessions.** `Session` gains `pinned: bool` (skipped when false), set in `collect_sessions` for all providers in one place, from the same `read_pins`. `past_sessions` lets a pinned conversation through with any number of replies (`REPLIES_MIN`), and gives its `PastRef` `transcript: None`, which `projects.rs` lists without counting replies. `set_pin` calls `ctx.changed()` after saving.
+- [ ] **Step 8:** Full Rust tests and clippy pass. Measure in a dev agent with 15 stub sessions: tmux calls per minute before and after, in the report.
+- [ ] **Step 9:** Commit `fix(agent): resuming a running session opens it, big transcripts are read line by line, and running sessions can be pinned`.
 
 ---
 
@@ -137,7 +141,7 @@ The landing page's demo draws itself with the dashboard's stylesheet and copies 
 
 **Interfaces:**
 - Produces `globalThis.cdashSessions = { build, title, names, ago, when, branch, needLine, order, edges, mergeEarlier, earlierOf }`:
-  - `build(data, now) -> { old, rows, needs, live, quiet }`. `old`: the agent sends no `projects`. `needs`: rows, newest first. `live`: `[{ dir, name, at, rows, web }]`, newest first, `web` the name of a session with `browser: true` or `null`, rows with those that need the user first, then newest. `quiet`: `[{ dir, name, at }]`.
+  - `build(data, now) -> { old, rows, needs, live, quiet }`. `old`: the agent sends no `projects`. `needs`: rows, newest first. `live`: `[{ dir, name, at, rows, web }]`, newest first, `web` the name of a session with `browser: true` or `null`, rows with those that need the user first, then pinned, then newest. `quiet`: `[{ dir, name, at }]`.
   - A row is the agent's session plus `title`, `state` (`needs|working|finished|seen|terminal`), `since` and `opens` (`chat|term|claude`).
   - `title(session) -> string`; `names(dirs) -> Map(dir -> name)`
   - `ago(ms, now) -> 'now' | '4m' | '3h' | '2d'`; `when(ts, now) -> '4m' | 'Yesterday' | 'Wed' | '14 Dec'` (`ts` in seconds or ms)
@@ -184,7 +188,7 @@ test('branches', () => { /* {branch:'main'} -> ''; {branch:'main',dirty:2} -> 'm
 test('a refreshed first page keeps the pages after it and drops what runs now', () => { /* old s1..s40, page s0..s19 more:true, running s3 -> s0..s40 without s3, each once */ });
 ```
 
-Also: two sessions of one project with `browser: true` give one `web`; `build` puts a project's place at its newest `since`; a plain terminal's at its start; a project in both lists appears once, under `live`; `opens` is `claude` for `external` and for `provider: 'codex'` without `nativeTerminal`, `chat` with `chat: true`, else `term`.
+Also: two sessions of one project with `browser: true` give one `web`; a pinned row comes after those that need the user and before newer ones, and changes neither `needs` nor the order of projects; `build` puts a project's place at its newest `since`; a plain terminal's at its start; a project in both lists appears once, under `live`; `opens` is `claude` for `external` and for `provider: 'codex'` without `nativeTerminal`, `chat` with `chat: true`, else `term`.
 
 - [ ] **Step 2:** `node --test test/home-sessions.test.mjs` fails: no such file.
 - [ ] **Step 3:** Write it, in the IIFE shape of `chat/store.js`. `held` keeps the index it had in `prev`.
@@ -251,6 +255,7 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
   - Five waiting: the short form. Seven: six and "1 more"; with `moreNeeds` all seven and "Show fewer". None: "Nothing needs you." only when there is data.
   - All: every project with a session that does not wait, each with those sessions; one whose sessions all wait is not repeated. The open session's row has `aria-current`.
   - Open in Claude: on every row and card with `rcLink`; faint and without a link ("Waiting for link…") while neither `rcLink` nor `rcUnavailable` is set; none for terminals, with `rcUnavailable`, or with Remote Control off.
+  - Pinned: a small pin with the label "Pinned" before the time, on rows and cards.
   - Browser: a globe beside the project's name, "Browser" beside its path, once per project and only with `web`.
   - Quiet: three, then "All projects". Below them Earlier, as in a project's tab, each row with its project's name as the second line.
   - A past session: `<button data-past aria-expanded>` with the title, the time, on All the project, and the summary, cut to four lines by CSS until it is unfolded; named by its title and described by its summary (`aria-labelledby`, `aria-describedby`). Without a summary "↳ " and the prompts joined by " · ", or "No conversation preview available", in two lines. In search results the matched line stands there instead. Unfolded, a neighbour follows with the tool, branch, Model and Effort (or Variant), Resume and ⋯; a folded one has none of that in its markup.
@@ -439,7 +444,7 @@ assert.equal(settle({ open: true, share: .95, speed: -4 }), false);
 
   Also: "End session" stands below the last reply only when the row is Finished or Seen and the feed is not busy; its second step is "End it?", with background work "End it, and what still runs?"; ending closes the chat with "Ended. You can resume it from Earlier."; a refused end says why and stays; an open ⋯ menu closes when its session ends elsewhere.
   The question: the last paragraph of the last reply that holds `needText` (both without Markdown marks and extra spaces) gets the class `chat-asks`; if none does, the last one with a question mark; it goes when the user sends.
-- [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while the project has one; `openBrowser` with this session), Terminal, ⋯; "Changes" is in ⋯. From 720 px: `#chat-close` is an × at the right end instead of the arrow, "Changes", "Browser" and "Terminal" have their labels, but not in a chat up to 720 px wide (container query); an icon alone has its name as `aria-label` and `title`. ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Rename, Copy session ID, End session. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
+- [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while the project has one; `openBrowser` with this session), Terminal, ⋯; "Changes" is in ⋯. From 720 px: `#chat-close` is an × at the right end instead of the arrow, "Changes", "Browser" and "Terminal" have their labels, but not in a chat up to 720 px wide (container query); an icon alone has its name as `aria-label` and `title`. ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Pin or Unpin (only with a `sid`; the row and its place change at once), Rename, Copy session ID, End session. A pinned session that is ended stands with a pin at the top of Earlier, and resumed from there it still has it. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
 - [ ] **Step 3:** Write it. The Terminal's ⋯ and End session use `cdashPopup`.
 - [ ] **Step 4:** Pass. Commit `feat(ui): chat says where the session stands and can end it`.
 
