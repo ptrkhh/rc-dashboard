@@ -326,6 +326,8 @@ test('a toast goes with its action, and waits for whoever is about to use it', (
   assert.deepEqual(ran, [0], 'it does not cover what it opened');
   context.document.activeElement = body; context.toast('Copied');
   assert.deepEqual([timers.at(-1)[1], opened.at(-1)], [4000, undefined]);
+  context.toast('Starting…', null, 30000);
+  assert.equal(timers.at(-1)[1], 30000, 'what waits for an answer stays');
 });
 
 test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () => {

@@ -370,7 +370,7 @@ button, input, select, textarea { font: inherit; }
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: var(--r-md);
   box-shadow: var(--shadow); font-size: var(--fs-md); font-weight: 560;
   /* Above the plus, and above the message field of a chat. */
-  width: max-content; max-width: min(420px, 88%); z-index: 100; inset: auto auto calc(88px + env(safe-area-inset-bottom)) 50%; margin: 0; border: 0;
+  width: max-content; max-width: min(420px, 88%); z-index: 100; overflow: visible; overflow-wrap: anywhere; inset: auto auto calc(88px + env(safe-area-inset-bottom)) 50%; margin: 0; border: 0;
   opacity: 0; visibility: hidden;
   transition: transform 200ms var(--ease), opacity 200ms var(--ease), visibility 0s 200ms;
 }

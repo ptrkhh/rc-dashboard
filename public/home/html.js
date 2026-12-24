@@ -74,9 +74,10 @@
   const TOOLS = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
   function old(s, { opened, pick, now }, project, pinned) {
     const sid = esc(s.sid), open = opened.has(s.sid), id = name => ` id="h-${name}-${sid}"`;
-    const said = s.matchLine ? `↳ "${s.matchLine}"` : s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`;
-    const about = ['time', project && 'project', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
-    const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}" aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), pinned, id('time'))}${part('h-line', project, id('project'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
+    const all = s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`, match = s.matchLine && `↳ "${s.matchLine}"`;
+    const both = open && match, said = both ? all : match || all;  // unfolded, a match has the summary below it
+    const about = ['time', project && 'project', both && 'match', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
+    const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}" aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), pinned, id('time'))}${part('h-line', project, id('project'))}${part('h-about brief', both, id('match'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
     if (!open) return `<div class="h-item">${button}</div>`;
     return `<div class="h-item open">${button}<div class="h-open">${part('h-facts', [TOOLS[S.tool(s)], s.branch].filter(Boolean).join(', '))}${pick(s)}<button type="button" class="h-resume" data-resume="${sid}" data-key="resume:${sid}">Resume</button><button type="button" class="h-menu" data-menu="past" data-sid="${sid}" data-key="menu:${sid}" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More">${ICON.more}</button></div></div>`;
   }

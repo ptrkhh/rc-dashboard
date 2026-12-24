@@ -96,11 +96,12 @@ async function answer(route, page) {
   if (req.method() === 'POST') {
     const body = req.postDataJSON();
     page.posts.push([url.pathname, body]);
+    const begins = ['/api/launch', '/api/resume'].includes(url.pathname);
+    if (begins) await new Promise(r => setTimeout(r, page.slow));
+    if (page.refusal && url.pathname !== '/api/pin') return json({ error: page.refusal }, 400);
     if (url.pathname === '/api/pin') page.pins = [...page.pins.filter(sid => sid !== body.sid), ...(body.pinned ? [body.sid] : [])];
     if (['/api/purge', '/api/delete'].includes(url.pathname)) page.past = page.past.filter(s => s.sid !== body.sid);
-    if (!['/api/launch', '/api/resume'].includes(url.pathname)) return json({ ok: true });
-    await new Promise(r => setTimeout(r, page.slow));
-    return page.refusal ? json({ error: page.refusal }, 400) : json({ name: 'new-session' });
+    return json(begins ? { name: 'new-session' } : { ok: true });
   }
   if (url.pathname === '/api/sessions') {
     page.asked.push(url.searchParams.get('q') || '');
@@ -109,8 +110,8 @@ async function answer(route, page) {
   if (url.pathname === '/api/past') {
     const dir = url.searchParams.get('dir'), before = Number(url.searchParams.get('before') ?? Infinity), pinned = s => page.pins.includes(s.sid);
     page.pages.push(url.search);
-    const own = page.past.filter(s => (dir === null || s.dir === dir) && !page.data.running.some(r => r.sid === s.sid)), rest = own.filter(s => !pinned(s) && s.ts < before);
-    return json({ pinned: before === Infinity ? own.filter(pinned).sort((a, b) => b.ts - a.ts) : [], sessions: rest.slice(0, 20), more: rest.length > 20 });
+    const own = page.past.filter(s => (dir === null || s.dir === dir) && !page.data.running.some(r => r.sid === s.sid)).sort((a, b) => b.ts - a.ts), rest = own.filter(s => !pinned(s) && s.ts < before);
+    return json({ pinned: before === Infinity ? own.filter(pinned) : [], sessions: rest.slice(0, 20), more: rest.length > 20 });
   }
   if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
   if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: [] });
@@ -1085,11 +1086,12 @@ async function resumes(width) {
   await row.evaluate(e => e.scrollIntoView({ block: 'center' }));
   await row.click();
   const button = page.locator('#home [data-resume]');
-  if (phone) await button.tap(); else { await button.focus(); await page.keyboard.press('Enter'); }
+  // Held, Enter goes on in the next row.
+  if (phone) await button.tap(); else { await button.focus(); for (let i = 0; i < 4; i++) await page.keyboard.down('Enter'); await page.keyboard.up('Enter'); }
   assert.equal(await row.count(), 0, 'the row goes at once');
   const toast = page.locator('#toast');
-  await until(() => toast.isVisible(), true, 'the toast');
-  assert.equal((await toast.innerText()).replace(/\s+/g, ' '), `${title} is running Open`);
+  await until(() => toast.innerText().then(s => s.replace(/\s+/g, ' ')), `${title} is running Open`, 'the toast');
+  assert.equal(await page.locator('#home .h-item.open').count(), 0, 'the next one is not unfolded');
   assert.deepEqual(page.posts, [['/api/resume', { sid, model: 'opus', effort: 'high' }]]);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.past), PAST[11].sid, 'the next one has the focus');
   const next = await page.locator(`#home [data-past="${PAST[11].sid}"]`).boundingBox(), list = await page.locator('#home').boundingBox();
@@ -1102,6 +1104,53 @@ async function resumes(width) {
   else { await page.keyboard.press('Tab'); assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Open', 'one Tab away'); await page.keyboard.press('Enter'); }
   await until(() => page.evaluate(() => window.cdashHome.where().chat), 'new-session', 'Open opens its chat');
   await until(() => toast.isVisible(), false, 'and the toast goes');
+  if (!phone) assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-input', 'the chat has the focus');
+  assert.deepEqual(page.errors, []);
+}
+
+/* Two unfolded neighbours: when one is resumed the other takes its place, and its Resume that of the first. */
+async function neighbours(width) {
+  const page = await open(width), phone = width < 700, [a, b] = PAST.slice(7, 9), toast = page.locator('#toast'), resume = s => page.locator(`#home [data-resume="${s.sid}"]`);
+  page.slow = 3000;
+  for (const s of [b, a]) await page.locator(`#home [data-past="${s.sid}"]`).click();
+  await resume(a).evaluate(e => e.scrollIntoView({ block: 'center' }));
+  const { x, y, width: w, height: h } = await resume(a).boundingBox(), at = [x + w / 3, y + h / 2], tap = () => phone ? page.touchscreen.tap(...at) : page.mouse.click(...at);
+  await page.waitForTimeout(300);  // the scroll is over
+  await tap();
+  await page.waitForTimeout(650);  // no double click any more
+  assert.equal(await page.evaluate(at => document.elementFromPoint(...at).dataset.resume, at), b.sid, 'the same button in the same place');
+  await tap();
+  await page.waitForTimeout(200);  // a request would have come by now
+  assert.deepEqual(page.posts.map(([path, body]) => [path, body.sid]), [['/api/resume', a.sid]], 'the neighbour is not resumed');
+  assert.equal(await toast.innerText(), `Starting ${a.displayName.split(' · ')[1]}…`, 'what tells that the first one worked');
+  await until(() => toast.innerText().then(s => s.split('\n')[0].trim()), `${a.displayName.split(' · ')[1]} is running`, 'and then that it runs');
+  assert.equal(await resume(b).count(), 1);
+  await tap();
+  await until(() => page.posts.length, 2, 'later the neighbour is resumed as ever');
+  assert.deepEqual(page.errors, []);
+}
+
+/* A pinned session from long ago, with everything loaded: refused, it stays; unpinned, it goes where its time puts it. */
+async function oldPin() {
+  const page = await open(1280), old = PINS[1].sid, home = page.locator('#home'), row = page.locator(`#home [data-past="${old}"]`);
+  const sids = () => page.locator('#home [data-past]').evaluateAll(all => all.map(e => e.dataset.past)), all = PAST.map(s => s.sid);
+  const choose = async (...names) => { await page.locator('#home [data-menu]').click(); for (const name of names) { await page.locator('#popup').getByText(name, { exact: true }).click(); await page.waitForTimeout(450); } };
+  await until(async () => { await home.evaluate(e => { e.scrollTop = e.scrollHeight; }); return (await sids()).length; }, 65, 'all of them');
+  await row.click();
+  page.refusal = 'The disk is full';
+  for (const names of [['Hide', 'Sure?'], ['Delete forever', 'Delete forever?']]) {
+    const asked = page.pages.length;
+    await choose(...names);
+    await until(() => page.locator('#toast').innerText(), page.refusal, 'the refusal');
+    await until(() => page.pages.length > asked, true, 'asked for again');
+    await until(async () => String(await sids()), String(all), 'pinned and in its place');
+  }
+  assert.deepEqual([page.posts.map(([path]) => path), page.pins.length], [['/api/purge', '/api/delete'], 2]);
+  page.refusal = null;
+  await choose('Unpin');
+  await until(async () => (await sids()).indexOf(old), 63 - PAST.slice(2).filter(s => s.ts < PINS[1].ts).length + 1, 'where its time puts it');
+  assert.equal((await sids()).length, 65);
+  page.errors = page.errors.filter(e => !e.includes('400'));
   assert.deepEqual(page.errors, []);
 }
 
@@ -1142,6 +1191,24 @@ async function pastMenus() {
   await page.locator('#rename-name').fill('A better name');
   await page.keyboard.press('Enter');
   await until(() => page.posts.at(-1)[0], '/api/rename', 'the name goes to the agent');
+  await until(() => over(page), '', 'the dialog has closed');
+  // What leaves the list while it has the focus hands it to the next one.
+  await pastRow(page, 0).click();
+  await pastRow(page, 2).click();
+  const [old, next] = await Promise.all([2, 3].map(i => pastRow(page, i).getAttribute('data-past')));
+  assert.equal(old, PINS[1].sid);
+  await page.locator('#home [data-menu]').click();
+  await say('Unpin').click();
+  await until(at, next, 'a session older than what is loaded is unpinned');
+  assert.equal(await page.locator('#toast').innerText(), 'Restore a backup is unpinned');
+  await pastRow(page, 3).click();
+  const [now, then] = await Promise.all([3, 4].map(i => pastRow(page, i).getAttribute('data-past')));
+  await page.locator('#home [data-menu]').click();
+  await page.mouse.move(640, 5);
+  await news(page, day([run('infra', 'Resumed elsewhere', 'working', 0, { sid: now }), ...usual]));
+  await page.waitForTimeout(600);  // it would have landed by now
+  await page.keyboard.press('Escape');
+  await until(at, then, 'a session that runs by now leaves when its menu closes');
   assert.deepEqual(page.errors, []);
 }
 
@@ -1150,8 +1217,10 @@ const checks = [
     [`all 65 past sessions, once each, at ${width} px`, () => wholePast(width)],
     [`a past session unfolds where it stands at ${width} px`, () => unfolds(width)],
     [`Resume leaves the list where it is at ${width} px`, () => resumes(width)],
+    [`a second tap never resumes the neighbour at ${width} px`, () => neighbours(width)],
   ]),
   ['the menus of a past session', pastMenus],
+  ['a refused Delete leaves an old pin where it is', oldPin],
   ...[320, 390, 719, 720, 1024, 1440].flatMap(width => ['light', 'dark'].map(theme => [`nothing sticks out at ${width} px, ${theme}`, () => fits(width, theme)])),
   ['a long project name is cut, not wrapped', longName],
   ['Back from a chat returns to the tab and the place, on a phone', () => backToPlace(390)],

@@ -176,6 +176,15 @@ test('without a summary the prompts stand there, and a match before both', () =>
   const brief = more => page(build([]), { earlier: { pinned: [], sessions: [past('s', 90, more)], more: false } }).includes('class="h-about brief"');
   assert.deepEqual([{}, { summary: undefined }, { matchLine: 'x' }].map(brief), [false, true, true], 'two lines, not four');
 });
+test('an unfolded match has its line, and the summary or the prompts below it', () => {
+  for (const [more, rest] of [[{}, 'About s.'], [{ summary: null, prompts: ['try again'] }, '↳ try again']]) {
+    const button = el(page(build([]), { opened: new Set(['s']), earlier: { pinned: [], sessions: [past('s', 90, { matchLine: 'the slow build', ...more })], more: false } }), 'data-past="s"');
+    assert.equal(says(button), `s 1h ↳ "the slow build" ${rest}`);
+    const ids = button.match(/aria-describedby="([^"]*)"/)[1].split(' ');
+    assert.deepEqual(ids.map(id => button.split(` id="${id}"`).length - 1), ids.map(() => 1), 'each part once');
+    assert.equal(ids.length, 3);
+  }
+});
 test('an unfolded past session has its tool, branch, menus, Resume and ⋯ beside it', () => {
   const sessions = [past('s1', 90, { branch: 'fix/x', modelId: 'opus' }), past('s2', 91, { modelId: 'codex:gpt-6.1' }), past('ses_3', 92)];
   const html = page(build([]), { opened: new Set(['s1', 's2', 'ses_3']), earlier: { pinned: [], sessions, more: false } });

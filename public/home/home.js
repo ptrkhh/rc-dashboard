@@ -171,7 +171,7 @@
     if (moving()) { if (left > 0) timer = setTimeout(land, left); return; }
     onScreen = here.find && found || usual;
     for (const p of pages.values()) if (p.list) p.shown = p.list;
-    paint();
+    repaint();
     wanted = false;
     if (!news) return;
     news = false;
@@ -408,6 +408,7 @@
     for (const sid of p.ids || []) if (!ids.includes(sid)) p.sought.add(sid);
     const lacks = i => late && [...(i ? [] : p.list.pinned), ...p.list.sessions.slice(i, i + PAGE)].some(s => !s.summary);
     const get = async i => {
+      if (document.hidden) { p.stale = true; p.at = 0; return; }  // the rest when the page is back
       const before = p.list?.sessions[i - 1]?.ts;
       const query = [tab !== null && `dir=${encodeURIComponent(tab)}`, before !== undefined && `before=${before}`].filter(Boolean).join('&');
       p.at = Date.now();
@@ -430,14 +431,15 @@
       if (tap) deps.toast(err.message);
     }
     p.busy = false;
-    if (p.stale) return load({ more, tap });
+    if (p.stale) return here.tab === tab ? load({ more, tap }) : undefined;  // the other tab asks when it is open again
     if (!asked) return;
     if (!next || choosing()) return land();
     p.shown = p.list || p.shown;
     if (here.tab === tab) paint();
     if (tap && (lost() || document.activeElement.dataset.more)) refocus(row(p.list?.sessions[had?.sessions.length]?.sid));
   }
-  const row = sid => [...$('#home').querySelectorAll('[data-past]')].find(e => e.dataset.past === sid);
+  const pastRows = () => [...$('#home').querySelectorAll('[data-past]')];
+  const row = sid => pastRows().find(e => e.dataset.past === sid);
   const session = sid => [...earlier.pinned, ...earlier.sessions].find(s => s.sid === sid);
 
   // Something was changed here, so every list is out of date. With a `sid` that session is looked for, also on a later page.
@@ -456,45 +458,72 @@
     row(sid)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
   }
 
-  // The row goes at once and the next one has the focus. Refused, it is back.
-  async function leave(sid, how) {
-    const all = [...$('#home').querySelectorAll('[data-past]')].map(e => e.dataset.past), i = all.indexOf(sid);
-    gone.add(sid);
-    paint();
-    const next = row(all[i + 1] ?? all[i - 1]);
+  // The focus goes to what stands where the `i`th past session was.
+  function step(i) {
+    const all = pastRows(), next = all[Math.min(i, all.length - 1)];
     refocus(next || openTab());
-    next?.closest('.h-item').scrollIntoView({ block: 'nearest' });
+    return next;
+  }
+  // Paints when the focus may be on a past session that leaves with it.
+  function repaint() {
+    const i = pastRows().indexOf(document.activeElement?.closest('.h-item')?.querySelector('[data-past]'));
+    paint();
+    if (i >= 0 && lost()) step(i);
+  }
+
+  // Out of every list, until an answer has it again.
+  function forget(sid) {
+    const lists = [onScreen.data, usual.data];
+    for (const p of pages.values()) lists.push(p.list, p.shown);
+    for (const list of lists) for (const part of ['pinned', 'sessions', 'resumable']) if (list?.[part]) list[part] = list[part].filter(s => s.sid !== sid);
+  }
+
+  // The row goes at once and the next one has the focus. Refused, it is back.
+  let went = -Infinity;  // when a row last left: its neighbour's Resume can stand under the finger now
+  async function leave(sid, how) {
+    const i = pastRows().indexOf(row(sid));
+    gone.add(sid);
+    went = performance.now();
+    paint();
+    step(i)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
     try { await how(); } catch (err) {
       const unknown = /^unknown (opencode )?session|^no conversation has that id/i.test(err.message);
-      if (!unknown) gone.delete(sid);
+      gone.delete(sid);
+      changed(sid);  // the agent's next answer decides
+      if (unknown) forget(sid);
       paint();
-      deps.toast(unknown ? 'This session no longer exists.' : err.message);
+      return deps.toast(unknown ? 'This session no longer exists.' : err.message);
     }
     changed();
   }
 
   function resume(s) {
     const title = S.title(s);
+    deps.toast(`Starting ${title}…`, null, 30000);
     leave(s.sid, async () => {
       const { name } = await deps.api('/api/resume', deps.resumePayload(s));
       setTimeout(() => { if (gone.delete(s.sid)) land(); }, 30000);  // it may have ended before a list had it
       started({ name, dir: s.dir || '', title, stay: true });
-      deps.toast(`${title} is running`, { label: 'Open', run: () => visit(name) });
+      deps.toast(`${title} is running`, { label: 'Open', run: () => {
+        visit(name);
+        if (here.chat === name) refocus($($('html').classList.contains('touch') ? '#chat-close' : '#chat-input'));  // the field brings up a phone's keyboard
+      } });
     });
   }
 
   async function pin(s, pinned) {
     try { await deps.api('/api/pin', { sid: s.sid, pinned }); } catch (err) { return deps.toast(err.message); }
     for (const p of pages.values()) if (p.list) p.list = p.shown = S.pin(p.list, s.sid, pinned);
-    paint();
+    repaint();
+    if (!pinned && !row(s.sid)) deps.toast(`${S.title(s)} is unpinned`);  // older than what is loaded
     changed();
   }
 
   function menu(button) {
     const s = session(button.dataset.sid), { sid } = s, pinned = earlier.pinned.includes(s);
     const drop = path => () => leave(sid, async () => {
-      if (pinned) await deps.api('/api/pin', { sid, pinned: false });
       await deps.api(path, { sid });
+      if (pinned) await deps.api('/api/pin', { sid, pinned: false }).catch(() => {});  // the pin of what is gone shows nowhere
     });
     g.cdashPopup.open(button, [
       { label: pinned ? 'Unpin' : 'Pin', run: () => pin(s, !pinned) },
@@ -519,7 +548,7 @@
     if (chat !== undefined) go({ chat });
     else if (term !== undefined) visit(term);
     else if (past !== undefined) unfold(past);
-    else if (at.dataset.resume !== undefined) resume(session(at.dataset.resume));
+    else if (at.dataset.resume !== undefined) { if (!e.detail || e.timeStamp - went >= 1000) resume(session(at.dataset.resume)); }  // a key has no `detail`
     else if (at.dataset.menu !== undefined) menu(at);
     else if (more === 'past') load({ more: true, tap: true });
     else if (web !== undefined) deps.openBrowser(web, onScreen.model.live.find(p => p.web === web).name);
@@ -540,6 +569,7 @@
     addEventListener('popstate', arrived);  // here, behind those of app.js: what lay on top has closed then, and holds nothing back
     settle();  // after a reload the history is still where it was: back to the first step
     $('#home').addEventListener('click', tapped);
+    $('#home').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
     $('#tabs').addEventListener('click', tapped);
     $('#tabs').addEventListener('keydown', arrows);
     $('#edges').innerHTML = ['left', 'right'].map(side => `<button type="button" data-edge="${side}" hidden></button>`).join('');

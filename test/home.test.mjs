@@ -168,6 +168,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
       }
     },
     timers, fire,
+    // A click of a finger or a mouse, now.
+    press: attr => list.querySelector(`[${attr}]`).dispatch('click', { detail: 1, timeStamp: now - NOW }),
     depth: () => at, entries,
     back: async () => { history.back(); await new Promise(setImmediate); },
     settled: () => new Promise(setImmediate),
@@ -1369,6 +1371,27 @@ test('no request while the page is hidden, or for a tab nobody looks at', async 
   p.home.update(listOf([run('checkout')])); await p.settled();
   assert.deepEqual(p.asked.slice(2), ['?dir=%2Fproj%2Fstorefront']);
 });
+test('hidden, the page asks for no further page, and for what was left out when it is back', async () => {
+  const named = s => ({ ...s, displayName: `New ${s.sid}` }), page = (list, i) => ({ pinned: [], sessions: list.slice(i, i + 20), more: i < 40 });
+  for (const [how, was, first] of [['a new name', pasts(60), 0], ['summaries that are missing', pasts(60).map(s => ['s25', 's45'].includes(s.sid) ? { ...s, summary: null } : s), 20]]) {
+    const p = await earlier({ past: was }), give = async () => { await p.near(); await p.near(); return p.held('/api/past'); }, answer = await give();
+    if (first) { p.pass(31000); p.home.update(usual()); } else p.home.changed('s45');
+    p.doc.hidden = true;
+    await answer(page(was, first));
+    assert.equal(p.asked.length, 4, how);
+    p.agent.past = pasts(60).map(named);
+    p.doc.hidden = false; p.home.update(usual()); await p.settled();
+    assert.match(p.row('s45').text, /New s45/, how);
+  }
+});
+test('Show more on a tab the user has left loads nothing for the next one', async () => {
+  const p = await earlier({ past: pasts(60) }), give = p.held('/api/past');
+  more(p).click(); p.home.changed(); p.tab('storefront');
+  await give({ pinned: [], sessions: pasts(60).slice(20, 40), more: true });
+  assert.deepEqual([p.asked.slice(2), p.past().length], [['?dir=%2Fproj%2Fstorefront'], 20]);
+  p.tab(null); await p.settled();
+  assert.equal(p.asked.at(-1), '', 'All asks when it is open again');
+});
 test('an older agent fills Earlier from its lists, without a request', async () => {
   const p = open(), old = { projects: undefined, pinned: [past('p', 9000)], resumable: [...pasts(2), ...pasts(1, 'api-gateway', 'g')] };
   p.home.update(listOf(usual().running, old)); await p.settled();
@@ -1388,7 +1411,7 @@ test('found sessions unfold and resume from the answer of the search, without a 
   p.tap('data-resume="hit"');
   assert.deepEqual(p.past(), []);
   await p.settled();
-  assert.deepEqual([p.asked, posts(p), toasts(p)], [[''], [['/api/resume', { sid: 'hit', model: 'opus' }]], ['Title hit is running']]);
+  assert.deepEqual([p.asked, posts(p), toasts(p)], [[''], [['/api/resume', { sid: 'hit', model: 'opus' }]], ['Starting Title hit…', 'Title hit is running']]);
 });
 
 test('a tap unfolds a past session and another folds it, without a step or a change to the open chat', async () => {
@@ -1484,21 +1507,41 @@ test('Resume: the row leaves at once, the session starts in its project, and the
   p.row('s1').click(); p.find('data-resume="s1"').focus();
   p.tap('data-resume="s1"');
   assert.deepEqual([p.past(), p.doc.activeElement.dataset.past], [['s0', 's2'], 's2'], 'the next row has the focus');
+  assert.deepEqual(p.calls.filter(([what]) => what === 'toast'), [['toast', 'Starting Title s1…', null, 30000]], 'and it says so until the agent answers');
   await give({ name: 'again' });
   assert.deepEqual(posts(p), [['/api/resume', { sid: 's1', model: 'opus' }]]);
   assert.match(p.list.text, /Title s1.*Starting…/s);
   assert.deepEqual([p.where(), p.depth(), p.past()], [ALL, 0, ['s0', 's2']], 'the list stays');
-  const [, text, action] = p.calls.find(([what]) => what === 'toast');
+  const [, text, action] = p.calls.findLast(([what]) => what === 'toast');
   assert.deepEqual([text, action.label], ['Title s1 is running', 'Open']);
   action.run();
   assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again']]);
+  assert.equal(p.doc.activeElement, p.$('#chat-input'), 'the toast has gone, and the chat has the focus');
+});
+test('for a second after a row has left, a finger or the mouse resumes nothing, and the keyboard does', async () => {
+  const p = await earlier({ past: pasts(6) }), begun = () => posts(p).filter(([path]) => path === '/api/resume').map(([, { sid }]) => sid);
+  for (const sid of sidsOf(6)) p.row(sid).click();
+  p.press('data-resume="s0"');
+  p.pass(650); p.press('data-resume="s1"');
+  assert.deepEqual([begun(), p.past()[0]], [['s0'], 's1'], 'the second tap of two is not for the neighbour');
+  p.pass(350); p.press('data-resume="s1"');
+  assert.deepEqual(begun(), ['s0', 's1']);
+  p.pass(1000); p.menu('s2'); await p.choose('Hide');
+  p.press('data-resume="s3"');
+  assert.deepEqual(begun(), ['s0', 's1']);
+  p.tap('data-resume="s3"');
+  assert.deepEqual(begun(), ['s0', 's1', 's3']);
+});
+test('a held Enter is one Enter in the list too', () => {
+  const p = open(), stopped = more => { let was = false; p.list.dispatch('keydown', { preventDefault() { was = true; }, ...more }); return was; };
+  assert.deepEqual([{ key: 'Enter' }, { key: 'Enter', repeat: true }, { key: 'ArrowDown', repeat: true }].map(stopped), [false, true, false]);
 });
 test('Open on the toast of a session without a chat opens its Terminal', async () => {
   const p = await earlier({ past: pasts(1) });
   p.reply('/api/resume', { name: 'again' });
   p.row('s0').click(); p.tap('data-resume="s0"'); await p.settled();
   p.home.update(listOf([run('again', 'storefront', { sid: 's0', chat: false }), ...usual().running]));
-  p.calls.find(([what]) => what === 'toast')[2].run();
+  p.calls.findLast(([what]) => what === 'toast')[2].run();
   assert.deepEqual(p.calls.at(-1), ['openTerm', 'again', '[Claude] storefront · again']);
 });
 test('a refused Resume brings the row back as it was, and says why', async () => {
@@ -1507,7 +1550,7 @@ test('a refused Resume brings the row back as it was, and says why', async () =>
   p.row('s1').click(); p.tap('data-resume="s1"');
   assert.deepEqual(p.past(), ['s0', 's2']);
   await p.settled();
-  assert.deepEqual([p.past(), isOpen(p, 's1'), toasts(p)], [sidsOf(3), true, ['This session is open in another terminal.']]);
+  assert.deepEqual([p.past(), isOpen(p, 's1'), toasts(p)], [sidsOf(3), true, ['Starting Title s1…', 'This session is open in another terminal.']]);
 });
 test('a session the agent does not know any more leaves the list, and the page says so', async () => {
   for (const refusal of ['unknown session: s1', 'Unknown OpenCode session: s1']) {
@@ -1515,7 +1558,34 @@ test('a session the agent does not know any more leaves the list, and the page s
     p.agent.past = pasts(3).filter(s => s.sid !== 's1');
     p.reply('/api/resume', new Error(refusal));
     p.row('s1').click(); p.tap('data-resume="s1"'); await p.settled();
-    assert.deepEqual([p.past(), toasts(p)], [['s0', 's2'], ['This session no longer exists.']]);
+    assert.deepEqual([p.past(), toasts(p).at(-1)], [['s0', 's2'], 'This session no longer exists.']);
+  }
+});
+test('a session the agent called unknown is back when the next answer has it, also on a later page', async () => {
+  const p = await earlier({ past: pasts(60) });
+  await p.near();
+  for (const sid of ['s1', 's25']) {
+    p.row(sid).click(); p.menu(sid);
+    p.reply('/api/delete', new Error('No conversation has that ID'));
+    const give = p.held('/api/past');
+    await p.choose('Delete forever');
+    assert.deepEqual([p.row(sid), p.past().length], [null, 39], 'until then it is not there');
+    await give({ pinned: [], sessions: pasts(60).slice(0, 20), more: true });
+    assert.deepEqual(p.past(), sidsOf(40), sid);
+  }
+});
+test('nor does a search or an older agent keep a session away that the next answer has', async () => {
+  const hits = listOf([], { query: 'a', resumable: pasts(3) }), older = { ...usual(), projects: undefined, resumable: pasts(3) };
+  for (const data of [hits, older]) {
+    const p = open(), again = () => p.home.update(structuredClone(data));
+    if (data === hits) { p.home.update(usual()); p.$('#find-open').click(); }
+    again(); await p.settled();
+    p.row('s1').click(); p.menu('s1');
+    p.reply('/api/delete', new Error('No conversation has that ID'));
+    await p.choose('Delete forever');
+    assert.deepEqual(p.past(), ['s0', 's2']);
+    again();
+    assert.deepEqual(p.past(), sidsOf(3));
   }
 });
 test('a resumed session that never came to run is back after 30 s', async () => {
@@ -1545,6 +1615,25 @@ test('Pin and Unpin move a session at once, unfolded and with the focus as befor
   p.agent.pins = []; await p.choose('Unpin');
   assert.deepEqual([p.past(), isOpen(p, 's30'), p.doc.activeElement.dataset.key], [sidsOf(40), true, 'menu:s30'], 'back where its time puts it');
   assert.deepEqual(posts(p), [['/api/pin', { sid: 's30', pinned: true }], ['/api/pin', { sid: 's30', pinned: false }]]);
+});
+test('Unpin of a session older than what is loaded says so, and the next row has the focus', async () => {
+  const p = await earlier({ past: pasts(45), pins: ['s30'] });
+  p.row('s30').click(); p.menu('s30');
+  p.agent.pins = []; await p.choose('Unpin');
+  assert.deepEqual([p.past(), p.doc.activeElement.dataset.past, toasts(p)], [sidsOf(20), 's0', ['Title s30 is unpinned']]);
+});
+test('Pin says nothing when the user is on another tab by then', async () => {
+  const p = await earlier({ past: pasts(3) }), give = p.held('/api/pin');
+  p.row('s2').click(); p.menu('s2'); await p.choose('Pin');
+  p.tab('api-gateway'); await give();
+  assert.deepEqual(toasts(p), []);
+});
+test('when the menu of a session closes that runs by now, the next row has the focus', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.row('s1').click(); p.menu('s1');
+  p.home.update(listOf([...usual().running, run('s1', 'storefront', { sid: 's1' })]));
+  p.$('#popup').hidden = true; await p.settled();
+  assert.deepEqual([p.past(), p.doc.activeElement.dataset.past], [['s0', 's2'], 's2']);
 });
 test('a pin that is refused changes nothing, and one takes no focus from what has it by then', async () => {
   const p = await earlier({ past: pasts(3) }), give = p.held('/api/pin');
@@ -1579,17 +1668,32 @@ test('Hide and Delete forever: the row goes, the next one has the focus, and eve
     assert.equal(p.doc.activeElement.dataset.past, 's0', 'or the one before it');
   }
 });
-test('a pinned session is unpinned before it is hidden or deleted, and a refusal brings it back', async () => {
-  const p = await earlier({ past: pasts(3), pins: ['s1'] });
-  p.row('s1').click(); p.menu('s1');
-  p.reply('/api/delete', new Error('No conversation has that ID'));
+test('a pinned session keeps its pin and its place when Hide or Delete fails, and is unpinned after one that worked', async () => {
+  for (const [label, path] of [['Hide', '/api/purge'], ['Delete forever', '/api/delete']]) {
+    const p = await earlier({ past: pasts(45), pins: ['s30'] }), all = ['s30', ...sidsOf(20)];
+    for (const why of ['The disk is full', 'Failed to fetch']) {
+      p.reply(path, new Error(why)); p.reply('/api/past', ...why === 'Failed to fetch' ? [new Error(why)] : []);
+      if (!isOpen(p, 's30')) p.row('s30').click();
+      p.menu('s30'); await p.choose(label);
+      assert.deepEqual([p.past(), toasts(p).at(-1), isOpen(p, 's30')], [all, why, true], label);
+      p.home.update(usual()); await p.settled();
+      assert.deepEqual(p.past(), all, 'nor does the next answer change it');
+    }
+    assert.deepEqual(posts(p), [[path, { sid: 's30' }], [path, { sid: 's30' }]]);
+    p.agent.past = p.agent.past.filter(s => s.sid !== 's30');
+    p.reply('/api/pin', new Error('Could not save pinned conversations'));
+    p.menu('s30'); await p.choose(label);
+    assert.deepEqual([p.past(), posts(p).slice(2), toasts(p).length], [sidsOf(20), [[path, { sid: 's30' }], ['/api/pin', { sid: 's30', pinned: false }]], 2], 'the pin of a session that is gone is nobody\'s error');
+  }
+});
+test('a session whose deletion was refused, or went through unheard, is where the agent has it', async () => {
+  const p = await earlier({ past: pasts(60) });
+  await p.near();
+  p.row('s25').click(); p.menu('s25');
+  p.agent.past = pasts(60).filter(s => s.sid !== 's25');
+  p.reply('/api/delete', new Error('Failed to fetch'));
   await p.choose('Delete forever');
-  assert.deepEqual(posts(p), [['/api/pin', { sid: 's1', pinned: false }], ['/api/delete', { sid: 's1' }]]);
-  assert.deepEqual([p.past(), toasts(p)], [['s0', 's2'], ['This session no longer exists.']]);
-  p.row('s2').click(); p.menu('s2');
-  p.reply('/api/purge', new Error('The disk is full'));
-  await p.choose('Hide');
-  assert.deepEqual([p.past(), toasts(p).at(-1)], [['s0', 's2'], 'The disk is full']);
+  assert.equal(p.row('s25'), null, 'the connection was lost after the agent had done it');
 });
 test('Rename goes to the name store of the session\'s own tool, and the new name is asked for', async () => {
   const tools = { a: ['opus', 'claude'], b: ['codex:gpt', 'codex'], c: ['opencode:a/b', 'opencode'], ses_d: [null, 'opencode'] };

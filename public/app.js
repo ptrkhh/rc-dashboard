@@ -308,7 +308,7 @@ async function termCopy(text) {
 }
 
 let toastTimer;
-function toast(msg, action) {
+function toast(msg, action, ms = action ? 10000 : 4000) { // time to reach the button
   const t = $('#toast'), at = document.activeElement;
   t.textContent = msg; t.classList.add('show');
   if (action) {
@@ -325,7 +325,7 @@ function toast(msg, action) {
     else t.classList.remove('show');
   };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hide, action ? 10000 : 4000); // time to reach the button
+  toastTimer = setTimeout(hide, ms);
 }
 
 const invoke = (...a) => {
