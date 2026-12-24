@@ -9,6 +9,7 @@ target/
 docs/*
 !docs/screenshots/
 !docs/relay.md
+!docs/android.md
 !docs/superpowers/
 docs/superpowers/*
 !docs/superpowers/specs/

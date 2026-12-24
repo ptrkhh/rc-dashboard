@@ -40,13 +40,32 @@
   };
   const alertBox = region('alert');
   const statusBox = region('status');
+  const landingAlert = document.querySelector('#landing-alert');
+  const landingStatus = document.querySelector('#landing-status');
   const view = el('div'); // the part that is drawn again for each view
   view.append(el('p', 'Loading…'));
   app.textContent = '';
   app.append(el('h1', 'My computers'), alertBox, statusBox, view);
-  const put = (box, other, text) => { box.textContent = text; other.textContent = ''; };
-  const say = text => put(alertBox, statusBox, text);
-  const tell = text => put(statusBox, alertBox, text);
+
+  /* Which view stands, and the two views' message regions. A message goes to the region of the
+     view on screen, and all four regions are emptied first, so no old text stays in the view
+     behind it. */
+  const viewName = () => document.documentElement.dataset.view;
+  const LANDING_TITLE = document.title; // the landing page's own title, read before anything changes it
+  const setView = v => {
+    if (viewName() !== v) document.documentElement.dataset.view = v;
+    document.title = v === 'app' ? 'My computers' : LANDING_TITLE;
+  };
+  setView(viewName()); // the title matches the view from the first moment, whatever the settings do
+  // The address as it came, before the account library can change it: `?code=` or `?error=` say
+  // the person is coming back from a sign-in, and the view has to decide before it is gone.
+  const back = new URLSearchParams(location.search);
+  const returned = back.has('code') || back.has('error');
+  let stored = false; // was a session stored as the page loaded? read now: the account library drops an ended one
+  try { stored = g.cdashBoot.hasSession(Object.keys(localStorage)); } catch { /* storage blocked: there is none */ }
+  const quiet = () => { for (const r of [alertBox, statusBox, landingAlert, landingStatus]) r.textContent = ''; };
+  const say = text => { quiet(); (viewName() === 'landing' ? landingAlert : alertBox).textContent = text; };
+  const tell = text => { quiet(); (viewName() === 'landing' ? landingStatus : statusBox).textContent = text; };
 
   /* A supabase-js call, whatever happens to it, as `{ data, error, status }`. */
   async function ask(call) {
@@ -60,7 +79,7 @@
     if (why.signedOut) {
       await ask(db.auth.signOut({ scope: 'local' }));
       signedOut();
-      tell('You were signed out. Sign in again to carry on.');
+      tell(SIGNED_OUT);
     } else say(why.text);
     return true;
   }
@@ -81,6 +100,41 @@
     timer = null;
   }
 
+  // ---------------------------------------------------------------- sign in
+
+  /* The settings and the account service, loaded once: the page's own start and every sign-in
+     press wait on this same answer. */
+  const SETTINGS = "This page couldn't load its settings. Reload to try again.";
+  const SIGNED_OUT = 'You were signed out. Sign in again to carry on.';
+  let readyPromise = null;
+  const ready = () => readyPromise ??= (async () => {
+    config = await (await fetch('/config.json', { signal: AbortSignal.timeout(PROBE) })).json();
+    db = supabase.createClient(config.url, config.key, { auth: { flowType: 'pkce', storage: localStorage } });
+  })().catch(e => { readyPromise = null; throw e; }); // the next press asks again
+
+  let signing = false;
+  /* One sign-in at a time, however many buttons are pressed. signInWithOAuth only builds a link
+     and sends the browser there, so with the service down the person would land on a browser
+     error page: ask first, to say so here instead. While it is under way the buttons give a
+     sign, as the check can take seconds. */
+  async function signIn(provider) {
+    if (signing) return;
+    signing = true;
+    const buttons = document.querySelectorAll('[data-signin]');
+    const busy = on => { for (const b of buttons) { b.disabled = on; b.setAttribute('aria-busy', String(on)); } };
+    busy(true);
+    say('');
+    try {
+      try { await ready(); } catch { return say(SETTINGS); }
+      if (!(await serviceUp())) return say(DOWN);
+      // Back to exactly `/`: the account service accepts only exact return addresses.
+      await failed(await ask(db.auth.signInWithOAuth({ provider, options: { redirectTo: `https://${location.host}/` } })));
+    } finally {
+      signing = false;
+      busy(false);
+    }
+  }
+
   // ---------------------------------------------------------------- signed out
 
   /* Is the account service answering? Any answer, even a refusal, says it is. */
@@ -91,29 +145,32 @@
     } catch { return false; }
   }
 
+  /* The short signed-out view is drawn in #app only when an open waits for a sign-in, so its
+     buttons are there to press; the landing page stands over an empty app otherwise, holding
+     nothing of the account that signed out. The page jumps to the top only when the view really
+     changes from the app to the landing page — a stranger who never saw the app keeps their place. */
   function signedOut() {
     stopRefresh();
     shown = '';
     pairing = null; // a code belongs to the account that asked for it
     for (const m of [byId, stateEls, reach, probing]) m.clear();
-    say('');
     const waiting = pendingOpen(sessionStorage.getItem(PENDING) || '');
-    const signIn = (provider, label) => button(label, async () => {
-      // signInWithOAuth only builds a link and sends the browser there, so with the service down the
-      // person would land on a browser error page. Ask first, to say so here instead.
-      if (!(await serviceUp())) return say(DOWN);
-      // Back to exactly `/`: the account service accepts only exact return addresses.
-      await failed(await ask(db.auth.signInWithOAuth({ provider, options: { redirectTo: `https://${location.host}/` } })));
-    });
-    show(
-      el('p', waiting ? 'Sign in to open your computer.' : 'Sign in to see your computers and open them from anywhere.'),
-      group(signIn('google', 'Sign in with Google'), signIn('github', 'Sign in with GitHub')),
-    );
+    const was = viewName();
+    setView(waiting ? 'app' : 'landing');
+    say('');
+    if (waiting) {
+      show(
+        el('p', 'Sign in to open your computer.'),
+        group(button('Sign in with Google', () => signIn('google')), button('Sign in with GitHub', () => signIn('github'))),
+      );
+    } else show();
+    if (viewName() === 'landing' && was === 'app') scrollTo(0, 0);
   }
 
   // ----------------------------------------------------------------- signed in
 
   function signedIn(email) {
+    setView('app');
     say('');
     holder = el('div');
     addBox = el('section', null, { className: 'add', hidden: true });
@@ -296,12 +353,11 @@
   }
 
   async function start() {
-    try { config = await (await fetch('/config.json')).json(); } catch {
-      show();
-      say("This page couldn't load its settings. Reload to try again.");
+    try { await ready(); } catch {
+      // On the landing page a failed setting stays quiet until someone presses a sign-in button.
+      if (viewName() === 'app') { show(); say(SETTINGS); }
       return;
     }
-    db = supabase.createClient(config.url, config.key, { auth: { flowType: 'pkce', storage: localStorage } });
     // `/open?host=<computer id>&next=<path>`: remember it before anything sends the person away to
     // sign in; the return address stays exactly `/`.
     const asked = location.pathname === '/open' ? pendingOpen(location.search) : null;
@@ -311,11 +367,22 @@
     if (!session) {
       const why = got.error && explain(got);
       signedOut();
-      if (why && why.down) say(why.text);
+      if (why && why.down) say(why.text); // the service-down message goes before both
+      else if (returned) {
+        say("That sign-in didn't finish. Try again.");
+        history.replaceState(null, '', '/'); // or every reload says it again
+      } else if (stored && !pendingOpen(sessionStorage.getItem(PENDING) || '')) tell(SIGNED_OUT); // a stored session that has ended
       return;
     }
     signedIn(session.user.email || 'your account');
     await Promise.all([resume(), refresh()]);
+  }
+
+  // The landing page's sign-in buttons, in its header and in the setup steps.
+  // They ship disabled: a press before this script runs would do nothing.
+  for (const b of document.querySelectorAll('[data-signin]')) {
+    b.addEventListener('click', () => signIn(b.dataset.signin));
+    b.disabled = false;
   }
 
   start().catch(() => { show(); say(GENERIC); });

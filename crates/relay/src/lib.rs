@@ -70,10 +70,11 @@ async fn frame_deny(req: Request, next: Next) -> Response {
 }
 
 /// Cloudflare keeps an answer with no `Cache-Control` for a file-like path at its edge,
-/// for every visitor. Every answer the relay makes itself says not to.
+/// for every visitor. Every answer the relay makes itself says not to, unless its
+/// route already named a `Cache-Control` (the pictures and the font).
 async fn no_store(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
-    res.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res.headers_mut().entry(CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     res
 }
 

@@ -1,0 +1,23 @@
+/* Only what the dashboard draws with xterm.js or a video stream; the rest is its own stylesheet. */
+html { scrollbar-width: thin; } .as-phone { scrollbar-width: none; }
+.as-phone .term-keys { display: grid; }
+.tty { height: 100%; overflow-y: auto; padding: 4px 12px 12px; font: 14px/1.6 var(--font-mono); color: #f4f2ec; cursor: text; scrollbar-width: thin; }
+.tty p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; } .tty i { font-style: normal; color: #7fb069; } .tty i.b { color: #d9a441; } .tty .dim, .tty .mode { color: #9a978d; } .tty .mode { margin: 6px 0 0; color: #b3a5f0; font-size: 13px; }
+.tty .menu { border-top: 1px solid #47443f; padding-top: 10px; } .tty .menu p { margin: 0 0 2px; } .tty .menu .on { color: #f0a98e; } .tty .menu .dim { margin: 8px 0 12px; }
+.tty .prompt { display: flex; white-space: pre; border-block: 1px solid #5c5951; padding: 6px 0; } .tty .prompt.plain { border: 0; }
+.tty input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; padding: 0; caret-color: #fff; } .tty input::placeholder { color: #8b887f; }
+.browser-stage { overflow: auto; display: block; }
+.site { min-height: 100%; background: #f7f5f0; color: #23231f; font: 14px/1.5 Helvetica, Arial, sans-serif; text-align: left; }
+.site .nav { display: flex; justify-content: space-between; align-items: center; background: #23412f; color: #e9ece6; padding: 14px 32px; } .site .nav b { font: 600 19px Georgia, serif; color: #fff; }
+.site .co { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 36px; max-width: 940px; margin: 0 auto; padding: 24px 32px; align-items: start; } .site .co.one { grid-template-columns: 1fr; } .site h3 { font: 600 24px Georgia, serif; margin: 0 0 4px; } .site p { margin: 0 0 12px; }
+.site label { display: block; font-weight: 700; font-size: 13px; margin-bottom: 12px; } .site input { display: block; width: 100%; box-sizing: border-box; margin-top: 5px; padding: 10px 12px; border: 1px solid #d6d2c7; border-radius: 8px; background: #fff; color: inherit; font: 15px Helvetica, Arial, sans-serif; } .site input.bad { border-color: #c2412d; box-shadow: 0 0 0 3px #c2412d2e; }
+.site small { display: block; margin-top: 5px; color: #b03622; font-size: 13px; } .site small.ok { color: #2f6b45; } .site .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.site .co button { border: 0; border-radius: 8px; background: #23412f; color: #fff; padding: 12px 18px; font: 700 14px Helvetica, Arial, sans-serif; cursor: pointer; }
+.site .cart { background: #fff; border: 1px solid #e4e0d5; border-radius: 12px; padding: 16px; } .site .cart p { display: flex; justify-content: space-between; margin: 0 0 10px; } .site .cart p:last-child { margin: 0; border-top: 1px solid #e4e0d5; padding-top: 10px; } .site .row { display: flex; gap: 24px; border-bottom: 1px solid #ddd8cb; padding: 10px 0; margin: 0; } .site .row span:nth-child(2) { flex: 1; }
+@media (max-width: 640px) { .site .co { grid-template-columns: minmax(0, 1fr); padding: 18px; gap: 18px; } .site .nav { padding: 12px 18px; } }
+.chat-tool { pointer-events: none; }
+/* Blur is drawn mirrored at the edges of a scaled frame. */
+dialog::backdrop { backdrop-filter: none !important; }
+/* A swipe that runs out of chat moves the landing page on, not the hidden list behind the chat. */
+.chat-log, .chat-cards { overscroll-behavior: auto; } html:has(#chat, #term, #browser) { overflow: hidden; }
+.chat-form :disabled { pointer-events: none; } /* a swipe may start here */
