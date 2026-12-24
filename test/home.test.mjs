@@ -67,7 +67,9 @@ function fakeDocument() {
   return { doc, $: doc.querySelector, nodes };
 }
 
-function open({ entries = [null], unsaved = () => false, calm = false } = {}) {
+// `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
+// after what home.js adds when it loads and before what start() adds.
+function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map();
   let now = NOW;
   let at = entries.length - 1;
@@ -92,7 +94,8 @@ function open({ entries = [null], unsaved = () => false, calm = false } = {}) {
   const home = context.cdashHome, list = $('#home');
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
   const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
-  deps.unsaved = unsaved;
+  Object.assign(deps, { unsaved, over });
+  if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
   home.start({ ...deps, api: async (path, body) => { calls.push(['api', path, { ...body }]); }, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
   return {
@@ -298,6 +301,43 @@ test('a question typed in the side sheet, which has no entry, holds a chat back 
   await p.settled();
   assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1]);
 });
+test('Back over an edited form opens the chat that waited, also with the picker on top', async () => {
+  for (const more of [[], ['picker']]) {
+    let typed = true;
+    const p = open({ unsaved: () => typed, popstate: () => { if (!p.history.state?.new) typed = false; } });
+    p.home.update(usual());
+    for (const key of ['new', ...more]) p.history.pushState({ ...p.history.state, [key]: true }, '');
+    p.home.go({ chat: 'limits' });
+    for (const _ of more) await p.back();
+    assert.deepEqual(p.where(), ALL);
+    await p.back(); await p.settled();
+    assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1]);
+  }
+});
+test('Back over an edited form ends the chat whose session ended meanwhile', async () => {
+  let typed = true;
+  const p = open({ unsaved: () => typed, popstate: () => { if (!p.history.state?.new) typed = false; } });
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.history.pushState({ ...p.history.state, new: true }, '');
+  p.home.update(listOf([]));
+  await p.back(); await p.settled();
+  assert.deepEqual([p.where(), p.depth(), p.calls.at(-1)], [ALL, 0, ['toast', 'This session has ended.']]);
+});
+test('Forward onto the step of something that was closed leaves it at once', async () => {
+  for (const keys of [['new'], ['new', 'picker'], ['logs'], ['term'], ['browser'], ['settings'], ['viewer']]) for (const from of [1, 0]) {
+    const p = open({ over: () => false });
+    p.home.update(usual());
+    p.tab('storefront');
+    for (const key of keys) p.history.pushState({ ...p.history.state, [key]: true }, '');
+    p.history.go(-keys.length); await p.settled();
+    if (!from) await p.back();
+    p.history.go(p.entries.length - 1 - from); await p.settled();
+    assert.deepEqual([p.where(), p.depth(), { ...p.history.state }], [at('storefront'), 1, { ...at('storefront'), find: false }], `${keys} from ${from}`);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${keys}: one Back`);
+  }
+});
 test('a chat waits for everything on top to go, not only the last one', async () => {
   const p = open();
   p.home.update(usual());
@@ -497,6 +537,8 @@ test('the plus asks for a folder: that of the open project, none on All', () => 
   p.home.update(usual());
   p.$('#new-fab').click(); p.tab('storefront'); p.$('#new-fab').click();
   assert.deepEqual([p.calls, p.doc.activeElement], [[['openNew', null], ['openNew', '/proj/storefront']], p.$('#new-fab')], 'and has the focus, for the dialog to give it back');
+  p.$('#new-fab').dispatch('click', { detail: 2 });
+  assert.equal(p.calls.length, 2, 'the second tap of two on Launch, which lies over it');
 });
 test('a started session opens its project and stands on top of it, "Starting…", until the agent reports it', async () => {
   for (const more of [{}, { displayName: null }, { sid: null }]) {
@@ -678,6 +720,9 @@ function launcher() {
   const dir = $('#dir');
   return {
     $, asked, calls, entries, back: () => history.back(), open: dir => { context.openNew(dir); now += 1000; }, openNew: context.openNew, typed: () => Boolean(context.typed()),
+    pass: ms => { now += ms; },
+    // A tap on Launch, or the click that Enter makes in the field: that one has the detail 0.
+    press: (detail, late = 0) => { let on = !$('#launch').disabled; $('#launch').fire('click', { detail, timeStamp: now - late, preventDefault() { on = false; } }); if (on) $('#launcher').fire('submit'); },
     type: text => { dir.value = text; dir.fire('input'); }, launch: () => $('#launcher').fire('submit'), settled: () => new Promise(setImmediate),
     says: () => [$('#new').open, dir.value, $('#launch').textContent, $('#launch').disabled, $('#launch-error').textContent],
   };
@@ -692,13 +737,39 @@ test('New session opens with the folder it is given, and forgets what was typed 
   assert.deepEqual([p.$('#launch').disabled, p.typed()], [false, true]);
   p.$('#new-cancel').onclick();
   assert.deepEqual([p.$('#new').open, p.typed(), p.entries.length], [false, false, 1], 'its step in the history went with it');
+  assert.equal(p.$('#dir').value, '', 'nothing asks for its models any more');
   p.open(null);
   assert.deepEqual([p.says(), p.entries.length], [[true, '', 'Launch', true, ''], 2]);
   p.back();
   assert.equal(p.$('#new').open, false, 'Back closes it');
+});
+test('the second tap of two starts nothing and opens nothing; Enter counts at once', async () => {
+  const p = launcher();
   p.openNew('/proj/storefront');
-  p.launch();
-  assert.deepEqual([p.says(), p.asked], [[true, '/proj/storefront', 'Launch', false, ''], []], 'the second tap of two on the plus lands on Launch');
+  p.press(1);
+  p.pass(600);
+  p.press(1, 400);
+  assert.deepEqual([p.says(), p.asked], [[true, '/proj/storefront', 'Launch', false, ''], []], 'the second tap on the plus lands on Launch, also when the page is slow to say so');
+  p.press(2);
+  assert.deepEqual(p.asked, [], 'or when it comes late, and counts as the second');
+  p.press(0, 600);
+  assert.equal(p.asked.length, 1);
+  p.pass(9000);
+  p.asked[0].yes({ name: 'new' });
+  await p.settled();
+  p.back();
+  p.pass(400);
+  p.openNew('/proj/storefront');
+  assert.equal(p.$('#new').open, false, 'the second tap on Launch lands on the plus');
+  p.pass(200);
+  p.open('/proj/storefront');
+  assert.equal(p.$('#new').open, true);
+  p.press(1);
+  p.$('#new-cancel').onclick();
+  p.asked[1].yes({ name: 'newer' });
+  await p.settled();
+  p.openNew('/proj/infra');
+  assert.deepEqual(p.says(), [true, '/proj/infra', 'Launch', false, ''], 'it was closed before, by the user');
 });
 test('a refused launch keeps the dialog open with what was typed, says why, and can be tried again', async () => {
   const p = launcher();

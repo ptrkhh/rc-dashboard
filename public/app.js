@@ -218,8 +218,10 @@ function latestModels(models) {
 }
 let modelChoices = MODELS;
 const modelCatalogs = new Map();
-const modelDD = buildDropdown($('#model'), 'Model', [...MODELS, TERMINAL], 'sonnet', updateEfforts);
-const effortDD = buildDropdown($('#effort'), 'Effort', EFFORTS.map(value => ({ value, label: effortLabel(value) })), 'medium');
+let lastChoice = { model: MODELS[0], effort: 'medium' }; // the user's, also while a project does not offer it
+const modelDD = buildDropdown($('#model'), 'Model', [...MODELS, TERMINAL], 'sonnet', () => { updateEfforts(); choose(); });
+const effortDD = buildDropdown($('#effort'), 'Effort', EFFORTS.map(value => ({ value, label: effortLabel(value) })), 'medium', choose);
+function choose() { lastChoice = { model: modelChoices.find(m => m.value === modelDD.value) || TERMINAL, effort: effortDD.value }; }
 let effortModel = modelDD.value;
 function updateEfforts() {
   const changed = effortModel !== modelDD.value && (effortModel.startsWith('opencode:') || modelDD.value.startsWith('opencode:'));
@@ -231,7 +233,8 @@ function updateEfforts() {
   effortDD.setLabel(isOpenCode ? 'Variant' : 'Effort');
   const choices = isOpenCode ? [{ value: '', label: 'Default' }, ...variants.map(value => ({ value, label: value }))]
     : (model?.efforts || EFFORTS).map(value => ({ value, label: effortLabel(value) }));
-  effortDD.setItems(choices, isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed);
+  const again = modelDD.value === lastChoice.model.value && choices.some(c => c.value === lastChoice.effort);
+  effortDD.setItems(choices, again ? lastChoice.effort : isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed);
 }
 let modelsGeneration = -1;
 async function refreshModels(g, dir = $('#dir').value.trim()) {
@@ -254,12 +257,14 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
       ...latestModels(models.filter(model => model.value.startsWith('codex:'))),
       ...models.filter(model => model.value.startsWith('opencode:')),
     ];
-    modelDD.setItems([...modelChoices, TERMINAL], 'sonnet'); updateEfforts();
+    const items = [...modelChoices, TERMINAL], again = items.find(model => model.value === lastChoice.model.value);
+    if (again) lastChoice.model = again; // with the label and variants of this list
+    modelDD.setItems(items, again ? again.value : 'sonnet', !!again); updateEfforts();
   };
+  // Only OpenCode models belong to a project: Claude versions and Codex carry over while this one loads, and so does the last choice.
+  apply(entry?.models || [...modelChoices.filter(model => !model.value.startsWith('opencode:')), lastChoice.model]);
   if (entry?.loading) return entry.loading;
-  if (entry?.at && Date.now() - entry.at < 60_000) { if (entry.models) apply(entry.models); return; }
-  // Only OpenCode models belong to a project: Claude versions and Codex carry over while this one loads.
-  if (active()) apply(entry?.models || modelChoices.filter(model => !model.value.startsWith('opencode:')));
+  if (entry?.at && Date.now() - entry.at < 60_000) return;
   if (!entry) {
     if (modelCatalogs.size >= 32) modelCatalogs.delete(modelCatalogs.keys().next().value);
     entry = { at: 0, models: null, loading: null }; modelCatalogs.set(key, entry);
@@ -1480,8 +1485,7 @@ function stepped(dlg, key) {
   dlg.addEventListener('pointerdown', e => { down = e.target; });
   dlg.addEventListener('click', e => { if (e.target === dlg && down === dlg && e.detail < 2) dlg.close(); }); // backdrop, but not the second click of the two that opened it
   dlg.addEventListener('close', () => { if (history.state?.[key]) history.back(); });
-  // First of all (capture): home.js then finds it closed, and the focus back in the page.
-  addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); }, { capture: true });
+  addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); });
   return () => { dlg.showModal(); history.pushState({ ...history.state, [key]: true }, ''); };
 }
 
@@ -1493,7 +1497,7 @@ $('#logs-close').onclick = () => $('#logs-dialog').close();
 
 /* ---------- New session ---------- */
 const newDlg = $('#new'), showNew = stepped(newDlg, 'new');
-let form = { dir: '' }; // one for each time the dialog opens: the folder it came with, when that was, and whether it is being launched
+let form = { dir: '' }; // one for each time the dialog opens: the folder it came with, when that was, whether it is being launched, and when a launch closed it
 const typed = () => newDlg.open && $('#dir').value.trim() !== form.dir;
 function paintLaunch() {
   $('#launch').textContent = form.busy ? 'Launching…' : 'Launch';
@@ -1501,6 +1505,7 @@ function paintLaunch() {
 }
 
 function openNew(dir) {
+  if (performance.now() - form.launched < 500) return; // the second tap of two on Launch, see there
   form = { dir: dir || '', at: performance.now(), busy: false };
   $('#dir').value = form.dir;
   $('#launch-error').textContent = '';
@@ -1523,9 +1528,13 @@ $('#dir').addEventListener('input', () => {
 });
 $('#new-fab').innerHTML = ICONS.plus;
 $('#new-cancel').onclick = () => newDlg.close();
+newDlg.addEventListener('close', () => { if (!newDlg.open) $('#dir').value = ''; }); // or each poll would ask for the models of that folder
+// On a phone Launch and the plus lie in the same place, so the second tap of two on one lands on the other. Its detail is 2, except
+// perhaps on iOS: there only the time tells. Enter is meant, however fast: its click has the detail 0.
+$('#launch').addEventListener('click', e => { if (e.detail > 1 || (e.detail && e.timeStamp - form.at < 500)) e.preventDefault(); });
 $('#launcher').addEventListener('submit', async e => {
   e.preventDefault();
-  if (performance.now() - form.at < 500) return; // on a phone Launch lies where the plus was: the second tap of two on it
+  refreshModels(gen); // Enter can be faster than the pause after typing: the model chosen last, if this folder may have it
   const dir = $('#dir').value.trim().replace(/(.)\/+$/, '$1'), model = modelDD.value;
   const selection = model.startsWith('opencode:') ? { model, variant: effortDD.value } : { model, effort: effortDD.value };
   const mine = form, shown = () => form === mine && newDlg.open;
@@ -1534,8 +1543,10 @@ $('#launcher').addEventListener('submit', async e => {
   paintLaunch();
   try {
     const { name } = await api('/api/launch', { dir, ...selection });
+    const stay = !shown();
+    if (!stay) mine.launched = performance.now();
     mine.dir = $('#dir').value.trim(); // launched, so nothing typed is lost now
-    cdashHome.started({ name, dir, stay: !shown() }); // opening the project closes the dialog, and until then the button stays off
+    cdashHome.started({ name, dir, stay }); // opening the project closes the dialog, and until then the button stays off
   } catch (err) {
     mine.busy = false;
     paintLaunch();
@@ -2043,10 +2054,11 @@ $('#setup-copy').onclick = async () => {
   }
 };
 
+const over = () => term || browserView || $('dialog[open]'); // whether anything lies on top
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, unsaved });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, over, unsaved });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.

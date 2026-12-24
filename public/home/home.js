@@ -276,7 +276,7 @@
     show(was);
   }
 
-  addEventListener('popstate', () => {
+  function arrived() {
     const back = travelling;
     travelling = false;
     if (back && !held) return settle();
@@ -284,9 +284,10 @@
     Object.assign(here, { tab, chat, find });
     show(was);
     if (held) go({});
+    else if (covered() && !deps.over()) settle();  // Forward opens nothing again: leave the step of what was closed
     endChat();
     follow();
-  });
+  }
 
   // The focused element went with a repaint or with what closed.
   const lost = () => [null, document.body].includes(document.activeElement);
@@ -357,6 +358,7 @@
 
   function start(d) {
     deps = d;
+    addEventListener('popstate', arrived);  // here, behind those of app.js: what lay on top has closed then, and holds nothing back
     settle();  // after a reload the history is still where it was: back to the first step
     $('#home').addEventListener('click', tapped);
     $('#tabs').addEventListener('click', tapped);
@@ -372,7 +374,7 @@
     addEventListener('keydown', () => $('.app').classList.remove('no-ring'), { capture: true });
     for (const type of ['blur', 'visibilitychange']) addEventListener(type, letGo);
     $('#chat-close').addEventListener('click', () => go({ chat: null }));
-    $('#new-fab').addEventListener('click', () => { $('#new-fab').focus(); deps.openNew(here.tab); });  // Safari gives a clicked button no focus, and the dialog returns it
+    $('#new-fab').addEventListener('click', e => { if (e.detail > 1) return; $('#new-fab').focus(); deps.openNew(here.tab); });  // Safari gives a clicked button no focus, and the dialog returns it
     $('#find-open').addEventListener('click', () => go({ find: !here.find }));
     $('#search-clear').addEventListener('click', () => go({ find: false }));
     $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') go({ find: false }); });

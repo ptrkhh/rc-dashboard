@@ -91,6 +91,7 @@ async function answer(route, page) {
   if (req.method() === 'POST') {
     page.posts.push([url.pathname, req.postDataJSON()]);
     if (url.pathname !== '/api/launch') return json({ ok: true });
+    await new Promise(r => setTimeout(r, page.slow));
     return page.refusal ? json({ error: page.refusal }, 400) : json({ name: 'new-session' });
   }
   if (url.pathname === '/api/sessions') {
@@ -98,7 +99,7 @@ async function answer(route, page) {
     return json(page.data);
   }
   if (url.pathname === '/api/past') return json({ pinned: [], sessions: [], more: false });
-  if (url.pathname === '/api/models') return json(MODELS);
+  if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
   if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: [] });
   if (url.pathname === '/api/browse') return json({ path: url.searchParams.get('path') || '/proj', entries: NAMES.map(name => ({ name, path: `/proj/${name}` })), truncated: false });
   if (url.pathname === '/api/logs') return json({ lines: ['the first line', 'the second line'] });
@@ -128,7 +129,7 @@ async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', 
   const phone = width < 700;
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [] });
+  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {} });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
@@ -687,6 +688,24 @@ async function twice() {
     await rested(p);
     assert.deepEqual([await over(p), p.posts], ['new', []], 'two on the plus open the dialog and launch nothing');
   }
+  // The plus lies under Launch, and the dialog may be gone when the second tap comes.
+  await Promise.all([0, 60, 150].map(async function twoOnLaunch(slow) {
+    const p = await open(390), cdp = await p.context().newCDPSession(p), tap = async (x, y) => { for (const type of ['touchStart', 'touchEnd']) await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x, y }] : [] }); };
+    p.slow = slow;
+    await tab(p, 'storefront').click();
+    const { x, y } = await p.locator('#new-fab').boundingBox();
+    await press(p);
+    await p.evaluate(() => { window.taps = []; addEventListener('click', () => window.taps.push(performance.now()), { capture: true }); });
+    await p.waitForTimeout(600);  // time is what these two are about
+    await tap(x + 20, y + 26);
+    await p.waitForTimeout(220);
+    await tap(x + 20, y + 26);
+    await until(() => p.locator('#home').getByText('Starting…').count(), 1, 'the session starts');
+    await until(() => p.evaluate(() => window.taps.length), 2, 'both taps');
+    if (await p.evaluate(() => window.taps[1] - window.taps[0]) > 400) return twoOnLaunch(slow);  // on a busy machine the second comes too late to be one of two
+    await rested(p);
+    assert.deepEqual([await over(p), p.posts.length], ['', 1], `two on Launch, answered after ${slow} ms, launch one and open nothing`);
+  }));
 }
 
 /* Tabs differ in width: the open one stays where it is while the others change places, unless the user scrolled away. */
@@ -765,6 +784,7 @@ async function newFits(width, height) {
 
 async function newSession(width) {
   const page = await open(width), dir = page.locator('#dir'), launch = page.locator('#launch');
+  const hit = l => width < 700 ? l.tap() : l.click();  // no mouse on a phone: taps are counted without its clicks
   const closed = async what => { await until(() => over(page), '', what); await until(() => focus(page), 'new-fab', `${what}: the plus has the focus again`); };
   await press(page);
   assert.deepEqual([await dir.inputValue(), await launch.isDisabled()], ['', true], 'empty from All');
@@ -775,20 +795,21 @@ async function newSession(width) {
   await closed('Back');
   assert.equal(await chosen(page), 'All\n3');
 
-  await tab(page, 'storefront').click();
+  await hit(tab(page, 'storefront'));
   await press(page);
   assert.deepEqual([await dir.inputValue(), await launch.isDisabled()], ['/proj/storefront', false], 'the open project, and not what was typed before');
   for (let i = 0; i < 9; i++) { await page.keyboard.press('Tab'); assert.equal(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement.closest('#new')), true, 'the focus stays inside'); }
-  await page.locator('#effort .cb-trigger').click();
+  await hit(page.locator('#effort .cb-trigger'));
   await page.keyboard.press('Escape');
   assert.deepEqual([await over(page), await page.locator('#effort .cb-menu').isVisible()], ['new', false], 'Escape closes the list, not the dialog');
   await page.keyboard.press('Escape');
   await closed('Escape');
   await press(page);
-  await page.locator('#new-cancel').click();
+  await hit(page.locator('#new-cancel'));
   await closed('Cancel');
+  assert.equal(await dir.inputValue(), '', 'nothing asks for the models of that folder any more');
   await press(page);
-  await page.mouse.click(width / 2, 5);
+  await (width < 700 ? page.touchscreen : page.mouse)[width < 700 ? 'tap' : 'click'](width / 2, 5);
   await closed('a tap outside');
 
   await press(page);
@@ -826,24 +847,100 @@ async function newSession(width) {
   assert.deepEqual(page.errors.filter(e => !e.includes('400')), []);
 }
 
-/* A tapped notification waits for a form that was edited, and only for that one. */
+/* A tapped notification waits for a form that was edited, and only for that one, whichever way it goes. */
 async function newAndNotification() {
-  for (const typed of [false, true]) {
+  await Promise.all([
+    ['nothing typed'],
+    ['Cancel', page => page.locator('#new-cancel').click()],
+    ['Back', page => page.goBack()],
+    ['Back twice, from the picker', async page => { await page.goBack(); await until(() => over(page), 'new', 'the first Back'); await page.goBack(); }],
+  ].map(async ([how, leave]) => {
     const page = await open(390);
     await press(page);
-    if (typed) await page.locator('#dir').fill('/proj/typed');
+    if (leave) await page.locator('#dir').fill('/proj/typed');
+    if (how.includes('picker')) await page.locator('#browse').click();
+    const top = await over(page);
     await page.evaluate(() => window.cdashOpenChat('storefront-guest-login'));
-    if (typed) {
+    if (leave) {
       await rested(page);
-      assert.deepEqual([await over(page), await page.locator('#dir').inputValue(), await page.locator('#chat').isVisible()], ['new', '/proj/typed', false], 'what was typed stays');
-      await page.locator('#new-cancel').click();
+      assert.deepEqual([await over(page), await page.locator('#dir').inputValue(), await page.locator('#chat').isVisible()], [top, '/proj/typed', false], 'what was typed stays');
+      await leave(page);
     }
-    await page.locator('#chat').waitFor();
+    await until(() => page.locator('#chat').isVisible(), true, `${how}: then the chat`);
     assert.equal(await over(page), '');
     await page.goBack();
     await shut(page, 'one Back');
     assert.equal(await page.evaluate(() => Object.keys(history.state).includes('new')), false);
-  }
+  }).concat((async () => {
+    const page = await open(1280);
+    await row(page, 'storefront-guest-login').click();
+    await press(page);
+    await page.locator('#dir').fill('/proj/typed');
+    await news(page, day(usual.filter(s => s.name !== 'storefront-guest-login')));
+    assert.equal(await page.locator('#chat').isVisible(), true);
+    await page.goBack();
+    await shut(page, 'its session ended under the form');
+  })()));
+}
+
+/* Who types does not wait: Enter launches at once, with the model chosen last, whether or not the folder's own list is there. */
+async function fastEnter() {
+  const mine = MODELS[3], page = await open(1280), model = () => page.locator('#model .cb-current').innerText(), launched = () => page.posts.at(-1)?.[1];
+  await tab(page, 'storefront').click();
+  await page.locator('#new-fab').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await until(() => page.posts.length, 1, 'Enter right after the dialog opened');
+  assert.equal(launched().dir, '/proj/storefront');
+  await until(() => over(page), '', 'it is closed');
+
+  await page.waitForTimeout(500);  // the plus is deaf for that long after a launch
+  await press(page);
+  await page.locator('#model .cb-trigger').click();
+  await page.locator('#model li', { hasText: mine.label }).click();
+  await page.locator('#effort .cb-trigger').click();
+  await page.locator('#effort li', { hasText: 'as-careful' }).click();
+  await page.locator('#new-cancel').click();
+  await until(() => over(page), '', 'Cancel');
+
+  let arrive;
+  page.models = { '/proj/mobile-app': new Promise(r => { arrive = r; }), '/proj/api-gateway': MODELS.slice(0, 3) };
+  await tab(page, 'api-gateway').click();
+  await press(page);
+  await until(model, 'Claude Sonnet 5.5', 'a project without that model');
+  await page.locator('#dir').fill('/proj/mobile-app');
+  await page.keyboard.press('Enter');
+  await until(() => page.posts.length, 2, 'Enter right after a path was pasted');
+  assert.deepEqual(launched(), { dir: '/proj/mobile-app', model: mine.value, variant: 'as-careful-as-it-gets-and-slow' });
+  await until(() => over(page), '', 'it is closed again');
+  await page.waitForTimeout(500);
+  await press(page);
+  assert.equal(await model(), mine.label, 'shown while the list is on its way');
+  arrive(MODELS);
+  await rested(page);
+  assert.deepEqual([await model(), await page.locator('#effort .cb-current').innerText(), page.errors], [mine.label, 'as-careful-as-it-gets-and-slow', []], 'and when it is there');
+}
+
+/* Nothing opens again with Forward, so nothing is to be left there: one Back then goes to All. */
+async function forward() {
+  await Promise.all([
+    ['New session', press, page => page.locator('#new-cancel').click()],
+    ['the browser', page => page.locator('#home [data-web]').first().click(), page => page.locator('#browser-close').click()],
+    ['a Terminal', page => page.locator('#home [data-term]').first().click(), page => page.locator('#term-close').click()],
+  ].map(async ([what, start, close]) => {
+    const page = await open(390), step = () => page.evaluate(() => `${navigation.currentEntry.index} ${JSON.stringify(history.state)}`), project = what === 'a Terminal' ? 'infra' : 'storefront';
+    await tab(page, project).click();
+    const was = await step();
+    await start(page);
+    await until(async () => (await step()) !== was, true, `${what} is open`);
+    await close(page);
+    await until(step, was, `${what} is closed`);
+    await page.evaluate(() => { window.pops = 0; addEventListener('popstate', () => { window.pops++; }); history.forward(); });
+    await until(() => page.evaluate(() => window.pops), 2, `${what}: Forward and back again`);
+    assert.equal(await step(), was);
+    await page.goBack();
+    await until(() => chosen(page), 'All\n3', `${what}: one Back`);
+  }));
 }
 
 async function tools() {
@@ -911,6 +1008,8 @@ const checks = [
   ['New session: folder, focus, Back, picker, refusal, launch at 390 px', () => newSession(390)],
   ['New session: folder, focus, Back, picker, refusal, launch at 1280 px', () => newSession(1280)],
   ['a tapped notification over New session', newAndNotification],
+  ['Enter launches at once, with the model chosen last', fastEnter],
+  ['Forward leaves the step of what was closed', forward],
   ['search, logs, servers', tools],
 ];
 const passed = await Promise.all(checks.map(async ([name, check]) => {

@@ -260,7 +260,7 @@ test('changing from effort to an OpenCode model resets the secondary picker', ()
   const captured = [], control = { hidden: false }, modelDD = { value: 'opencode:fixture/model' };
   const context = { modelChoices: [{ value: modelDD.value, variants: ['high', 'deep'] }], modelDD,
     effortDD: { setLabel: label => captured.push({ label }), setItems: (items, fallback, reset) => captured.push({ items, fallback, reset }) },
-    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', $: () => control };
+    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', lastChoice: { model: {} }, $: () => control };
   runInNewContext(`${code}; updateEfforts();`, context);
   assert.equal(captured[0].label, 'Variant');
   assert.equal(captured[1].reset, true, 'an old effort must not silently become an OpenCode variant');
@@ -398,7 +398,7 @@ test('changing between Claude models preserves a compatible effort', () => {
   let reset;
   const context = { modelChoices: [{ value: 'opus', efforts: ['high'] }], modelDD: { value: 'opus' },
     effortDD: { setLabel() {}, setItems(_items, _fallback, value) { reset = value; } },
-    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', $: () => ({}) };
+    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', lastChoice: { model: {} }, $: () => ({}) };
   runInNewContext(`${code}; updateEfforts();`, context);
   assert.equal(reset, false);
 });
