@@ -105,6 +105,18 @@ test('a session started elsewhere opens its claude.ai link', () => {
   assert.equal(says(html.match(/<button[^>]* data-claude="e".*?<\/button>/s)[0]), '[Seen] e 1h');
   assert.equal(count(html, '<a '), 1);
 });
+test('with Remote Control off a session that only claude.ai can open keeps its link, unseen', () => {
+  for (const row of [{ external: true, chat: false }, { provider: 'codex', nativeTerminal: false }]) {
+    const link = el(all(build([run('e', row)], { remoteControl: false })), 'href="https://claude.ai/code/e"');
+    assert.match(link, /^<a hidden data-claude="e"/);
+    assert.ok(!link.includes('h-claude'), 'no icon, and no room for one');
+  }
+});
+test('no session at all: how to start one', () => {
+  const nothing = { pinned: [], resumable: [], projects: [] };
+  for (const more of [nothing, { ...nothing, projects: undefined }])
+    assert.equal(says(all(build([], more))), 'No sessions yet. Press +, choose a folder and launch one.');
+});
 test('a pin stands before the time, on rows and cards', () => {
   const m = build([run('a', { pinned: true }), ask('n', 4, { pinned: true }), run('u', { pinned: true, since: 0 })]);
   for (const html of [all(m), page(m)]) {

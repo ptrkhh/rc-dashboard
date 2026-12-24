@@ -241,5 +241,5 @@
     $('#chat-discard-go').addEventListener('click', () => { ui.draft = {}; ui.queue = null; discard.close(); dlg.close(); });
   }
 
-  g.cdashMenu = { wire, render, reset, lost, filter, changes };
+  g.cdashMenu = { wire, render, reset, lost, filter, changes, dirty };
 })(typeof globalThis === 'undefined' ? this : globalThis);

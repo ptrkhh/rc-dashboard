@@ -100,6 +100,7 @@ function socket(ws, page) {
   if (pathname !== '/api/chat') return;
   send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
   LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
+  send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
   send({ t: 'state', held: [], asks: [], hooks: true, working: true, settings: { model: 'claude-opus', effort: 'high' } });
 }
 
@@ -267,6 +268,122 @@ async function notification() {
   assert.equal(await chosen(page), 'All\n3');
 }
 
+/* What lies over the page goes first, and takes nothing with it that the user typed there. */
+async function covered() {
+  const missing = 'api-gateway-missing-binaries', at = page => page.evaluate(() => {
+    const over = ['#term', '#browser', '#chat-settings', '#chat-discard'].filter(s => { const e = document.querySelector(s); return e.open ?? !e.hidden; });
+    return [document.querySelector('#chat').hidden ? 'no chat' : document.querySelector('#chat-title').textContent, ...over].join(' ');
+  });
+  const start = async (opener, over) => {
+    const page = await open(390);
+    if (opener !== '#home [data-web]') await row(page, 'storefront-checkout-v2').click();
+    await page.locator(opener).first().click();
+    await until(async () => (await at(page)).endsWith(over), true, `${over} is open`);
+    return page;
+  };
+  const tapped = page => page.evaluate(name => window.cdashOpenChat(name), missing);
+  const opened = async (page, over) => {
+    await until(() => at(page), 'api-gateway · Missing binaries', `the chat, with nothing of ${over} over it`);
+    await page.evaluate(() => history.back());
+    await until(() => at(page), 'no chat', `${over}: one Back closes it`);
+    assert.equal(await page.evaluate(() => history.state.chat), null);
+    assert.deepEqual(page.errors.filter(e => !e.includes('404')), []);
+  };
+  await Promise.all([['#chat-term', '#term'], ['#home [data-web]', '#browser'], ['#chat-chip', '#chat-settings']].map(async ([opener, over]) => {
+    const page = await start(opener, over);
+    await tapped(page);
+    await opened(page, over);
+  }).concat((async () => {
+    const page = await start('#chat-chip', '#chat-settings');
+    await page.locator('#chat-set-plan').check();
+    await tapped(page);
+    await page.evaluate(() => history.back());
+    await until(() => at(page), 'storefront · Checkout v2 #chat-settings #chat-discard', 'Back asks first');
+    await page.locator('#chat-discard-keep').click();
+    assert.equal(await page.locator('#chat-set-plan').isChecked(), true, 'the edit is still there');
+    await page.locator('#chat-settings-close').click();
+    await page.locator('#chat-discard-go').click();
+    await opened(page, 'the settings');
+  })(), (async () => {
+    const page = await open(390), field = page.locator('.chat-aside-q');
+    await row(page, 'storefront-checkout-v2').click();
+    await page.locator('#chat-input').fill('/btw ');
+    await page.locator('#chat-go').click();
+    await field.fill('Why two?');
+    await tapped(page);
+    assert.deepEqual([await at(page), await field.inputValue()], ['storefront · Checkout v2', 'Why two?'], 'a typed question stays');
+    await page.locator('#chat-sheet-close').click();
+    await opened(page, 'the side sheet');
+  })()));
+}
+
+async function reload() {
+  const page = await open(390), step = () => page.evaluate(() => `${navigation.currentEntry.index} ${JSON.stringify(history.state)}`), first = await step();
+  const again = async () => { await page.reload(); await page.locator('#home > *').first().waitFor(); await until(step, first, 'the first step'); };
+  await tab(page, 'storefront').click();
+  await row(page, 'storefront-checkout-v2').click();
+  await page.locator('#chat-term').click();
+  await page.locator('#term').waitFor();
+  await again();
+  assert.deepEqual([await chosen(page), await page.locator('#chat').isVisible(), await page.locator('#term').isVisible()], ['All\n3', false, false]);
+  await tab(page, 'api-gateway').click();
+  await again();
+  await row(page, 'storefront-checkout-v2').click();
+  await page.goBack();
+  await shut(page, 'Back');
+  assert.equal(await step(), first);
+}
+
+/* A phone held sideways: only what touches an edge keeps clear of its cutout. */
+async function sideways() {
+  const page = await open(844, { height: 390 });
+  await (await page.context().newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 47, right: 47, bottom: 21 } });
+  const x = s => page.locator(s).first().evaluate(e => { const r = e.getBoundingClientRect(); return [r.left, r.right].map(Math.round); });
+  assert.deepEqual(await x('#home .h-cols'), [47, 844 - 47], 'the list alone touches both');
+  await row(page, 'storefront-checkout-v2').click();
+  await page.locator('#chat').waitFor();
+  assert.deepEqual([await x('#home .h-row'), await x('#new-fab'), await x('.chat-bar')], [[47, 351 - 14], [351 - 16 - 52, 351 - 16], [351, 844 - 47]]);
+}
+
+/* Without the icon the row is the way to claude.ai. */
+async function remoteOff() {
+  await Promise.all([390, 1280].map(async width => {
+    const page = await open(width, { data: { ...DAYS.usual, remoteControl: false } }), outside = page.locator('#home button[data-claude="design-tokens-started-elsewhere"]');
+    assert.equal(await page.locator('#home a:visible').count(), 0, 'no icon');
+    assert.equal(await outside.evaluate(e => getComputedStyle(e).paddingRight), '12px', 'and no room for one');
+    const [other] = await Promise.all([page.context().waitForEvent('page'), outside.click()]);
+    assert.equal(other.url(), 'https://claude.ai/code/started-elsewhere');
+  }));
+}
+
+/* Focus, and what a finger or an eye needs. */
+async function details() {
+  const phone = await open(390), key = page => page.evaluate(() => document.activeElement.dataset.key);
+  await phone.locator('#find-open').click();
+  assert.equal(await phone.locator('#search').evaluate(e => getComputedStyle(e).fontSize), '16px', 'iOS zooms into a smaller field');
+  await phone.locator('#search-clear').click();
+  assert.ok(await phone.locator('#tabs button').first().evaluate(e => e.getBoundingClientRect().top - e.parentElement.getBoundingClientRect().top) >= 4, 'room for the focus ring');
+  await row(phone, 'storefront-checkout-v2').click();
+  const { width, height } = await phone.locator('#chat-close').boundingBox();
+  assert.ok(width >= 44 && height >= 44, `the × is ${width} × ${height}`);
+
+  const page = await open(1280, { height: 480 });
+  const color = s => page.locator(s).first().evaluate(e => getComputedStyle(e).color), text = await color('body');
+  for (const [on, muted] of [['.h-row.seen', '.h-time'], ['.h-quiet', '.h-title']]) {
+    await page.locator(`#home ${on}`).first().hover();
+    assert.equal(await color(`#home ${on} ${muted}`), text, `${muted} on a hovered ${on}`);
+  }
+  await page.locator('#home').evaluate(e => { e.scrollTop = 0; });
+  await page.evaluate(() => window.cdashOpenChat('api-gateway-missing-binaries'));
+  await page.locator('#chat').waitFor();
+  const [shown, plus] = await Promise.all(['#home [aria-current]', '#new-fab'].map(s => page.locator(s).boundingBox()));
+  assert.ok(shown.y + shown.height <= plus.y, `the row ends at ${shown.y + shown.height}, the plus starts at ${plus.y}`);
+  await page.locator('#chat-close').click();
+  await until(() => key(page), 'session:api-gateway-missing-binaries', 'the × gives the focus to the row');
+  await page.locator('#home [data-project="/proj/api-gateway"]').press('Enter');
+  await until(() => page.evaluate(() => document.activeElement.matches('#tabs [aria-selected="true"]')), true, 'a project gives it to its tab');
+}
+
 /* A session that ends takes its chat with it, and the arcs go on turning in step through a repaint. */
 async function changes() {
   const page = await open(1280);
@@ -319,6 +436,11 @@ const checks = [
   ['Back and × at 390 px', () => steps(390)],
   ['Back and × at 1280 px', () => steps(1280)],
   ['a tapped notification opens its chat', notification],
+  ['a tapped notification under a Terminal, browser or settings', covered],
+  ['a reload starts anew, with no old steps', reload],
+  ['a notched phone held sideways', sideways],
+  ['with Remote Control off a row still opens its claude.ai session', remoteOff],
+  ['focus, sizes and contrast', details],
   ['a session that ends closes its chat; the arcs turn in step', changes],
   ['search, new session, logs, servers', tools],
 ];

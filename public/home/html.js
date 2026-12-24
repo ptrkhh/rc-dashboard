@@ -42,10 +42,11 @@
   const key = r => esc(r.external ? r.sid : r.name);
 
   function claude(r, rc) {
-    if (!rc || r.provider === 'terminal') return '';
-    if (r.rcLink) return `<a class="h-claude" data-claude="${esc(r.name)}" data-key="claude:${key(r)}" href="${esc(r.rcLink)}" target="_blank" rel="noopener" aria-label="Open ${esc(r.title)} in Claude" title="Open in Claude">${ICON.out}</a>`;
+    if (r.provider === 'terminal' || (!rc && r.opens !== 'claude')) return '';
+    // With Remote Control off nobody sees the icon, but a row that opens in Claude follows its link.
+    if (r.rcLink) return `<a ${rc ? 'class="h-claude"' : 'hidden'} data-claude="${esc(r.name)}" data-key="claude:${key(r)}" href="${esc(r.rcLink)}" target="_blank" rel="noopener" aria-label="Open ${esc(r.title)} in Claude" title="Open in Claude">${ICON.out}</a>`;
     // A session started elsewhere gets its link only when its user asks for one there.
-    if (r.rcUnavailable || r.external) return '';
+    if (!rc || r.rcUnavailable || r.external) return '';
     return `<span class="h-claude wait" role="img" aria-label="Waiting for link…" title="Waiting for link…">${ICON.out}</span>`;
   }
 
@@ -98,12 +99,14 @@
       return rows.length ? `<section><div class="h-head"><h2 class="h-project"><button type="button" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}"><span>${esc(p.name)}</span>${ICON.chev}</button></h2>${web(p)}</div>${rows.map(r => row(r, view)).join('')}</section>` : '';
     }).join('');
     const rest = (view.allQuiet ? quiet : quiet.slice(0, 3)).map(p => `<button type="button" class="h-quiet" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}">${part('h-title', p.name)}${time(S.when(p.at, view.now))}</button>`).join('');
+    const older = earlier(view, 'h-cols', s => find(model, s.dir || '').name);
+    if (!model.rows.length && !quiet.length && !older) return `<p class="h-none">${model.results ? 'No matches' : 'No sessions yet. Press +, choose a folder and launch one.'}</p>`;
     return (needs.length
       ? `<h2 class="h-label you">Needs you</h2><div class="h-cols${needs.length > 4 ? ' short' : ''}">${cards}</div>${needs.length > 6 ? more('needs', view.moreNeeds ? 'Show fewer' : `${needs.length - 6} more`) : ''}`
-      : model.old ? '' : '<p class="h-none">Nothing needs you.</p>')  // an older agent does not say who waits
+      : model.old || model.results ? '' : '<p class="h-none">Nothing needs you.</p>')  // an older agent does not say who waits
       + (projects && `<div class="h-cols">${projects}</div>`)
       + (rest && `<div class="h-cols h-rest">${rest}${quiet.length > 3 ? more('quiet', view.allQuiet ? 'Show fewer' : 'All projects') : ''}</div>`)
-      + earlier(view, 'h-cols', s => find(model, s.dir || '').name);
+      + older;
   }
 
   function project(model, dir, view) {

@@ -56,11 +56,10 @@ function fakeDocument() {
   return { doc, $: doc.querySelector, nodes };
 }
 
-function open() {
+function open({ entries = [null], unsaved = () => false } = {}) {
   const { doc, $ } = fakeDocument(), listeners = [], intervals = [], calls = [];
   let now = NOW;
-  const entries = [null];
-  let at = 0;
+  let at = entries.length - 1;
   const history = {
     get state() { return entries[at]; },
     pushState(s) { entries.splice(++at, Infinity, s); },
@@ -78,6 +77,7 @@ function open() {
   const home = context.cdashHome, list = $('#home');
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
   const deps = Object.fromEntries(['toast', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
+  deps.unsaved = unsaved;
   let slide = f => f();
   home.start({ ...deps, api: async (path, body) => { calls.push(['api', path, { ...body }]); }, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
   return {
@@ -227,6 +227,113 @@ test('Terminal, settings and pictures lie on top: their own steps change nothing
   p.history.pushState({ ...p.history.state, term: 'checkout' }, '');
   await p.back();
   assert.deepEqual([p.where(), p.calls], [at('storefront', 'checkout'), [['openChat', 'checkout']]]);
+});
+
+test('a chat opened from a notification waits for the Terminal, browser, settings or picture on top to go', async () => {
+  for (const kind of ['term', 'browser', 'settings', 'viewer']) {
+    const p = open();
+    p.home.update(usual());
+    if (kind !== 'browser') p.tap('data-chat="checkout"');
+    p.history.pushState({ ...p.history.state, [kind]: true }, '');
+    p.home.go({ chat: 'limits' });
+    p.home.go({ chat: 'guest' });
+    await p.settled();
+    assert.deepEqual([p.where(), p.depth(), { ...p.history.state }], [at(null, 'guest'), 1, { ...at(null, 'guest'), find: false }], kind);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${kind}: one Back closes it`);
+  }
+});
+test('settings with unsaved edits stay, and the chat opens once they are closed', async () => {
+  let edited = false;
+  const p = open({ unsaved: () => edited }), settings = () => p.history.pushState({ ...p.history.state, settings: true }, '');
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  settings();
+  edited = true;
+  p.home.go({ chat: 'limits' });
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'checkout'), 2]);
+  await p.back();
+  assert.equal(p.where().chat, 'checkout', 'Back asks first');
+  settings(); // the question comes, over the same settings
+  edited = false;
+  await p.back(); await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1]);
+});
+test('a question typed in the side sheet, which has no entry, holds a chat back and a chat that ended', async () => {
+  let typed = false;
+  const p = open({ unsaved: () => typed });
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  typed = true;
+  p.home.go({ chat: 'limits' });
+  p.home.update(listOf([run('limits', { dir: '/proj/api-gateway' })]));
+  p.home.update(listOf([run('limits', { dir: '/proj/api-gateway' })]));
+  assert.deepEqual([p.where(), p.calls.filter(c => c[0] === 'toast')], [at(null, 'checkout'), []]);
+  typed = false;
+  p.home.go({}); // what app.js calls when the sheet closes
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1]);
+});
+test('a chat waits for everything on top to go, not only the last one', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  for (const kind of ['term', 'browser']) p.history.pushState({ ...p.history.state, [kind]: 'checkout' }, '');
+  p.home.go({ chat: 'limits' });
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1]);
+});
+test('a reload starts on All with no old steps under it, whatever was open', async () => {
+  const all = { ...ALL, find: false }, project = { ...at('storefront'), find: false }, chat = { ...at('storefront', 'gone'), find: false };
+  for (const old of [[project], [project, chat], [project, chat, { ...chat, term: 'gone' }], [{ ...all, browser: 'checkout' }], [chat, { ...chat, term: 'gone' }, { ...chat, term: 'gone', browser: 'gone' }], [{ chat: 'checkout' }]]) {
+    const p = open({ entries: [all, ...old] });
+    p.home.update(usual());
+    await p.settled();
+    assert.deepEqual([p.where(), p.depth(), p.calls], [ALL, 0, []], JSON.stringify(old));
+    p.tap('data-chat="limits"');
+    assert.equal(p.depth(), 1);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [ALL, 0]);
+  }
+  const p = open({ entries: [all, project, chat, { ...chat, term: 'gone' }] });
+  p.home.update(usual());
+  p.home.go({ chat: 'limits' });
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1], 'a notification that comes before the way back is done');
+});
+
+test('focus that went with what closed goes to the row of the chat, or to the open tab', async () => {
+  const p = open(), focus = () => p.doc.activeElement?.dataset.key;
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.$('#chat-close').focus();
+  p.$('#chat-close').parentElement = p.$('#chat');
+  p.$('#chat-close').click();
+  await p.settled();
+  assert.equal(focus(), 'session:checkout');
+  p.list.querySelector('[data-project="/proj/api-gateway"]').focus();
+  p.tap('data-project="/proj/api-gateway"');
+  assert.deepEqual([focus(), p.$('#tabs').contains(p.doc.activeElement)], ['project:/proj/api-gateway', true]);
+  p.tap('data-chat="limits"');
+  p.tab('storefront');
+  p.doc.activeElement = p.doc.body;
+  p.$('#chat-close').click();
+  await p.settled();
+  assert.deepEqual([focus(), p.$('#tabs').contains(p.doc.activeElement)], ['project:/proj/storefront', true], 'its row is not on this tab');
+  p.tap('data-chat="checkout"');
+  p.find('data-chat="guest"').focus();
+  await p.back();
+  assert.equal(focus(), 'session:guest', 'focus that is somewhere stays');
+  p.tab(null);
+  await p.settled();
+  p.tap('data-chat="checkout"');
+  p.tab('storefront');
+  const field = p.$('#chat-input');
+  field.parentElement = p.$('#chat');
+  field.focus();
+  await p.back();
+  assert.deepEqual([p.where(), p.doc.activeElement === field], [at(null, 'checkout'), true], 'also in the chat beside a tab that changes');
 });
 
 test('opening a chat brings its row into view, and closing returns to the place from before', async () => {

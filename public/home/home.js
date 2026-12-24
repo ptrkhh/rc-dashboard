@@ -24,7 +24,6 @@
   }
 
   const shown = () => here.find && found || usual;
-  const note = text => `<p class="h-none">${text}</p>`;
   function paint() {
     if (!shown()) return;
     const { data, model } = shown(), results = shown() === found, unsearched = here.find && data.unsearched;
@@ -32,8 +31,8 @@
     const order = model.live.map(p => p.dir), list = $('#home');
     const view = { chat: here.chat, opened: new Set(), pick: () => '', order, moreNeeds, allQuiet, earlier: S.earlierOf(data, tab), now: Date.now() };
     if (!results) put($('#tabs'), H.tabs(model, { tab: here.tab, order }));
-    put(list, (unsearched ? note("This agent can't search yet. Update it to search.") : '')
-      + ((tab === null ? H.all(model, view) : H.project(model, tab, view)) || note(results ? 'No matches' : 'No sessions yet')));
+    put(list, (unsearched ? '<p class="h-none">This agent can\'t search yet. Update it to search.</p>' : '')
+      + (tab === null ? H.all(model, view) : H.project(model, tab, view)));
     // One start for all: they turn in step, and go on where they were after a repaint.
     for (const a of list.getAnimations({ subtree: true })) if (a.animationName === 'h-turn') a.startTime = 0;
   }
@@ -48,8 +47,7 @@
       if (!data.query) usual = { data, model: S.build(data, now) };
       else {
         data = { ...data, running: hits(data.running), pinned: hits(data.pinned), projects: [] };
-        // As from an older agent: results cannot say that nothing needs the user.
-        found = { data, model: { ...S.build(data, now), old: true } };
+        found = { data, model: { ...S.build(data, now), results: true } };
       }
     }
     paint();
@@ -59,7 +57,10 @@
   /* ---------- What is open, and the history ----------
      Each open part (a project, a chat, the search field) has one entry, so Back closes the last one opened. */
   const steps = at => (at?.tab != null) + (at?.chat != null) + Boolean(at?.find);
+  // The Terminal, the browser, the chat's settings and a picture lie on top, each with an entry of its own.
+  const covered = () => Object.keys(history.state || {}).some(k => !(k in here));
   let travelling = false;  // on the way back to an entry of ours: popstate says when it is there
+  let held = null;         // what to open once nothing lies on top any more, and no typed text would be lost
 
   // Gives the history as many entries as parts are open, the last one saying all of them.
   function settle() {
@@ -68,8 +69,15 @@
     else history[by ? 'pushState' : 'replaceState']({ ...here }, '');
   }
 
-  // Changes only the parts it is given.
+  // Changes only the parts it is given, and those that were held.
   function go(to) {
+    to = { ...held, ...to };
+    held = null;
+    if (covered() || deps.unsaved()) {
+      held = to;
+      if (!travelling && !deps.unsaved()) { travelling = true; history.back(); }
+      return;
+    }
     const was = { ...here };
     if (Object.keys(to).every(k => to[k] === here[k])) return;
     Object.assign(here, to);
@@ -78,12 +86,20 @@
   }
 
   addEventListener('popstate', () => {
-    if (travelling) { travelling = false; return settle(); }
+    const back = travelling;
+    travelling = false;
+    if (back && !held) return settle();
     const was = { ...here }, { tab = null, chat = null, find = false } = history.state || {};
     Object.assign(here, { tab, chat, find });
     show(was);
+    if (held) go({});
     endChat();
   });
+
+  // The focused element went with a repaint or with what closed.
+  const lost = () => [null, document.body].includes(document.activeElement);
+  const focusTab = () => $('#tabs').querySelector('[aria-selected="true"]')?.focus();
+  let closing = null;  // the chat that is sliding out
 
   const page = at => at.find || at.tab;  // which list is on screen
   function show(was) {
@@ -96,9 +112,11 @@
     $('#find').hidden = !here.find;
     paint();
     if (turned) list.scrollTop = places.get(page(here)) ?? 0;
-    if (here.find !== was.find) $(here.find ? '#search' : '#find-open').focus();
+    if (here.find && !was.find) $('#search').focus();
+    else if (was.find && !here.find && here.tab === was.tab) $('#find-open').focus();
+    else if (turned && lost()) focusTab();
     if (here.chat === was.chat) return;
-    if (!here.chat) return deps.closeChat();
+    if (!here.chat) { closing = was.chat; return deps.closeChat(); }
     deps.openChat(here.chat);
     list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   }
@@ -108,11 +126,14 @@
     $('.app').classList.remove('open');
     if (before !== null) $('#home').scrollTop = before;
     before = null;
+    if (!lost() && !$('#chat').contains(document.activeElement)) return;
+    const row = [...$('#home').querySelectorAll('[data-chat]')].find(e => e.dataset.chat === closing);
+    if (row) row.focus({ preventScroll: true }); else focusTab();
   }
 
-  // Not under the chat's Terminal, settings or pictures: they have entries of their own, and closing them comes back here.
+  // Not under what lies on top: closing that comes back here.
   function endChat() {
-    if (!listed.has(here.chat) || running.has(here.chat) || Object.keys(history.state || {}).some(k => !(k in here))) return;
+    if (!listed.has(here.chat) || running.has(here.chat) || covered() || deps.unsaved()) return;
     go({ chat: null });
     deps.toast('This session has ended.');
   }
@@ -141,7 +162,9 @@
 
   function start(d) {
     deps = d;
-    history.replaceState({ ...here }, '');  // after a reload it still says what was open
+    // After a reload the history is still where it was. The page starts at its first step.
+    const by = steps(history.state) + covered();
+    if (by) { travelling = true; history.go(-by); } else settle();
     $('#home').addEventListener('click', tapped);
     $('#tabs').addEventListener('click', tapped);
     $('#chat-close').addEventListener('click', () => go({ chat: null }));

@@ -475,7 +475,6 @@ function statsHtml(st) {
   }));
   return [hardwareTiles, usageTiles].filter(row => row.length)
     .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
-
 }
 
 function render(d) {
@@ -2006,7 +2005,10 @@ $('#setup-copy').onclick = async () => {
 // Give the launch button its resting icon + label.
 $('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
 
-cdashHome.start({ api, toast, openChat, closeChat, openTerm, openBrowser, poll, endSearch });
+// What another chat would throw away: edited settings, and a question for the side sheet that was not asked yet.
+const unsaved = () => ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
+$('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
+cdashHome.start({ api, toast, openChat, closeChat, openTerm, openBrowser, poll, endSearch, unsaved });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.

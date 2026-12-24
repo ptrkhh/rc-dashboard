@@ -29,7 +29,7 @@
 /* On a phone the tabs and the search field have a line of their own. */
 .tabs-wrap, #find { order: 1; flex: 1 0 100%; min-width: 0; }
 .tabs-wrap { position: relative; }
-#tabs { display: flex; gap: 3px; padding: 2px 14px 9px; overflow-x: auto; scrollbar-width: none; }
+#tabs { display: flex; gap: 3px; margin-top: -2px; padding: 4px 14px 9px; overflow-x: auto; scrollbar-width: none; }
 #tabs button {
   flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 13px;
   font-weight: 560; color: var(--text-muted); background: none; border: 0; border-radius: var(--r-md); cursor: pointer;
@@ -47,6 +47,7 @@
   width: 100%; height: 44px; padding: 0 48px 0 14px; appearance: none; font-size: 15px;
   color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md);
 }
+@media (pointer: coarse) { #search { font-size: 16px; } }  /* iOS zooms into a smaller field */
 #search::placeholder { color: var(--text-faint); }
 #search::-webkit-search-cancel-button { display: none; }
 #search:focus { outline: 2px solid var(--text); outline-offset: -1px; }
@@ -56,6 +57,7 @@
 #home {
   grid-area: 2 / 1; overflow: hidden auto; font-size: 15px; line-height: 1.45;
   padding: 8px max(14px, env(safe-area-inset-right)) calc(100px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  scroll-padding: 12px 0 calc(84px + env(safe-area-inset-bottom));  /* nothing is revealed under the plus */
 }
 /* The agent never answered. */
 body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
@@ -135,7 +137,7 @@ body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. R
 
 /* ---------- Earlier ---------- */
 #home .h-row.past { padding-bottom: 10px; }
-.h-earlier .h-item { margin-bottom: 6px; border-radius: var(--r-md); scroll-margin: 12px 0 84px; }
+.h-earlier .h-item { margin-bottom: 6px; border-radius: var(--r-md); }
 .h-row.past .h-line { font-size: 13px; }
 .h-about { margin-top: 3px; line-height: 1.5; -webkit-line-clamp: 4; }
 .h-about.brief { -webkit-line-clamp: 2; }
@@ -149,8 +151,9 @@ body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. R
 #new-fab svg { width: 22px; height: 22px; stroke-width: 2.4; }
 
 /* ---------- Hover and press ---------- */
-:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-row:not([aria-disabled], [aria-current]), .h-quiet, .h-more, .h-web), a.h-claude):hover { background: var(--fill-hover); }
-:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-more:not([data-more="needs"]), .h-web), .h-item > a.h-claude):hover { color: var(--text); }
+:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-row:not([aria-disabled], [aria-current]), .h-quiet, .h-more, .h-web), a.h-claude):hover {
+  background: var(--fill-hover); --text-muted: var(--text);  /* muted text is too faint on it */
+}
 :is(#tabs button, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web), a.h-claude, #new-fab):active {
   --press: color-mix(in srgb, currentColor 10%, transparent);
   background-image: linear-gradient(var(--press), var(--press));
@@ -160,19 +163,22 @@ body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. R
 
 /* ---------- Beside a chat, and the wide title line ---------- */
 @media (min-width: 720px) {
-  :root { --left: clamp(304px, 29vw, 380px); --head: calc(58px + env(safe-area-inset-top)); }
+  :root { --left: calc(clamp(304px, 29vw, 380px) + env(safe-area-inset-left)); --head: calc(58px + env(safe-area-inset-top)); }
   .app.open { grid-template-columns: var(--left) minmax(0, 1fr); }
   .app.open .h-claude { display: none; }
   .app.open #home :is(.h-item > button, .h-quiet) { padding-right: 12px; }
+  /* Between the two there is no edge of the screen to keep clear of. */
+  .app.open #home { padding-right: 14px; }
+  .app.open #new-fab { margin-right: 16px; }
   .app, .topbar { background: var(--surface-2); }
   #title { flex: 0 1 auto; }
   .topbar-actions { margin-left: auto; }
   .topbar { grid-column: 1 / -1; flex-wrap: nowrap; height: var(--head); position: relative; z-index: 45; }  /* its menu lies over the chat */
   .tabs-wrap, #find { order: 0; flex: 1 1 0; margin: 0 10px; padding: 0; }
-  #tabs { margin: 0 -4px; padding: 4px; }  /* room for the focus ring */
+  #tabs { margin: 0 -4px; padding: 4px; }
   #find { max-width: 640px; }
   #search-clear { top: 0; right: 0; }
-  .chat { left: var(--left); top: var(--head); height: auto; }
+  .chat { left: var(--left); top: var(--head); height: auto; padding-left: 0; }
   .chat .chat-bar { min-height: 56px; padding: 8px 14px 8px 28px; }
   #chat-close { order: 1; }
 }

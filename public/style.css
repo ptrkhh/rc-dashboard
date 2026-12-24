@@ -628,6 +628,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
 .chat-bar .icon-btn { flex: none; }
+#chat-close { min-width: 44px; min-height: 44px; margin: -2px; }
 .chat-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; padding: 0 4px; }
 .chat-title { font-size: var(--fs-lg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-state { font-size: var(--fs-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -956,5 +957,5 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 
 /* iOS zooms the page when a field under 16px takes focus. */
 @media (pointer: coarse) {
-  .cb-dir, #search, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
+  .cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
