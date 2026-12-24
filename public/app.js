@@ -22,7 +22,8 @@ const MODELS = ['sonnet', 'opus', 'haiku', 'fable'].map(value => ({ value, label
 const TERMINAL = { value: 'terminal', label: 'Terminal' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const picks = {}; // explicit model/effort choices for past sessions by sid, kept across the poll's re-render
-let resLimit = 20; // past sessions asked for: the server's first page
+const picking = new Map(); // the past sessions whose pickers are on the page, by sid
+let paged = false; // the agent has /api/past, so the list need not bring past sessions
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const { esc } = cdashHtml;
@@ -308,18 +309,23 @@ async function termCopy(text) {
 
 let toastTimer;
 function toast(msg, action) {
-  const t = $('#toast');
+  const t = $('#toast'), at = document.activeElement;
   t.textContent = msg; t.classList.add('show');
   if (action) {
     const b = document.createElement('button');
-    b.type = 'button'; b.textContent = action.label; b.onclick = action.run;
-    t.append(b);
+    b.type = 'button'; b.textContent = action.label;
+    b.onclick = () => { t.classList.remove('show'); action.run(); }; // it would cover what it opens
+    t.append(' ', b);
   }
   // Re-enter the top layer, above a dialog opened since the last toast. Browsers without popover keep z-index.
   try { t.hidePopover(); } catch {}
-  try { t.showPopover(); } catch {}
+  try { t.showPopover(action && at !== document.body ? { source: at } : undefined); } catch {} // Tab goes from there to the button
+  const hide = () => {
+    if (action && t.matches(':hover, :focus-within')) toastTimer = setTimeout(hide, 2000);
+    else t.classList.remove('show');
+  };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 10000 : 4000); // time to reach the button
+  toastTimer = setTimeout(hide, action ? 10000 : 4000); // time to reach the button
 }
 
 const invoke = (...a) => {
@@ -391,11 +397,9 @@ function statTile({ label, value, pct, sub, title, level = pct }) {
   return `<div class="stat"${tip}><div class="stat-top"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>${meter}${caption}</div>`;
 }
 
-let lastRes = [];
 let listed = false; // a session list has arrived (render sets it; `polled` also counts failures)
 let lastRunning = []; // the last poll's running sessions, for the chat header's Claude link
 let lastStats = null; // the last poll's stats, for the chat's usage sheet
-let lastPinned = [];
 // A session resumes only with its own provider's models: a Claude transcript and
 // a Codex thread cannot stand in for each other. Everything shown is concrete
 // (the model and effort the session last ran with); there is no "default" entry.
@@ -405,9 +409,10 @@ function pickState(s) {
   const base = isOpenCode ? projectModels.filter(m => m.value.startsWith('opencode:'))
     : tool === 'codex' ? latestModels(modelChoices.filter(m => m.value.startsWith('codex:')))
     : modelChoices.filter(m => !m.value.startsWith('codex:') && !m.value.startsWith('opencode:'));
+  const short = m => ({ ...m, label: m.label.replace(/^(Claude|OpenCode) /, '') }); // the row says which tool it is
   // The session's own model stays selectable even if the catalog no longer lists it.
-  const models = !s.modelId || base.some(m => m.value === s.modelId)
-    ? base : [{ value: s.modelId, label: s.model || s.modelId }, ...base];
+  const models = (!s.modelId || base.some(m => m.value === s.modelId)
+    ? base : [{ value: s.modelId, label: s.model || s.modelId }, ...base]).map(short);
   const p = picks[s.sid] || {};
   const model = p.model ?? s.modelId ?? models[0]?.value ?? '';
   const current = models.find(m => m.value === model);
@@ -435,6 +440,7 @@ const pickDropdown = (s, kind, label, items, value) => `
     <ul class="cb-menu" role="listbox" hidden>${optionsHtml(items, value)}</ul>
   </div>`;
 function pickHtml(s) {
+  picking.set(s.sid, s);
   const { models, model, efforts, effort, variants, variant, isOpenCode } = pickState(s);
   const options = [{ value: '', label: 'Default' }, ...variants.map(value => ({ value, label: value }))];
   if (variant && !options.some(item => item.value === variant)) options.push({ value: variant, label: variant });
@@ -445,11 +451,11 @@ function pickHtml(s) {
     </div>`;
 }
 
-// Setting the query starts a fresh search from the first page; the answer repaints the lists.
+// Setting the query starts a fresh search; the answer repaints the lists.
 function setQuery(value) {
   value = value.trim();
   if (value === query) return;
-  query = value; resLimit = 20;
+  query = value;
   poll();
 }
 
@@ -484,8 +490,7 @@ function statsHtml(st) {
 function render(d) {
   lastStats = d.stats;
   lastRunning = d.running;
-  lastRes = d.resumable;
-  lastPinned = d.pinned || [];
+  for (const s of d.running) delete picks[s.sid]; // resumed with them, or elsewhere without
   listed = true;
   paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
   retitleOverlays();
@@ -494,7 +499,7 @@ function render(d) {
 
   // Folder suggestions: the projects. An older agent has none, and its search results are only a part of the history.
   if (!d.query) {
-    const dirs = [...new Set((d.projects || [...lastPinned, ...lastRes]).map(s => s.dir).filter(Boolean))];
+    const dirs = [...new Set((d.projects || [...(d.pinned || []), ...d.resumable]).map(s => s.dir).filter(Boolean))];
     $('#dirs').innerHTML = dirs.map(x => `<option value="${esc(x)}">`).join('');
   }
 }
@@ -507,12 +512,14 @@ function ddClose(dd) {
   ddMenu(dd).hidden = true; ddTrigger(dd).setAttribute('aria-expanded', 'false');
   ddMenu(dd).querySelectorAll('.active').forEach(li => li.classList.remove('active'));
 }
+// A click that ends a dropdown takes its focus too: while it has that, the list waits with updates.
+function ddEnd(dd) { ddClose(dd); ddTrigger(dd).blur(); }
 function ddActive(dd, li) {
   ddMenu(dd).querySelectorAll('.active').forEach(o => o.classList.remove('active'));
   if (li) { li.classList.add('active'); li.scrollIntoView({ block: 'nearest' }); }
 }
 function ddOpen(dd) {
-  const session = lastRes.find(item => item.sid === dd.dataset.sid);
+  const session = picking.get(dd.dataset.sid);
   if (dd.dataset.pick === 'model' && session?.modelId?.startsWith('opencode:') && session.dir) {
     const g = gen;
     refreshModels(g, session.dir).then(() => {
@@ -524,6 +531,7 @@ function ddOpen(dd) {
   }
   closeOtherMenus(ddMenu(dd));
   ddMenu(dd).hidden = false; ddTrigger(dd).setAttribute('aria-expanded', 'true');
+  ddMenu(dd).scrollIntoView({ block: 'nearest' });
   ddActive(dd, ddMenu(dd).querySelector('li.on'));
 }
 function ddPick(dd, li, refocus) {
@@ -531,17 +539,18 @@ function ddPick(dd, li, refocus) {
   const selected = picks[sid] ||= {};
   if (pick === 'model' && selected.model !== li.dataset.value) delete selected.variant;
   selected[pick] = li.dataset.value;
+  (refocus ? ddClose : ddEnd)(dd);
   cdashHome.update();
   // Keyboard users keep their place; a mouse click lets the list refresh again.
   if (refocus) document.querySelector(`.pick-dd[data-sid="${CSS.escape(sid)}"][data-pick="${pick}"] .cb-trigger`)?.focus();
 }
 document.addEventListener('click', e => {
   const dd = e.target.closest('.pick-dd');
-  document.querySelectorAll('.pick-dd .cb-menu:not([hidden])').forEach(m => { if (m.parentElement !== dd) ddClose(m.parentElement); });
+  document.querySelectorAll('.pick-dd .cb-menu:not([hidden])').forEach(m => { if (m.parentElement !== dd) ddEnd(m.parentElement); });
   if (!dd) return;
   const li = e.target.closest('li[data-value]');
   if (li) ddPick(dd, li, false);
-  else if (e.target.closest('.cb-trigger')) ddMenu(dd).hidden ? ddOpen(dd) : ddClose(dd);
+  else if (e.target.closest('.cb-trigger')) ddMenu(dd).hidden ? ddOpen(dd) : ddEnd(dd);
 });
 document.addEventListener('keydown', e => {
   const dd = e.target.closest?.('.pick-dd');
@@ -1563,17 +1572,10 @@ $('#launcher').addEventListener('submit', async e => {
 
 /* ---------- Rename dialog ----------
    window.prompt is unreliable in the Android webview, hence a <dialog>. */
-// Which name store a rename writes.
-function renameTarget(sid) {
-  const live = lastRunning.find(r => r.sid === sid);
-  if (live) return { sid, tool: live.provider || 'claude', dir: live.dir, name: live.displayName || '' };
-  const s = [...lastPinned, ...lastRes].find(r => r.sid === sid) || { sid };
-  return { sid, tool: cdashSessions.tool(s), dir: s.dir || '', name: s.displayName || '' };
-}
 const renameDlg = $('#rename');
-let renaming = null;
-function openRename(sid) {
-  renaming = renameTarget(sid);
+let renaming = null; // the session, with its tool: that says which name store a rename writes
+function openRename(session) {
+  renaming = session;
   $('#rename-name').value = renaming.name;
   renameDlg.showModal();
 }
@@ -1586,7 +1588,7 @@ $('#rename-form').addEventListener('submit', async e => {
   if (!name || [...name].length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     toast('Name must be 1–120 characters, no control characters'); return;
   }
-  try { await api('/api/rename', { ...renaming, name }); renameDlg.close(); poll(); }
+  try { await api('/api/rename', { ...renaming, name }); renameDlg.close(); cdashHome.changed(renaming.sid); }
   catch (err) { toast(err.message); }
 });
 
@@ -1743,9 +1745,10 @@ async function tick() {
   if (document.hidden && polled) { arm(); return; }
   let outcome, waitingForLink = false;
   try {
-    const data = await api(`/api/sessions?resumable=${resLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
+    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : 20}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     render(data);
+    if (!data.query) paged = Boolean(data.projects);
     flushOpen();
     if (data.projects && !live) listen();
     $('#health').className = 'dot ok';
@@ -2060,7 +2063,7 @@ const over = () => term || browserView || $('dialog[open]'); // whether anything
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, over, unsaved });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.

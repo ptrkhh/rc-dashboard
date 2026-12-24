@@ -355,14 +355,6 @@ button, input, select, textarea { font: inherit; }
 /* #popup in the :is() lends both halves an id's weight, over every button's hover. */
 :is(button, #popup button).armed { background: var(--surface); box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-sm); color: var(--danger); font-weight: 600; }
 #popup button.armed { background: var(--danger); box-shadow: none; color: var(--bg); }
-/* A past session's pickers reuse the launcher's .cb-select dropdown. */
-.pick { display: flex; gap: 8px; }
-.pick .cb-select { flex: 1 1 0; min-width: 0; }
-/* Fixed at the width of "Medium", the longest effort name, so the model dropdown gets the rest. */
-.pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
-.pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
-:where(html:not(.touch)) .pick .cb-trigger:hover { background: var(--surface-hover); }
-.pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- Logs ---------- */
 #logs-dialog { width: min(860px, calc(100% - 32px)); }
@@ -374,16 +366,17 @@ button, input, select, textarea { font: inherit; }
 
 /* ---------- Toast ---------- */
 #toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(16px);
+  position: fixed; display: flex; align-items: center; transform: translateX(-50%) translateY(16px);
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: var(--r-md);
-  box-shadow: var(--shadow); font-size: var(--fs-md); font-weight: 500;
-  max-width: min(90vw, 420px); z-index: 100; inset: auto auto calc(24px + env(safe-area-inset-bottom)) 50%; margin: 0; border: 0;
+  box-shadow: var(--shadow); font-size: var(--fs-md); font-weight: 560;
+  /* Above the plus, and above the message field of a chat. */
+  width: max-content; max-width: min(420px, 88%); z-index: 100; inset: auto auto calc(88px + env(safe-area-inset-bottom)) 50%; margin: 0; border: 0;
   opacity: 0; visibility: hidden;
   transition: transform 200ms var(--ease), opacity 200ms var(--ease), visibility 0s 200ms;
 }
-#toast:not(:popover-open) { display: block; }
 #toast.show { transform: translateX(-50%); opacity: 1; visibility: visible; transition-delay: 0s; }
-#toast button { margin-left: 12px; padding: 4px 10px; font: inherit; font-weight: 600; color: inherit; background: none; border: 1px solid currentColor; border-radius: var(--r-sm); cursor: pointer; }
+/* The words are small, what a finger hits is not. */
+#toast button { flex: none; min-width: 44px; min-height: 44px; margin: -11px -10px -11px 6px; padding: 0 10px; font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; color: inherit; background: none; border: 0; border-radius: var(--r-md); cursor: pointer; }
 
 /* ---------- Dialogs ---------- */
 .dialog {

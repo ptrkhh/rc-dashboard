@@ -15,7 +15,7 @@ const context = {
   poll: () => { pollCount++; },
   cdashHome: { update: d => painted.push(d) },
   retitleOverlays() {}, paintRemoteControl() {},
-  query: '', resLimit: 20,
+  query: '',
 };
 runInNewContext(`${cut('function setQuery(', '// Not on the page for now')}\n${cut('function render(d) {', '// Dropdowns of past sessions')}`, context);
 
@@ -23,7 +23,7 @@ const polls = () => pollCount;
 const render = d => context.render({ running: [], pinned: [], resumable: [], ...d });
 const res = (sid, dir = '/p') => ({ sid, dir, ts: 1, prompts: [] });
 
-beforeEach(() => { painted = []; pollCount = 0; context.query = ''; context.resLimit = 20; });
+beforeEach(() => { painted = []; pollCount = 0; context.query = ''; });
 
 test('an answer without the query is marked: an old agent sends its usual lists', () => {
   render({});
@@ -47,10 +47,9 @@ test('the projects are the folder suggestions, last used first; an older agent h
   assert.deepEqual(values(), ['/b', '/a']);
 });
 
-test('a new query starts from the first page and polls once', () => {
-  context.resLimit = 60;
+test('a new query polls once', () => {
   context.setQuery('  codec ');
-  assert.equal(context.query, 'codec'); assert.equal(context.resLimit, 20); assert.equal(polls(), 1);
+  assert.equal(context.query, 'codec'); assert.equal(polls(), 1);
   context.setQuery('codec');
   assert.equal(polls(), 1);
 });

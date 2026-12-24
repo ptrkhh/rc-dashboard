@@ -34,10 +34,15 @@ const projects = list => list.map(([name, minutes]) => ({ dir: `/proj/${name}`, 
 const QUIET = projects([['docs-site', 7 * DAY], ['infra', 8 * DAY], ['design-tokens', 12 * DAY], ['newsletter', 20 * DAY], ['staff-tools', 33 * DAY],
   ['old-website', 40 * DAY], ['playground', 90 * DAY]]);
 const TOPICS = ['Search page', 'Dark mode', 'Image upload', 'Login by link', 'Weekly report', 'Slow start', 'Price rounding', 'Empty states'];
-const EARLIER = {
-  pinned: [past('storefront', 'Release checklist', 9 * DAY), past('infra', 'Restore a backup', 30 * DAY)],
-  resumable: Array.from({ length: 20 }, (_, i) => past(['storefront', 'docs-site', 'api-gateway', 'infra', 'mobile-app'][i % 5], `${TOPICS[i % 8]} ${i + 1}`, 200 + i * 700, i % 4 === 3 ? { summary: null, prompts: ['please look at this again', 'and run the tests'] } : {})),
-};
+const PINS = [past('storefront', 'Release checklist', 9 * DAY), past('infra', 'Restore a backup', 30 * DAY)];
+// 700 characters, and the tools and models a past session can have.
+const STORY = 'The goal was to let people pay without an account, and to keep what they typed when the payment fails. Three ways were compared, and the smallest one was built: the form keeps its fields, the server says which of them it refused, and nothing is charged twice. The old page is gone. ';
+const PAST = [...PINS, ...Array.from({ length: 63 }, (_, i) => past(['storefront', 'docs-site', 'api-gateway', 'infra', 'mobile-app'][i % 5], `${TOPICS[i % 8]} ${i + 1}`, 200 + i * 700, {
+  1: { summary: STORY.repeat(3).slice(0, 700), ...(i === 1 && { displayName: '[Claude] docs-site · Search page that finds a word in every page, also in the drafts nobody has published yet' }) },
+  2: { modelId: 'codex:gpt-6.1-sol', model: 'gpt-6.1-sol', effort: 'low', branch: 'fix/a-branch-with-a-name-that-is-longer-than-its-line' },
+  3: { summary: null, prompts: ['please look at this again', 'and run the tests'] }, 4: { modelId: 'opencode:a-provider/a-model', model: 'a-model', effort: null, variant: 'fast' },
+}[i % 8]))];
+const EARLIER = { pinned: PINS, resumable: PAST.slice(2, 22) };
 const stats = { cpuPct: 18, ramUsedKb: 21e6, ramTotalKb: 64e6, disks: [{ mount: '/', freeKb: 612e6, totalKb: 1e9 }], claudeUsage: [{ short: 'Session', long: 'Current session', pct: 34 }], codexUsage: [] };
 const day = (running, more) => ({ running, ...EARLIER, projects: [...projects([...new Set(running.map(s => s.dir.slice(6)))].map(name => [name, 1])), ...QUIET], remoteControl: true, stats, ...more });
 
@@ -89,8 +94,11 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME || un
 async function answer(route, page) {
   const req = route.request(), url = new URL(req.url()), json = (body, status = 200) => route.fulfill({ status, json: body });
   if (req.method() === 'POST') {
-    page.posts.push([url.pathname, req.postDataJSON()]);
-    if (url.pathname !== '/api/launch') return json({ ok: true });
+    const body = req.postDataJSON();
+    page.posts.push([url.pathname, body]);
+    if (url.pathname === '/api/pin') page.pins = [...page.pins.filter(sid => sid !== body.sid), ...(body.pinned ? [body.sid] : [])];
+    if (['/api/purge', '/api/delete'].includes(url.pathname)) page.past = page.past.filter(s => s.sid !== body.sid);
+    if (!['/api/launch', '/api/resume'].includes(url.pathname)) return json({ ok: true });
     await new Promise(r => setTimeout(r, page.slow));
     return page.refusal ? json({ error: page.refusal }, 400) : json({ name: 'new-session' });
   }
@@ -98,7 +106,12 @@ async function answer(route, page) {
     page.asked.push(url.searchParams.get('q') || '');
     return json(page.data);
   }
-  if (url.pathname === '/api/past') return json({ pinned: [], sessions: [], more: false });
+  if (url.pathname === '/api/past') {
+    const dir = url.searchParams.get('dir'), before = Number(url.searchParams.get('before') ?? Infinity), pinned = s => page.pins.includes(s.sid);
+    page.pages.push(url.search);
+    const own = page.past.filter(s => (dir === null || s.dir === dir) && !page.data.running.some(r => r.sid === s.sid)), rest = own.filter(s => !pinned(s) && s.ts < before);
+    return json({ pinned: before === Infinity ? own.filter(pinned).sort((a, b) => b.ts - a.ts) : [], sessions: rest.slice(0, 20), more: rest.length > 20 });
+  }
   if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
   if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: [] });
   if (url.pathname === '/api/browse') return json({ path: url.searchParams.get('path') || '/proj', entries: NAMES.map(name => ({ name, path: `/proj/${name}` })), truncated: false });
@@ -129,16 +142,16 @@ async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', 
   const phone = width < 700;
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {} });
+  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [] });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
   page.on('pageerror', e => page.errors.push(e.message));
   page.on('console', m => m.type() === 'error' && page.errors.push(`${m.text()} ${m.location().url}`));
   page.says = () => page.live.at(-1)({ t: 'changed' });
-  page.show = async name => { await page.goto('about:blank'); page.data = DAYS[name]; await page.goto(`${ORIGIN}/`); await page.locator('#home > *').first().waitFor(); await page.evaluate(() => document.fonts.ready.then(() => true)); };
+  page.show = async name => { await page.goto('about:blank'); page.data = DAYS[name]; await page.goto(`${ORIGIN}/`); await page.locator('#home :is(.h-item, .h-quiet)').first().waitFor(); await page.evaluate(() => document.fonts.ready.then(() => true)); };
   await page.goto(`${ORIGIN}/`);
-  await page.locator('#home > *').first().waitFor();
+  await page.locator('#home :is(.h-item, .h-quiet)').first().waitFor();
   return page;
 }
 
@@ -204,6 +217,13 @@ async function fits(width, theme) {
     await look('all');
     await page.locator('#home').evaluate(e => { e.scrollTop = e.scrollHeight; });
     await look('all at its end');
+    if (name === 'usual') {
+      for (const i of [0, 3, 4, 6]) await page.locator('#home [data-past]').nth(i).click();
+      await look('unfolded');
+      await page.locator('#home .pick-dd .cb-trigger').first().click();
+      await look('a list of models');
+      await page.keyboard.press('Escape');
+    }
     if (name === 'none') { await page.locator('#home .h-quiet').first().click(); await look('quiet project'); continue; }
     await tab(page, 'api-gateway').click();
     await look('project');
@@ -357,7 +377,7 @@ async function covered() {
 
 async function reload() {
   const page = await open(390), step = () => page.evaluate(() => `${navigation.currentEntry.index} ${JSON.stringify(history.state)}`), first = await step();
-  const again = async () => { await page.reload(); await page.locator('#home > *').first().waitFor(); await until(step, first, 'the first step'); };
+  const again = async () => { await page.reload(); await page.locator('#home :is(.h-item, .h-quiet)').first().waitFor(); await until(step, first, 'the first step'); };
   await tab(page, 'storefront').click();
   await row(page, 'storefront-checkout-v2').click();
   await page.locator('#chat-term').click();
@@ -664,6 +684,9 @@ async function pointedAt() {
   }));
 }
 
+// Both halves at once: waiting in between makes two quick taps slow ones on a busy machine.
+const touch = (cdp, x, y) => Promise.all(['touchStart', 'touchEnd'].map(type => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x, y }] : [] })));
+
 /* The first click of two turns the page. The second must not open what is there now. */
 async function twice() {
   const page = await open(1280), phone = await open(390), where = p => p.evaluate(() => { const { tab, chat } = window.cdashHome.where(); return `${tab} ${chat}`; });
@@ -684,28 +707,32 @@ async function twice() {
     await tab(p, 'storefront').click();
     const { x, y, width, height } = await p.locator('#new-fab').boundingBox();
     if (p === page) await p.mouse.dblclick(x + width / 2, y + height / 2);
-    else for (const type of ['touchStart', 'touchEnd', 'touchStart', 'touchEnd']) await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x: x + width / 2, y: y + height / 2 }] : [] });
+    else for (let i = 0; i < 2; i++) await touch(cdp, x + width / 2, y + height / 2);
     await rested(p);
     assert.deepEqual([await over(p), p.posts], ['new', []], 'two on the plus open the dialog and launch nothing');
   }
   // The plus lies under Launch, and the dialog may be gone when the second tap comes.
-  await Promise.all([0, 60, 150].map(async function twoOnLaunch(slow) {
-    const p = await open(390), cdp = await p.context().newCDPSession(p), tap = async (x, y) => { for (const type of ['touchStart', 'touchEnd']) await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x, y }] : [] }); };
+  await Promise.all([0, 60, 150].map(slow => twoOnLaunch(slow, 0)));
+  async function twoOnLaunch(slow, tries) {
+    const p = await open(390), cdp = await p.context().newCDPSession(p);
     p.slow = slow;
     await tab(p, 'storefront').click();
     const { x, y } = await p.locator('#new-fab').boundingBox();
     await press(p);
     await p.evaluate(() => { window.taps = []; addEventListener('click', () => window.taps.push(performance.now()), { capture: true }); });
     await p.waitForTimeout(600);  // time is what these two are about
-    await tap(x + 20, y + 26);
+    await touch(cdp, x + 20, y + 26);
     await p.waitForTimeout(220);
-    await tap(x + 20, y + 26);
+    await touch(cdp, x + 20, y + 26);
     await until(() => p.locator('#home').getByText('Starting…').count(), 1, 'the session starts');
     await until(() => p.evaluate(() => window.taps.length), 2, 'both taps');
-    if (await p.evaluate(() => window.taps[1] - window.taps[0]) > 400) return twoOnLaunch(slow);  // on a busy machine the second comes too late to be one of two
+    if (await p.evaluate(() => window.taps[1] - window.taps[0]) > 400) {  // on a busy machine the second comes too late to be one of two
+      assert.ok(tries < 6, 'this machine is too busy for two quick taps');
+      return twoOnLaunch(slow, tries + 1);
+    }
     await rested(p);
     assert.deepEqual([await over(p), p.posts.length], ['', 1], `two on Launch, answered after ${slow} ms, launch one and open nothing`);
-  }));
+  }
 }
 
 /* Tabs differ in width: the open one stays where it is while the others change places, unless the user scrolled away. */
@@ -982,7 +1009,149 @@ async function tools() {
   assert.deepEqual(page.errors, []);
 }
 
+/* ---------- Earlier ---------- */
+const pastRow = (page, i) => page.locator('#home [data-past]').nth(i);
+const item = (page, i) => page.locator('#home .h-item', { has: page.locator('[data-past]') }).nth(i);
+const lines = row => row.locator('.h-about').evaluate(e => Math.round(e.offsetHeight / parseFloat(getComputedStyle(e).lineHeight)));
+// The row at the top of what shows, and where it is.
+const firstSeen = page => page.evaluate(() => {
+  const { top } = document.querySelector('#home').getBoundingClientRect(), e = [...document.querySelectorAll('#home [data-key]')].find(e => e.getBoundingClientRect().bottom > top);
+  return [e.dataset.key, Math.round(e.getBoundingClientRect().top)];
+});
+const again = running => day([ask('infra', 'New question', 0, 'Go on?'), ask('docs-site', 'Another question', 0, 'Go on?'), ...running]);
+
+/* To the end of All: every past session once, newest first, and nothing moves when something lands above. */
+async function wholePast(width) {
+  const page = await open(width), home = page.locator('#home'), count = () => page.locator('#home [data-past]').count();
+  await until(count, 22, 'the pins and a page');
+  await home.evaluate(e => { e.scrollTop = 1500; });
+  await page.waitForTimeout(300);  // the scroll is over
+  const was = await firstSeen(page), top = await place(page);
+  await news(page, again(usual));
+  await until(() => page.locator('#home .h-card').count(), 5, 'two questions more');
+  const is = await firstSeen(page);
+  assert.ok(is[0] === was[0] && Math.abs(is[1] - was[1]) <= 1, `nothing on screen has moved: ${was}, then ${is}`);
+  assert.ok(await place(page) > top, 'though something stands above it now');
+  for (let end = -1; end !== await count();) {
+    end = await count();
+    await home.evaluate(e => { e.scrollTop = e.scrollHeight; });
+    await until(async () => await count() > end || end === 65, true, `more than ${end}`);
+  }
+  assert.deepEqual(await page.locator('#home [data-past]').evaluateAll(all => all.map(e => e.dataset.past)), PAST.map(s => s.sid));
+  assert.equal(await page.locator('#home [data-more="past"]').count(), 0);
+  const nexts = page.pages.filter(q => q.includes('before='));
+  assert.deepEqual([nexts.length, new Set(nexts).size], [3, 3], 'each page once');
+  await home.evaluate(e => { e.scrollTop = 0; });
+  await page.waitForTimeout(300);
+  await page.mouse.move(0, 0);
+  await news(page, day(usual));
+  await until(() => page.locator('#home .h-card').count(), 3, 'the questions have gone');
+  assert.equal(await place(page), 0, 'at the very top new things may appear');
+  assert.deepEqual(page.errors, []);
+}
+
+/* A tap shows all of a past session where it stands, and another folds it. */
+async function unfolds(width) {
+  const page = await open(width), sid = PAST[3].sid, row = page.locator(`#home [data-past="${sid}"]`), box = page.locator('#home .h-item.open');
+  await row.waitFor();
+  await row.evaluate(e => { const home = document.querySelector('#home'); home.scrollTop += e.getBoundingClientRect().top - home.getBoundingClientRect().top - 12; });  // on a phone it takes all of the list
+  const was = await place(page), tap = () => row.click({ position: { x: 80, y: 20 } });
+  assert.equal(await lines(row), 4);
+  await tap();
+  assert.ok(await lines(row) > 4 && await row.locator('.h-about').evaluate(e => e.scrollHeight <= e.clientHeight + 1), 'all of the summary');
+  assert.equal(await row.locator('.h-title').evaluate(e => e.scrollWidth <= e.clientWidth), true, 'and of the title');
+  assert.equal(await place(page), was, 'the list stays where it is');
+  assert.deepEqual((await box.innerText()).split('\n').slice(-6).map(s => s.trim()).filter(Boolean), ['Claude, main', 'Model', 'Opus 5.5', 'Effort', 'High', 'Resume']);
+  const small = await box.evaluate(e => [...e.querySelectorAll('button, .cb-trigger')].filter(b => { const r = b.getBoundingClientRect(); return r.width < 44 || r.height < 44; }).map(b => b.className));
+  assert.deepEqual(small, [], 'a finger can hit all of it');
+  await tap();
+  assert.deepEqual([await lines(row), await place(page)], [4, was]);
+  // Near the lower edge there is no room: the list goes as far as it must, and nothing of it is under the plus.
+  const low = page.locator(`#home [data-past="${PAST[11].sid}"]`);
+  await low.evaluate(e => { const home = document.querySelector('#home'), r = e.getBoundingClientRect(); home.scrollTop -= home.getBoundingClientRect().bottom - r.bottom - 90; });
+  await low.click({ position: { x: 80, y: 20 } });
+  const [r, plus, list] = [await box.boundingBox(), await page.locator('#new-fab').boundingBox(), await page.locator('#home').boundingBox()];
+  assert.ok(r.y >= list.y && r.y + r.height <= plus.y, `it is at ${r.y}..${r.y + r.height}, the plus at ${plus.y}`);
+  assert.deepEqual([await page.evaluate(() => history.state.chat), page.errors], [null, []]);
+  await page.evaluate(name => window.cdashOpenChat(name), 'api-gateway-missing-binaries');
+  await page.locator('#chat').waitFor();
+  assert.deepEqual([await lines(row), await lines(low) > 4], [4, true], 'under or beside a chat too');
+}
+
+/* Resume leaves the list where it is, and says where to find the session. */
+async function resumes(width) {
+  const page = await open(width), phone = width < 700, title = 'Search page 9', sid = PAST[10].sid, row = page.locator(`#home [data-past="${sid}"]`);
+  await row.waitFor();
+  await row.evaluate(e => e.scrollIntoView({ block: 'center' }));
+  await row.click();
+  const button = page.locator('#home [data-resume]');
+  if (phone) await button.tap(); else { await button.focus(); await page.keyboard.press('Enter'); }
+  assert.equal(await row.count(), 0, 'the row goes at once');
+  const toast = page.locator('#toast');
+  await until(() => toast.isVisible(), true, 'the toast');
+  assert.equal((await toast.innerText()).replace(/\s+/g, ' '), `${title} is running Open`);
+  assert.deepEqual(page.posts, [['/api/resume', { sid, model: 'opus', effort: 'high' }]]);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.past), PAST[11].sid, 'the next one has the focus');
+  const next = await page.locator(`#home [data-past="${PAST[11].sid}"]`).boundingBox(), list = await page.locator('#home').boundingBox();
+  assert.ok(next.y >= list.y && next.y < list.y + list.height, 'and is in sight');
+  await until(() => page.locator('#home .h-row.starting').count(), 1, 'it starts in its project');
+  assert.match(await page.locator('#home .h-row.starting').innerText(), new RegExp(`${title}[^]*Starting…`));
+  const [t, plus] = [await toast.boundingBox(), await page.locator('#new-fab').boundingBox()];
+  assert.ok(t.x >= 0 && t.x + t.width <= width && (t.y + t.height <= plus.y || t.x + t.width <= plus.x), 'the toast covers no button');
+  if (phone) await toast.locator('button').tap();
+  else { await page.keyboard.press('Tab'); assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Open', 'one Tab away'); await page.keyboard.press('Enter'); }
+  await until(() => page.evaluate(() => window.cdashHome.where().chat), 'new-session', 'Open opens its chat');
+  await until(() => toast.isVisible(), false, 'and the toast goes');
+  assert.deepEqual(page.errors, []);
+}
+
+/* The ⋯ of a past session, and its pickers, while updates come in. */
+async function pastMenus() {
+  const page = await open(1280), at = () => page.evaluate(() => document.activeElement.dataset.past), sids = PAST.map(s => s.sid);
+  const say = name => page.locator('#popup').getByText(name, { exact: true });
+  await until(() => page.locator('#home [data-past]').count(), 22, 'a page');
+  for (const [first, sure, path] of [['Hide', 'Sure?', '/api/purge'], ['Delete forever', 'Delete forever?', '/api/delete']]) {
+    const i = sids.indexOf(await pastRow(page, 6).getAttribute('data-past'));
+    await pastRow(page, 6).click();
+    await page.locator('#home [data-menu]').click();
+    assert.equal(await page.locator('#popup').innerText(), 'Pin\nRename\nCopy session ID\nHide\nDelete forever');
+    await say(first).click();
+    await page.waitForTimeout(450);  // the second tap of two is not one of them
+    await say(sure).click();
+    await until(at, sids[i + 1], `${first}: the next one has the focus`);
+    assert.deepEqual(page.posts.at(-1), [path, { sid: sids[i] }]);
+    assert.equal(await page.locator(`#home [data-past="${sids[i]}"]`).count(), 0);
+    sids.splice(i, 1);
+  }
+  await pastRow(page, 6).click();
+  const list = page.locator('#home .cb-menu').first(), trigger = page.locator('#home .cb-trigger').first();
+  await trigger.click();
+  await page.mouse.move(640, 5);
+  await news(page, again(usual));
+  await page.waitForTimeout(600);  // it would have landed by now
+  assert.deepEqual([await list.isVisible(), await page.locator('#home .h-card').count()], [true, 3], 'an open list stays, and the update waits');
+  await list.getByText('Sonnet 5.5').click();
+  await page.mouse.move(640, 5);
+  await until(() => page.locator('#home .h-card').count(), 5, 'then it lands');
+  assert.deepEqual([await trigger.innerText().then(s => s.split('\n').at(-1)), await list.isVisible()], ['Sonnet 5.5', false]);
+  await page.locator('#home [data-menu]').click();
+  await say('Pin').click();
+  await until(() => pastRow(page, 0).getAttribute('aria-expanded').then(on => on + page.pins.length), 'true3', 'the pinned one stands first, unfolded');
+  await page.locator('#home [data-menu]').click();
+  await say('Rename').click();
+  await page.locator('#rename-name').fill('A better name');
+  await page.keyboard.press('Enter');
+  await until(() => page.posts.at(-1)[0], '/api/rename', 'the name goes to the agent');
+  assert.deepEqual(page.errors, []);
+}
+
 const checks = [
+  ...[390, 1280].flatMap(width => [
+    [`all 65 past sessions, once each, at ${width} px`, () => wholePast(width)],
+    [`a past session unfolds where it stands at ${width} px`, () => unfolds(width)],
+    [`Resume leaves the list where it is at ${width} px`, () => resumes(width)],
+  ]),
+  ['the menus of a past session', pastMenus],
   ...[320, 390, 719, 720, 1024, 1440].flatMap(width => ['light', 'dark'].map(theme => [`nothing sticks out at ${width} px, ${theme}`, () => fits(width, theme)])),
   ['a long project name is cut, not wrapped', longName],
   ['Back from a chat returns to the tab and the place, on a phone', () => backToPlace(390)],

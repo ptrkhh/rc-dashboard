@@ -15,7 +15,7 @@ function dashboard(session = {}, overrides = {}) {
   const timers = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [];
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, resLimit: 20, query: '', pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, paged: false, query: '', pageMode: 'web',
     document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
@@ -273,6 +273,15 @@ test('a stale search response is dropped', async () => {
   assert.deepEqual(d.rendered.map(r => r.query), ['codec fallback']);
   d.context.query = ''; d.context.poll();
   assert.equal(urls.at(-1), '/api/sessions?resumable=20');
+});
+
+test('an agent with pages of past sessions is not asked for them in the list, but in a search', async () => {
+  const urls = [], projects = [];
+  const d = dashboard({}, { api: async url => { urls.push(url.slice('/api/sessions'.length)); return url.includes('q=') ? { running: [], query: 'x' } : { running: [], projects }; } });
+  await d.poll(); await d.poll();
+  d.context.query = 'x'; await d.poll();
+  d.context.query = ''; await d.poll();
+  assert.deepEqual(urls, ['?resumable=20', '?resumable=0', '?resumable=20&q=x', '?resumable=0']);
 });
 
 // Requests the test answers by hand.

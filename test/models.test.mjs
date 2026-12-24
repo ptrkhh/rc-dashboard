@@ -35,7 +35,7 @@ test('picker retains unknown models and distinct model variants', () => {
 test('resume uses versioned Claude labels from discovery and stays within its provider', () => {
   const p = picker([{ value: 'opus', model: 'claude-opus-5-5', label: 'Claude Opus 5.5' }, choice('gpt-6-astra')]);
   const state = p.pick({ sid: 'claude', modelId: 'opus' });
-  assert.equal(state.models.find(m => m.value === 'opus').label, 'Claude Opus 5.5');
+  assert.equal(state.models.find(m => m.value === 'opus').label, 'Opus 5.5', 'the row says that it is Claude');
   assert.ok(state.models.every(m => !m.value.startsWith('codex:') && m.value !== 'terminal'));
 });
 

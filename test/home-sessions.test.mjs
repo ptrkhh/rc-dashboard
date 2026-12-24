@@ -224,6 +224,23 @@ test('later pages go when the first one is all there is, or no longer reaches th
   const away = S.mergeEarlier(old, { pinned: [], sessions: span(1, 20), more: true }, []);
   assert.deepEqual([sids(away), away.more], [of(span(1, 20), 'sid'), true], 'what lies between them was never loaded');
 });
+test('a page from further down takes the place of what stood there, and the next one is added', () => {
+  const old = { pinned: [past('p', 99)], sessions: span(0, 59), more: true };
+  const again = S.mergeEarlier(old, { pinned: [], sessions: [...span(20, 24), past('new', 24.5), ...span(26, 38)], more: true }, ['s22'], min(19));
+  assert.deepEqual(sids(again), [...of(span(0, 59), 'sid').slice(0, 22), 's23', 's24', 'new', ...of(span(26, 59), 'sid')], 's25 was deleted elsewhere, s22 runs');
+  assert.deepEqual([of(again.pinned, 'sid'), again.more], [['p'], true], 'pins come with the first page alone');
+  const next = S.mergeEarlier(old, { pinned: [], sessions: span(60, 64), more: false }, ['s3'], min(59));
+  assert.deepEqual([sids(next), of(next.pinned, 'sid'), next.more], [of(span(0, 64), 'sid').filter(sid => sid !== 's3'), ['p'], false], 's3 runs by now');
+});
+test('pinned, a session stands with the pins; unpinned, where its time puts it, or on the page that is still to come', () => {
+  const old = { pinned: [past('p', 7.5), past('q', 99)], sessions: span(1, 20), more: true };
+  const lists = e => [of(e.pinned, 'sid'), sids(e)], all = of(span(1, 20), 'sid');
+  assert.deepEqual(lists(S.pin(old, 's9', true)), [['p', 's9', 'q'], all.filter(s => s !== 's9')]);
+  assert.deepEqual(lists(S.pin(old, 'p', false)), [['q'], [...all.slice(0, 7), 'p', ...all.slice(7)]]);
+  assert.deepEqual(lists(S.pin(old, 'q', false)), [['p'], all]);
+  assert.deepEqual(lists(S.pin({ ...old, more: false }, 'q', false)), [['p'], [...all, 'q']]);
+  assert.equal(S.pin(old, 'elsewhere', true), old);
+});
 test('the page loads the rules before app.js', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8'), at = f => html.indexOf(`<script src="${f}"></script>`);
   assert.ok(at('home/sessions.js') > 0 && at('home/sessions.js') < at('app.js'));

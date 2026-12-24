@@ -10,8 +10,10 @@ const ask = (name, minutes, more) => run(name, { state: 'needs', need: 'reply', 
 const past = (sid, minutes, more) => ({ sid, displayName: `[Claude] storefront · ${sid}`, dir: '/w/storefront', ts: min(minutes), prompts: [], summary: `About ${sid}.`, ...more });
 const build = (running, more) => globalThis.cdashSessions.build({ running, pinned: [], resumable: [], projects: [], remoteControl: true, ...more }, NOW);
 const view = more => ({ chat: null, opened: new Set(), order: [], moreNeeds: false, allQuiet: false, earlier: null, pick: s => `<div class="pick">${H.esc(s.sid)} menus</div>`, now: NOW, ...more });
-const all = (model, more) => H.all(model, view(more));
-const page = (model, more, dir = '/w/storefront') => H.project(model, dir, view(more));
+// The parts in the order in which home.js puts them on the page.
+const older = (model, v, named) => H.past(model, v, named).join('') + (v.earlier?.more ? H.more('past', 'Show more') : '');
+const all = (model, more) => H.all(model, view(more)) + older(model, view(more), true);
+const page = (model, more, dir = '/w/storefront') => (model ? H.top(model, dir) : '') + H.project(model, dir, view(more)) + older(model, view(more), false);
 const tabs = (model, tab = null, order = []) => H.tabs(model, { tab, order });
 
 const count = (html, part) => html.split(part).length - 1;
@@ -146,10 +148,10 @@ test('three quiet projects, then all of them', () => {
   assert.deepEqual([names(open), says(el(open, 'data-more="quiet"'))], [['q1', 'q2', 'q3', 'q4', 'q5'], 'Show fewer']);
   assert.ok(!all(build([], quiet(3))).includes('data-more'), 'these are all');
 });
-test('Earlier ends All, each session with its project', () => {
+test('on All each past session has its project, pinned ones first', () => {
   const m = build([run('a')], { projects: [{ dir: '/w/infra', ts: min(3000) }] });
   const html = all(m, { earlier: { pinned: [past('p', 9000)], sessions: [past('s', 90, { dir: '/w/infra' }), past('o', 95, { dir: null }), past('x', 99, { dir: '/w/gone' })], more: true } });
-  order(html, 'data-project="/w/infra"', 'Earlier', 'data-past="p"', 'data-past="s"', 'data-past="o"', 'data-more="past"');
+  order(html, 'data-project="/w/infra"', 'data-past="p"', 'data-past="s"', 'data-past="o"', 'data-more="past"');
   assert.equal(says(el(html, 'data-past="p"')), 'p [Pinned] Fri storefront About p.');
   assert.equal(says(el(html, 'data-past="s"')), 'storefront · s 1h infra About s.');
   assert.match(says(el(html, 'data-past="o"')), / Other About o\.$/);
@@ -210,7 +212,7 @@ test('sessions without a folder have a tab and a page: Other', () => {
   assert.match(el(tabs(m, ''), 'data-project=""'), /aria-selected="true"/);
   assert.equal(says(page(m, {}, '')), '[Seen] Loose end 1h');
 });
-test("a project's page: its path, its rows in full, then Earlier", () => {
+test("a project's page: its path, its rows in full, then the past ones", () => {
   const m = build([
     run('a', { state: 'working', lastMessage: 'Reading the code.', git: { branch: 'fix/x', dirty: 2 }, background: true, since: min(5) }),
     run('b', { lastMessage: 'All done.', git: { branch: 'main' }, background: true }), run('c', { lastMessage: 'Later.', git: { branch: 'main' }, since: min(70) }),
@@ -218,7 +220,6 @@ test("a project's page: its path, its rows in full, then Earlier", () => {
   ]);
   const html = page(m, { chat: 'n', earlier: { pinned: [past('p', 9000)], sessions: [past('s', 90)], more: true } });
   assert.match(says(html), /^\/w\/storefront \[Needs you\]/);
-  assert.match(html, /<div class="h-cols fit"><section>/);
   assert.match(el(html, 'data-chat="a"'), /^<button [^>]*class="h-row working"/);
   assert.equal(says(el(html, 'data-chat="n"')), '[Needs you] n 1h Merge n?');
   assert.match(el(html, 'data-chat="n"'), / aria-current="true"/);
@@ -226,15 +227,13 @@ test("a project's page: its path, its rows in full, then Earlier", () => {
   assert.equal(says(el(html, 'data-chat="b"')), '[Seen] b 1h All done. Still running in background');
   assert.equal(says(el(html, 'data-chat="c"')), '[Seen] c 1h Later.');
   assert.equal(says(el(html, 'data-term="t"')), '[Terminal] Terminal 1h');
-  order(html, 'data-chat="n"', 'data-chat="a"', 'Earlier', 'data-past="p"', 'data-past="s"', 'data-more="past"');
+  order(html, 'data-chat="n"', 'data-chat="a"', 'data-past="p"', 'data-past="s"', 'data-more="past"');
   assert.ok(!html.includes('data-chat="z"'));
   assert.equal(says(el(all(m), 'data-chat="a"')), '[Working] a 5m Still running in background', 'one line on All, but for this');
 });
-test('no Earlier without past sessions, and Show more only when there is more', () => {
-  const m = build([run('a')]), with_ = earlier => [all(m, { earlier }), page(m, { earlier })];
-  for (const html of [...with_(null), ...with_({ pinned: [], sessions: [], more: false })]) assert.ok(!html.includes('Earlier') && !html.includes('data-more'));
-  for (const html of with_({ pinned: [], sessions: [past('s', 9)], more: false })) assert.ok(html.includes('Earlier') && !html.includes('data-more'));
-  for (const html of with_({ pinned: [], sessions: [], more: true })) assert.ok(html.includes('data-more="past"'), 'the first page may all run by now');
+test('past sessions alone are a page too', () => {
+  const none = earlier => all(build([]), { earlier }).includes('No sessions yet');
+  assert.deepEqual([null, { pinned: [], sessions: [], more: false }, { pinned: [], sessions: [past('s', 9)], more: false }, { pinned: [], sessions: [], more: true }].map(none), [true, true, false, false]);
 });
 test('a session that starts is a row like any other, but a tap does nothing', () => {
   const m = build([{ name: 'new', dir: '/w/storefront', displayName: 'Checkout', state: 'starting', since: NOW }]);

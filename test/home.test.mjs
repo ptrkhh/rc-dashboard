@@ -13,7 +13,7 @@ const listOf = (running, more) => ({ running, pinned: [], resumable: [], project
    drops the focus of what was there and scrolls to the top, as a browser may. Buttons stand beside each
    other, as wide as their text; everything else shows 300 px. */
 function fakeDocument() {
-  const doc = { activeElement: null, hidden: false }, nodes = {};
+  const doc = { activeElement: null, hidden: false, writes: 0, seen: [] }, nodes = {};
   class Element {
     constructor(tag, attrs = {}) {
       Object.assign(this, { tag, attrs, children: [], parentElement: null, on: {}, scrollTop: 0, scrollLeft: 0, value: '', writes: 0, seen: 0, slid: [], scrolled: [] });
@@ -22,13 +22,33 @@ function fakeDocument() {
       this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) };
     }
     get hidden() { return 'hidden' in this.attrs; }
-    set hidden(on) { if (on) this.attrs.hidden = ''; else delete this.attrs.hidden; }
-    get text() { return this.children.map(c => c.text ?? c).join(''); }
+    set hidden(on) {
+      if (on) this.attrs.hidden = ''; else delete this.attrs.hidden;
+      if (this === nodes['#popup'] || this.classList.contains('cb-menu')) queueMicrotask(() => { for (const f of doc.seen) f(); });
+    }
+    get text() { return this.hidden ? '' : this.children.map(c => c.text ?? c).join(''); }
     get innerHTML() { return this.html; }
+    remove() {
+      if (this.contains(doc.activeElement)) doc.activeElement = doc.body;
+      this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+      this.parentElement = null;
+      doc.writes++;
+    }
+    insertBefore(e, at) {
+      if (e.parentElement) e.remove();
+      this.children.splice(at ? this.children.indexOf(at) : this.children.length, 0, e);
+      e.parentElement = this;
+      doc.writes++;
+    }
+    insertAdjacentHTML(where, html) {
+      const made = new Element('div'), into = where === 'beforebegin' ? this.parentElement : this;
+      made.innerHTML = html;
+      for (const e of [...made.children]) { made.children.shift(); e.parentElement = null; into.insertBefore(e, into === this ? null : this); }
+    }
     set innerHTML(html) {
       if (this.contains(doc.activeElement)) doc.activeElement = doc.body;
       for (const c of this.children) if (c.tag) c.parentElement = null;
-      this.writes++; this.html = html; this.children = []; this.scrollTop = this.scrollLeft = 0;
+      doc.writes++; this.writes++; this.html = html; this.children = []; this.scrollTop = this.scrollLeft = 0;
       let at = this;
       for (const [, close, tag, attrs, alone, text] of html.matchAll(/<(\/?)([a-z][a-z0-9]*)((?: [a-z-]+(?:="[^"]*")?)*)(\/?)>|([^<]+)/gi)) {
         if (text) at.children.push(text);
@@ -63,14 +83,17 @@ function fakeDocument() {
   }
   doc.body = new Element('body');
   doc.querySelector = selector => nodes[selector] ||= new Element('div');
+  doc.querySelector('#popup').hidden = true;
   doc.querySelector('#tabs').parentElement = doc.querySelector('#edges').parentElement = doc.querySelector('.tabs-wrap');
   return { doc, $: doc.querySelector, nodes };
 }
 
 // `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
 // after what home.js adds when it loads and before what start() adds.
-function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false } = {}) {
-  const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map();
+// The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
+function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false, past = [], pins = [] } = {}) {
+  const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, agent = { past, pins };
+  let end = null, menu = null, near = () => {};
   let now = NOW;
   let at = entries.length - 1;
   const fire = (type, e = {}) => { for (const f of listeners[type] || []) f(e); };
@@ -86,6 +109,14 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
     document: doc, history, queueMicrotask,
     addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
     performance: { now: () => now - NOW }, matchMedia: () => ({ matches: calm }), requestAnimationFrame() {}, ResizeObserver: class { observe() {} },
+    IntersectionObserver: class {
+      constructor(f, { root, rootMargin }) { assert.deepEqual([root, rootMargin], [$('#home'), '0px 0px 600px']); near = () => end?.isConnected && f([{ isIntersecting: true }]); }
+      observe(e) { end = e; }
+      disconnect() { end = null; }
+    },
+    MutationObserver: class { constructor(f) { doc.seen.push(f); } observe() {} },
+    // As popup.js: the menu closes, its button has the focus again, and then the item does what it says.
+    cdashPopup: { open: (button, items) => { button.focus(); $('#popup').hidden = false; menu = { button, items }; } },
     setTimeout: (f, ms) => { const id = Symbol(); timers.set(id, [now + ms, f]); return id; }, clearTimeout: id => timers.delete(id),
     setInterval: (f, ms) => intervals.push([f, ms]),
     Date: class extends Date { static now() { return now; } },
@@ -93,13 +124,40 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
   for (const file of ['home/sessions.js', 'home/html.js', 'home/home.js']) runInNewContext(read(file), context);
   const home = context.cdashHome, list = $('#home');
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
-  const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
+  const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch', 'openRename', 'copy'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
   Object.assign(deps, { unsaved, over });
   if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
-  home.start({ ...deps, api: async (path, body) => { calls.push(['api', path, { ...body }]); }, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
+  Object.assign(deps, {
+    resumePayload: s => ({ sid: s.sid, model: s.modelId }),
+    pickHtml: s => `<div class="pick-dd"><button class="cb-trigger">${s.modelId}</button><ul class="cb-menu" hidden></ul></div>`,
+  });
+  // As the agent: twenty a page by the raw `ts`, the pins with the first one, and none that runs.
+  const pageOf = path => {
+    const q = new URL(path, 'http://agent').searchParams, before = Number(q.get('before') ?? Infinity), pinned = x => agent.pins.includes(x.sid);
+    const own = agent.past.filter(x => !q.has('dir') || (x.dir || '') === q.get('dir')), rest = own.filter(x => !pinned(x) && x.ts < before).sort((a, b) => b.ts - a.ts);
+    return { pinned: before === Infinity ? own.filter(pinned).sort((a, b) => b.ts - a.ts) : [], sessions: rest.slice(0, 20), more: rest.length > 20 };
+  };
+  const api = async (path, body) => {
+    const isPage = path.startsWith('/api/past'), next = replies[isPage ? '/api/past' : path];
+    if (isPage) asked.push(path.slice('/api/past'.length)); else calls.push(['api', path, { ...body }]);
+    const reply = await (next?.length ? next.shift() : isPage ? pageOf(path) : undefined);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  home.start({ ...deps, api, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
   return {
-    home, $, doc, list, calls, history, intervals,
+    home, $, doc, list, calls, history, intervals, agent, asked,
+    // The next answers to a request. Without a value it is held back, and answered by what this gives.
+    reply: (path, ...answers) => { (replies[path] ||= []).push(...answers); },
+    held: path => { let give; (replies[path] ||= []).push(new Promise(done => { give = done; })); return async answer => { give(answer); await new Promise(setImmediate); }; },
+    // The end of the list comes near.
+    near: async () => { near(); await new Promise(setImmediate); },
+    watched: () => Boolean(end?.isConnected),
+    past: () => list.querySelectorAll('[data-past]').map(e => e.dataset.past),
+    row: sid => list.querySelector(`[data-past="${sid}"]`),
+    menu: sid => { list.querySelector(`[data-sid="${sid}"]`).click(); return menu.items; },
+    choose: async label => { $('#popup').hidden = true; menu.button.focus(); menu.items.find(i => i.label === label).run(); await new Promise(setImmediate); },
     slides: f => { slide = f; },
     // Time goes by, and the timers that are due run.
     pass: ms => {
@@ -132,7 +190,7 @@ test('the page is empty before the first answer, and starts on All with nothing 
 test('the same data painted twice changes nothing on the page', () => {
   const p = open();
   p.home.update(usual());
-  const writes = () => [p.list.writes, p.$('#tabs').writes], before = writes();
+  const writes = () => p.doc.writes, before = writes();
   p.home.update(usual()); p.home.update();
   assert.deepEqual(writes(), before);
 });
@@ -166,7 +224,7 @@ test('Back returns from a project to All, whatever other project was opened sinc
   assert.deepEqual([p.where(), p.depth()], [at('storefront'), 1]);
   p.tab('api-gateway');
   assert.deepEqual([p.where(), p.depth()], [at('api-gateway'), 1]);
-  assert.match(p.list.innerHTML, /\/proj\/api-gateway/);
+  assert.match(p.list.text, /\/proj\/api-gateway/);
   await p.back();
   assert.deepEqual([p.where(), p.depth()], [ALL, 0]);
 });
@@ -825,7 +883,7 @@ const NEWS = used(['infra', 'mobile-app', 'storefront', 'api-gateway']), NEWS_OR
 
 test('the tabs and the list wait 5 s for a mouse that moved there, and no longer for one that lies there', () => {
   for (const part of ['.tabs-wrap', '#home']) for (const how of ['pointermove', 'wheel']) {
-    const p = open(), writes = () => [p.list.writes, p.$('#tabs').writes];
+    const p = open(), writes = () => p.doc.writes;
     p.home.update(used(PROJECTS));
     const before = writes();
     for (let i = 0; i < 2; i++) {
@@ -960,7 +1018,7 @@ test('nothing is painted under a finger, a button, Space, a moving mouse or a sc
     ['the list scrolls', p => p.list.dispatch('scroll'), () => {}, 150],
     ['the tabs scroll', p => p.$('.tabs-wrap').dispatch('scroll'), () => {}, 150],
   ]) {
-    const p = open(), writes = () => [p.list.writes, p.$('#tabs').writes];
+    const p = open(), writes = () => p.doc.writes;
     p.home.update(used(PROJECTS));
     const before = writes();
     begin(p);
@@ -1174,4 +1232,391 @@ test('Left, Right, Home and End move the focus round the tabs and open nothing',
   press('ArrowRight');
   p.home.update(NEWS);
   assert.deepEqual([focus(), strip.querySelectorAll('[tabindex="0"]').map(b => b.dataset.key)], ['project:/proj/storefront', ['all']], 'through a repaint');
+});
+
+/* ---------- Earlier ---------- */
+const past = (sid, minutes, project = 'storefront', more) => ({ sid, displayName: `[Claude] ${project} · Title ${sid}`, dir: project && `/proj/${project}`, ts: min(minutes), modelId: 'opus', prompts: ['try it'], summary: `About ${sid}.`, ...more });
+const pasts = (n, project, name = 's') => Array.from({ length: n }, (_, i) => past(name + i, 100 + i, project));
+const sidsOf = (n, name = 's') => Array.from({ length: n }, (_, i) => name + i);
+const ts = i => min(100 + i);
+async function earlier(options) {
+  const p = open(options);
+  p.home.update(usual());
+  await p.settled();
+  return p;
+}
+const isOpen = (p, sid) => p.row(sid).attrs['aria-expanded'] === 'true';
+const more = p => p.find('data-more="past"');
+const posts = p => p.calls.filter(([what]) => what === 'api').map(([, path, body]) => [path, body]);
+const toasts = p => p.calls.filter(([what]) => what === 'toast').map(([, text]) => text);
+
+test('All and each project ask for their first page once, and keep their own', async () => {
+  const p = await earlier({ past: [...pasts(3), ...pasts(2, 'api-gateway', 'g'), past('loose', 500, '')] });
+  assert.deepEqual([p.asked, p.past()], [[''], ['s0', 'g0', 's1', 'g1', 's2', 'loose']], 'All, without a folder');
+  p.tab('storefront');
+  assert.deepEqual(p.past(), [], 'nothing of another list');
+  await p.settled();
+  assert.deepEqual([p.asked, p.past()], [['', '?dir=%2Fproj%2Fstorefront'], sidsOf(3)]);
+  p.tab('api-gateway'); await p.settled(); p.tab('storefront'); p.tab(null);
+  assert.equal(p.past().length, 6, 'at once');
+  p.home.update(usual()); p.home.update();
+  await p.settled();
+  assert.deepEqual(p.asked, ['', '?dir=%2Fproj%2Fstorefront', '?dir=%2Fproj%2Fapi-gateway']);
+});
+test('sessions without a folder are asked for with an empty one', async () => {
+  const p = open({ past: [past('loose', 9, ''), ...pasts(2)] });
+  p.home.update(listOf([run('checkout', '', { dir: null })]));
+  p.$('#tabs').querySelector('[data-project=""]').click();
+  await p.settled();
+  assert.deepEqual([p.asked.at(-1), p.past()], ['?dir=', ['loose']]);
+});
+test('Earlier has a heading, and is not there without past sessions', async () => {
+  const none = await earlier(), some = await earlier({ past: pasts(1) }), hidden = p => p.list.querySelector('.h-earlier').hidden;
+  assert.deepEqual([hidden(none), hidden(some), some.list.querySelector('.h-label').text], [true, false, 'Earlier']);
+  assert.deepEqual([more(none), more(some)], [null, null]);
+});
+test('the next page follows the last one by its raw time, near the end or by a tap, and never twice', async () => {
+  const p = await earlier({ past: pasts(45) });
+  assert.deepEqual([p.past(), p.watched()], [sidsOf(20), true]);
+  const give = p.held('/api/past');
+  p.near(); p.near(); more(p).click(); p.home.update(usual());
+  await p.settled();
+  assert.deepEqual(p.asked, ['', `?before=${ts(19)}`], 'one request for one page');
+  await give({ pinned: [], sessions: pasts(45).slice(20, 40), more: true });
+  assert.deepEqual(p.past(), sidsOf(40));
+  more(p).click(); await p.settled();
+  assert.deepEqual([p.asked.at(-1), p.past(), more(p), p.watched()], [`?before=${ts(39)}`, sidsOf(45), null, false], 'the last page');
+});
+test('a page that was asked for comes while the mouse rests on the list, and keeps the rows that stand there', async () => {
+  const p = await earlier({ past: pasts(30) }), first = p.row('s0');
+  p.list.dispatch('wheel');
+  await p.near();
+  assert.equal(p.past().length, 30);
+  assert.equal(p.row('s0'), first, 'the same element');
+});
+test('after a failed request Show more stays, and only a tap asks again', async () => {
+  const p = await earlier({ past: pasts(30) });
+  p.reply('/api/past', new Error('Out of reach'));
+  await p.near();
+  assert.deepEqual([p.past().length, Boolean(more(p)), p.watched(), toasts(p)], [20, true, false, []]);
+  await p.near(); p.home.update(usual()); p.tab('storefront'); p.tab(null); await p.settled();
+  assert.equal(p.asked.filter(q => q.includes('before')).length, 1);
+  p.reply('/api/past', new Error('Still out of reach'));
+  more(p).click(); await p.settled();
+  assert.deepEqual([toasts(p), p.past().length], [['Still out of reach'], 20]);
+  more(p).click(); await p.settled();
+  assert.equal(p.past().length, 30);
+});
+test('after a failed request nothing asks again while a menu keeps the list from being painted', async () => {
+  const p = await earlier({ past: pasts(30) });
+  p.row('s0').click(); p.menu('s0');
+  p.reply('/api/past', new Error('Out of reach'));
+  await p.near(); await p.near();
+  assert.equal(p.asked.filter(q => q.includes('before')).length, 1);
+});
+test('a first page that fails can be asked for with a tap', async () => {
+  const p = open({ past: pasts(30) });
+  p.reply('/api/past', new Error('Out of reach'));
+  p.home.update(usual()); await p.settled();
+  assert.deepEqual([p.past(), more(p).text, p.watched()], [[], 'Show more', false]);
+  p.home.update(usual()); await p.settled();
+  assert.equal(p.asked.length, 1);
+  more(p).click(); await p.settled();
+  assert.deepEqual([p.asked, p.past()], [['', ''], sidsOf(20)], 'the first page, and only that');
+});
+test('Show more by keyboard goes on with the first new session', async () => {
+  const p = await earlier({ past: pasts(30) });
+  more(p).focus(); more(p).click(); await p.settled();
+  assert.equal(p.doc.activeElement.dataset.past, 's20');
+});
+test('an answer for a tab the user has left is never painted into another', async () => {
+  const p = open({ past: [...pasts(3), ...pasts(2, 'api-gateway', 'g')] });
+  const give = p.held('/api/past');
+  p.home.update(usual());
+  p.tab('api-gateway'); await p.settled();
+  assert.deepEqual(p.past(), ['g0', 'g1']);
+  await give({ pinned: [], sessions: pasts(3), more: false });
+  assert.deepEqual(p.past(), ['g0', 'g1']);
+  p.tab(null);
+  assert.deepEqual([p.past(), p.asked.length], [sidsOf(3), 2], 'it was still the newest one of its own tab');
+});
+test('the first page is asked for again when what runs in the tab changes, and later pages stay', async () => {
+  const p = await earlier({ past: pasts(45) });
+  await p.near();
+  p.tab('storefront'); await p.settled(); p.tab(null);
+  p.agent.past = [past('sid-limits', 1, 'api-gateway'), ...p.agent.past];
+  p.pass(300);  // the tabs have come to rest
+  p.home.update(listOf([run('checkout'), run('guest')])); await p.settled();
+  assert.deepEqual([p.asked.slice(3), p.past()], [[''], ['sid-limits', ...sidsOf(40)]], 'the ended one stands first');
+  p.tab('storefront'); await p.settled();
+  assert.equal(p.asked.length, 4, 'nothing changed there');
+});
+test('a session that ended long after its last use finds its place further down', async () => {
+  const p = await earlier({ past: pasts(65) });
+  await p.near(); await p.near();
+  p.agent.past = [past('sid-limits', 128.5, 'api-gateway'), ...p.agent.past];
+  p.home.update(listOf([run('checkout'), run('guest')])); await p.settled();
+  assert.deepEqual(p.past(), [...sidsOf(29), 'sid-limits', ...sidsOf(60).slice(29)]);
+  assert.deepEqual(p.asked.slice(3), ['', `?before=${ts(19)}`], 'and no page more than it takes');
+});
+test('no request while the page is hidden, or for a tab nobody looks at', async () => {
+  const p = await earlier({ past: pasts(30) });
+  p.tab('storefront'); await p.settled();
+  p.doc.hidden = true;
+  p.home.update(listOf([run('checkout')])); await p.near(); await p.settled();
+  assert.equal(p.asked.length, 2);
+  p.doc.hidden = false;
+  p.home.update(listOf([run('checkout')])); await p.settled();
+  assert.deepEqual(p.asked.slice(2), ['?dir=%2Fproj%2Fstorefront']);
+});
+test('an older agent fills Earlier from its lists, without a request', async () => {
+  const p = open(), old = { projects: undefined, pinned: [past('p', 9000)], resumable: [...pasts(2), ...pasts(1, 'api-gateway', 'g')] };
+  p.home.update(listOf(usual().running, old)); await p.settled();
+  assert.deepEqual([p.past(), more(p)], [['p', 's0', 's1', 'g0'], null]);
+  p.tab('storefront'); await p.settled();
+  assert.deepEqual([p.past(), p.asked], [['p', 's0', 's1'], []]);
+});
+test('found sessions unfold and resume from the answer of the search, without a request', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.$('#find-open').click();
+  assert.equal(p.past().length, 3, 'until something is typed');
+  p.home.update(listOf(usual().running, { query: 'x', resumable: [past('hit', 900, 'docs-site', { matchLine: 'x here' })], pinned: [past('p', 99)] })); await p.settled();
+  assert.deepEqual(p.past(), ['hit']);
+  p.row('hit').click();
+  assert.equal(isOpen(p, 'hit'), true);
+  p.reply('/api/resume', { name: 'again' });
+  p.tap('data-resume="hit"');
+  assert.deepEqual(p.past(), []);
+  await p.settled();
+  assert.deepEqual([p.asked, posts(p), toasts(p)], [[''], [['/api/resume', { sid: 'hit', model: 'opus' }]], ['Title hit is running']]);
+});
+
+test('a tap unfolds a past session and another folds it, without a step or a change to the open chat', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.tap('data-chat="checkout"');
+  const was = [p.depth(), p.where(), p.calls.length];
+  p.row('s0').click(); p.row('s2').click();
+  assert.deepEqual(sidsOf(3).map(s => isOpen(p, s)), [true, false, true], 'several at once');
+  assert.match(p.list.text, /Claude.*Resume/s);
+  assert.equal(p.row('s2').closest('.h-item').seen, 1, 'all of it is in sight');
+  p.row('s0').click();
+  assert.deepEqual(sidsOf(3).map(s => isOpen(p, s)), [false, false, true]);
+  assert.deepEqual([p.depth(), p.where(), p.calls.length], was);
+});
+test('unfolded sessions stay so, with the focus, through a repaint, another page and other tabs', async () => {
+  const p = await earlier({ past: pasts(30), pins: ['s4'] });
+  for (const sid of ['s4', 's1']) p.row(sid).click();
+  p.row('s1').focus();
+  p.agent.past = p.agent.past.map(s => ({ ...s, summary: `New: ${s.summary}` }));
+  p.home.update(listOf([run('checkout')])); await p.settled();
+  assert.match(p.row('s1').text, /New: About s1/);
+  await p.near();
+  assert.deepEqual([p.past().length, isOpen(p, 's4'), isOpen(p, 's1'), p.doc.activeElement.dataset.key], [30, true, true, 'past:s1']);
+  p.tab('storefront'); await p.settled();
+  assert.deepEqual([isOpen(p, 's4'), isOpen(p, 's1')], [true, true]);
+  p.tab(null);
+  assert.deepEqual([isOpen(p, 's4'), isOpen(p, 's1')], [true, true]);
+});
+test('a change among the running sessions leaves the rows of Earlier alone', async () => {
+  const p = await earlier({ past: pasts(20) }), rows = p.past().map(p.row);
+  p.home.update(listOf([run('checkout', 'storefront', { state: 'finished' }), run('guest'), run('limits', 'api-gateway')]));
+  assert.ok(p.past().map(p.row).every((e, i) => e === rows[i]));
+});
+test('an unfolded session that runs now leaves the list, and stands folded when it is back', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.row('s1').click();
+  p.home.update(listOf([...usual().running, run('s1', 'storefront', { sid: 's1' })]));
+  assert.deepEqual([p.past(), toasts(p)], [['s0', 's2'], []]);
+  await p.settled();
+  p.home.update(usual()); await p.settled();
+  assert.deepEqual([p.past(), isOpen(p, 's1')], [sidsOf(3), false]);
+});
+test('a tap on a session that runs by now, while the update still waits, is no error', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.list.dispatch('wheel');
+  p.home.update(listOf([...usual().running, run('s1', 'storefront', { sid: 's1' })]));
+  assert.equal(p.past().length, 3, 'it waits for the mouse');
+  p.row('s1').click();
+  assert.deepEqual(p.past(), ['s0', 's2']);
+});
+test('while a menu is open or a picker has the focus an update waits, and lands when that ends', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.row('s1').click();
+  const trigger = () => p.list.querySelector('.cb-trigger'), list = () => p.list.querySelector('.cb-menu'), shown = name => Boolean(p.find(`data-chat="${name}"`));
+  const ways = {
+    'the ⋯ menu': [() => p.menu('s1'), () => { p.$('#popup').hidden = true; }],
+    'an open Model menu': [() => { list().hidden = false; }, () => { list().hidden = true; }],
+    'a picker with the focus': [() => trigger().focus(), () => { p.doc.activeElement = p.doc.body; trigger().dispatch('focusout'); }],
+  };
+  for (const [what, [begin, end]] of Object.entries(ways)) {
+    const name = `new-${what.length}`;
+    begin();
+    p.home.update(listOf([run(name), ...usual().running])); p.pass(20000); await p.settled();
+    assert.equal(shown(name), false, `${what}: it waits`);
+    end(); await p.settled(); p.pass(0);
+    assert.equal(shown(name), true, `${what}: it lands`);
+  }
+});
+test('a page that comes while a menu is open waits too', async () => {
+  const p = await earlier({ past: pasts(30) });
+  p.row('s1').click(); p.menu('s1');
+  await p.near();
+  assert.equal(p.past().length, 20);
+  p.$('#popup').hidden = true; await p.settled();
+  assert.equal(p.past().length, 30);
+});
+test('a page with a row without its summary is asked for again with an update, at most every 30 s', async () => {
+  const p = await earlier({ past: pasts(50).map(s => s.sid === 's25' ? { ...s, summary: null } : s) });
+  await p.near(); await p.near();
+  assert.equal(p.asked.length, 3);
+  p.home.update(usual()); await p.settled();
+  assert.equal(p.asked.length, 3, 'not at once');
+  p.agent.past = pasts(50);
+  p.pass(31000); p.home.update(usual()); await p.settled();
+  assert.deepEqual([p.asked.slice(3), p.past().length], [[`?before=${ts(19)}`], 50], 'only that page');
+  assert.match(p.row('s25').text, /About s25/);
+  p.pass(31000); p.home.update(usual()); await p.settled();
+  assert.equal(p.asked.length, 4, 'nothing is missing any more');
+});
+
+test('Resume: the row leaves at once, the session starts in its project, and the toast opens its chat', async () => {
+  const p = await earlier({ past: pasts(3) }), give = p.held('/api/resume');
+  p.row('s1').click(); p.find('data-resume="s1"').focus();
+  p.tap('data-resume="s1"');
+  assert.deepEqual([p.past(), p.doc.activeElement.dataset.past], [['s0', 's2'], 's2'], 'the next row has the focus');
+  await give({ name: 'again' });
+  assert.deepEqual(posts(p), [['/api/resume', { sid: 's1', model: 'opus' }]]);
+  assert.match(p.list.text, /Title s1.*Starting…/s);
+  assert.deepEqual([p.where(), p.depth(), p.past()], [ALL, 0, ['s0', 's2']], 'the list stays');
+  const [, text, action] = p.calls.find(([what]) => what === 'toast');
+  assert.deepEqual([text, action.label], ['Title s1 is running', 'Open']);
+  action.run();
+  assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again']]);
+});
+test('Open on the toast of a session without a chat opens its Terminal', async () => {
+  const p = await earlier({ past: pasts(1) });
+  p.reply('/api/resume', { name: 'again' });
+  p.row('s0').click(); p.tap('data-resume="s0"'); await p.settled();
+  p.home.update(listOf([run('again', 'storefront', { sid: 's0', chat: false }), ...usual().running]));
+  p.calls.find(([what]) => what === 'toast')[2].run();
+  assert.deepEqual(p.calls.at(-1), ['openTerm', 'again', '[Claude] storefront · again']);
+});
+test('a refused Resume brings the row back as it was, and says why', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.reply('/api/resume', new Error('This session is open in another terminal.'));
+  p.row('s1').click(); p.tap('data-resume="s1"');
+  assert.deepEqual(p.past(), ['s0', 's2']);
+  await p.settled();
+  assert.deepEqual([p.past(), isOpen(p, 's1'), toasts(p)], [sidsOf(3), true, ['This session is open in another terminal.']]);
+});
+test('a session the agent does not know any more leaves the list, and the page says so', async () => {
+  for (const refusal of ['unknown session: s1', 'Unknown OpenCode session: s1']) {
+    const p = await earlier({ past: pasts(3) });
+    p.agent.past = pasts(3).filter(s => s.sid !== 's1');
+    p.reply('/api/resume', new Error(refusal));
+    p.row('s1').click(); p.tap('data-resume="s1"'); await p.settled();
+    assert.deepEqual([p.past(), toasts(p)], [['s0', 's2'], ['This session no longer exists.']]);
+  }
+});
+test('a resumed session that never came to run is back after 30 s', async () => {
+  const p = await earlier({ past: pasts(2) });
+  p.reply('/api/resume', { name: 'again' });
+  p.row('s0').click(); p.tap('data-resume="s0"'); await p.settled();
+  assert.deepEqual(p.past(), ['s1']);
+  p.pass(30000);
+  assert.deepEqual(p.past(), ['s0', 's1']);
+});
+test('the ⋯ of a past session: its items, in their order', async () => {
+  const p = await earlier({ past: pasts(2), pins: ['s1'] });
+  p.row('s0').click(); p.row('s1').click();
+  assert.deepEqual(Array.from(p.menu('s0'), i => i.label || i), ['Pin', 'Rename', 'Copy session ID', '-', 'Hide', 'Delete forever']);
+  assert.deepEqual(Array.from(p.menu('s1'), i => [i.label, i.confirm, i.danger]).filter(([label]) => label), [['Unpin', undefined, undefined], ['Rename', undefined, undefined], ['Copy session ID', undefined, undefined], ['Hide', 'Sure?', undefined], ['Delete forever', 'Delete forever?', true]]);
+  await p.choose('Copy session ID');
+  assert.deepEqual(p.calls.at(-1), ['copy', 's1']);
+});
+test('Pin and Unpin move a session at once, unfolded and with the focus as before', async () => {
+  const p = await earlier({ past: pasts(45) });
+  await p.near();
+  p.row('s30').click(); p.menu('s30');
+  p.list.dispatch('wheel');
+  p.agent.pins = ['s30']; await p.choose('Pin');
+  assert.deepEqual([p.past()[0], p.past().length, isOpen(p, 's30'), p.doc.activeElement.dataset.key], ['s30', 40, true, 'menu:s30']);
+  p.menu('s30');
+  p.agent.pins = []; await p.choose('Unpin');
+  assert.deepEqual([p.past(), isOpen(p, 's30'), p.doc.activeElement.dataset.key], [sidsOf(40), true, 'menu:s30'], 'back where its time puts it');
+  assert.deepEqual(posts(p), [['/api/pin', { sid: 's30', pinned: true }], ['/api/pin', { sid: 's30', pinned: false }]]);
+});
+test('a pin that is refused changes nothing, and one takes no focus from what has it by then', async () => {
+  const p = await earlier({ past: pasts(3) }), give = p.held('/api/pin');
+  p.row('s2').click(); p.menu('s2');
+  const chosen = p.choose('Pin');
+  p.row('s0').focus();
+  p.agent.pins = ['s2']; await give(); await chosen;
+  assert.deepEqual([p.past(), p.doc.activeElement.dataset.past], [['s2', 's0', 's1'], 's0']);
+  p.reply('/api/pin', new Error('Could not save pinned conversations')); p.menu('s2'); await p.choose('Unpin');
+  assert.deepEqual([p.past(), toasts(p)], [['s2', 's0', 's1'], ['Could not save pinned conversations']]);
+});
+test('an answer from before a pin is not painted over it', async () => {
+  const p = await earlier({ past: pasts(3) }), give = p.held('/api/past');
+  p.home.update(listOf([run('checkout')]));
+  p.row('s2').click(); p.menu('s2');
+  p.agent.pins = ['s2']; await p.choose('Pin');
+  await give({ pinned: [], sessions: pasts(3), more: false });
+  assert.deepEqual([p.past(), p.asked], [['s2', 's0', 's1'], ['', '', '']], 'it is asked for again');
+});
+test('Hide and Delete forever: the row goes, the next one has the focus, and every list lets go of it', async () => {
+  for (const [label, path] of [['Hide', '/api/purge'], ['Delete forever', '/api/delete']]) {
+    const p = await earlier({ past: pasts(3) });
+    p.tab('storefront'); await p.settled(); p.tab(null);
+    p.row('s1').click(); p.menu('s1');
+    p.agent.past = pasts(3).filter(s => s.sid !== 's1');
+    await p.choose(label);
+    assert.deepEqual([p.past(), p.doc.activeElement.dataset.past, posts(p)], [['s0', 's2'], 's2', [[path, { sid: 's1' }]]]);
+    assert.equal(p.calls.at(-1)[0], 'poll');
+    p.tab('storefront');
+    assert.deepEqual(p.past(), ['s0', 's2']);
+    p.tab(null); p.row('s2').click(); p.menu('s2'); await p.choose(label);
+    assert.equal(p.doc.activeElement.dataset.past, 's0', 'or the one before it');
+  }
+});
+test('a pinned session is unpinned before it is hidden or deleted, and a refusal brings it back', async () => {
+  const p = await earlier({ past: pasts(3), pins: ['s1'] });
+  p.row('s1').click(); p.menu('s1');
+  p.reply('/api/delete', new Error('No conversation has that ID'));
+  await p.choose('Delete forever');
+  assert.deepEqual(posts(p), [['/api/pin', { sid: 's1', pinned: false }], ['/api/delete', { sid: 's1' }]]);
+  assert.deepEqual([p.past(), toasts(p)], [['s0', 's2'], ['This session no longer exists.']]);
+  p.row('s2').click(); p.menu('s2');
+  p.reply('/api/purge', new Error('The disk is full'));
+  await p.choose('Hide');
+  assert.deepEqual([p.past(), toasts(p).at(-1)], [['s0', 's2'], 'The disk is full']);
+});
+test('Rename goes to the name store of the session\'s own tool, and the new name is asked for', async () => {
+  const tools = { a: ['opus', 'claude'], b: ['codex:gpt', 'codex'], c: ['opencode:a/b', 'opencode'], ses_d: [null, 'opencode'] };
+  const p = await earlier({ past: Object.entries(tools).map(([sid, [modelId]], i) => past(sid, 9 + i, 'storefront', { modelId })) });
+  for (const [sid, [, tool]] of Object.entries(tools)) {
+    p.row(sid).click(); p.menu(sid); await p.choose('Rename');
+    assert.deepEqual({ ...p.calls.at(-1)[1] }, { sid, tool, dir: '/proj/storefront', name: `[Claude] storefront · Title ${sid}` });
+  }
+  p.agent.past = p.agent.past.map(s => ({ ...s, displayName: 'A new name' }));
+  p.home.changed('a'); await p.settled();
+  assert.match(p.row('a').text, /A new name/);
+  assert.equal(isOpen(p, 'a'), true);
+});
+test('a new name shows on a later page too, also when that page was just being asked for', async () => {
+  const p = await earlier({ past: pasts(60) });
+  await p.near(); await p.near();
+  p.agent.past = p.agent.past.map(s => s.sid === 's25' ? { ...s, displayName: 'A new name' } : s);
+  p.home.changed('s25'); await p.settled();
+  assert.match(p.row('s25').text, /A new name/);
+  assert.deepEqual(p.asked.slice(3), ['', `?before=${ts(19)}`], 'no further than its page');
+  // The answer of the later page is from before the second change.
+  p.reply('/api/past', { pinned: [], sessions: pasts(60).slice(0, 20), more: true });
+  const give = p.held('/api/past');
+  p.home.changed('s26'); await p.settled();
+  p.agent.past = p.agent.past.map(s => s.sid === 's26' ? { ...s, displayName: 'A newer name' } : s);
+  p.home.changed('s26');
+  await give({ pinned: [], sessions: pasts(60).slice(20, 40), more: true });
+  assert.match(p.row('s26').text, /A newer name/);
+  assert.deepEqual([p.past(), p.asked.length], [sidsOf(60), 9]);
 });

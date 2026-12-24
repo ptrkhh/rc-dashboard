@@ -13,15 +13,46 @@
   let before = null;                        // where this one was when the chat was opened
 
   /* ---------- Painting ---------- */
-  const painted = new Map();
+  const FRAME = '<div class="h-top"></div><div class="h-body"><section class="h-now"></section><section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="h-past"></div><div class="h-next"></div></section></div>';
+  const painted = new WeakMap();
+  // The focus stays with what has the same key.
+  function change(el, how) {
+    const key = el.contains(document.activeElement) && document.activeElement.closest('[data-key]')?.dataset.key;
+    how();
+    if (key && lost()) [...el.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)?.focus({ preventScroll: true });
+  }
   function put(el, html) {
     if (painted.get(el) === html) return;
-    const { scrollTop, scrollLeft } = el;
-    const key = el.contains(document.activeElement) && document.activeElement.closest('[data-key]')?.dataset.key;
-    el.innerHTML = html;
+    change(el, () => { el.innerHTML = html; });
     painted.set(el, html);
-    if (key) [...el.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)?.focus({ preventScroll: true });
-    Object.assign(el, { scrollTop, scrollLeft });
+  }
+  // Past sessions can be hundreds: only the rows that changed are made again.
+  function fill(el, rows) {
+    const had = new Map([...el.children].map(e => [painted.get(e), e])), stays = new Set(rows);
+    change(el, () => {
+      for (const [html, e] of had) if (!stays.has(html)) e.remove();
+      rows.forEach((html, i) => {
+        const at = el.children[i], e = had.get(html);
+        if (e) { if (e !== at) el.insertBefore(e, at); return; }
+        if (at) at.insertAdjacentHTML('beforebegin', html); else el.insertAdjacentHTML('beforeend', html);
+        painted.set(el.children[i], html);
+      });
+    });
+  }
+  // What comes or goes above must not move what is on screen: the first thing in sight stays where it is. Not at the very top, where new things may appear.
+  function still(list, how) {
+    const all = () => [...list.querySelectorAll('[data-key]')], y = e => e.getBoundingClientRect().top;
+    const name = e => e.dataset.key + Boolean(e.closest('.h-item')?.querySelector('.h-card, .h-pin'));  // a row that became a card, or was pinned, went elsewhere
+    const { top, bottom } = list.getBoundingClientRect();
+    const seen = list.scrollTop > 0 ? all().filter(e => { const r = e.getBoundingClientRect(); return r.bottom > top && r.top < bottom; }).map(e => [name(e), y(e)]) : [];
+    how();
+    for (const [was, at] of seen) {
+      const e = all().find(e => name(e) === was);
+      if (!e) continue;
+      const by = y(e) - at;
+      if (by) list.scrollTop += by;  // not by 0: that would stop a glide
+      return;
+    }
   }
 
   let tabOrder = [];  // folders; the projects on All stand in the same order
@@ -34,10 +65,25 @@
     // The open project has a tab, and so a place, also when nothing runs there any more.
     const tabbed = here.tab === null || model.live.some(p => p.dir === here.tab) ? model.live : [...model.live, { dir: here.tab }];
     const order = S.order(tabOrder, tabbed, { held: here.tab, frozen: moving() });
-    const view = { chat: here.chat, opened: new Set(), pick: () => '', order, moreNeeds, allQuiet, earlier: S.earlierOf(data, tab), now: Date.now() };
+    const old = model.old || results ? S.earlierOf(data, tab) : pages.get(tab)?.shown || NONE, stays = s => !gone.has(s.sid) && !live.has(s.sid);
+    earlier = { pinned: old.pinned.filter(stays), sessions: old.sessions.filter(stays), more: old.more };
+    const view = { chat: here.chat, opened, pick: deps.pickHtml, order, moreNeeds, allQuiet, earlier, now: Date.now() };
     if (!results) { tabOrder = order; paintTabs(model); }
-    put(list, (unsearched ? '<p class="h-none">This agent can\'t search yet. Update it to search.</p>' : '')
-      + (tab === null ? H.all(model, view) : H.project(model, tab, view)));
+    if (!list.children.length) list.innerHTML = FRAME;
+    const [top, body, now, past, next, whole] = ['.h-top', '.h-body', '.h-now', '.h-past', '.h-next', '.h-earlier'].map(part => list.querySelector(part));
+    still(list, () => {
+      body.className = tab === null ? 'h-body' : 'h-body h-cols fit';
+      past.className = tab === null ? 'h-past h-cols' : 'h-past';
+      put(top, tab === null ? '' : H.top(model, tab));
+      put(now, (unsearched ? '<p class="h-none">This agent can\'t search yet. Update it to search.</p>' : '')
+        + (tab === null ? H.all(model, view) : H.project(model, tab, view)));
+      const rows = H.past(model, view, tab === null), none = !rows.length && !earlier.more;
+      fill(past, rows);
+      put(next, earlier.more ? H.more('past', 'Show more') : '');
+      if (whole.hidden !== none) whole.hidden = none;
+    });
+    coming.disconnect();
+    if (earlier.more && !pages.get(tab).failed) coming.observe(next.children[0]);  // anew, or it says nothing when the button is still near
     // One start for all: they turn in step, and go on where they were after a repaint.
     for (const a of list.getAnimations({ subtree: true })) if (a.animationName === 'h-turn') a.startTime = 0;
   }
@@ -47,6 +93,8 @@
     if (!data) return paint();
     const now = Date.now(), hits = list => (list || []).filter(s => s.matched);
     running = new Set(data.running.map(s => s.name));
+    live = new Set(data.running.map(s => s.sid));
+    for (const sid of live) { gone.delete(sid); opened.delete(sid); }
     for (const name of running) listed.add(name);
     for (const s of data.running.filter(reported)) {
       const was = starting.get(s.name);
@@ -62,6 +110,7 @@
     if (!onScreen || now - onScreen.at > 90000 || (data.query || '') !== (onScreen.data.query || '')) wanted = true;
     news = true;
     land();
+    load({ update: true });
   }
 
   /* ---------- Sessions started here ---------- */
@@ -109,16 +158,19 @@
   let spot = '', timer;       // where the mouse was
   let news = false, wanted = false;  // an update waits; it is the first, the answer to a search, or takes the place of an old list: no mouse holds those up
   const end = () => wanted ? until : Math.max(until, rest);
-  const moving = () => pressed || [...fingers].some(e => e.isConnected) || performance.now() < end();
+  // A menu ends with its button, and a picker's list with a repaint.
+  const choosing = () => !$('#popup').hidden || [...$('#home').querySelectorAll('.cb-menu')].some(m => !m.hidden) || Boolean(document.activeElement?.closest('.pick-dd'));
+  const moving = () => pressed || choosing() || [...fingers].some(e => e.isConnected) || performance.now() < end();
   const hold = ms => { until = Math.max(until, performance.now() + ms); };
   const stay = ms => { rest = performance.now() + ms; };
 
-  // Paints what waited as soon as it may. What ends a touch, a press or the mouse's stay calls it again.
+  // Paints what waited as soon as it may. What ends a touch, a press, a menu or the mouse's stay calls it again.
   function land() {
     clearTimeout(timer);
     const left = end() - performance.now();
     if (moving()) { if (left > 0) timer = setTimeout(land, left); return; }
     onScreen = here.find && found || usual;
+    for (const p of pages.values()) if (p.list) p.shown = p.list;
     paint();
     wanted = false;
     if (!news) return;
@@ -312,6 +364,7 @@
     if (here.find && !was.find) $('#search').focus();
     else if (was.find && !here.find && here.tab === was.tab) refocus($('#find-open'));
     else if (turned && lost()) refocus(openTab());
+    load();
     if (here.chat === was.chat) return;
     if (!here.chat) { closing = was.chat; return deps.closeChat(); }
     deps.openChat(here.chat);
@@ -334,16 +387,142 @@
     deps.toast('This session has ended.');
   }
 
+  /* ---------- Earlier ----------
+     Each tab has pages of its own. `list` is the newest that is known, `shown` what is on screen: what was asked for again may wait. */
+  const PAGE = 20, NONE = { pinned: [], sessions: [], more: false };
+  const pages = new Map();    // tab -> { list, shown, ids: what ran there when it was asked for, sought, at, busy, stale, failed }
+  const opened = new Set();   // the unfolded sessions, on every tab
+  const gone = new Set();     // left the list before the agent said so, or for good
+  let live = new Set();       // the sessions that run now
+  let earlier = NONE;         // what is on screen of them
+  let coming;                 // watches for "Show more" to come near
+
+  /* Asks for what the open tab lacks: its first page, again when something changed; with `more` the next one; with an
+     `update` those where a summary is missing. One request at a time, and after a failed page only a `tap` asks for it. */
+  async function load({ more, tap, update } = {}) {
+    const tab = here.tab, p = pages.get(tab) || { shown: NONE, sought: new Set(), at: 0 }, had = p.list;
+    if (!usual || usual.model.old || here.find && found || document.hidden || p.busy || !had && p.failed && !tap) return;
+    pages.set(tab, p);
+    const ids = usual.data.running.filter(s => s.sid && (tab === null || (s.dir || '') === tab)).map(s => s.sid).sort();
+    const anew = !had || p.stale || String(ids) !== String(p.ids), late = update && Date.now() - p.at >= 30000;
+    for (const sid of p.ids || []) if (!ids.includes(sid)) p.sought.add(sid);
+    const lacks = i => late && [...(i ? [] : p.list.pinned), ...p.list.sessions.slice(i, i + PAGE)].some(s => !s.summary);
+    const get = async i => {
+      const before = p.list?.sessions[i - 1]?.ts;
+      const query = [tab !== null && `dir=${encodeURIComponent(tab)}`, before !== undefined && `before=${before}`].filter(Boolean).join('&');
+      p.at = Date.now();
+      const page = await deps.api(`/api/past${query && `?${query}`}`, undefined, g.AbortSignal?.timeout?.(30000));
+      if (p.stale) return;  // from before a change
+      p.list = S.mergeEarlier(p.list, page, live, before);
+      for (const s of [...page.pinned, ...page.sessions]) p.sought.delete(s.sid);
+    };
+    let asked = false, next = !had;
+    Object.assign(p, { busy: true, stale: false, ids });
+    if (tap) p.failed = false;
+    try {
+      // A session that ended or has a new name can stand further down: the pages after the first one are asked for until it is found.
+      for (let i = 0; !p.stale && i < (p.list?.sessions.length || 1); i += PAGE) if (i ? p.sought.size || lacks(i) : anew || lacks(i)) { asked = true; await get(i); }
+      if (!p.stale) p.sought.clear();
+      if (had && more && p.list.more && !p.failed && !p.stale) { asked = next = true; await get(p.list.sessions.length); }
+    } catch (err) {
+      if (next) p.failed = true; else p.ids = null;  // the next update asks again
+      if (!had) p.shown = { ...NONE, more: true };
+      if (tap) deps.toast(err.message);
+    }
+    p.busy = false;
+    if (p.stale) return load({ more, tap });
+    if (!asked) return;
+    if (!next || choosing()) return land();
+    p.shown = p.list || p.shown;
+    if (here.tab === tab) paint();
+    if (tap && (lost() || document.activeElement.dataset.more)) refocus(row(p.list?.sessions[had?.sessions.length]?.sid));
+  }
+  const row = sid => [...$('#home').querySelectorAll('[data-past]')].find(e => e.dataset.past === sid);
+  const session = sid => [...earlier.pinned, ...earlier.sessions].find(s => s.sid === sid);
+
+  // Something was changed here, so every list is out of date. With a `sid` that session is looked for, also on a later page.
+  function changed(sid) {
+    for (const p of pages.values()) {
+      p.stale = true;
+      if (p.list?.sessions.some(s => s.sid === sid)) p.sought.add(sid);
+    }
+    load();
+    deps.poll();
+  }
+
+  function unfold(sid) {
+    if (!opened.delete(sid)) opened.add(sid);
+    paint();
+    row(sid)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
+  }
+
+  // The row goes at once and the next one has the focus. Refused, it is back.
+  async function leave(sid, how) {
+    const all = [...$('#home').querySelectorAll('[data-past]')].map(e => e.dataset.past), i = all.indexOf(sid);
+    gone.add(sid);
+    paint();
+    const next = row(all[i + 1] ?? all[i - 1]);
+    refocus(next || openTab());
+    next?.closest('.h-item').scrollIntoView({ block: 'nearest' });
+    try { await how(); } catch (err) {
+      const unknown = /^unknown (opencode )?session|^no conversation has that id/i.test(err.message);
+      if (!unknown) gone.delete(sid);
+      paint();
+      deps.toast(unknown ? 'This session no longer exists.' : err.message);
+    }
+    changed();
+  }
+
+  function resume(s) {
+    const title = S.title(s);
+    leave(s.sid, async () => {
+      const { name } = await deps.api('/api/resume', deps.resumePayload(s));
+      setTimeout(() => { if (gone.delete(s.sid)) land(); }, 30000);  // it may have ended before a list had it
+      started({ name, dir: s.dir || '', title, stay: true });
+      deps.toast(`${title} is running`, { label: 'Open', run: () => visit(name) });
+    });
+  }
+
+  async function pin(s, pinned) {
+    try { await deps.api('/api/pin', { sid: s.sid, pinned }); } catch (err) { return deps.toast(err.message); }
+    for (const p of pages.values()) if (p.list) p.list = p.shown = S.pin(p.list, s.sid, pinned);
+    paint();
+    changed();
+  }
+
+  function menu(button) {
+    const s = session(button.dataset.sid), { sid } = s, pinned = earlier.pinned.includes(s);
+    const drop = path => () => leave(sid, async () => {
+      if (pinned) await deps.api('/api/pin', { sid, pinned: false });
+      await deps.api(path, { sid });
+    });
+    g.cdashPopup.open(button, [
+      { label: pinned ? 'Unpin' : 'Pin', run: () => pin(s, !pinned) },
+      { label: 'Rename', run: () => deps.openRename({ sid, tool: S.tool(s), dir: s.dir || '', name: s.displayName || '' }) },
+      { label: 'Copy session ID', run: () => deps.copy(sid) },
+      '-',
+      { label: 'Hide', confirm: 'Sure?', run: drop('/api/purge') },
+      { label: 'Delete forever', confirm: 'Delete forever?', danger: true, run: drop('/api/delete') },
+    ]);
+  }
+
   /* ---------- Taps ---------- */
+  function visit(name) {
+    const r = [...onScreen.model.rows, ...usual.model.rows].find(r => r.name === name);
+    if (r?.opens === 'term' && r.state !== 'starting') deps.openTerm(name, r.displayName || r.title);
+    else go({ chat: name });
+  }
   function tapped(e) {
     const at = e.target.closest('[data-key]');
     if (!at || e.detail > 1) return;  // the first click of two may have moved the page
-    const { chat, term, claude, web, project, more } = at.dataset;
+    const { chat, term, claude, web, project, more, past } = at.dataset;
     if (chat !== undefined) go({ chat });
-    else if (term !== undefined) {
-      const { displayName, title } = onScreen.model.rows.find(r => r.name === term);
-      deps.openTerm(term, displayName || title);
-    } else if (web !== undefined) deps.openBrowser(web, onScreen.model.live.find(p => p.web === web).name);
+    else if (term !== undefined) visit(term);
+    else if (past !== undefined) unfold(past);
+    else if (at.dataset.resume !== undefined) resume(session(at.dataset.resume));
+    else if (at.dataset.menu !== undefined) menu(at);
+    else if (more === 'past') load({ more: true, tap: true });
+    else if (web !== undefined) deps.openBrowser(web, onScreen.model.live.find(p => p.web === web).name);
     else if (project !== undefined) go({ tab: project, find: false });
     else if (at.dataset.all !== undefined) go({ tab: null });
     else if (more === 'needs') { moreNeeds = !moreNeeds; paint(); }
@@ -366,6 +545,11 @@
     $('#edges').innerHTML = ['left', 'right'].map(side => `<button type="button" data-edge="${side}" hidden></button>`).join('');
     $('#edges').addEventListener('click', toNearest);
     for (const part of ['.tabs-wrap', '#home']) watch($(part));
+    coming = new IntersectionObserver(seen => { if (seen.at(-1).isIntersecting) load({ more: true }); }, { root: $('#home'), rootMargin: '0px 0px 600px' });
+    const closed = new MutationObserver(land), what = { attributes: true, attributeFilter: ['hidden'] };
+    closed.observe($('#popup'), what);
+    closed.observe($('#home'), { ...what, subtree: true });
+    $('#home').addEventListener('focusout', e => { if (e.target.closest('.pick-dd')) setTimeout(land); });  // by then the next one has the focus
     $('.tabs-wrap').addEventListener('scroll', point, { passive: true });
     new ResizeObserver(point).observe($('.tabs-wrap'));
     // A release can go unseen, under a menu or outside the window. The next move tells: 5 is the main and the middle button.
@@ -381,5 +565,5 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, started, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed };
+  g.cdashHome = { start, update, changed, started, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed };
 })(typeof globalThis === 'undefined' ? this : globalThis);

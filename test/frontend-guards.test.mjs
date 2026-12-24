@@ -11,7 +11,7 @@ const { cdashSessions } = globalThis;
 
 function statsRenderer() {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = [['function statTile(', 'let lastRes ='], ['function statsHtml(', 'function render(d) {']]
+  const code = [['function statTile(', 'let listed ='], ['function statsHtml(', 'function render(d) {']]
     .map(([from, to]) => src.slice(src.indexOf(from), src.indexOf(to))).join('\n');
   const context = { esc: s => s, fmtKb: String, fmtReset: String };
   runInNewContext(`${code}; this.html = statsHtml;`, context);
@@ -176,7 +176,7 @@ function openCodePicker() {
   const context = {
     MODELS: [{ value: 'sonnet', label: 'Claude Sonnet' }], EFFORTS: ['low', 'medium', 'high'],
     modelChoices: [{ value: 'codex:gpt', label: 'Codex GPT', efforts: ['high'] }],
-    modelCatalogs: new Map(), picks: {}, esc: value => String(value ?? ''), effortLabel: String, cdashSessions,
+    modelCatalogs: new Map(), picks: {}, picking: new Map(), latestModels: models => models, esc: value => String(value ?? ''), effortLabel: String, cdashSessions,
     optionsHtml: (items, selected) => items.map(item => `<option value="${item.value}"${item.value === selected ? ' selected' : ''}>${item.label}</option>`).join(''),
   };
   runInNewContext(`${code}; this.state = pickState; this.html = pickHtml; this.payload = typeof resumePayload === 'function' ? resumePayload : undefined;`, context);
@@ -191,15 +191,17 @@ test('OpenCode resume controls preserve saved variants and send only applicable 
   assert.equal(h.state(session).isOpenCode, true);
   assert.match(h.html(session), /Variant/);
   assert.doesNotMatch(h.html(session), /Effort/);
+  assert.equal(h.picking.get('ses_saved'), session, 'what its dropdowns belong to');
+  assert.equal(h.state(session).models[0].label, 'Fixture', 'the row says which tool it is');
   assert.equal(h.payload(session).variant, undefined, 'unchanged resume preserves the native variant');
   h.picks.ses_saved = { variant: 'fast' };
   assert.equal(h.payload(session).variant, 'fast');
   assert.equal('effort' in h.payload(session), false);
   h.picks.ses_saved.variant = '';
   assert.equal(h.payload(session).variant, '', 'the default is an explicit selection');
-  const claude = { sid: 'uuid', modelId: 'sonnet', effort: 'high' };
-  assert.equal(h.payload(claude).effort, 'high');
-  assert.equal('variant' in h.payload(claude), false);
+  const claude = { sid: 'uuid', modelId: 'sonnet', effort: 'high' }, codex = { sid: 'thread', modelId: 'codex:gpt', effort: 'high' };
+  assert.deepEqual({ ...h.payload(claude) }, { sid: 'uuid', model: 'sonnet', effort: 'high' });
+  assert.deepEqual({ ...h.payload(codex) }, { sid: 'thread', model: 'codex:gpt', effort: 'high' });
   h.modelCatalogs.set('/project', { models: [{ value: 'opencode:fixture/other', label: 'Other', variants: [] }] });
   h.picks.ses_saved = { model: 'opencode:fixture/other' };
   assert.doesNotMatch(h.html(session), /Effort|Variant/);
@@ -272,19 +274,58 @@ test('changing from effort to an OpenCode model resets the secondary picker', ()
 });
 
 
-test('opening an OpenCode card loads that card project', async () => {
+// The dropdowns of an unfolded past session, on as much of a page as they need.
+function pickers() {
   const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = source.slice(source.indexOf('function ddOpen('), source.indexOf('function ddPick('));
-  const calls = [], menu = { hidden: true, querySelector: () => null }, trigger = { setAttribute() {} };
-  const dd = { dataset: { sid: 'ses_saved', pick: 'model' }, isConnected: true };
-  const context = { lastRes: [{ sid: 'ses_saved', modelId: 'opencode:fixture/model', dir: '/saved' }], gen: 1,
-    refreshModels: async (...args) => calls.push(args), ddMenu: () => menu, ddTrigger: () => trigger,
-    ddActive() {}, closeOtherMenus() {}, document: { querySelectorAll: () => [] }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
+  const code = source.slice(source.indexOf('// Dropdowns of past sessions'), source.indexOf('/* The ⋯ menu: the header'));
+  const calls = [], on = {}, node = more => ({ setAttribute() {}, querySelector: () => null, querySelectorAll: () => [], scrollIntoView() { calls.push('in sight'); }, focus() { calls.push('focus'); }, blur() { calls.push('blur'); }, ...more });
+  const menu = node({ hidden: true }), trigger = node();
+  const dd = { dataset: { sid: 'ses_saved', pick: 'model' }, isConnected: true, querySelector: s => s === '.cb-menu' ? menu : trigger };
+  menu.parentElement = dd;
+  const context = { picking: new Map([['ses_saved', { sid: 'ses_saved', modelId: 'opencode:fixture/model', dir: '/saved' }]]), picks: {}, gen: 1, CSS: { escape: String },
+    refreshModels: async (...args) => calls.push(args), closeOtherMenus() {}, cdashHome: { update: () => calls.push(`painted, ${menu.hidden ? 'closed' : 'open'}`) },
+    document: { addEventListener: (type, f) => { on[type] = f; }, querySelectorAll: () => menu.hidden ? [] : [menu], querySelector: () => trigger }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
   runInNewContext(`${code}; this.open = ddOpen;`, context);
+  // A click on something in the dropdown, or elsewhere.
+  const click = what => on.click({ target: { closest: s => s === '.pick-dd' ? what && dd : s === what ? { dataset: { value: 'opencode:fixture/model' } } : null } });
+  return { context, calls, menu, dd, click };
+}
+test('opening an OpenCode card loads that card project', async () => {
+  const { context, calls, menu, dd } = pickers();
   context.open(dd);
   await Promise.resolve();
   assert.deepEqual(calls[0], [1, '/saved']);
   assert.equal(menu.hidden, false);
+});
+test('a tap that ends a picker lets go of it, so that updates go on', () => {
+  for (const what of ['li[data-value]', '.cb-trigger', null]) {
+    const { calls, menu, click } = pickers();
+    click('.cb-trigger');
+    assert.deepEqual([menu.hidden, calls.includes('blur')], [false, false]);
+    click(what);
+    assert.deepEqual([menu.hidden, calls.includes('blur'), calls.includes('painted, open')], [true, true, false], `${what}: closed, also where the same one was picked again`);
+  }
+});
+test('a toast goes with its action, and waits for whoever is about to use it', () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('let toastTimer;'), source.indexOf('const invoke ='));
+  const shown = new Set(), timers = [], ran = [], opened = [];
+  let near = false, button;
+  const t = { classList: { add: c => shown.add(c), remove: c => shown.delete(c) }, append: (_, b) => { button = b; }, matches: () => near, hidePopover() {}, showPopover: how => opened.push(how?.source) };
+  const at = { tag: 'row' }, body = {};
+  const context = { $: () => t, document: { createElement: () => ({}), activeElement: at, body }, setTimeout: (f, ms) => timers.push([f, ms]), clearTimeout() {} };
+  runInNewContext(`${code}; this.toast = toast;`, context);
+  context.toast('It runs', { label: 'Open', run: () => ran.push(shown.size) });
+  assert.deepEqual([button.textContent, timers.at(-1)[1], opened], ['Open', 10000, [at]], 'Tab goes from where the user is to the button');
+  near = true; timers.at(-1)[0]();
+  assert.equal(shown.has('show'), true);
+  near = false; timers.at(-1)[0]();
+  assert.equal(shown.has('show'), false);
+  context.toast('It runs', { label: 'Open', run: () => ran.push(shown.size) });
+  button.onclick();
+  assert.deepEqual(ran, [0], 'it does not cover what it opened');
+  context.document.activeElement = body; context.toast('Copied');
+  assert.deepEqual([timers.at(-1)[1], opened.at(-1)], [4000, undefined]);
 });
 
 test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () => {
@@ -1268,25 +1309,20 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
   assert.match(readFileSync(new URL('../public/chat/menu.js', import.meta.url), 'utf8'), /name: 'btw'/);
 });
 
-test('a rename targets the name store of the session\'s own tool', () => {
+test('a rename writes to the store it was opened for, and the lists are asked for again', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('function renameTarget('), src.indexOf('\n}\n', src.indexOf('function renameTarget(')) + 2);
-  const context = {
-    cdashSessions,
-    lastRunning: [{ sid: 'run-c', dir: '/r', displayName: 'Live' }, { sid: 'run-x', dir: '/r', provider: 'codex' }],
-    lastPinned: [{ sid: 'pin-x', dir: '/p', modelId: 'codex', displayName: 'Pinned' }],
-    lastRes: [{ sid: 'ses_o', dir: '/o' }, { sid: 'res-o', dir: '/o', modelId: 'opencode:a/b' }, { sid: 'res-x', dir: '/x', modelId: 'codex:gpt' }, { sid: 'res-c', dir: '/c', modelId: 'opus' }],
-  };
-  runInNewContext(`${code}; this.target = renameTarget;`, context);
-  const t = sid => JSON.parse(JSON.stringify(context.target(sid)));
-  assert.deepEqual(t('run-c'), { sid: 'run-c', tool: 'claude', dir: '/r', name: 'Live' });
-  assert.equal(t('run-x').tool, 'codex');
-  assert.deepEqual(t('pin-x'), { sid: 'pin-x', tool: 'codex', dir: '/p', name: 'Pinned' });
-  assert.equal(t('ses_o').tool, 'opencode');
-  assert.equal(t('res-o').tool, 'opencode');
-  assert.equal(t('ses_gone').tool, 'opencode', 'no longer listed');
-  assert.equal(t('res-x').tool, 'codex');
-  assert.equal(t('res-c').tool, 'claude');
+  const code = src.slice(src.indexOf("const renameDlg = $('#rename');"), src.indexOf('/* ---------- Folder picker'));
+  const nodes = {}, calls = [];
+  const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
+  const context = { $, ICONS: {}, toast: text => calls.push(text), api: async (path, body) => { calls.push([path, { ...body }]); }, cdashHome: { changed: sid => calls.push(['changed', sid]) } };
+  runInNewContext(`${code}; this.open = openRename;`, context);
+  context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
+  assert.deepEqual([nodes['#rename-name'].value, nodes['#rename'].open], ['Old', true]);
+  const submit = () => nodes['#rename-form'].on.submit({ preventDefault() {} });
+  nodes['#rename-name'].value = '  '; await submit();
+  nodes['#rename-name'].value = ' New '; await submit();
+  assert.deepEqual(calls, ['Name must be 1–120 characters, no control characters', ['/api/rename', { sid: 's', tool: 'codex', dir: '/p', name: 'New' }], ['changed', 's']]);
+  assert.equal(nodes['#rename'].open, false);
 });
 
 test('open overlays take a session\'s new name on the next poll', () => {

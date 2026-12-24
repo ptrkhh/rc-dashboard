@@ -31,15 +31,17 @@
     return min < 1 ? 'now' : min < 60 ? min + 'm' : min < 1440 ? Math.floor(min / 60) + 'h' : Math.floor(min / 1440) + 'd';
   }
 
+  // Made once: with hundreds of past sessions one for each time would take most of a repaint.
+  const format = options => new Intl.DateTimeFormat('en-GB', options);
+  const WEEKDAY = format({ weekday: 'short' }), DAY = format({ day: 'numeric', month: 'short' }), DATE = format({ day: 'numeric', month: 'short', year: 'numeric' });
   const midnight = t => new Date(t).setHours(0, 0, 0, 0);
   function when(ts, now) {
     const t = ms(ts), date = new Date(t);
     const days = Math.round((midnight(now) - midnight(t)) / 86400000);  // rounded: some days have 23 or 25 hours
     if (days < 1) return ago(t, now);
     if (days === 1) return 'Yesterday';
-    if (days < 7) return date.toLocaleDateString('en-GB', { weekday: 'short' });
-    const year = date.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric';
-    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year });
+    if (days < 7) return WEEKDAY.format(date);
+    return (date.getFullYear() === new Date(now).getFullYear() ? DAY : DATE).format(date);
   }
 
   function branch(git) {
@@ -125,17 +127,27 @@
     return { left: pointer(left, left[left.length - 1]), right: pointer(right, right[0]) };
   }
 
-  // `page` is the first page, asked for again; `old` may hold more pages, or be null.
-  function mergeEarlier(old, page, runningSids) {
+  // `page` begins at the top, or `before` a raw `ts`, and takes the place of what `old` has there. `old` may hold more pages, or be null.
+  function mergeEarlier(old, page, runningSids, before = Infinity) {
     const gone = new Set(runningSids), stays = s => !gone.has(s.sid);
-    const pinned = page.pinned.filter(stays), sessions = page.sessions.filter(stays);
+    const pinned = (before === Infinity ? page : old).pinned.filter(stays), sessions = page.sessions.filter(stays);
     for (const s of [...page.pinned, ...page.sessions]) gone.add(s.sid);
+    const above = before === Infinity ? [] : old.sessions.filter(s => s.ts >= before && stays(s));
     // Raw `ts`, as the agent sorts and pages by it. Up to `end` the new page knows best.
     const end = page.sessions[page.sessions.length - 1]?.ts;
     // Starting further down, the old list would leave a gap nobody loads.
     const joins = page.more && old?.sessions[0]?.ts >= end;
     const later = joins ? old.sessions.filter(s => s.ts <= end && stays(s)) : [];
-    return { pinned, sessions: [...sessions, ...later], more: later.length ? old.more : page.more };
+    return { pinned, sessions: [...above, ...sessions, ...later], more: later.length ? old.more : page.more };
+  }
+
+  // Newest first, as the agent lists both. Further down than what is loaded, a session comes with its page.
+  function pin(list, sid, pinned) {
+    const s = [...list.pinned, ...list.sessions].find(s => s.sid === sid);
+    if (!s) return list;
+    const without = sessions => sessions.filter(s => s.sid !== sid), put = sessions => [...without(sessions), s].sort((a, b) => b.ts - a.ts);
+    const comes = list.more && s.ts < list.sessions[list.sessions.length - 1]?.ts;
+    return { ...list, pinned: (pinned ? put : without)(list.pinned), sessions: (pinned || comes ? without : put)(list.sessions) };
   }
 
   function earlierOf(data, dir) {
@@ -143,5 +155,5 @@
     return { pinned: (data.pinned || []).filter(here), sessions: data.resumable.filter(here), more: false };
   }
 
-  g.cdashSessions = { build, title, tool, names, ago, when, branch, needLine, order, edges, mergeEarlier, earlierOf };
+  g.cdashSessions = { build, title, tool, names, ago, when, branch, needLine, order, edges, mergeEarlier, pin, earlierOf };
 })(typeof globalThis === 'undefined' ? this : globalThis);

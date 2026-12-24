@@ -72,7 +72,7 @@
   const more = (what, text) => `<button type="button" class="h-more" data-more="${what}" data-key="more:${what}">${text}</button>`;
 
   const TOOLS = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
-  function past(s, { opened, pick, now }, { project, pinned }) {
+  function old(s, { opened, pick, now }, project, pinned) {
     const sid = esc(s.sid), open = opened.has(s.sid), id = name => ` id="h-${name}-${sid}"`;
     const said = s.matchLine ? `↳ "${s.matchLine}"` : s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`;
     const about = ['time', project && 'project', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
@@ -80,12 +80,10 @@
     if (!open) return `<div class="h-item">${button}</div>`;
     return `<div class="h-item open">${button}<div class="h-open">${part('h-facts', [TOOLS[S.tool(s)], s.branch].filter(Boolean).join(', '))}${pick(s)}<button type="button" class="h-resume" data-resume="${sid}" data-key="resume:${sid}">Resume</button><button type="button" class="h-menu" data-menu="past" data-sid="${sid}" data-key="menu:${sid}" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More">${ICON.more}</button></div></div>`;
   }
-  // The heading, the sessions and "Show more", or nothing.
-  function earlier(view, cls, project = () => '') {
-    const { pinned = [], sessions = [], more: rest } = view.earlier || {};
-    if (!pinned.length && !sessions.length && !rest) return '';
-    const list = [...pinned.map(s => past(s, view, { project: project(s), pinned: true })), ...sessions.map(s => past(s, view, { project: project(s) }))];
-    return `<section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="${cls}">${list.join('')}</div>${rest ? more('past', 'Show more') : ''}</section>`;
+  // One string for each past session, so that home.js can paint again only those that changed.
+  function past(model, view, named) {
+    const { pinned = [], sessions = [] } = view.earlier || {}, project = s => named && find(model, s.dir || '').name;
+    return [...pinned.map(s => old(s, view, project(s), true)), ...sessions.map(s => old(s, view, project(s)))];
   }
 
   // `model` is null until the first answer, and then there is nothing to show.
@@ -99,22 +97,21 @@
       return rows.length ? `<section><div class="h-head"><h2 class="h-project"><button type="button" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}"><span>${esc(p.name)}</span>${ICON.chev}</button></h2>${web(p)}</div>${rows.map(r => row(r, view)).join('')}</section>` : '';
     }).join('');
     const rest = (view.allQuiet ? quiet : quiet.slice(0, 3)).map(p => `<button type="button" class="h-quiet" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}">${part('h-title', p.name)}${time(S.when(p.at, view.now))}</button>`).join('');
-    const older = earlier(view, 'h-cols', s => find(model, s.dir || '').name);
+    const older = view.earlier && (view.earlier.more || view.earlier.pinned.length || view.earlier.sessions.length);
     if (!model.rows.length && !quiet.length && !older) return `<p class="h-none">${model.results ? 'No matches' : 'No sessions yet. Press +, choose a folder and launch one.'}</p>`;
     return (needs.length
       ? `<h2 class="h-label you">Needs you</h2><div class="h-cols${needs.length > 4 ? ' short' : ''}">${cards}</div>${needs.length > 6 ? more('needs', view.moreNeeds ? 'Show fewer' : `${needs.length - 6} more`) : ''}`
       : model.old || model.results ? '' : '<p class="h-none">Nothing needs you.</p>')  // an older agent does not say who waits
       + (projects && `<div class="h-cols">${projects}</div>`)
-      + (rest && `<div class="h-cols h-rest">${rest}${quiet.length > 3 ? more('quiet', view.allQuiet ? 'Show fewer' : 'All projects') : ''}</div>`)
-      + older;
+      + (rest && `<div class="h-cols h-rest">${rest}${quiet.length > 3 ? more('quiet', view.allQuiet ? 'Show fewer' : 'All projects') : ''}</div>`);
   }
 
+  // Of a project: its folder and its browser, then what runs there.
+  const top = (model, dir) => part('h-path', dir) + web(find(model, dir), true);
   function project(model, dir, view) {
     if (!model) return '';
     view = { ...view, model };
-    const p = find(model, dir), top = part('h-path', dir) + web(p, true);
-    const rows = (p.rows || []).map(r => r.state === 'needs' ? item(r, 'h-card', r.title, asks(r), view) : row(r, view, true)).join('');
-    return `${top && `<div class="h-top">${top}</div>`}<div class="h-cols fit">${rows && `<section>${rows}</section>`}${earlier(view, 'h-list')}</div>`;
+    return (find(model, dir).rows || []).map(r => r.state === 'needs' ? item(r, 'h-card', r.title, asks(r), view) : row(r, view, true)).join('');
   }
 
   function tabs(model, { tab, order }) {
@@ -127,5 +124,5 @@
         `<span>${esc(p.name)}</span>${p.rows?.some(r => r.state === 'needs') ? ' <span class="h-dot" role="img" aria-label="Needs you"></span>' : ''}`)).join('');
   }
 
-  g.cdashHtml = { esc, mark, all, tabs, project, ICON };
+  g.cdashHtml = { esc, mark, all, tabs, top, project, past, more, ICON };
 })(typeof globalThis === 'undefined' ? this : globalThis);

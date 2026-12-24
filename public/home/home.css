@@ -71,6 +71,7 @@
   grid-area: 2 / 1; overflow: hidden auto; font-size: 15px; line-height: 1.45;
   padding: 8px max(14px, env(safe-area-inset-right)) calc(100px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   scroll-padding: 12px 0 calc(84px + env(safe-area-inset-bottom));  /* nothing is revealed under the plus */
+  overflow-anchor: none;  /* home.js keeps what is on screen in its place, in every browser */
 }
 /* The agent never answered. */
 body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
@@ -97,7 +98,7 @@ html.touch .no-ring :focus-visible { outline: none; }
 #home:has(.h-claude) :is(.h-item > button, .h-quiet) { padding-right: 46px; }
 .h-title, .h-name, .h-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h-title { grid-column: 2; }
-.h-time { grid-column: 3; display: flex; align-items: center; gap: 7px; font-size: 13px; line-height: 22px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.h-time { grid-column: 3; align-self: start; display: flex; align-items: center; gap: 7px; font-size: 13px; line-height: 22px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .h-pin { display: grid; }
 .h-name, .h-line, .h-branch, .h-ask, .h-about { grid-column: 2 / -1; font-size: 14px; color: var(--text-muted); }
 .h-branch { font-size: 13px; overflow-wrap: anywhere; }
@@ -145,6 +146,7 @@ html.touch .no-ring :focus-visible { outline: none; }
 #home .h-more { padding: 11px 12px; color: var(--text-muted); }
 #home .h-more[data-more="needs"] { font-size: 14px; font-weight: 560; color: var(--you); }
 
+:is(.h-top, .h-now):empty, .h-earlier[hidden] { display: none; }
 .h-top { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 6px 2px 8px 12px; }
 .h-path { flex: 1; min-width: 0; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
 #home .h-top .h-web { margin: -4px 0; padding: 0 12px; font-weight: 560; }
@@ -155,6 +157,24 @@ html.touch .no-ring :focus-visible { outline: none; }
 .h-row.past .h-line { font-size: 13px; }
 .h-about { margin-top: 3px; line-height: 1.5; -webkit-line-clamp: 4; }
 .h-about.brief { -webkit-line-clamp: 2; }
+.h-next:not(:empty) { padding-bottom: 6px; }
+/* Unfolded: raised, with all of its text and what can be done with it. */
+.h-earlier .h-item.open { margin-bottom: 12px; background: var(--surface); }
+.h-item.open .h-title { white-space: normal; overflow-wrap: anywhere; }
+.h-item.open .h-about { display: block; }
+.h-open { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 10px; padding: 2px 12px 14px 41px; }
+.h-facts, .pick { grid-column: 1 / -1; }
+.h-facts { font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.pick { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
+.pick > :only-child { grid-column: 1 / -1; }
+.pick .cb-trigger { position: relative; min-height: 44px; margin-top: 25px; font-size: 15px; font-weight: 400; background: var(--bg); }
+.pick .cb-lead { position: absolute; top: -25px; left: 0; }
+.pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The lists are as wide as the row's text, so that a long name has room. */
+.pick .cb-select { position: static; }
+.pick .cb-menu { top: auto; left: 41px; right: 12px; min-width: 0; margin-top: 6px; }
+#home .h-resume { min-height: 44px; font-weight: 600; text-align: center; color: var(--bg); background: var(--text); }
+#home .h-menu { display: grid; place-items: center; width: 44px; height: 44px; color: var(--text-muted); }
 
 /* ---------- New session ---------- */
 #new-fab {
@@ -168,7 +188,7 @@ html.touch .no-ring :focus-visible { outline: none; }
 #new { width: 100%; max-width: 100%; max-height: none; margin: auto 0 0; }
 #new .dialog-body { gap: 16px; max-height: none; overflow: visible; padding: 22px 22px calc(22px + env(safe-area-inset-bottom)); font-size: 15px; background: var(--bg); border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
 #new h2 { font-size: 20px; font-weight: 650; line-height: 1.45; letter-spacing: -0.018em; outline: none; }
-#new :is(label, .cb-lead) { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 400; line-height: 20px; color: var(--text-muted); }
+:is(#new label, :is(#new, .pick) .cb-lead) { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 400; line-height: 20px; color: var(--text-muted); }
 #new :is(.cb-dir, .cb-trigger) { background: var(--surface); }
 #new .cb-dir { padding-right: 48px; font-family: inherit; font-size: 15px; }
 @media (pointer: coarse) { #new .cb-dir { font-size: 16px; } }  /* as for the search field */
@@ -180,7 +200,7 @@ html.touch .no-ring :focus-visible { outline: none; }
 /* The lists open upward from the bottom of a phone and downward in the middle of a window, and end where that does. */
 #new .cb-menu { top: auto; bottom: 50px; width: max-content; max-width: calc(100vw - 44px); max-height: min(264px, 100dvh - 246px); }
 #effort .cb-menu { left: auto; right: 0; }
-#new .cb-menu li { min-height: 44px; font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+:is(#new, .pick) .cb-menu li { min-height: 44px; font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
 #launch-error { flex: none; max-height: 84px; overflow-y: auto; font-size: 14px; color: var(--danger); overflow-wrap: anywhere; }
 #launch-error:empty { display: none; }
 .new-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
@@ -197,10 +217,10 @@ html.touch .no-ring :focus-visible { outline: none; }
 }
 
 /* ---------- Hover and press ---------- */
-:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-row:not([aria-disabled], [aria-current]), .h-quiet, .h-more, .h-web), a.h-claude):hover {
+:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-row:not([aria-disabled], [aria-current], [aria-expanded="true"]), .h-quiet, .h-more, .h-web, .h-menu), a.h-claude):hover {
   background: var(--fill-hover); --text-muted: var(--text); --you: var(--you-ink);  /* muted text and the orange label are too faint on it */
 }
-:is(#tabs button, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web), a.h-claude, #new-fab):active, #edges button:active span {
+:is(#tabs button, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web, .h-resume, .h-menu), a.h-claude, #new-fab):active, #edges button:active span {
   --press: color-mix(in srgb, currentColor 10%, transparent);
   background-image: linear-gradient(var(--press), var(--press));
 }
