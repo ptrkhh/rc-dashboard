@@ -28,16 +28,22 @@
   const time = (text, pinned, attrs = '') => text || pinned
     ? ` <span class="h-time"${attrs}>${pinned ? `<span class="h-pin" role="img" aria-label="Pinned">${ICON.pin}</span> ` : ''}${text}</span>` : '';
 
-  // An open project may have no session any more.
-  const find = (model, dir) => [...model.live, ...model.quiet].find(p => p.dir === dir) || { dir, name: S.names([dir]).get(dir) };
+  function find(model, dir) {
+    const listed = [...model.live, ...model.quiet];
+    // An open project may have no session any more.
+    return listed.find(p => p.dir === dir) || { dir, name: S.names([dir, ...listed.map(p => p.dir)]).get(dir) };
+  }
   function sorted(projects, order) {
     const at = p => order.includes(p.dir) ? order.indexOf(p.dir) : order.length;
     return [...projects].sort((a, b) => at(a) - at(b));
   }
 
+  // Outside sessions of one folder can share a name.
+  const key = r => esc(r.external ? r.sid : r.name);
+
   function claude(r, rc) {
     if (!rc || r.provider === 'terminal') return '';
-    if (r.rcLink) return `<a class="h-claude" data-claude="${esc(r.name)}" data-key="claude:${esc(r.name)}" href="${esc(r.rcLink)}" target="_blank" rel="noopener" aria-label="Open ${esc(r.title)} in Claude" title="Open in Claude">${ICON.out}</a>`;
+    if (r.rcLink) return `<a class="h-claude" data-claude="${esc(r.name)}" data-key="claude:${key(r)}" href="${esc(r.rcLink)}" target="_blank" rel="noopener" aria-label="Open ${esc(r.title)} in Claude" title="Open in Claude">${ICON.out}</a>`;
     // A session started elsewhere gets its link only when its user asks for one there.
     if (r.rcUnavailable || r.external) return '';
     return `<span class="h-claude wait" role="img" aria-label="Waiting for link…" title="Waiting for link…">${ICON.out}</span>`;
@@ -46,7 +52,7 @@
   // A running session, as a row or a card, and its shortcut beside it.
   function item(r, kind, title, lines, { model, chat, now }) {
     const tap = r.state === 'starting' ? 'aria-disabled="true"' : `data-${r.opens}="${esc(r.name)}"`;
-    return `<div class="h-item"><button type="button" class="${kind} ${esc(r.state)}" ${tap} data-key="session:${esc(r.name)}"${r.name === chat ? ' aria-current="true"' : ''}>${mark(r.state)}${part('h-title', title)}${time(S.ago(r.since, now), r.pinned)}${lines}</button>${claude(r, model.rc)}</div>`;
+    return `<div class="h-item"><button type="button" class="${kind} ${esc(r.state)}" ${tap} data-key="session:${key(r)}"${r.name === chat ? ' aria-current="true"' : ''}>${mark(r.state)}${part('h-title', title)}${time(S.ago(r.since, now), r.pinned)}${lines}</button>${claude(r, model.rc)}</div>`;
   }
   function row(r, view, full) {
     const branch = full ? S.branch(r.git) : '';
@@ -64,14 +70,14 @@
   const web = (p, named) => p.web ? `<button type="button" class="h-web" data-web="${esc(p.web)}" data-key="web:${esc(p.dir)}" title="Browser" aria-label="Browser of ${esc(p.name)}">${ICON.globe}${named ? '<span>Browser</span>' : ''}</button>` : '';
   const more = (what, text) => `<button type="button" class="h-more" data-more="${what}" data-key="more:${what}">${text}</button>`;
 
+  const TOOLS = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
   function past(s, { opened, pick, now }, { project, pinned }) {
     const sid = esc(s.sid), open = opened.has(s.sid), id = name => ` id="h-${name}-${sid}"`;
     const said = s.matchLine ? `↳ "${s.matchLine}"` : s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`;
     const about = ['time', project && 'project', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
     const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}" aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), pinned, id('time'))}${part('h-line', project, id('project'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
     if (!open) return `<div class="h-item">${button}</div>`;
-    const tool = s.modelId?.startsWith('opencode:') || s.sid.startsWith('ses_') ? 'OpenCode' : s.modelId?.startsWith('codex') ? 'Codex' : 'Claude';
-    return `<div class="h-item open">${button}<div class="h-open">${part('h-facts', [tool, s.branch].filter(Boolean).join(', '))}${pick(s)}<button type="button" class="h-resume" data-resume="${sid}" data-key="resume:${sid}">Resume</button><button type="button" class="h-menu" data-menu="past" data-sid="${sid}" data-key="menu:${sid}" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More">${ICON.more}</button></div></div>`;
+    return `<div class="h-item open">${button}<div class="h-open">${part('h-facts', [TOOLS[S.tool(s)], s.branch].filter(Boolean).join(', '))}${pick(s)}<button type="button" class="h-resume" data-resume="${sid}" data-key="resume:${sid}">Resume</button><button type="button" class="h-menu" data-menu="past" data-sid="${sid}" data-key="menu:${sid}" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More">${ICON.more}</button></div></div>`;
   }
   // The heading, the sessions and "Show more", or nothing.
   function earlier(view, cls, project = () => '') {
@@ -81,7 +87,7 @@
     return `<section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="${cls}">${list.join('')}</div>${rest ? more('past', 'Show more') : ''}</section>`;
   }
 
-  // `model` is null until the first answer: "Nothing needs you." would be a guess.
+  // `model` is null until the first answer, and then there is nothing to show.
   function all(model, view) {
     if (!model) return '';
     view = { ...view, model };
@@ -94,13 +100,14 @@
     const rest = (view.allQuiet ? quiet : quiet.slice(0, 3)).map(p => `<button type="button" class="h-quiet" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}">${part('h-title', p.name)}${time(S.when(p.at, view.now))}</button>`).join('');
     return (needs.length
       ? `<h2 class="h-label you">Needs you</h2><div class="h-cols${needs.length > 4 ? ' short' : ''}">${cards}</div>${needs.length > 6 ? more('needs', view.moreNeeds ? 'Show fewer' : `${needs.length - 6} more`) : ''}`
-      : '<p class="h-none">Nothing needs you.</p>')
+      : model.old ? '' : '<p class="h-none">Nothing needs you.</p>')  // an older agent does not say who waits
       + (projects && `<div class="h-cols">${projects}</div>`)
       + (rest && `<div class="h-cols h-rest">${rest}${quiet.length > 3 ? more('quiet', view.allQuiet ? 'Show fewer' : 'All projects') : ''}</div>`)
       + earlier(view, 'h-cols', s => find(model, s.dir || '').name);
   }
 
   function project(model, dir, view) {
+    if (!model) return '';
     view = { ...view, model };
     const p = find(model, dir), top = part('h-path', dir) + web(p, true);
     const rows = (p.rows || []).map(r => r.state === 'needs' ? item(r, 'h-card', r.title, asks(r), view) : row(r, view, true)).join('');
@@ -108,6 +115,7 @@
   }
 
   function tabs(model, { tab, order }) {
+    if (!model) return '';
     const open = tab === null || model.live.some(p => p.dir === tab) ? [] : [find(model, tab)];
     const button = (attr, key, on, body) => `<button type="button" role="tab" ${attr} data-key="${key}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${body}</button>`;
     const n = model.needs.length;

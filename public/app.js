@@ -497,11 +497,10 @@ let lastPinned = [];
 // a Codex thread cannot stand in for each other. Everything shown is concrete
 // (the model and effort the session last ran with); there is no "default" entry.
 function pickState(s) {
-  const codex = s.modelId?.startsWith('codex');
-  const isOpenCode = s.modelId?.startsWith('opencode:') || s.sid?.startsWith('ses_');
+  const tool = cdashSessions.tool(s), isOpenCode = tool === 'opencode';
   const projectModels = modelCatalogs.get(s.dir || '')?.models || [];
   const base = isOpenCode ? projectModels.filter(m => m.value.startsWith('opencode:'))
-    : codex ? latestModels(modelChoices.filter(m => m.value.startsWith('codex:')))
+    : tool === 'codex' ? latestModels(modelChoices.filter(m => m.value.startsWith('codex:')))
     : modelChoices.filter(m => !m.value.startsWith('codex:') && !m.value.startsWith('opencode:'));
   // The session's own model stays selectable even if the catalog no longer lists it.
   const models = !s.modelId || base.some(m => m.value === s.modelId)
@@ -1743,14 +1742,12 @@ $('#launcher').addEventListener('submit', async e => {
 
 /* ---------- Rename dialog ----------
    window.prompt is unreliable in the Android webview, hence a <dialog>. */
-// Which name store a rename writes. History rows mark their tool like pickState does.
+// Which name store a rename writes.
 function renameTarget(sid) {
   const live = lastRunning.find(r => r.sid === sid);
   if (live) return { sid, tool: live.provider || 'claude', dir: live.dir, name: live.displayName || '' };
-  const s = [...lastPinned, ...lastRes].find(r => r.sid === sid) || {};
-  const tool = s.modelId?.startsWith('opencode:') || sid.startsWith('ses_') ? 'opencode'
-    : s.modelId?.startsWith('codex') ? 'codex' : 'claude';
-  return { sid, tool, dir: s.dir || '', name: s.displayName || '' };
+  const s = [...lastPinned, ...lastRes].find(r => r.sid === sid) || { sid };
+  return { sid, tool: cdashSessions.tool(s), dir: s.dir || '', name: s.displayName || '' };
 }
 const renameDlg = $('#rename');
 let renaming = null;

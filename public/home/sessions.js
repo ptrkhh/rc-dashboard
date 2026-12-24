@@ -14,6 +14,9 @@
     return name.slice(project.length).trim() || name;
   }
 
+  // Which tool a past session belongs to; a running one says it in `provider`.
+  const tool = s => s.modelId?.startsWith('opencode:') || s.sid?.startsWith('ses_') ? 'opencode' : s.modelId?.startsWith('codex') ? 'codex' : 'claude';
+
   function names(dirs) {
     const all = [...new Set(dirs)];
     const labels = n => all.map(dir => dir ? tail(dir, n) : 'Other');
@@ -140,5 +143,5 @@
     return { pinned: (data.pinned || []).filter(here), sessions: data.resumable.filter(here), more: false };
   }
 
-  g.cdashSessions = { build, title, names, ago, when, branch, needLine, order, edges, mergeEarlier, earlierOf };
+  g.cdashSessions = { build, title, tool, names, ago, when, branch, needLine, order, edges, mergeEarlier, earlierOf };
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -23,6 +23,11 @@ test('titles lose what the project already says', () => {
   assert.equal(t('[Claude] a · b · fox', { dir: '/w/a · b/' }), 'fox');
   assert.deepEqual([t('[Claude] ? · fox', { dir: null }), t('[Codex]  · fox', { dir: '' }), t('[Claude] / · fox', { dir: '/' })], ['fox', 'fox', 'fox'], 'no folder, and the root');
 });
+test('the tool of a past session', () => {
+  const of = (sid, modelId) => S.tool({ sid, modelId });
+  assert.deepEqual([of('ses_1'), of('ses_1', 'opencode:x/y'), of('1', 'opencode:x/y'), of('1', 'codex:gpt-6.1'), of('1', 'codex'), of('1', 'opus'), of('1'), S.tool({})],
+    ['opencode', 'opencode', 'opencode', 'codex', 'codex', 'claude', 'claude', 'claude']);
+});
 test('projects that share a name show their parent', () => {
   const n = S.names(['/a/work/api', '/a/old/api', '/a/docs-site', '/', '']);
   assert.deepEqual([...n.values()], ['work/api', 'old/api', 'docs-site', '/', 'Other']);

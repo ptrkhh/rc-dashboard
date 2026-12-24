@@ -62,6 +62,7 @@ test('many cards are short, and from seven on the oldest fold away', () => {
   const five = all(waiting(5));
   assert.equal(says(el(five, 'data-chat="s1"')), '[Needs you] p1 1m Title 1', 'the title or the question, not both');
   assert.equal(says(el(five, 'data-chat="s2"')), '[Needs you] p2 2m Merge s2?');
+  assert.deepEqual([all(waiting(4)), five].map(html => html.includes('class="h-cols short"')), [false, true]);
   assert.deepEqual([cards(says(all(waiting(6)))), more(all(waiting(6)))], [6, undefined]);
   const seven = all(waiting(7));
   assert.deepEqual([cards(says(seven)), more(seven), seven.includes('data-chat="s7"')], [6, '1 more', false]);
@@ -70,7 +71,7 @@ test('many cards are short, and from seven on the oldest fold away', () => {
 });
 test('"Nothing needs you." waits for the first answer', () => {
   assert.match(says(all(build([run('a')]))), /^Nothing needs you\./);
-  assert.equal(all(null), '');
+  assert.deepEqual([all(null), page(null), tabs(null)], ['', '', '']);
 });
 test('All has every project with a session that does not wait', () => {
   const m = build([run('a', { state: 'finished', since: min(1) }), run('b'), ask('w', 2, { dir: '/w/infra' }), run('c', { dir: '/w/api-gateway', since: min(9) })]);
@@ -89,7 +90,7 @@ test('Open in Claude stands beside the row, faint while the link is made', () =>
     assert.match(html, new RegExp(`data-chat="${name}"[^>]*>(?:(?!</button>).)*</button><a [^>]*data-claude="${name}"`), 'neighbours');
   }
   assert.equal(count(html, '<a '), 2);
-  assert.match(html, /<span [^>]*role="img" aria-label="Waiting for link…" title="Waiting for link…"/);
+  assert.match(html, /<span class="h-claude wait" role="img" aria-label="Waiting for link…" title="Waiting for link…"/);
 });
 test('no Claude icon where no link will come', () => {
   const none = (row, more) => { const html = all(build([run('a', { rcLink: undefined, ...row })], more)); assert.ok(!html.includes('in Claude') && !html.includes('Waiting for link'), JSON.stringify([row, more])); };
@@ -158,6 +159,8 @@ test('without a summary the prompts stand there, and a match before both', () =>
   assert.equal(said({ summary: undefined, prompts: ['why is it slow', 'try again'] }), '↳ why is it slow · try again');
   assert.equal(said({ summary: undefined }), '↳ No conversation preview available');
   assert.equal(said({ matchLine: 'the slow build' }), '↳ "the slow build"');
+  const brief = more => page(build([]), { earlier: { pinned: [], sessions: [past('s', 90, more)], more: false } }).includes('class="h-about brief"');
+  assert.deepEqual([{}, { summary: undefined }, { matchLine: 'x' }].map(brief), [false, true, true], 'two lines, not four');
 });
 test('an unfolded past session has its tool, branch, menus, Resume and ⋯ beside it', () => {
   const sessions = [past('s1', 90, { branch: 'fix/x', modelId: 'opus' }), past('s2', 91, { modelId: 'codex:gpt-6.1' }), past('ses_3', 92)];
@@ -187,6 +190,7 @@ test('tabs: All with the number that wait, then the projects in their order', ()
   order(tabs(m, '/w/docs-site', ['/w/docs-site', '/w/infra', '/w/storefront']), 'docs-site"', 'infra"', 'storefront"');
   for (const tab of [null, '/w/infra', '/w/docs-site', '/w/gone', '']) assert.equal(count(tabs(m, tab), ' tabindex="0"'), 1, `${tab}`);
   assert.match(says(tabs(m, '/w/gone')), /gone$/, 'open, but its last session is gone');
+  assert.match(says(tabs(m, '/old/infra')), / infra .*old\/infra$/, 'not the same name twice');
 });
 test('sessions without a folder have a tab and a page: Other', () => {
   const m = build([run('a', { dir: '', displayName: '[Claude] ? · Loose end' }), run('b')]);
@@ -202,6 +206,8 @@ test("a project's page: its path, its rows in full, then Earlier", () => {
   ]);
   const html = page(m, { chat: 'n', earlier: { pinned: [past('p', 9000)], sessions: [past('s', 90)], more: true } });
   assert.match(says(html), /^\/w\/storefront \[Needs you\]/);
+  assert.match(html, /<div class="h-cols fit"><section>/);
+  assert.match(el(html, 'data-chat="a"'), /^<button [^>]*class="h-row working"/);
   assert.equal(says(el(html, 'data-chat="n"')), '[Needs you] n 1h Merge n?');
   assert.match(el(html, 'data-chat="n"'), / aria-current="true"/);
   assert.equal(says(el(html, 'data-chat="a"')), '[Working] a 5m Reading the code. fix/x, 2 changed, still running in background');
@@ -228,7 +234,7 @@ test('a session that starts is a row like any other, but a tap does nothing', ()
   }
 });
 test('keys and ids are unique, and a session has the same key everywhere', () => {
-  const m = build([run('a', { browser: true }), ask('n', 1), run('d', { dir: '/w/infra' }), ...Array.from({ length: 6 }, (_, i) => ask('m' + i, i, { dir: '/w/infra' }))], { projects: Array.from({ length: 4 }, (_, i) => ({ dir: '/w/q' + i, ts: min(9000) })) });
+  const m = build([run('a', { browser: true }), ask('n', 1), run('d', { dir: '/w/infra' }), ...['o1', 'o2'].map(sid => run('storefront', { sid, external: true, chat: false })), ...Array.from({ length: 6 }, (_, i) => ask('m' + i, i, { dir: '/w/infra' }))], { projects: Array.from({ length: 4 }, (_, i) => ({ dir: '/w/q' + i, ts: min(9000) })) });
   const more = { opened: new Set(['s', 'p']), earlier: { pinned: [past('p', 1)], sessions: [past('s', 2), past('a', 3)], more: true } };
   const parts = [all(m, more), page(m, more), tabs(m)];
   for (const html of parts) {
@@ -259,6 +265,7 @@ test('an older agent leaves no gaps', () => {
   const earlier = globalThis.cdashSessions.earlierOf({ resumable: [{ sid: 's', dir: '/w/infra', ts: min(9) / 1000, prompts: [] }] }, null);
   for (const html of [all(m, { earlier, opened: new Set(['s']) }), page(m, { earlier, opened: new Set(['s']) }), page(m, {}, '/w/infra'), tabs(m)]) assert.doesNotMatch(html, /undefined|null|NaN|\[object/);
   assert.equal(says(el(all(m), 'data-term="a"')), '[Working] New session 1m');
+  assert.ok(!all(m).includes('Nothing needs you'), 'it does not say who waits');
   assert.match(says(all(m, { earlier })), / 9m infra ↳ No conversation preview available$/);
 });
 test('the page loads the markup between the rules and app.js, which takes esc from it', () => {

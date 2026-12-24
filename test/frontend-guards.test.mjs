@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+await import('../public/home/sessions.js');
+const { cdashSessions } = globalThis;
 
 function statsRenderer() {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -290,7 +292,7 @@ function openCodePicker() {
   const context = {
     MODELS: [{ value: 'sonnet', label: 'Claude Sonnet' }], EFFORTS: ['low', 'medium', 'high'],
     modelChoices: [{ value: 'codex:gpt', label: 'Codex GPT', efforts: ['high'] }],
-    modelCatalogs: new Map(), picks: {}, esc: value => String(value ?? ''), effortLabel: String,
+    modelCatalogs: new Map(), picks: {}, esc: value => String(value ?? ''), effortLabel: String, cdashSessions,
     optionsHtml: (items, selected) => items.map(item => `<option value="${item.value}"${item.value === selected ? ' selected' : ''}>${item.label}</option>`).join(''),
   };
   runInNewContext(`${code}; this.state = pickState; this.html = pickHtml; this.payload = typeof resumePayload === 'function' ? resumePayload : undefined;`, context);
@@ -1610,6 +1612,7 @@ test('a rename targets the name store of the session\'s own tool', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('function renameTarget('), src.indexOf('\n}\n', src.indexOf('function renameTarget(')) + 2);
   const context = {
+    cdashSessions,
     lastRunning: [{ sid: 'run-c', dir: '/r', displayName: 'Live' }, { sid: 'run-x', dir: '/r', provider: 'codex' }],
     lastPinned: [{ sid: 'pin-x', dir: '/p', modelId: 'codex', displayName: 'Pinned' }],
     lastRes: [{ sid: 'ses_o', dir: '/o' }, { sid: 'res-o', dir: '/o', modelId: 'opencode:a/b' }, { sid: 'res-x', dir: '/x', modelId: 'codex:gpt' }, { sid: 'res-c', dir: '/c', modelId: 'opus' }],
@@ -1621,6 +1624,7 @@ test('a rename targets the name store of the session\'s own tool', () => {
   assert.deepEqual(t('pin-x'), { sid: 'pin-x', tool: 'codex', dir: '/p', name: 'Pinned' });
   assert.equal(t('ses_o').tool, 'opencode');
   assert.equal(t('res-o').tool, 'opencode');
+  assert.equal(t('ses_gone').tool, 'opencode', 'no longer listed');
   assert.equal(t('res-x').tool, 'codex');
   assert.equal(t('res-c').tool, 'claude');
 });
