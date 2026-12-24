@@ -19,6 +19,7 @@ test('titles lose what the project already says', () => {
   assert.equal(t(undefined, { external: true, name: 'storefront-5f' }), 'storefront-5f', 'started elsewhere, so not new');
   assert.equal(t('[WIP] Checkout'), '[WIP] Checkout', 'a tag of the user\'s own');
   assert.equal(t('[Claude]'), '[Claude]', 'never empty');
+  assert.equal(t('[Claude] storefront · '), 'storefront · ', 'never empty');
   assert.equal(t('[Claude] a · b · fox', { dir: '/w/a · b/' }), 'fox');
   assert.deepEqual([t('[Claude] ? · fox', { dir: null }), t('[Codex]  · fox', { dir: '' }), t('[Claude] / · fox', { dir: '/' })], ['fox', 'fox', 'fox'], 'no folder, and the root');
 });
@@ -50,12 +51,16 @@ test('newest on the left, the open one keeps its place, and nothing moves under 
   assert.deepEqual(S.order(['a', 'b'], P('c', 'a'), { held: 'b' }), ['c', 'a'], 'the open one is gone');
   assert.deepEqual(S.order(['a'], P('c', 'b', 'a'), { held: 'b' }), ['c', 'b', 'a'], 'the open one is new');
   assert.deepEqual(S.order(['a', 'b', 'c'], P('c'), { held: 'c' }), ['c'], 'fewer than before');
+  assert.deepEqual(S.order(['a', 'b', 'c'], P('d', 'c', 'b', 'a'), { held: 'b', frozen: true }), ['a', 'b', 'c', 'd'], 'under the pointer all of them wait');
 });
 test('the pointers count waiting sessions out of sight and name the nearest', () => {
   const dots = [{ dir: 'a', count: 1, left: -80, right: -70 }, { dir: 'b', count: 2, left: -20, right: -10 }, { dir: 'c', count: 1, left: 100, right: 110 }, { dir: 'd', count: 3, left: 400, right: 410 }];
   assert.deepEqual(S.edges(dots, { left: 0, right: 300 }), { left: { count: 3, dir: 'b' }, right: { count: 3, dir: 'd' } });
   assert.deepEqual(S.edges(dots, { left: -100, right: 50 }), { left: null, right: { count: 4, dir: 'c' } });
   assert.deepEqual(S.edges([], { left: 0, right: 300 }), { left: null, right: null });
+  const at = (dir, left) => ({ dir, count: 1, left, right: left + 10 });
+  assert.deepEqual(S.edges([at('a', -5), at('b', 295)], { left: 0, right: 300 }), { left: null, right: null }, 'partly visible');
+  assert.deepEqual(S.edges([at('a', -10), at('b', 0), at('c', 290), at('d', 300)], { left: 0, right: 300 }), { left: { count: 1, dir: 'a' }, right: { count: 1, dir: 'd' } }, 'on the borders');
 });
 test('an older agent has no states to need you with', () => {
   const older = more => run('x', { state: undefined, since: undefined, uptimeSec: 7200, ...more });
@@ -67,6 +72,7 @@ test('an older agent has no states to need you with', () => {
   const m = S.build(data, NOW);
   assert.deepEqual([m.old, m.rc, m.needs, of(m.rows, 'state'), of(m.rows, 'since')], [true, true, [], ['working', 'terminal'], [min(120), min(120)]]);
   assert.equal(S.build({ ...data, running: [older()] }, NOW).rows[0].state, 'seen');
+  assert.equal(build([older({ since: 0 })]).rows[0].since, min(120), 'no start time in its file');
   assert.deepEqual(m.quiet, [{ dir: '/w/api-gateway', name: 'api-gateway', at: min(3000) }, { dir: '/w/docs-site', name: 'docs-site', at: min(4000) }, { dir: '', name: 'Other', at: min(6000) }]);
   assert.deepEqual(S.build({ running: [], resumable: [] }, NOW).quiet, [], 'before there were pins');
 });
@@ -120,6 +126,42 @@ test('a long text is cut to its last question', () => {
   const plain = 'The API answered 529 three times in a row, so this turn was given up. "Overloaded?" is all that the log says about it.';
   assert.equal(S.needLine(plain), plain);
   assert.equal(S.needLine('Done. Merge it?'), 'Done. Merge it?', 'short enough');
+});
+test('a question is never cut in half', () => {
+  const before = 'I looked at the callers and wrote down what each one needs. ';
+  for (const q of [
+    'Which cache should I build for the search page, e.g. an LRU map or a plain object with a size limit of 500?',
+    'Which cache should I put in front of the search page, e.g. Redis or Memcached, and how large may it get?',
+    'Should I keep both files, sessions.js vs. store.js, now that both exist side by side?',
+    'Should I move the counters from SQLite to another database, i.e. MySQL vs. Postgres, before the release?',
+    'Should I change the dialog text from "This cannot be undone. Continue?" to something friendlier and shorter for phones?',
+    'Should I change the dialog text from “This cannot be undone. Continue?” to something friendlier and shorter for phones?',
+    'Should I change the dialog text from "This cannot be undone.\nContinue?" to something friendlier and shorter?',
+    'Should I replace `echo "Sure? Y"; read a` in the install script with a prompt that also works without a terminal?',
+    'Should I keep the note (It is out of date. Is it still read?) at the top of the page, or move it to the end?',
+    'Should the search page keep its results in memory between two visits,\nor should it ask the agent again?',
+    'Is it fine to follow https://example.com/why? for the names, or do you want to keep the ones we have today?',
+  ]) {
+    assert.equal(S.needLine(q), q);
+    assert.equal(S.needLine(before + q), q);
+  }
+});
+test('a text that may ask something else comes back whole', () => {
+  for (const text of [
+    'Rename the text "This cannot be undone. Continue? It is final." to something shorter, as the review of the dialog asked for.',
+    'See https://example.com/why? for the reasons. The agent stopped because the account has no credit left for this month.',
+    'Is the first name fine? I changed the rest as you asked for. Should I merge it? 3 tests still fail on the older version.',
+    'The dialog now says "This cannot be undone. Continue?" and the text was cut here, "so the last quote is open. Go on?',
+  ]) assert.equal(S.needLine(text), text);
+});
+test('a long text is cut in no time', () => {
+  const start = performance.now();
+  for (const part of ['a', 'word ', 'A. ', 'a? ', '. ', '?', '.*', '(', '(a ', '"', '“', '`', ' ', '\n', 'a \n', 'a\nb']) {
+    const text = 'A' + part.repeat(20000 / part.length);
+    S.needLine(text);
+    S.needLine(text + 'x');
+  }
+  assert.ok(performance.now() - start < 2000);
 });
 test('branches', () => {
   assert.deepEqual([{ branch: 'main' }, { branch: 'master', dirty: 0, ahead: 0, behind: 0 }, null, { branch: '' }].map(S.branch), ['', '', '', '']);

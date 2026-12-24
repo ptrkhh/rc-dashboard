@@ -11,7 +11,7 @@
     const name = s.displayName.replace(/^\[(?:Claude|Codex|OpenCode)\]\s*(?=\S)/, '');
     // Without a folder the agent writes "?" or nothing for the project.
     const project = (s.dir ? [tail(s.dir, 1) + ' · '] : ['? · ', '· ']).find(p => name.startsWith(p)) || '';
-    return name.slice(project.length);
+    return name.slice(project.length).trim() || name;
   }
 
   function names(dirs) {
@@ -44,11 +44,19 @@
     return !counts.length && /^(main|master)$/.test(git.branch) ? '' : [git.branch, ...counts].join(', ');
   }
 
+  // No sentence ends in a quote, code, brackets (but for their last "?") or an abbreviation. An open quote runs to the end.
+  const INSIDE = /"[^"]*"?|`[^`]*`?|“[^”]*”?|«[^»]*»?|\([^()]*?(?=\??\))|\b(?:[a-z]|vs|cf|etc|approx|incl|no)\./gi;
+  // A line that stops without punctuation goes on in the next.
+  const WRAP = /[^\s.!?:][^\S\n]*\n[^\S\n]*(?=\p{L})/gu;
+  // A sentence ends before a capital letter, or with its line.
+  const SENTENCE = /\S[^\n]*?[.!?][)*_]*(?=\s+[[(*_]*(?!\p{Ll})\p{L}|[^\S\n]*(?:\n|$))|\S[^\n]*/gu;
+  // The last question of a long text; the whole text when it is not clear where that begins or ends.
+  // shortcut: only "?" asks, a text with "？" or "؟" comes back whole; add them to both patterns when an agent asks in such a language.
   function needLine(text) {
     if (text.length <= 90) return text;
-    // A sentence ends at . ! or ? before a space, or with its line.
-    const sentences = text.match(/\S[^\n]*?[.!?][)*_]*(?=\s|$)|\S[^\n]*/g) || [];
-    return sentences.filter(s => /\?[)*_]*$/.test(s)).pop() || text;
+    const blank = m => 'x'.repeat(m.length);  // the same length, so places stay right
+    const last = [...text.replace(INSIDE, blank).replace(WRAP, blank).matchAll(SENTENCE)].filter(([s]) => /\?[)*_]*(?:\s|$)/.test(s)).pop();
+    return last && /\?[)*_]*$/.test(last[0]) ? text.slice(last.index, last.index + last[0].length) : text;
   }
 
   const waits = row => row.state === 'needs';
@@ -57,7 +65,7 @@
       ...s,
       title: title(s),
       state: s.provider === 'terminal' ? 'terminal' : s.state || (s.working ? 'working' : 'seen'),
-      since: s.since ?? now - s.uptimeSec * 1000,
+      since: s.since || now - s.uptimeSec * 1000,  // 0: its session file has no start time
       // A Codex bridge from before native terminals has no control but its claude.ai session.
       opens: s.external || (s.provider === 'codex' && !s.nativeTerminal) ? 'claude' : s.chat ? 'chat' : 'term',
     })).sort((a, b) => b.since - a.since);
