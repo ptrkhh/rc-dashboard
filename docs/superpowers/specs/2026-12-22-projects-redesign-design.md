@@ -277,9 +277,11 @@ a running session in the folder, and several folders can share one browser.
   worked in. A new question is the newest thing anyway, so it lands on the
   left by itself.
 - **Nothing slides away under the finger.** The tab the user is in keeps its
-  place until they leave it, also after answering. While the pointer or a
-  finger is on the tabs or the list, the order waits. Tabs slide to their new
-  place in 260 ms, or jump with reduced motion **(my call)**.
+  place on screen until they leave it, also after answering. While a finger is
+  on the tabs or the list, or a mouse moved over them in the last 5 s, nothing
+  in them changes; what came in meanwhile lands right after. A mouse left lying
+  there for longer holds nothing up. Tabs slide to their new place in 260 ms,
+  or jump with reduced motion **(my call)**.
 - An orange dot marks a project that needs the user.
 - **All** shows how many sessions need the user. It scrolls with the others.
 - **Pointer:** when a waiting project's dot is off-screen, an orange pointer at

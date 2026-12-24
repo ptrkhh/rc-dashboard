@@ -332,7 +332,7 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 
 **Interfaces:**
 - Consumes: `cdashSessions.order`, `cdashSessions.edges`.
-- Produces: `paint()` asks `moving()` first: true while a finger is down on the tabs or `#home`, or a mouse moved over them within the last second.
+- Produces: `paint()` asks `moving()` first: true while a finger is down on the tabs or `#home`, or a mouse moved over them within the last 5 s. Painting and order wait together.
 
 - [ ] **Step 1: Failing tests:** with the pointer over the tabs or `#home` the order waits, and it catches up when the pointer leaves; while `moving()` nothing in them is repainted, and the update lands afterwards; the open project keeps its place, also after its question is answered, and moves when another one is opened; a tap that starts before an update opens the row it started on.
 - [ ] **Step 2: Browser checks:** with 14 projects at 390 px, waiting ones off both ends show pointers whose numbers add up with the visible dots to the number on All; tapping one scrolls to the nearest dot and opens nothing; All scrolls away with the others; the open tab is centred, clear of the pointers; Left, Right, Home and End move between tabs; with reduced motion nothing animates.
