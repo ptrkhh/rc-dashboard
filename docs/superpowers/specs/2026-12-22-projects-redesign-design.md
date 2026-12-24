@@ -339,8 +339,9 @@ other sessions wait, their number stands beside the arrow.
 - **An × at the right end of the chat's bar closes it**, as does Back. The main
   screen fills the window again, at the place it was scrolled to.
 - Another tab changes only the main screen: the chat stays open.
-- Changes and Browser have their names beside the icons. In a chat narrower
-  than 640 px they are icons only, so the title keeps its room **(my call)**.
+- Changes, Browser and Terminal have their names beside the icons. On the
+  phone, and in a chat up to 720 px wide, they are icons only, so the title
+  keeps its room **(my call on the width)**.
 - Beside an open chat the rows have no Claude icon: titles need the room, and
   the chat's ⋯ menu has the same entry **(my call)**.
 - **The title line and the tabs share one line across the whole window**; on
