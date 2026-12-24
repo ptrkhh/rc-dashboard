@@ -1949,8 +1949,8 @@ async function tick() {
     $('#health-label').textContent = $('.health').title = 'Disconnected';
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
-    // One that answered before may be restarting: only the second failure in a row counts.
-    if (pageMode === 'bundled' && (!live || bk.i)) cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
+    // One that answered before may be restarting: only the second failure in a row counts, unless none will follow.
+    if (pageMode === 'bundled' && (!live || bk.i || outcome === 'auth')) cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
   }
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.

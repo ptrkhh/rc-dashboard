@@ -230,6 +230,23 @@ test('an agent that only restarts brings up no dialog, one that stays away does'
   }
 });
 
+test('a refusal, which is not tried again, brings up the dialog at once, or when the chat closes', async () => {
+  for (const chat of [false, true]) {
+    let up = true;
+    const d = app({ api: async () => { if (!up) throw refused; return { running: [], projects: [] }; } });
+    d.context.checkAgent = () => {};
+    await d.poll();
+    if (chat) d.context.openChat('cdash-new', 'New');
+    up = false;
+    await d.context.refresh();
+    await d.settle();
+    assert.deepEqual([d.dialog.open, d.timers.size], [!chat, 0], 'halted: no second failure would come');
+    if (chat) d.context.closeChat();
+    await d.settle();
+    assert.equal(d.dialog.open, true);
+  }
+});
+
 test('when the network returns the socket is dialled anew, even one that still looks open', async () => {
   let calls = 0;
   const d = dashboard({}, { api: async () => { calls++; return { running: [], projects: [] }; } });
