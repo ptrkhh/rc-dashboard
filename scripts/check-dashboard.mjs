@@ -69,6 +69,14 @@ const DAYS = {
   old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined },
 };
 
+// 14 projects, the first one used last. These wait, one of them twice, and at both ends of the tabs.
+const MANY = [...NAMES, 'newsletter', 'staff-tools', 'old-website', 'press-kit', 'handbook', 'status-page', 'a-name-too-long-for-its-tab'];
+const WAIT = { 'storefront': 1, 'api-gateway': 2, 'infra': 1, 'newsletter': 1, 'handbook': 3, 'a-name-too-long-for-its-tab': 1 };
+const many = (names = MANY, waits = WAIT) => day(names.flatMap((name, i) => [
+  ...Array.from({ length: waits[name] || 0 }, (_, n) => ask(name, `Question ${n + 1}`, i * 9 + n + 1, 'Should I go on with the second part?', { need: 'reply' })),
+  run(name, 'Checkout', 'working', i * 9 + 5),
+]));
+
 /* ---------- The page, answered from here ---------- */
 const limit = setTimeout(() => { console.log('FAIL took over a minute'); process.exit(1); }, 58_000);
 const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
@@ -105,9 +113,9 @@ function socket(ws, page) {
 }
 
 /* A page of its own context. `page.data` is what the agent answers; `says()` has it say that something changed. */
-async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', data = DAYS.usual } = {}) {
+async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', data = DAYS.usual, calm = false } = {}) {
   const phone = width < 700;
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
   Object.assign(page, { data, posts: [], asked: [], live: [], errors: [] });
   page.setDefaultTimeout(8_000);
@@ -152,6 +160,24 @@ const tab = (page, name) => page.locator('#tabs button', { hasText: name });
 const row = (page, name) => page.locator(`#home [data-chat="${name}"]`);
 const place = page => page.locator('#home').evaluate(e => Math.round(e.scrollTop));
 const chosen = page => page.locator('#tabs [aria-selected="true"]').innerText();
+// An answer of the agent, without the wait for it.
+const news = (page, data) => { page.data = data; return page.evaluate(d => window.cdashHome.update(d), data); };
+const names = page => page.locator('#tabs [data-project]').evaluateAll(all => all.map(b => b.dataset.project.slice(6)));
+/* What the tabs say of who waits: the number on All, the sessions of the dots in sight, and the pointers. */
+const waiting = page => page.evaluate(waits => {
+  const seen = dot => { const r = dot.getBoundingClientRect(), x = (r.left + r.right) / 2; return x > 0 && x < innerWidth && dot.closest('button').contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)); };
+  const all = [...document.querySelectorAll('#tabs .h-dot')], name = dot => dot.closest('button').dataset.project.slice(6), dots = all.filter(seen).map(name);
+  const { left, width } = document.querySelector('#tabs').getBoundingClientRect(), onLeft = dot => dot.getBoundingClientRect().left < left + width / 2, unseen = all.filter(dot => !seen(dot));
+  const nearest = { left: unseen.filter(onLeft).map(name).at(-1), right: unseen.filter(dot => !onLeft(dot)).map(name)[0] };
+  const pointer = side => { const b = document.querySelector(`[data-edge="${side}"]`); return b?.checkVisibility() ? Number(b.innerText) : 0; };
+  return { all: Number(document.querySelector('#tabs .h-count').innerText), dots, seen: dots.reduce((n, name) => n + waits[name], 0), left: pointer('left'), right: pointer('right'), nearest };
+}, WAIT);
+// Resolves with the place of the tabs when they have stood still for some frames: few after a jump, more where a smooth scroll may start.
+const rested = (page, frames = 8) => page.evaluate(frames => new Promise(done => {
+  const tabs = document.querySelector('#tabs');
+  let at, same = 0;
+  requestAnimationFrame(function look() { same = tabs.scrollLeft === at ? same + 1 : 0; at = tabs.scrollLeft; if (same >= frames) done(at); else requestAnimationFrame(look); });
+}), frames);
 const shut = (page, what) => until(() => page.locator('#chat').isVisible(), false, `${what}: the chat is closed`);
 
 /* ---------- Checks ---------- */
@@ -373,6 +399,17 @@ async function details() {
     await page.locator(`#home ${on}`).first().hover();
     assert.equal(await color(`#home ${on} ${muted}`), text, `${muted} on a hovered ${on}`);
   }
+  for (const theme of ['light', 'dark']) {
+    const busy = await open(1280, { theme, data: DAYS.waiting }), more = busy.locator('#home [data-more="needs"]');
+    await more.hover();
+    const contrast = await more.evaluate(e => {
+      const rgb = c => c.match(/[\d.]+/g).map(Number), on = getComputedStyle(e), under = rgb(getComputedStyle(document.querySelector('.app')).backgroundColor), [r, g, b, a = 1] = rgb(on.backgroundColor);
+      const light = c => { const [x, y, z] = c.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * x + 0.7152 * y + 0.0722 * z + 0.05; };
+      const two = [light(rgb(on.color).slice(0, 3)), light([r, g, b].map((v, i) => v * a + under[i] * (1 - a)))];
+      return Math.max(...two) / Math.min(...two);
+    });
+    assert.ok(contrast >= 4.5, `"4 more" under the mouse, ${theme}: ${contrast.toFixed(2)}`);
+  }
   await page.locator('#home').evaluate(e => { e.scrollTop = 0; });
   await page.evaluate(() => window.cdashOpenChat('api-gateway-missing-binaries'));
   await page.locator('#chat').waitFor();
@@ -382,6 +419,169 @@ async function details() {
   await until(() => key(page), 'session:api-gateway-missing-binaries', 'the × gives the focus to the row');
   await page.locator('#home [data-project="/proj/api-gateway"]').press('Enter');
   await until(() => page.evaluate(() => document.activeElement.matches('#tabs [aria-selected="true"]')), true, 'a project gives it to its tab');
+}
+
+/* 14 projects do not fit: who waits out of sight is counted at the edge, and a tap there goes to the nearest. */
+async function pointers(width) {
+  const page = await open(width, { data: many() }), strip = page.locator('#tabs'), pointer = side => page.locator(`[data-edge="${side}"]`);
+  const adds = async what => { const w = await waiting(page); assert.equal(w.left + w.seen + w.right, w.all, `${what}: ${JSON.stringify(w)}`); return w; };
+  await until(async () => (await adds('at the start')).right > 0, true, 'some wait on the right');
+  assert.equal((await waiting(page)).left, 0);
+  const end = await strip.evaluate(e => e.scrollWidth - e.clientWidth);
+  assert.ok(end > 0, 'they do not fit');
+  for (let x = 0; x <= end; x += 61) {
+    await strip.evaluate((e, left) => e.scrollTo({ left, behavior: 'instant' }), x);
+    await rested(page, 2);
+    await adds(`scrolled by ${x}`);
+  }
+  await strip.evaluate(e => e.scrollTo({ left: e.scrollWidth, behavior: 'instant' }));
+  await rested(page);
+  assert.equal((await adds('at the end')).right, 0, 'the last one is in sight');
+  assert.ok((await page.locator('#tabs [data-all]').boundingBox()).x < 0, 'All has gone with the others');
+
+  await strip.evaluate(e => e.scrollTo({ left: 300, behavior: 'instant' }));
+  await rested(page);
+  for (const side of ['right', 'left']) {
+    for (let count; (count = (await waiting(page))[side]);) {
+      const { width: w, height: h } = await pointer(side).boundingBox(), pill = await pointer(side).locator('span').boundingBox();
+      assert.ok(w >= 44 && h >= 44 && Math.round(pill.height) === 28, `${side}: ${w} × ${h}, the pill ${pill.height}`);
+      assert.equal(await pointer(side).getAttribute('aria-label'), `${count} more waiting on the ${side}`);
+      const nearest = (await waiting(page)).nearest[side];
+      await pointer(side).click();
+      await rested(page);
+      const now = await adds(`after a tap on the ${side}`);
+      assert.ok(now.dots.includes(nearest) && now[side] < count, `${side}: ${nearest} is in sight: ${JSON.stringify(now)}`);
+    }
+  }
+  assert.deepEqual([await chosen(page), await page.locator('#chat').isVisible(), page.errors], ['All\n9', false, []], 'and nothing was opened');
+  const before = JSON.stringify(await waiting(page));
+  await page.setViewportSize({ width: width + 260, height: 844 });
+  await rested(page, 2);
+  assert.notEqual(JSON.stringify(await adds('in a wider window')), before);
+}
+
+/* The open tab stands in the middle, or as near to it as the ends allow, with no pointer over it. */
+async function middle(width) {
+  const page = await open(width, { data: many() }), selected = page.locator('#tabs [aria-selected="true"]');
+  const centred = async what => {
+    await rested(page);
+    const { off, atEnd, clear } = await selected.evaluate(b => {
+      const tabs = b.parentElement, t = tabs.getBoundingClientRect(), r = b.getBoundingClientRect(), name = b.querySelector('span').getBoundingClientRect();
+      const hits = [name.left + 1, name.right - 1].map(x => b.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)));
+      return { off: Math.abs((r.left + r.right - t.left - t.right) / 2), atEnd: tabs.scrollLeft <= 0 || tabs.scrollLeft >= tabs.scrollWidth - tabs.clientWidth - 1, clear: hits.every(Boolean) };
+    });
+    assert.ok((off <= 1 || atEnd) && clear, `${what}: ${off} px beside the middle, ${clear ? 'clear' : 'covered'}`);
+  };
+  await page.locator('#tabs [data-project="/proj/docs-site"]').evaluate(b => b.click());
+  await centred('from the tabs');
+  await page.goBack();
+  await centred('All');
+  for (const name of ['old-website', 'a-name-too-long-for-its-tab', 'api-gateway']) {
+    await page.locator(`#home .h-project [data-project="/proj/${name}"]`).click();
+    await centred(`from the heading of ${name}`);
+    await page.goBack();
+  }
+  await page.locator('#home .h-project [data-project="/proj/old-website"]').click();
+  await rested(page);
+  await page.locator('#tabs').evaluate(e => e.scrollTo({ left: 0, behavior: 'instant' }));
+  await page.mouse.move(5, 5);
+  await news(page, many(MANY.toReversed()));
+  await until(async () => (await names(page))[0], MANY.at(-1), 'the new order');
+  assert.equal(await page.locator('#tabs').evaluate(e => e.scrollLeft), 0, 'a repaint leaves it where the user put it');
+}
+
+async function arrows() {
+  const page = await open(390, { data: many() }), focused = () => page.evaluate(() => (document.activeElement.dataset.project ?? 'All').replace('/proj/', ''));
+  await page.locator('#tabs [data-all]').focus();
+  for (const [key, want] of [['ArrowRight', MANY[0]], ['ArrowRight', MANY[1]], ['ArrowLeft', MANY[0]], ['End', MANY.at(-1)], ['Home', 'All'], ['End', MANY.at(-1)], ['ArrowLeft', MANY.at(-2)]]) {
+    await page.keyboard.press(key);
+    assert.equal(await focused(), want, key);
+    await rested(page);
+    assert.ok(await page.evaluate(() => { const b = document.activeElement, r = b.querySelector('span')?.getBoundingClientRect() ?? b.getBoundingClientRect(); return [r.left + 1, r.right - 1].every(x => b.contains(document.elementFromPoint(x, r.top + 5))); }), `${key}: ${want} is in sight`);
+  }
+  assert.equal(await chosen(page), 'All\n9', 'nothing is opened yet');
+  await page.keyboard.press('Enter');
+  await until(() => chosen(page), MANY.at(-2), 'Enter opens it');
+  assert.equal(await focused(), MANY.at(-2));
+}
+
+/* Tabs slide to a new place in 260 ms. With reduced motion everything is there at once. */
+async function motion() {
+  const page = await open(1280, { data: many() }), calm = await open(1280, { data: many(), calm: true });
+  const moved = [...MANY.slice(3), ...MANY.slice(0, 3)];
+  const sliding = p => p.evaluate(() => document.querySelector('#tabs').getAnimations({ subtree: true }).map(a => a.effect.getTiming()).map(t => `${t.duration} ${t.easing}`));
+  for (const p of [page, calm]) assert.deepEqual(await sliding(p), [], 'not on the first paint');
+  const x = p => p.locator('#tabs [data-project="/proj/infra"]').evaluate(b => b.getBoundingClientRect().left);
+  const was = await x(page);
+  const slid = await page.evaluate(d => { window.cdashHome.update(d); const all = document.querySelector('#tabs').getAnimations({ subtree: true }); return { from: document.querySelector('#tabs [data-project="/proj/infra"]').getBoundingClientRect().left, how: all.map(a => `${a.effect.getTiming().duration} ${a.effect.getTiming().easing}`) }; }, many(moved));
+  assert.deepEqual([Math.round(slid.from), slid.how.length, slid.how[0]], [Math.round(was), MANY.length, '260 cubic-bezier(0.2, 0.8, 0.2, 1)'], 'each starts where it was');
+  await until(() => sliding(page).then(a => a.length), 0, 'and it is over');
+  await until(async () => { const w = await waiting(page); return w.left + w.seen + w.right === w.all; }, true, 'the pointers know it');
+  await news(calm, many(moved));
+  assert.deepEqual([await sliding(calm), await names(calm)], [[], moved], 'reduced motion');
+  await calm.locator('[data-edge="right"]').click();
+  const at = await calm.locator('#tabs').evaluate(e => e.scrollLeft);
+  assert.ok(at > 0 && await rested(calm) === at, 'and no smooth scroll');
+}
+
+/* A real finger: updates land in its scroll and in its tap, and wait. */
+async function finger() {
+  const page = await open(390, { data: many() }), cdp = await page.context().newCDPSession(page), moved = [...MANY.slice(5), ...MANY.slice(0, 5)];
+  const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const left = () => page.locator('#tabs').evaluate(e => Math.round(e.scrollLeft)), y = await page.locator('#tabs').boundingBox().then(b => b.y + 24);
+  await touch('touchStart', 220, y);
+  for (let x = 210; x > 60; x -= 10) {
+    await touch('touchMove', x, y);
+    if (x === 150) await news(page, many(moved));
+  }
+  const held = await left();
+  assert.ok(held > 100, `the tabs follow the finger: ${held}`);
+  assert.deepEqual(await names(page), MANY, 'and nothing changes under it');
+  await touch('touchEnd');
+  await until(async () => (await names(page)).join(), moved.join(), 'the order catches up by itself');
+  assert.ok(await left() >= held, 'the tabs stay where the finger left them');
+
+  const row = page.locator('#home .h-row').first(), box = await row.boundingBox(), session = await row.getAttribute('data-chat');
+  await touch('touchStart', box.x + 60, box.y + 20);
+  await news(page, many());
+  assert.equal(await row.getAttribute('data-chat'), session, 'nothing is painted under the finger');
+  await touch('touchEnd');
+  await page.locator('#chat').waitFor();
+  assert.equal(await page.evaluate(() => window.cdashHome.where().chat), session, 'the row that was touched');
+  await until(async () => (await names(page)).join(), MANY.join(), 'the update follows');
+
+  const ring = () => page.evaluate(() => [document.activeElement.dataset.key, getComputedStyle(document.activeElement).outlineStyle]);
+  await page.locator('#chat-input').tap();
+  await page.keyboard.type('a key pressed makes later focus visible');
+  await page.goBack();
+  await shut(page, 'Back');
+  assert.deepEqual(await ring(), [`session:${session}`, 'none'], 'the focus is back, without a ring');
+  await news(page, many(moved));
+  assert.equal((await ring())[1], 'none', 'also after a repaint');
+  await page.keyboard.press('Shift');
+  assert.equal((await ring())[1], 'solid', 'a keyboard brings the ring back');
+  await page.locator('#find-open').tap();
+  await page.keyboard.type('draft');
+  await page.goBack();
+  await until(async () => (await ring()).join(), ',none', 'nor on the button of the search');
+}
+
+/* The mouse: what it rests on keeps its place. */
+async function resting() {
+  const page = await open(1280, { data: many() }), moved = MANY.toReversed();
+  for (const part of ['#tabs', '#home']) {
+    await news(page, many());
+    await until(async () => (await names(page)).join(), MANY.join(), 'the usual order');
+    const { x, y } = await page.locator(part).boundingBox();
+    await page.mouse.move(x + 200, y + 20);
+    await news(page, many(moved, { ...WAIT, playground: 1 }));
+    assert.equal(await page.locator('#tabs .h-count').innerText(), '9', `${part}: nothing while it moves`);
+    await until(() => page.locator('#tabs .h-count').innerText(), '10', `${part}: then the update`);
+    assert.deepEqual(await names(page), MANY, `${part}: in the old order`);
+    await page.mouse.move(5, 5);
+    await until(async () => (await names(page)).join(), moved.join(), `${part}: the mouse has left`);
+  }
+  assert.deepEqual(page.errors, []);
 }
 
 /* A session that ends takes its chat with it, and the arcs go on turning in step through a repaint. */
@@ -441,6 +641,14 @@ const checks = [
   ['a notched phone held sideways', sideways],
   ['with Remote Control off a row still opens its claude.ai session', remoteOff],
   ['focus, sizes and contrast', details],
+  ...[320, 390, 720].flatMap(width => [
+    [`the pointers and the dots add up to All at ${width} px`, () => pointers(width)],
+    [`the open tab stands in the middle at ${width} px`, () => middle(width)],
+  ]),
+  ['arrow keys walk the tabs', arrows],
+  ['tabs slide to a new place, or jump', motion],
+  ['updates wait for a finger that scrolls or taps', finger],
+  ['the order waits for a mouse that rests', resting],
   ['a session that ends closes its chat; the arcs turn in step', changes],
   ['search, new session, logs, servers', tools],
 ];

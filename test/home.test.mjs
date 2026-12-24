@@ -10,12 +10,13 @@ const run = (name, project = 'storefront', more) => ({ name, sid: `sid-${name}`,
 const listOf = (running, more) => ({ running, pinned: [], resumable: [], projects: [{ dir: '/proj/docs-site', ts: min(9999) }], ...more });
 
 /* As much of a document as the page needs. Setting innerHTML makes real elements of the markup,
-   drops the focus of what was there and scrolls to the top, as a browser may. */
+   drops the focus of what was there and scrolls to the top, as a browser may. Every element is 100 px wide
+   and stands beside the one before it. */
 function fakeDocument() {
-  const doc = { activeElement: null };
+  const doc = { activeElement: null, hidden: false }, nodes = {};
   class Element {
     constructor(tag, attrs = {}) {
-      Object.assign(this, { tag, attrs, children: [], parentElement: null, on: {}, scrollTop: 0, scrollLeft: 0, value: '', writes: 0, seen: 0 });
+      Object.assign(this, { tag, attrs, children: [], parentElement: null, on: {}, scrollTop: 0, scrollLeft: 0, value: '', writes: 0, seen: 0, slid: [], scrolled: [] });
       this.dataset = new Proxy({}, { get: (_, k) => attrs[`data-${k}`] });
       const classes = new Set((attrs.class || '').split(' '));
       this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) };
@@ -25,8 +26,9 @@ function fakeDocument() {
     get text() { return this.children.map(c => c.text ?? c).join(''); }
     get innerHTML() { return this.html; }
     set innerHTML(html) {
-      this.writes++; this.html = html; this.children = []; this.scrollTop = this.scrollLeft = 0;
       if (this.contains(doc.activeElement)) doc.activeElement = doc.body;
+      for (const c of this.children) if (c.tag) c.parentElement = null;
+      this.writes++; this.html = html; this.children = []; this.scrollTop = this.scrollLeft = 0;
       let at = this;
       for (const [, close, tag, attrs, alone, text] of html.matchAll(/<(\/?)([a-z][a-z0-9]*)((?: [a-z-]+(?:="[^"]*")?)*)(\/?)>|([^<]+)/gi)) {
         if (text) at.children.push(text);
@@ -39,37 +41,48 @@ function fakeDocument() {
       }
     }
     contains(e) { for (; e; e = e.parentElement) if (e === this) return true; return false; }
-    matches(selector) { return selector.split(',').some(one => { const [, tag, rest] = /^\s*([a-z]*)(.*)$/.exec(one); return (!tag || tag === this.tag) && [...rest.matchAll(/\[([a-z-]+)(?:="([^"]*)")?\]/g)].every(([, k, v]) => k in this.attrs && (v === undefined || this.attrs[k] === v)); }); }
+    matches(selector) { return selector.split(',').some(one => { const [, tag, rest] = /^\s*([a-z]*)(.*)$/.exec(one); return (!tag || tag === this.tag) && [...rest.matchAll(/\.([a-z-]+)/g)].every(([, c]) => this.classList.contains(c)) && [...rest.matchAll(/\[([a-z-]+)(?:="([^"]*)")?\]/g)].every(([, k, v]) => k in this.attrs && (v === undefined || this.attrs[k] === v)); }); }
     closest(selector) { for (let e = this; e?.tag; e = e.parentElement) if (e.matches(selector)) return e; return null; }
     querySelectorAll(selector) { return this.children.flatMap(c => c.tag ? [...(c.matches(selector) ? [c] : []), ...c.querySelectorAll(selector)] : []); }
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
-    addEventListener(type, f) { (this.on[type] ||= []).push(f); }
-    dispatch(type, more) { const event = { type, target: this, preventDefault() {}, ...more }; for (let e = this; e; e = e.parentElement) for (const f of e.on[type] || []) f(event); }
+    addEventListener(type, f) { if (!this.on[type]?.includes(f)) (this.on[type] ||= []).push(f); }
+    dispatch(type, more) { const event = { type, target: this, preventDefault() {}, ...more }; for (let e = this; e; e = e.parentElement) for (const f of e.on[type] || []) f(event); doc.window(event); }
     click() { this.dispatch('click'); }
     focus() { doc.activeElement = this; }
     scrollIntoView() { this.seen++; }
     getAnimations() { return this.turning ?? []; }
+    get isConnected() { let e = this; while (e.parentElement) e = e.parentElement; return Object.values(nodes).includes(e); }
+    get offsetWidth() { return 100; }
+    get clientWidth() { return 300; }
+    get offsetLeft() { return 100 * Math.max(0, this.parentElement?.children.filter(c => c.tag).indexOf(this) ?? 0); }
+    getBoundingClientRect() { const left = this.offsetLeft - (this.parentElement?.scrollLeft ?? 0); return { left, right: left + 100 }; }
+    scrollTo({ left, behavior }) { this.scrollLeft = Math.max(0, left); this.scrolled.push([this.scrollLeft, behavior]); }
+    animate(frames, timing) { this.slid.push([frames[0].transform, timing.duration, timing.easing]); return {}; }
   }
-  const nodes = {};
   doc.body = new Element('body');
   doc.querySelector = selector => nodes[selector] ||= new Element('div');
+  doc.querySelector('#tabs').parentElement = doc.querySelector('#edges').parentElement = doc.querySelector('.tabs-wrap');
   return { doc, $: doc.querySelector, nodes };
 }
 
-function open({ entries = [null], unsaved = () => false } = {}) {
-  const { doc, $ } = fakeDocument(), listeners = [], intervals = [], calls = [];
+function open({ entries = [null], unsaved = () => false, calm = false } = {}) {
+  const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map();
   let now = NOW;
   let at = entries.length - 1;
+  const fire = (type, e = {}) => { for (const f of listeners[type] || []) f(e); };
   const history = {
     get state() { return entries[at]; },
     pushState(s) { entries.splice(++at, Infinity, s); },
     replaceState(s) { entries[at] = s; },
-    go(by) { queueMicrotask(() => { at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); for (const f of listeners) f({}); }); },
+    go(by) { queueMicrotask(() => { at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); fire('popstate'); }); },
     back() { this.go(-1); },
   };
+  doc.window = e => fire(e.type, e);
   const context = {
     document: doc, history, queueMicrotask,
-    addEventListener: (type, f) => { assert.equal(type, 'popstate'); listeners.push(f); },
+    addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
+    performance: { now: () => now - NOW }, matchMedia: () => ({ matches: calm }), requestAnimationFrame() {}, ResizeObserver: class { observe() {} },
+    setTimeout: (f, ms) => { const id = Symbol(); timers.set(id, [now + ms, f]); return id; }, clearTimeout: id => timers.delete(id),
     setInterval: (f, ms) => intervals.push([f, ms]),
     Date: class extends Date { static now() { return now; } },
   };
@@ -83,7 +96,15 @@ function open({ entries = [null], unsaved = () => false } = {}) {
   return {
     home, $, doc, list, calls, history, intervals,
     slides: f => { slide = f; },
-    pass: ms => { now += ms; },
+    // Time goes by, and the timers that are due run.
+    pass: ms => {
+      for (const end = now + ms; ;) {
+        const [id, [due, f]] = [...timers].sort(([, a], [, b]) => a[0] - b[0])[0] ?? [null, [Infinity]];
+        if (due > end) { now = end; return; }
+        timers.delete(id); now = Math.max(now, due); f();
+      }
+    },
+    timers, fire,
     depth: () => at, entries,
     back: async () => { history.back(); await new Promise(setImmediate); },
     settled: () => new Promise(setImmediate),
@@ -428,6 +449,7 @@ test('the search field takes the place of the tabs, and Back or its button ends 
   p.tab('storefront');
   p.$('#find-open').click();
   assert.deepEqual([shown(), p.doc.activeElement, p.depth()], [[true, false], p.$('#search'), 2]);
+  p.pass(200);
   const answer = listOf([run('checkout'), run('limits', 'api-gateway', { matched: true })], { query: 'limit', pinned: [{ sid: 'p', dir: '/proj/infra', ts: min(99), prompts: [] }] });
   p.home.update(answer);
   assert.ok(p.find('data-chat="limits"') && !p.find('data-chat="checkout"') && !p.find('data-past="p"'));
@@ -460,4 +482,247 @@ test('a search without a match says so, and so does an agent that cannot search'
   p.home.update({ ...usual(), unsearched: true });
   assert.match(p.list.text, /^This agent can't search yet\. Update it to search\./);
   assert.ok(p.find('data-chat="checkout"'));
+});
+
+/* ---------- Under a finger or the mouse ---------- */
+const PROJECTS = ['storefront', 'api-gateway', 'mobile-app', 'infra'];
+// One session in each project, the first one used last; `more` is what is special about one.
+const used = (names, more = {}) => listOf(names.map((name, i) => run(`s-${name}`, name, { since: min(i + 1), ...more[name] })));
+const tabsOf = p => p.$('#tabs').querySelectorAll('[data-project]').map(b => b.dataset.project.slice(6));
+const headsOf = p => p.list.querySelectorAll('[data-project]').map(b => b.dataset.project.slice(6)).filter(name => name !== 'docs-site');
+const mouse = (e, type, more) => e.dispatch(type, { pointerType: 'mouse', button: 0, buttons: 0, ...more });
+const finger = (e, type) => e.dispatch(type, { targetTouches: type === 'touchstart' ? [{}] : [] });
+const NEWS = used(['infra', 'mobile-app', 'storefront', 'api-gateway']), NEWS_ORDER = ['infra', 'mobile-app', 'storefront', 'api-gateway'];
+
+test('the order waits as long as the mouse rests on the tabs or the list, and catches up when it leaves', () => {
+  for (const part of ['.tabs-wrap', '#home']) {
+    const p = open();
+    p.home.update(used(PROJECTS));
+    assert.deepEqual([tabsOf(p), headsOf(p)], [PROJECTS, PROJECTS]);
+    mouse(p.$(part), 'pointerenter'); mouse(p.$(part), 'pointermove');
+    p.pass(60000);
+    p.home.update(used(['new', ...NEWS_ORDER], { infra: { state: 'needs', need: 'reply', needText: 'Go on?' } }));
+    assert.deepEqual(tabsOf(p), [...PROJECTS, 'new'], `${part}: a new one stands behind them`);
+    assert.deepEqual(headsOf(p), ['storefront', 'api-gateway', 'mobile-app', 'new'], 'infra only waits');
+    assert.ok(p.$('#tabs').querySelector('.h-dot'), 'the rest is painted');
+    mouse(p.$(part), 'pointerleave');
+    p.pass(1000);
+    assert.deepEqual([tabsOf(p), headsOf(p)], [['new', ...NEWS_ORDER], ['new', 'mobile-app', 'storefront', 'api-gateway']], part);
+  }
+});
+test('a finger is no mouse: the order catches up when it is up and the scrolling is over', () => {
+  const p = open(), row = () => p.find('data-chat="s-storefront"');
+  p.home.update(used(PROJECTS));
+  row().dispatch('pointerenter', { pointerType: 'touch' }); row().dispatch('pointermove', { pointerType: 'touch' });
+  finger(row(), 'touchstart');
+  p.home.update(NEWS);
+  for (let i = 0; i < 9; i++) { p.pass(100); p.list.dispatch('scroll'); }
+  finger(row(), 'touchend');
+  for (let i = 0; i < 9; i++) { p.pass(100); p.list.dispatch('scroll'); }
+  assert.deepEqual(tabsOf(p), PROJECTS, 'it glides on');
+  p.pass(1000);
+  assert.deepEqual([tabsOf(p), headsOf(p), p.timers.size], [NEWS_ORDER, NEWS_ORDER, 0]);
+});
+test('a tab tapped while an update waits is painted at once, and the others move after it', () => {
+  const p = open(), tab = p.$('#tabs'), infra = () => tab.querySelector('[data-project="/proj/infra"]');
+  p.home.update(used(PROJECTS));
+  finger(infra(), 'touchstart');
+  p.home.update(used(['mobile-app', 'storefront', 'api-gateway', 'infra']));
+  finger(infra(), 'touchend'); infra().click();
+  assert.deepEqual([infra().attrs['aria-selected'], tabsOf(p)], ['true', PROJECTS]);
+  p.pass(1000);
+  assert.deepEqual(tabsOf(p), ['mobile-app', 'storefront', 'api-gateway', 'infra']);
+});
+test('nothing is painted under a finger, a button, a moving mouse or a scroll; the update lands by itself after it', () => {
+  for (const [what, begin, end, ms] of [
+    ['a finger on the list', p => finger(p.find('data-chat="s-infra"'), 'touchstart'), p => finger(p.find('data-chat="s-infra"'), 'touchend')],
+    ['a finger on the tabs', p => finger(p.$('#tabs').querySelector('[data-all]'), 'touchstart'), p => finger(p.$('#tabs').querySelector('[data-all]'), 'touchcancel')],
+    ['a finger on a pointer', p => finger(p.$('#edges'), 'touchstart'), p => finger(p.$('#edges'), 'touchend')],
+    ['a button', p => mouse(p.list, 'pointerdown', { buttons: 1 }), p => mouse(p.doc.body, 'pointerup')],
+    ['a mouse', p => mouse(p.list, 'pointermove'), () => {}, 900],
+    ['the list scrolls', p => p.list.dispatch('scroll'), () => {}, 150],
+    ['the tabs scroll', p => p.$('#tabs').dispatch('scroll'), () => {}, 150],
+  ]) {
+    const p = open(), writes = () => [p.list.writes, p.$('#tabs').writes];
+    p.home.update(used(PROJECTS));
+    const before = writes();
+    begin(p);
+    p.home.update(NEWS); p.home.update(NEWS);
+    p.intervals[0][0]();
+    p.pass(ms ?? 5000);
+    assert.deepEqual(writes(), before, `${what}: nothing yet`);
+    assert.ok(p.timers.size <= 1, `${what}: ${p.timers.size} timers`);
+    end(p);
+    p.pass(1000);
+    assert.match(p.find('data-chat="s-infra"').text, /1m$/, `${what}: then the update`);
+    assert.equal(p.timers.size, 0, `${what}: and no timer after it`);
+  }
+});
+test('a tap or click that began before an update opens the row it began on', () => {
+  for (const [down, up] of [[e => finger(e, 'touchstart'), e => finger(e, 'touchend')], [e => mouse(e, 'pointerdown', { buttons: 1 }), e => mouse(e, 'pointerup')]]) {
+    const p = open();
+    p.home.update(used(PROJECTS));
+    const row = p.list.querySelectorAll('[data-chat]')[0];
+    down(row);
+    p.home.update(NEWS);
+    p.pass(3000);
+    up(row);
+    p.pass(50); // the click may come a little later
+    assert.ok(row.isConnected);
+    row.click();
+    assert.deepEqual(p.calls, [['openChat', 's-storefront']]);
+  }
+});
+test('a session or project that is gone in the waiting update still answers the tap', () => {
+  const p = open();
+  p.home.update(listOf([run('shell', 'infra', { provider: 'terminal', chat: false, displayName: 'Terminal' }), run('checkout', 'storefront', { browser: true })]));
+  mouse(p.list, 'pointermove');
+  p.home.update(listOf([]));
+  p.tap('data-term="shell"'); p.tap('data-web="checkout"');
+  assert.deepEqual(p.calls, [['openTerm', 'shell', 'Terminal'], ['openBrowser', 'checkout', 'storefront']]);
+});
+test('a chat whose session ended closes once nothing moves, also one tapped after it ended', async () => {
+  const p = open();
+  p.home.update(usual());
+  const row = p.find('data-chat="checkout"');
+  finger(row, 'touchstart');
+  p.home.update(listOf([run('guest')]));
+  finger(row, 'touchend'); row.click();
+  assert.deepEqual([p.where(), p.calls], [at(null, 'checkout'), [['openChat', 'checkout']]]);
+  p.pass(1000);
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth(), p.calls.slice(1)], [ALL, 0, [['closeChat'], ['toast', 'This session has ended.']]]);
+});
+test('a session started again under its old name is not taken for ended before the next answer', () => {
+  const p = open();
+  p.home.update(usual());
+  p.home.update(listOf([run('guest')]));
+  p.home.go({ chat: 'checkout' });
+  mouse(p.list, 'pointerenter'); mouse(p.list, 'pointerleave');
+  p.intervals[0][0]();
+  assert.equal(p.where().chat, 'checkout');
+});
+test('nothing stays down for ever', () => {
+  for (const [what, end] of [
+    ['a finger the browser takes over', (p, row) => { finger(row, 'touchstart'); finger(row, 'touchcancel'); }],
+    ['a finger on what has gone since', (p, row) => { finger(row, 'touchstart'); p.tab('storefront'); p.tab(null); }],
+    ['a page that was hidden', (p, row) => { finger(row, 'touchstart'); mouse(p.list, 'pointerenter'); mouse(row, 'pointerdown', { buttons: 1 }); p.doc.hidden = true; p.fire('visibilitychange'); }],
+    ['a window that lost the focus', (p, row) => { finger(row, 'touchstart'); mouse(row, 'pointerdown', { buttons: 1 }); p.fire('blur'); }],
+    ['a button let go where nobody saw it', (p, row) => { mouse(row, 'pointerdown', { buttons: 1 }); mouse(p.doc.body, 'pointermove'); }],
+    ['a dragged link', (p, row) => { mouse(row, 'pointerdown', { buttons: 1 }); mouse(row, 'pointercancel'); }],
+    ['the right button, whose menu swallows the rest', (p, row) => mouse(row, 'pointerdown', { button: 2, buttons: 2 })],
+  ]) {
+    const p = open();
+    p.home.update(used(PROJECTS));
+    end(p, p.find('data-chat="s-storefront"'));
+    p.home.update(NEWS);
+    p.pass(1000);
+    assert.deepEqual(tabsOf(p), NEWS_ORDER, what);
+  }
+});
+test('what the user does is painted at once, with the order as it was', () => {
+  const p = open(), quiet = ['a', 'b', 'c', 'd', 'e'].map((d, i) => ({ dir: `/proj/${d}`, ts: min(9999 + i) }));
+  p.home.update({ ...used(PROJECTS), projects: quiet });
+  mouse(p.list, 'pointerenter'); mouse(p.list, 'pointermove');
+  p.home.update({ ...NEWS, projects: quiet });
+  p.tap('data-more="quiet"');
+  assert.equal(p.find('data-more="quiet"').text, 'Show fewer');
+  p.tab('infra');
+  assert.deepEqual([p.$('#tabs').querySelector('[aria-selected="true"]').dataset.project, tabsOf(p)], ['/proj/infra', PROJECTS]);
+  assert.match(p.list.text, /^ \/proj\/infra/);
+});
+test('the open project keeps its place, also answered or ended, until another one is opened', () => {
+  const p = open(), waits = { state: 'needs', need: 'reply', needText: 'Go on?' };
+  p.home.update(used(PROJECTS, { 'mobile-app': waits }));
+  p.tab('mobile-app');
+  p.pass(200); // it glides to the middle
+  p.home.update(used(['infra', 'storefront', 'api-gateway', 'mobile-app'], { 'mobile-app': waits }));
+  assert.deepEqual(tabsOf(p), ['infra', 'storefront', 'mobile-app', 'api-gateway'], 'third, as before');
+  p.home.update(used(['mobile-app', 'infra', 'storefront', 'api-gateway']));
+  assert.deepEqual(tabsOf(p), ['infra', 'storefront', 'mobile-app', 'api-gateway'], 'answered');
+  p.home.update(used(['infra', 'storefront', 'api-gateway']));
+  assert.deepEqual(tabsOf(p), ['infra', 'storefront', 'mobile-app', 'api-gateway'], 'its last session ended');
+  p.home.update(used(['mobile-app', 'infra', 'storefront', 'api-gateway']));
+  p.tab('storefront');
+  assert.deepEqual(tabsOf(p), ['mobile-app', 'storefront', 'infra', 'api-gateway'], 'left: it moves, and the other one, second, stays');
+});
+test('a search leaves the places of the tabs alone', () => {
+  const p = open();
+  p.home.update(used(PROJECTS));
+  mouse(p.list, 'pointerenter');
+  p.$('#find-open').click();
+  p.home.update({ ...used(['infra', 'storefront'], { infra: { matched: true } }), query: 'inf' });
+  assert.deepEqual(headsOf(p), ['infra']);
+  p.$('#search-clear').click();
+  p.home.update(NEWS);
+  assert.deepEqual(tabsOf(p), PROJECTS);
+});
+
+/* ---------- The tabs ---------- */
+const slid = p => Object.fromEntries(p.$('#tabs').querySelectorAll('[data-project]').filter(b => b.slid.length).map(b => [b.dataset.project.slice(6), b.slid]));
+test('a tab that changed place slides there from its old one', () => {
+  const p = open(), to = x => [[`translateX(${x}px)`, 260, 'cubic-bezier(.2,.8,.2,1)']];
+  p.home.update(used(PROJECTS));
+  assert.deepEqual(slid(p), {}, 'not on the first paint');
+  p.home.update(used(['mobile-app', 'new', 'storefront', 'api-gateway', 'infra']));
+  assert.deepEqual(slid(p), { 'mobile-app': to(200), storefront: to(-200), 'api-gateway': to(-200), infra: to(-100) }, 'a new one is just there');
+  p.tab('infra');
+  p.pass(200);
+  p.home.update(used(['new', 'mobile-app', 'storefront', 'api-gateway', 'infra']));
+  assert.deepEqual(Object.keys(slid(p)), ['new', 'mobile-app']);
+  p.home.update(used(['infra', 'new', 'mobile-app', 'storefront', 'api-gateway']));
+  p.tab('storefront');
+  assert.deepEqual([tabsOf(p)[0], slid(p)], ['infra', {}], 'not when the user changes the tab');
+  const q = open({ calm: true });
+  q.home.update(used(PROJECTS)); q.home.update(NEWS);
+  assert.deepEqual([tabsOf(q), slid(q)], [NEWS_ORDER, {}], 'not with reduced motion');
+});
+test('the open tab goes to the middle when it is opened, and not again', async () => {
+  // 100 px each, All among them, in a strip of 300.
+  for (const [calm, how] of [[false, 'smooth'], [true, 'instant']]) {
+    const p = open({ calm }), strip = p.$('#tabs');
+    p.home.update(used(PROJECTS));
+    assert.deepEqual(strip.scrolled, [], 'All stands where it is');
+    p.tab('mobile-app');
+    const { writes } = strip;
+    p.home.update(NEWS);
+    assert.equal(strip.writes > writes, calm, 'a repaint would stop it on its way');
+    p.pass(200);
+    assert.deepEqual(strip.scrolled, [[200, how]]);
+    strip.scrollLeft = 0;
+    p.tab('mobile-app');
+    p.home.update(used(PROJECTS));
+    assert.deepEqual([strip.scrolled.length, strip.scrollLeft], [1, 0]);
+    await p.back();
+    p.tap('data-project="/proj/api-gateway"');
+    assert.deepEqual(strip.scrolled.slice(1), [[0, how], [100, how]]);
+  }
+  const p = open();
+  p.home.go({ tab: '/proj/infra' });
+  p.home.update(used(PROJECTS));
+  assert.deepEqual(p.$('#tabs').scrolled, [[300, 'instant']], 'opened before the first answer');
+  p.$('#find-open').click();
+  p.home.update({ ...used(['api-gateway'], { 'api-gateway': { matched: true } }), query: 'api' });
+  p.tap('data-project="/proj/api-gateway"');
+  assert.equal(p.$('#tabs').scrolled.length, 2, 'opened from a search');
+  p.$('#find-open').click();
+  p.home.go({ tab: '/proj/storefront' });
+  assert.equal(p.$('#tabs').scrolled.length, 2, 'behind the search');
+  p.$('#search-clear').click();
+  assert.equal(p.$('#tabs').scrolled.length, 3, 'when the search closes');
+});
+test('Left, Right, Home and End move the focus round the tabs and open nothing', () => {
+  const p = open(), focus = () => p.doc.activeElement.dataset.key, strip = p.$('#tabs');
+  let kept = 0;
+  const press = (key, more) => p.doc.activeElement.dispatch('keydown', { key, preventDefault() { kept++; }, ...more });
+  p.home.update(used(PROJECTS));
+  strip.querySelector('[data-all]').focus();
+  const went = ['ArrowRight', 'ArrowRight', 'ArrowLeft', 'End', 'ArrowRight', 'ArrowLeft', 'Home'].map(key => { press(key); return focus(); });
+  assert.deepEqual(went, ['storefront', 'api-gateway', 'storefront', 'infra', null, 'infra', null].map(name => name ? `project:/proj/${name}` : 'all'));
+  assert.equal(kept, 7);
+  for (const [key, more] of [['ArrowRight', { altKey: true }], ['ArrowLeft', { metaKey: true }], ['Enter'], ['Tab'], ['a']]) press(key, more);
+  assert.deepEqual([focus(), kept, p.where()], ['all', 7, ALL], 'Alt and Left is Back');
+  press('ArrowRight');
+  p.home.update(NEWS);
+  assert.deepEqual([focus(), strip.querySelectorAll('[tabindex="0"]').map(b => b.dataset.key)], ['project:/proj/storefront', ['all']], 'through a repaint');
 });

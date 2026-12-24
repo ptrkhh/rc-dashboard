@@ -5,6 +5,7 @@
   // The open tab (a folder, or null for All), the session whose chat is open, and whether the search field is.
   const here = { tab: null, chat: null, find: false };
   let deps, usual = null, found = null;     // the last answers, each { data, model }: the list, and a search's
+  let onScreen = null;                      // the one that is painted: a newer one may wait
   let running = new Set();
   const listed = new Set();                 // every session a list has had
   let moreNeeds = false, allQuiet = false;  // "4 more" and "All projects" are unfolded
@@ -23,35 +24,158 @@
     Object.assign(el, { scrollTop, scrollLeft });
   }
 
-  const shown = () => here.find && found || usual;
+  let tabOrder = [];  // folders; the projects on All stand in the same order
   function paint() {
-    if (!shown()) return;
-    const { data, model } = shown(), results = shown() === found, unsearched = here.find && data.unsearched;
-    const tab = results || unsearched ? null : here.tab;
-    const order = model.live.map(p => p.dir), list = $('#home');
+    onScreen = here.find && found || usual;
+    if (!onScreen) return;
+    const { data, model } = onScreen, results = onScreen === found, unsearched = here.find && data.unsearched;
+    const tab = results || unsearched ? null : here.tab, list = $('#home');
+    // The open project has a tab, and so a place, also when nothing runs there any more.
+    const tabbed = here.tab === null || model.live.some(p => p.dir === here.tab) ? model.live : [...model.live, { dir: here.tab }];
+    const order = S.order(tabOrder, tabbed, { held: here.tab, frozen: over.size > 0 || moving() });
     const view = { chat: here.chat, opened: new Set(), pick: () => '', order, moreNeeds, allQuiet, earlier: S.earlierOf(data, tab), now: Date.now() };
-    if (!results) put($('#tabs'), H.tabs(model, { tab: here.tab, order }));
+    if (!results) { tabOrder = order; paintTabs(model); }
     put(list, (unsearched ? '<p class="h-none">This agent can\'t search yet. Update it to search.</p>' : '')
       + (tab === null ? H.all(model, view) : H.project(model, tab, view)));
     // One start for all: they turn in step, and go on where they were after a repaint.
     for (const a of list.getAnimations({ subtree: true })) if (a.animationName === 'h-turn') a.startTime = 0;
   }
 
-  // Without `data` it paints again what it has.
+  // Without `data` the user changed something: it paints again what it has, at once.
   function update(data) {
-    if (data) {
-      const now = Date.now(), hits = list => (list || []).filter(s => s.matched);
-      running = new Set(data.running.map(s => s.name));
-      for (const name of running) listed.add(name);
-      found = null;
-      if (!data.query) usual = { data, model: S.build(data, now) };
-      else {
-        data = { ...data, running: hits(data.running), pinned: hits(data.pinned), projects: [] };
-        found = { data, model: { ...S.build(data, now), results: true } };
-      }
+    if (!data) return paint();
+    const now = Date.now(), hits = list => (list || []).filter(s => s.matched);
+    running = new Set(data.running.map(s => s.name));
+    for (const name of running) listed.add(name);
+    found = null;
+    if (!data.query) usual = { data, model: S.build(data, now) };
+    else {
+      data = { ...data, running: hits(data.running), pinned: hits(data.pinned), projects: [] };
+      found = { data, model: { ...S.build(data, now), results: true } };
     }
+    news = true;
+    land();
+  }
+
+  /* ---------- Under a finger or the mouse ----------
+     A repaint would stop a scroll, and lose the tap or click that began before it. So an update waits while
+     something moves on the tabs or the list, and their order until no pointer rests there either. */
+  const fingers = new Set(), over = new Set();       // what each finger went down on, and the parts the mouse is over
+  let pressed = false, until = 0, news = false, timer;
+  const moving = () => pressed || [...fingers].some(e => e.isConnected) || performance.now() < until;
+  const hold = ms => { until = Math.max(until, performance.now() + ms); };
+
+  // Paints what waited as soon as nothing moves. What ends a touch, a press or the mouse's stay calls it again.
+  function land() {
+    clearTimeout(timer);
+    const left = until - performance.now();
+    if (moving()) { if (left > 0) timer = setTimeout(land, left); return; }
     paint();
+    if (!news) return;
+    news = false;
     endChat();
+  }
+  function lift() {
+    hold(400);  // the click comes after it, up to 350 ms on a zoomed iPhone
+    land();
+  }
+  // Its events go to what it went down on, even when that has left the page.
+  function finger(e) {
+    fingers[e.targetTouches.length ? 'add' : 'delete'](e.target);
+    lift();
+  }
+
+  function watch(part) {
+    const on = (type, f) => part.addEventListener(type, f, { passive: true }), mouse = f => e => { if (e.pointerType !== 'touch') f(e); };
+    // No pointer events: the browser ends those when it starts to scroll.
+    on('touchstart', e => {
+      for (const type of ['touchend', 'touchcancel']) e.target.addEventListener(type, finger);
+      finger(e);
+    });
+    on('pointerenter', mouse(() => over.add(part)));
+    on('pointermove', mouse(() => { over.add(part); hold(1000); }));
+    on('pointerleave', mouse(() => { over.delete(part); land(); }));
+    on('pointerdown', mouse(e => { if (e.button === 0) pressed = true; }));
+  }
+  // A release can go unseen, under a menu or outside the window. The next move tells.
+  function released(e) {
+    if (!pressed || e.buttons & 1) return;
+    pressed = false;
+    lift();
+  }
+  function letGo() {
+    fingers.clear();
+    pressed = false;
+    if (document.hidden) over.clear();
+    land();
+  }
+
+  /* ---------- The tabs ---------- */
+  const calm = g.matchMedia('(prefers-reduced-motion: reduce)');
+  const tabs = () => [...$('#tabs').querySelectorAll('[data-project]')], tabOf = dir => tabs().find(b => b.dataset.project === dir);
+  const openTab = () => $('#tabs').querySelector('[aria-selected="true"]');
+  let middle = null;  // the open tab that was brought to the middle; All starts out in its place
+  function centre(tab, smooth = !calm.matches) {
+    const strip = $('#tabs');
+    if (smooth) hold(200);  // its first scroll event comes a frame later
+    strip.scrollTo({ left: tab.offsetLeft - strip.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2, behavior: smooth ? 'smooth' : 'instant' });
+  }
+
+  function paintTabs(model) {
+    const x = b => b.getBoundingClientRect().left, was = new Map(tabs().map(b => [b.dataset.project, x(b)]));
+    put($('#tabs'), H.tabs(model, { tab: here.tab, order: tabOrder }));
+    if (here.tab !== middle) {
+      if (!here.find) { middle = here.tab; centre(openTab(), was.size > 0 && !calm.matches); }
+    } else if (!calm.matches) {
+      const moved = tabs().map(b => [b, was.get(b.dataset.project) - x(b)]).filter(([, by]) => Math.abs(by) > 1);
+      for (const [b, by] of moved) b.animate([{ transform: `translateX(${by}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' }).onfinish = point;
+    }
+    point();
+  }
+
+  // Who waits out of sight, at either end. What lies under a pointer is out of sight too.
+  let hidden = {}, due = false;
+  function point() {
+    if (due) return;
+    due = true;
+    requestAnimationFrame(() => {
+      due = false;
+      const { left, right } = $('#tabs').getBoundingClientRect(), view = { left, right };
+      const dots = tabs().filter(b => b.querySelector('.h-dot')).map(b => {
+        const dir = b.dataset.project, r = b.querySelector('.h-dot').getBoundingClientRect(), x = (r.left + r.right) / 2;
+        return { dir, left: x, right: x, count: onScreen.model.needs.filter(n => (n.dir || '') === dir).length };
+      });
+      const needed = S.edges(dots, view), pointers = [...$('#edges').querySelectorAll('[data-edge]')];
+      for (const b of pointers) {
+        const side = b.dataset.edge;
+        b.hidden = !needed[side];
+        view[side] += side === 'left' ? b.offsetWidth : -b.offsetWidth;
+      }
+      hidden = S.edges(dots, view);
+      for (const b of pointers) {
+        const side = b.dataset.edge, n = hidden[side]?.count;
+        if (!n) continue;
+        put(b, `<span>${side === 'left' ? H.ICON.chev + n : n + H.ICON.chev}</span>`);
+        b.setAttribute('aria-label', `${n} more waiting on the ${side}`);
+      }
+    });
+  }
+  function toNearest(e) {
+    const tab = tabOf(hidden[e.target.closest('[data-edge]')?.dataset.edge]?.dir);
+    if (!tab) return;
+    centre(tab);
+    tab.focus({ preventScroll: true });  // the pointer may go
+  }
+
+  function arrows(e) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const all = [...$('#tabs').querySelectorAll('[role="tab"]')], i = all.indexOf(document.activeElement);
+    const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const tab = all.at(to % all.length);
+    tab.focus({ preventScroll: true });
+    centre(tab);
   }
 
   /* ---------- What is open, and the history ----------
@@ -98,7 +222,11 @@
 
   // The focused element went with a repaint or with what closed.
   const lost = () => [null, document.body].includes(document.activeElement);
-  const focusTab = () => $('#tabs').querySelector('[aria-selected="true"]')?.focus();
+  // On a touch screen without a ring, until a key is pressed.
+  function refocus(e) {
+    $('.app').classList.add('no-ring');
+    e?.focus({ preventScroll: true });
+  }
   let closing = null;  // the chat that is sliding out
 
   const page = at => at.find || at.tab;  // which list is on screen
@@ -113,8 +241,8 @@
     paint();
     if (turned) list.scrollTop = places.get(page(here)) ?? 0;
     if (here.find && !was.find) $('#search').focus();
-    else if (was.find && !here.find && here.tab === was.tab) $('#find-open').focus();
-    else if (turned && lost()) focusTab();
+    else if (was.find && !here.find && here.tab === was.tab) refocus($('#find-open'));
+    else if (turned && lost()) refocus(openTab());
     if (here.chat === was.chat) return;
     if (!here.chat) { closing = was.chat; return deps.closeChat(); }
     deps.openChat(here.chat);
@@ -127,8 +255,7 @@
     if (before !== null) $('#home').scrollTop = before;
     before = null;
     if (!lost() && !$('#chat').contains(document.activeElement)) return;
-    const row = [...$('#home').querySelectorAll('[data-chat]')].find(e => e.dataset.chat === closing);
-    if (row) row.focus({ preventScroll: true }); else focusTab();
+    refocus([...$('#home').querySelectorAll('[data-chat]')].find(e => e.dataset.chat === closing) || openTab());
   }
 
   // Not under what lies on top: closing that comes back here.
@@ -145,9 +272,9 @@
     const { chat, term, claude, web, project, more } = at.dataset;
     if (chat !== undefined) go({ chat });
     else if (term !== undefined) {
-      const { displayName, title } = shown().model.rows.find(r => r.name === term);
+      const { displayName, title } = onScreen.model.rows.find(r => r.name === term);
       deps.openTerm(term, displayName || title);
-    } else if (web !== undefined) deps.openBrowser(web, shown().model.live.find(p => p.web === web).name);
+    } else if (web !== undefined) deps.openBrowser(web, onScreen.model.live.find(p => p.web === web).name);
     else if (project !== undefined) go({ tab: project, find: false });
     else if (at.dataset.all !== undefined) go({ tab: null });
     else if (more === 'needs') { moreNeeds = !moreNeeds; paint(); }
@@ -167,11 +294,21 @@
     if (by) { travelling = true; history.go(-by); } else settle();
     $('#home').addEventListener('click', tapped);
     $('#tabs').addEventListener('click', tapped);
+    $('#tabs').addEventListener('keydown', arrows);
+    $('#edges').innerHTML = ['left', 'right'].map(side => `<button type="button" data-edge="${side}" hidden></button>`).join('');
+    $('#edges').addEventListener('click', toNearest);
+    for (const part of ['.tabs-wrap', '#home']) watch($(part));
+    for (const part of ['#tabs', '#home']) $(part).addEventListener('scroll', () => hold(200), { passive: true });
+    $('#tabs').addEventListener('scroll', point, { passive: true });
+    new ResizeObserver(point).observe($('#tabs'));
+    for (const type of ['pointerup', 'pointercancel', 'pointermove']) addEventListener(type, released, { passive: true });
+    addEventListener('keydown', () => $('.app').classList.remove('no-ring'), { capture: true });
+    for (const type of ['blur', 'visibilitychange']) addEventListener(type, letGo);
     $('#chat-close').addEventListener('click', () => go({ chat: null }));
     $('#find-open').addEventListener('click', () => go({ find: !here.find }));
     $('#search-clear').addEventListener('click', () => go({ find: false }));
     $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') go({ find: false }); });
-    setInterval(paint, 30000);  // the times
+    setInterval(land, 30000);  // the times
   }
 
   g.cdashHome = { start, update, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed };

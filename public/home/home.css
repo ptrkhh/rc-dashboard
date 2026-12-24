@@ -40,6 +40,17 @@
   max-width: none; display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
   font-size: 12px; font-weight: 650; background: var(--you-fill); color: var(--you-on);
 }
+/* A pointer at either end of the tabs. A dot counts as hidden behind its box, which reaches halfway into the fade. */
+#edges { --under: var(--bg); position: absolute; inset: 2px 0 9px; pointer-events: none; }
+#edges button {
+  position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; justify-content: flex-end; width: 72px; padding: 0 12px;
+  background: none; border: 0; border-radius: var(--r-md); outline-offset: -2px; isolation: isolate; pointer-events: auto; cursor: pointer;
+}
+#edges button::before { content: ""; position: absolute; inset: -4px 0 -4px -16px; z-index: -1; background: linear-gradient(90deg, transparent, var(--under) 32px); pointer-events: none; }
+#edges button[data-edge="left"] { inset: 0 auto 0 0; justify-content: flex-start; }
+#edges button[data-edge="left"]::before { inset: -4px -16px -4px 0; background: linear-gradient(270deg, transparent, var(--under) 32px); }
+#edges [data-edge="left"] svg { rotate: 180deg; }
+#edges span { display: flex; align-items: center; gap: 3px; height: 28px; padding: 0 9px; border-radius: 14px; font-size: 13px; font-weight: 650; color: var(--you-on); background: var(--you-fill); pointer-events: none; }
 .h-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--you-fill); }
 
 #find { position: relative; padding: 2px 14px 9px; }
@@ -70,6 +81,7 @@ body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. R
 
 :where(#home) button { padding: 0; font: inherit; color: inherit; text-align: left; background: none; border: 0; border-radius: var(--r-md); cursor: pointer; }
 #home :focus-visible { outline-offset: 0; }
+html.touch .no-ring :focus-visible { outline: none; }
 
 .h-label { padding: 16px 12px 7px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
 .h-label.you { padding-top: 8px; color: var(--you); }
@@ -152,9 +164,9 @@ body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. R
 
 /* ---------- Hover and press ---------- */
 :where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #home :is(.h-row:not([aria-disabled], [aria-current]), .h-quiet, .h-more, .h-web), a.h-claude):hover {
-  background: var(--fill-hover); --text-muted: var(--text);  /* muted text is too faint on it */
+  background: var(--fill-hover); --text-muted: var(--text); --you: var(--you-ink);  /* muted text and the orange label are too faint on it */
 }
-:is(#tabs button, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web), a.h-claude, #new-fab):active {
+:is(#tabs button, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web), a.h-claude, #new-fab):active, #edges button:active span {
   --press: color-mix(in srgb, currentColor 10%, transparent);
   background-image: linear-gradient(var(--press), var(--press));
 }
@@ -176,6 +188,7 @@ body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. R
   .topbar { grid-column: 1 / -1; flex-wrap: nowrap; height: var(--head); position: relative; z-index: 45; }  /* its menu lies over the chat */
   .tabs-wrap, #find { order: 0; flex: 1 1 0; margin: 0 10px; padding: 0; }
   #tabs { margin: 0 -4px; padding: 4px; }
+  #edges { --under: var(--surface-2); inset: 4px -4px; }
   #find { max-width: 640px; }
   #search-clear { top: 0; right: 0; }
   .chat { left: var(--left); top: var(--head); height: auto; padding-left: 0; }
