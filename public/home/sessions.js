@@ -23,6 +23,7 @@
   }
 
   function ago(t, now) {
+    if (!t) return '';  // unknown
     const min = Math.floor((now - t) / 60000);
     return min < 1 ? 'now' : min < 60 ? min + 'm' : min < 1440 ? Math.floor(min / 60) + 'h' : Math.floor(min / 1440) + 'd';
   }
@@ -45,6 +46,7 @@
   }
 
   // No sentence ends in a quote, code, brackets (but for their last "?") or an abbreviation. An open quote runs to the end.
+  // Abbreviations are listed because a name often follows them ("e.g. Redis", "vs. Postgres"): its capital would pass for a new sentence.
   const INSIDE = /"[^"]*"?|`[^`]*`?|“[^”]*”?|«[^»]*»?|\([^()]*?(?=\??\))|\b(?:[a-z]|vs|cf|etc|approx|incl|no)\./gi;
   // A line that stops without punctuation goes on in the next.
   const WRAP = /[^\s.!?:][^\S\n]*\n[^\S\n]*(?=\p{L})/gu;
@@ -65,7 +67,8 @@
       ...s,
       title: title(s),
       state: s.provider === 'terminal' ? 'terminal' : s.state || (s.working ? 'working' : 'seen'),
-      since: s.since || now - s.uptimeSec * 1000,  // 0: its session file has no start time
+      // 0 is unknown: an outside session whose file has no start time. It sorts last.
+      since: s.since || (s.uptimeSec ? now - s.uptimeSec * 1000 : 0),
       // A Codex bridge from before native terminals has no control but its claude.ai session.
       opens: s.external || (s.provider === 'codex' && !s.nativeTerminal) ? 'claude' : s.chat ? 'chat' : 'term',
     })).sort((a, b) => b.since - a.since);

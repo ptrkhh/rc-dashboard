@@ -33,6 +33,7 @@ test('projects that share a name show their parent', () => {
 test('times', () => {
   assert.deepEqual([min(0), min(-3), min(4), min(180), min(2 * 1440), min(9 * 1440)].map(t => S.ago(t, NOW)), ['now', 'now', '4m', '3h', '2d', '9d']);
   assert.equal(S.when(min(4) / 1000, NOW), '4m', 'seconds, as older histories have them');
+  assert.deepEqual([0, undefined, null].map(t => S.ago(t, NOW)), ['', '', ''], 'unknown');
 });
 test('past sessions go by the calendar day', () => {
   const at = (...d) => new Date(...d).getTime(), when = (...d) => S.when(at(...d), NOW);
@@ -117,6 +118,13 @@ test('a project stands where something last happened, whatever is pinned or wait
 test('a running and a quiet project that share a name both show their parent', () => {
   const m = build([run('x', { dir: '/w/work/api' })], { projects: [{ dir: '/w/work/api', ts: min(1) }, { dir: '/w/old/api', ts: min(2) }] });
   assert.deepEqual([m.live[0].name, m.quiet[0].name], ['work/api', 'old/api']);
+});
+test('a session whose time nobody knows stands last, not first', () => {
+  const lost = more => run('lost', { external: true, since: 0, uptimeSec: 0, ...more });
+  const m = build([lost({ dir: '/w/infra' }), lost(), run('a', { since: min(9000) }), run('b', { dir: '/w/api-gateway', since: min(9999) })]);
+  assert.deepEqual(m.rows.map(r => [r.name, r.since]), [['a', min(9000)], ['b', min(9999)], ['lost', 0], ['lost', 0]]);
+  assert.deepEqual(m.live.map(p => [p.name, p.at, of(p.rows, 'name')]), [['storefront', min(9000), ['a', 'lost']], ['api-gateway', min(9999), ['b']], ['infra', 0, ['lost']]]);
+  assert.equal(build([lost({ since: undefined, uptimeSec: undefined })]).rows[0].since, 0, 'neither field was sent');
 });
 test('a long text is cut to its last question', () => {
   const long = 'I moved the draft store into its own file and changed two of the three callers. Should I keep v1.2? ', last = 'Should I add it to the third as well?';
