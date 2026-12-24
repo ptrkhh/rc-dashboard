@@ -884,7 +884,7 @@ mod tests {
         let state: OpenCodeSession =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(state.variant.as_deref(), Some("deep"));
-        ctx.resumed.lock().await.clear(); // that session ended, or it would be the answer again
+        ctx.resumed.lock().unwrap().clear(); // that session ended, or it would be the answer again
         crate::http::routes::post_resume(axum::extract::State(ctx), axum::Json(call(Some(""))))
             .await
             .ok()

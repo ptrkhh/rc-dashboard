@@ -1,6 +1,6 @@
 use super::ctx::{Ctx, Meta};
 use super::fsio::{read_if, write_atomic};
-use super::lookup::{rc_link_for, session_file_for};
+use super::lookup::rc_link_for;
 use super::sessions::collect_sessions;
 use super::validate::{
     assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
@@ -358,26 +358,23 @@ pub async fn resume_session(
     variant: Option<&str>,
 ) -> Result<String, Refused> {
     if sid.starts_with("ses_") { assert_opencode_sid(sid)?; } else { assert_valid_sid(sid)?; }
+    let resumed = Arc::clone(ctx.resumed.lock().unwrap_or_else(|e| e.into_inner()).entry(sid.to_owned()).or_default());
     // Held to the end, so a second tap waits and gets the session of the first.
-    let mut resumed = ctx.resumed.lock().await;
-    if let Some((_, name)) = resumed.get(sid).filter(|(at, _)| at.elapsed() < RESUMED_FOR) {
+    let mut resumed = resumed.lock().await;
+    if let Some((_, name)) = resumed.as_ref().filter(|(at, _)| at.elapsed() < RESUMED_FOR) {
         if ctx.runner.run_checked("tmux", &["has-session", "-t", &format!("={name}")], "tmux has-session").await.is_ok() {
             return Ok(name.clone());
         }
     }
-    for row in collect_sessions(ctx, 0, None).await.running.into_iter().filter(|r| r.sid.as_deref() == Some(sid)) {
-        // A new Claude session's row shows its neighbour's conversation until it has one of its own.
-        let own = session_file_for(&ctx.claude_dir, row.pid).await.and_then(|s| s.session_id);
-        if own.is_some_and(|own| own != sid) {
-            continue;
-        }
+    // shortcut: a `tmux list-panes` that fails or times out reads as "nothing runs" and a second copy starts; have the list say so if that shows.
+    if let Some(row) = collect_sessions(ctx, 0, None).await.running.into_iter().find(|r| r.sid.as_deref() == Some(sid)) {
         if row.external {
             return Err(Refused::BadRequest("This session is open in another terminal.".into()));
         }
         return Ok(row.name);
     }
     let name = start_resumed(ctx, sid, model, effort, variant).await?;
-    resumed.insert(sid.to_owned(), (Instant::now(), name.clone()));
+    *resumed = Some((Instant::now(), name.clone()));
     Ok(name)
 }
 
@@ -897,7 +894,8 @@ mod tests {
     #[tokio::test]
     async fn resuming_a_running_session_starts_no_second_copy() {
         let (d, ctx) = ctx_with_history("resume-running").await;
-        conversation(&d, &[(4242, SID)]);
+        // 4343 is left of a Claude that ended: its pid is a bridge's now.
+        conversation(&d, &[(4242, SID), (4343, "ended")]);
         stub_panes(&d, "cdash-a|4242|1785050000||/tmp", true);
         assert_eq!(resume_session(&ctx, SID, None, None, None).await.unwrap(), "cdash-a");
         for (tool, sid) in [("codex", "0123abcd-0123-4567-89ab-0123456789ab"), ("opencode", "ses_1")] {
@@ -912,11 +910,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_running_session_is_found_when_its_conversation_is_in_another_folder() {
+        let (d, ctx) = ctx_with_history("resume-moved").await;
+        conversation(&d, &[(4242, SID)]);
+        let projects = d.join("projects");
+        std::fs::create_dir_all(projects.join("-before")).unwrap();
+        std::fs::rename(projects.join(format!("-tmp/{SID}.jsonl")), projects.join(format!("-before/{SID}.jsonl"))).unwrap();
+        std::fs::write(projects.join("-tmp/neighbour.jsonl"), "").unwrap();
+        stub_panes(&d, "cdash-a|4242|1785050000||/tmp", true);
+        assert_eq!(resume_session(&ctx, SID, None, None, None).await.unwrap(), "cdash-a");
+        assert!(!tmux_log(&d).contains("new-session"));
+        assert!(ctx.running_sids.lock().unwrap().as_ref().unwrap().1.contains(SID), "nor is it listed as a past one");
+    }
+
+    #[tokio::test]
     async fn two_resumes_at_once_start_one_session() {
         let (d, ctx) = ctx_with_history("resume-twice").await;
         let (a, b) = tokio::join!(resume_session(&ctx, SID, None, None, None), resume_session(&ctx, SID, None, None, None));
         assert_eq!(a.unwrap(), b.unwrap());
         assert_eq!(tmux_log(&d).matches("new-session").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_resume_does_not_wait_for_that_of_another_conversation() {
+        let (_d, ctx) = ctx_with_history("resume-other").await;
+        let other = Arc::clone(ctx.resumed.lock().unwrap().entry("0123abcd-0123-4567-89ab-0123456789ab".into()).or_default());
+        let _starting = other.lock().await;
+        let resume = resume_session(&ctx, SID, None, None, None);
+        tokio::time::timeout(Duration::from_secs(20), resume).await.expect("it waits for the other one").unwrap();
     }
 
     #[tokio::test]
@@ -930,7 +951,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_session_in_the_same_folder_is_not_taken_for_the_resumed_one() {
-        // Until it has a conversation of its own, its row shows the newest one in the folder.
         let (d, ctx) = ctx_with_history("resume-neighbour").await;
         conversation(&d, &[(4242, SID), (4343, "new")]);
         stub_panes(&d, "cdash-new|4343|1785050000||/tmp\ncdash-a|4242|1785050000||/tmp", true);
