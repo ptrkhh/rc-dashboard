@@ -1,0 +1,635 @@
+# Projects first: redesigning the main screen
+
+**Decided by the user** (conversation of 2026-12-22 and 23):
+
+- Desktop and tablet: project list on the left, one project or chat on the
+  right. Phone: "Needs you" on top, then running sessions under their project.
+- The tabs are the projects, on the phone and on desktop.
+- New things move to the left and what is left alone drifts to the right, plus
+  a pointer at the edge for waiting ones off-screen. This replaces parking
+  projects, which they had asked for earlier and then dropped. Reordering is
+  fine for projects, and for sessions within one project.
+- The Charcoal look.
+- Rebuilding the main screen in place, in three steps.
+- A session is finished when its reply ends, even if something still runs in
+  the background.
+- Pulling down the title line shows the other servers, Claude and Codex usage,
+  and CPU, RAM, disk and battery. Everything else stays in the ⋯ menu.
+- A question stays orange until the user replies. A session that is truly
+  finished gets read once and then ended.
+
+Everything else is a proposal. Most of it the user saw in mockups or messages
+and did not object to. Points marked **(my call)** were never put to them, or
+only mentioned in passing. A separate design review of the mockup shaped many
+of the details below.
+
+## Why
+
+The user works on several projects at a time and was "confused by so many
+items on screen". Today's page is one stream sorted by last activity:
+
+- **"Waiting" hides what matters.** A session blocked on a question, one that
+  just finished and one idle for days all get the same badge
+  (`collect/external.rs`, `claude_working`: `idle` and `waiting` are folded
+  into "not working").
+- **Projects are only part of a title.** Sessions of different projects are
+  mixed.
+- **Everything is on one page.** Five running sessions and the first 20 past
+  ones come to about 150 buttons and menus. On a phone the first session
+  starts below the launcher and the stats.
+- **It is up to a minute old** (`transport/backoff.js`, 60 s).
+
+## Goals
+
+- One look tells what needs the user, what is working, and which project each
+  belongs to.
+- Few things on screen: a session is one row, its actions live inside it.
+- A project the user is deliberately leaving (personal ones in working hours,
+  and the reverse) gets out of the way by itself, with nothing to set.
+- "Needs you" is right within seconds, not a minute.
+- It looks excellent, in light and dark, on phone, tablet and desktop.
+
+## Non-goals
+
+- No parking, snoozing or muting, and no work/personal groups or schedule. The
+  order does the job.
+- No answering from the list. A row opens the chat, where the card is.
+- No answering of Claude permission prompts in chat. They are answered in
+  Terminal today and stay there.
+- No merging of projects across servers, and no grouping of git worktrees:
+  one folder is one project.
+- No UI framework and no build step.
+- No switch back to the old screen.
+
+## Anti-goals
+
+- Something the user is ignoring in front of something that just happened.
+- Sessions of different projects mixed in one list. The only exception is
+  "Needs you", which spans projects on purpose.
+- A tab or row that slides away under the finger.
+- Orange used for anything that is not waiting for the user.
+- A feature of today's page that is silently gone (see "Where everything
+  goes").
+
+## Approaches
+
+**What the main screen is built around**
+
+- Projects as blocks on one page. Clearest split, but what needs the user is
+  spread down the page.
+- What each session wants from the user. Fastest answer to "what needs me",
+  but projects are only a label again.
+- **A project list with one project open. Chosen for desktop and tablet.**
+- **On the phone: what needs the user, then running sessions under their
+  project. Chosen.** It combines the first and third.
+
+**Leaving things for later**
+
+- A Work / Personal switch. One tap flips everything, but every project must
+  be sorted once.
+- Projects as tabs, each of which can be parked. Chosen first, then dropped by
+  the user: one more thing to manage.
+- **Projects as tabs, ordered by what happened last. Chosen, the user's
+  idea.** Known cost: an ignored question still counts in the numbers and
+  still sends its one notification.
+
+**The look**
+
+- **Charcoal: today's palette, tidied. Chosen.**
+- Crab: the app icon's navy and orange, pixel corners, animated crabs.
+- A colour per project.
+
+**How it is built**
+
+- **Rebuild the main screen inside the existing page, in three steps.
+  Chosen.** One version to look after.
+- A new page beside the old one, with a switch. Every fix to chat,
+  notifications and server tabs would have to work in both.
+- A UI framework. Ruled out: a rewrite of working code with no visible gain.
+
+## What a session can be
+
+| State | When | Mark | Text on its second line |
+|---|---|---|---|
+| **Needs you** | blocked on a question, a plan or a permission prompt; or its last turn failed, or its last reply asks something | solid orange disc, row on an orange wash | see below |
+| **Working** | a turn is running | green turning arc | its last message |
+| **Finished** | not the above, and its last turn ended after the user last opened it | check mark, bold title | its last message |
+| **Seen** | everything else that runs | small dim dot | its last message |
+| **Terminal** | a plain terminal session; it reports no state | terminal icon | none |
+
+"Seen" is the plain resting state: once the user has opened a finished
+session it stops standing out but stays listed until it is killed.
+
+**Needs you or Finished?** Needs you: it cannot go on, or it asked something.
+Finished: the turn ended and it asked nothing.
+
+Tools mostly ask in plain text, not with a card. Without a rule for these,
+most questions would sit under Finished. So a reply counts as asking when one
+of its last three paragraphs has a sentence ending in a question mark, outside
+code, quotes and links **(my call; proposed to the user)**. In a sample nearly
+all replies it caught were real questions. No model is called for this.
+
+**Orange goes away only when the user acts**: answers the card, sends a
+message (from anywhere, which starts a new turn), or ends the session. Opening
+it is not enough. The user decided this for questions; the same rule for
+failed turns is **(my call)**.
+
+**Ending a session** therefore has to be easy. Below the last reply of a
+Finished or Seen session the chat shows a quiet "End session" button. A second
+tap confirms: "End it?" in red on a raised button, ignoring taps in the first
+400 ms so a double tap does not end it. If something still runs in the
+background it says "End it, and what still runs?", because that stops too.
+While a question is open the button is only in the ⋯ menu: right under a
+question it reads as an answer. The session moves to Earlier and
+can be resumed. The ⋯ menu has the same entry; "Kill" is renamed to "End
+session" everywhere **(my call)**.
+
+**Work left in the background.** A session whose turn is over counts as
+Finished (or Seen) even while something it started still runs: a dev server, a
+long test run, a background subagent. Its row then adds "still running in
+background". The user chose this over today's badge, which stays "Working"
+until everything stops, so a session with a dev server never looks done. If
+the session picks its work up again by itself, it goes back to Working.
+
+**Text of "Needs you"** **(my call on the wording)**
+
+- A question: the question itself. With several, the first one.
+- A plan: "The plan is ready for you to approve."
+- A reply that asks something: that sentence, the last one if there are
+  several.
+- Waiting with no card in chat (a Claude permission prompt): "Waiting for you
+  in Terminal." For a session started outside the dashboard: "Waiting for you
+  where you started it."
+- A failed turn: the error. For Claude that is the session's last message.
+  Codex's chat feed drops the error text (`codex-remote.mjs`,
+  `turn/completed`) and OpenCode's bridge has one fixed line, so both must
+  pass it on.
+
+**The card names the session** when the text alone does not say which one it
+is: for Terminal, plan and error, and when the project has two or more
+sessions waiting. The session title then has its own line above the text.
+
+**Many waiting.** From five on, cards are two lines: project, then the session
+title or a one-line question. From seven on, the newest six show with "2 more"
+below, so the oldest fold away. A text over 90 characters is cut to its last
+question. With none waiting the section says "Nothing needs you" in grey, once
+data has arrived, so it does not look like loading.
+
+**What counts as blocked** **(my call)**
+
+- An open card (question or plan) counts at once and outranks Working. This
+  includes Codex's "Implement this plan?", which appears after the turn ends,
+  and the questions Codex asks while it keeps working.
+- Waiting without a card counts by the rule notifications use today
+  (`chat/hub.rs`, `tick`): after `ASK_AFTER` (5 s), and not `dialog open`,
+  which is a menu the user opened themselves.
+- **Notifications follow.** Today "needs an answer" is sent only while the
+  tool reports `waiting`, so those two Codex cards never send it, and the plan
+  sends "finished" instead. Any card open for 5 s now sends "needs an answer",
+  and a turn that ends with a plan card does not also send "finished". A reply
+  that asks something sends "needs an answer" instead of "finished".
+
+**Sessions started outside the dashboard** have no chat hub, so they send no
+notifications and nobody sees their turns end. They show Needs you when
+Claude's own session file says `waiting` (not `dialog open`), else Working or
+Seen, never Finished, and their replies are not checked for questions: the user
+works on them in another terminal, which the dashboard cannot see. They are as
+fresh as the 60 s refresh **(my call)**.
+
+**Opened** means: its chat was on screen in the active window (today's focus
+signal, `Ctx::focused`), its Terminal was opened, or "Open in Claude" was
+tapped in the dashboard. Launching or resuming a session opens it too
+**(my call)**. It counts for all devices. A session that finishes while the
+user is looking at its chat goes straight to Seen.
+
+## Phone (below 720 px)
+
+```
+ 🦀 Desktop ⌄                       ⌕  ⋯     pull down for servers and usage
+ [All 3]  storefront •  api-gateway    2 ›    project tabs, pointer
+ ─────────────────────────────────────────
+ Needs you
+ ┌───────────────────────────────────────┐
+ │ ● storefront                       4m │   orange wash
+ │   Where should offline drafts live?   │
+ └───────────────────────────────────────┘
+ storefront ›
+   ◌ Checkout v2                     12m
+ api-gateway ›
+   ◌ Rate limiting                   26m
+   ✓ Missing binaries                 2h
+ ─────────────────────────────────────────
+ docs-site                            7d     quiet projects
+ infra                                8d
+ All projects
+                                  [ + ]
+
+```
+
+**All** is the first tab and the start screen:
+
+1. **Needs you**, newest first, across projects. Title is the project, second
+   line the text above (up to three lines). Hidden when empty.
+2. **Projects with something running**, each with its sessions that do not
+   need the user. One line per session: mark, title, time. The project name
+   opens its tab. A project whose only sessions need the user is not repeated
+   here; it has its tab.
+3. **Quiet projects**: the three used last, then "All projects", which
+   expands the list in place.
+
+**Project tabs**
+
+- One tab per project that has something running. A quiet
+  project gets a tab only while it is open **(my call)**.
+- **Order: what happened last is on the left**, whatever the state. A project's
+  place is the newest `since` among its sessions: a message sent, a question
+  asked, a reply ended, a session started. Opening a session and output while
+  it works move nothing. A plain terminal counts from its start **(my call)**.
+- Waiting projects get no head start **(my call)**. An earlier version put them
+  first; an ignored question would then always sit before the project being
+  worked in. A new question is the newest thing anyway, so it lands on the
+  left by itself.
+- **Nothing slides away under the finger.** The tab the user is in keeps its
+  place until they leave it, also after answering. While the pointer or a
+  finger is on the tabs or the list, the order waits. Tabs slide to their new
+  place in 260 ms, or jump with reduced motion **(my call)**.
+- An orange dot marks a project that needs the user.
+- **All** is pinned at the left and shows how many sessions need the user.
+- **Pointer:** when a waiting project's dot is off-screen, an orange pointer at
+  that edge shows how many waiting sessions are hidden there. Tapping it
+  scrolls to the nearest one without opening it. Both edges can have one.
+- **Numbers match:** All and the pointers both count sessions, not projects.
+- The open tab is centred in the space between All and the right edge, so a
+  pointer does not cover its name.
+
+**A project's tab**: its folder path; its running sessions,
+those that need the user first, then newest; then **Earlier**, its past
+sessions, newest first with pinned ones on top, and "Show more". Rows here
+have a second line.
+
+**New session** is a round-cornered 52 px button with a plus, on every tab.
+
+Chat, Terminal and Browser stay full-screen and slide in as today.
+
+**Back** from a chat or past session returns to the tab and scroll position it
+was opened from, so several questions can be answered in a row from All. While
+other sessions wait, their number stands beside the arrow.
+
+## Desktop and tablet (720 px and up)
+
+```
+ ┌─ 🦀 Desktop ⌄       +  ⋯ ──┬─ mobile-app •  [storefront]  docs-api ────────┐
+ │ ⌕ Search                   ├──────────────────────────────────────────────┤
+ │ Needs you                  │ Checkout v2                 Changes ⌂ >_  ⋯  │
+ │ ● mobile-app            4m │ storefront · Working, 12m · Opus · High      │
+ │   Where should offline…    │                                              │
+ │ Projects                   │   (the chat, 720 px column)                  │
+ │ storefront                 │                                              │
+ │   ◌ Checkout v2            │                                              │
+ │   ✓ Missing binaries       │                                              │
+ │ docs-api                   │                                              │
+ │   ◌ Search page            │                                              │
+ │ ────────────────────────── │                                              │
+ │ docs-site               7d │                                              │
+ │ All projects               │  [ Message…                         ] [Send] │
+ └────────────────────────────┴──────────────────────────────────────────────┘
+```
+
+- **Left:** a list that never goes away: Needs you, Projects, then quiet
+  projects, as on the phone's All screen. It is 304 px wide at every size,
+  because a narrower one cuts project names **(my call)**. It scrolls on its
+  own.
+- **Project tabs** run along the top of the right side, level with the title
+  line. They follow the phone's rules: order, "keeps its place", orange dot and
+  pointer. There is no All tab, because the list on the left is that screen
+  **(my call)**.
+- The selected tab is raised, like the selected row in the list, not dark as
+  on the phone: it stays in view all day **(my call)**.
+- **A tab remembers** what was open in it. Going to another project and back
+  returns to the same chat. Clicking the tab that is already open, or the
+  project's name in the list, shows the project's page **(my call)**.
+- The list shows the projects that have Working or Finished sessions, with those
+  sessions, one line each. Seen and Terminal sessions show only in the open
+  project. A project with nothing else to show is found by its tab.
+- A session that needs the user is listed once, under Needs you. Its project's
+  tab has the orange dot; the list does not repeat it. The open one has an
+  orange ring.
+- The list has the same order as the tabs.
+- **Right:** either a project's page (as the phone's project tab, with a large
+  title, path and New session) or a chat. Clicking a project shows its
+  page, clicking a session or a "Needs you" item shows its chat.
+- The chat takes the whole right side. Today's 400 px squeezed dashboard
+  beside the chat goes away.
+- Terminal and Browser stay full-screen overlays **(my call)**.
+- On first open the right side shows the project opened last on this device,
+  or the first in the list. With nothing running and no project open it says
+  "Nothing is running" with a New session button **(my call)**.
+- Today two panes start at 900 px; this lowers it to 720 px so a tablet held
+  upright gets them **(my call)**.
+
+## Tapping a session
+
+| Session | Opens |
+|---|---|
+| has a chat | its chat; a waiting one at its card |
+| plain terminal | its Terminal |
+| started outside the dashboard | its claude.ai page; without a link, today's hint about `/remote-control` as a toast |
+| past | its page: facts, summary, Model and Effort (or Variant), **Resume**, and a ⋯ menu |
+
+After Resume or Launch the project's page shows the session at the top as
+"Starting…" until it reports; the chat does not open by itself **(my call)**.
+
+## Where everything goes
+
+Nothing on today's page is dropped.
+
+| Today | New place |
+|---|---|
+| Launcher (folder, model, effort, Launch) | **New session** dialog, folder filled with the open project; empty on All |
+| Chat, Terminal, Browser buttons | tap the row; Terminal and Browser are in the chat's bar. Browser shows only while the session has one |
+| Open in Claude | chat's ⋯ menu |
+| Rename, Kill | chat's ⋯ menu; for sessions without a chat, a ⋯ in the Terminal's bar. Kill is called "End session", is also below the last reply, and keeps its "Sure?" |
+| Hold the title to copy the session ID | stays, on the chat's title; also "Copy session ID" in ⋯ |
+| Branch, changes, tool, model, effort, uptime | tool, model and effort in the chat's sub-line; branch and its counts on the project page's rows, left out for the default branch with no changes; uptime in ⋯ **(my call)** |
+| Pinned section | pinned ones first under Earlier in their project |
+| Pin, Rename, hide, delete forever (past) | the past session's ⋯ menu, each with today's confirmation |
+| Resumable section | Earlier, per project |
+| Search box | top of the list on desktop, a magnifier in the top line on the phone. Covers everything; results are grouped by project |
+| Server tabs (app) | the panel under the title |
+| CPU, RAM, disk, battery | the panel under the title |
+| Logs | main ⋯ menu |
+| Claude and Codex usage | the panel under the title |
+| Connected dot | shown only when not connected: "Connecting…", "Disconnected" or the script error, in the top line **(my call)** |
+| The ⋯ menu's other entries | unchanged |
+
+## The panel under the title
+
+The title line shows only where the user is: the logo, the current server's
+name and a small arrow. In a browser, or with one server, the name is "RC
+Dashboard". Only projects look like tabs.
+
+```
+ 🦀 Desktop ⌃                       ⌕  ⋯
+ Servers
+   Desktop                            ✓
+   Laptop
+ Claude
+   5 hours  34% ▬▬▬──   Week  52% ▬▬▬▬──
+   Resets in 2h 10m     Resets Friday
+ Codex  (the same)
+ Desktop
+   CPU  18%             RAM     33%, 21 of 64 GB
+   Disk 58%, 412 GB free   Battery 84%, plugged in
+                  ▂▂▂
+```
+
+- **Phone:** pull the title line down. The panel unrolls from under it and
+  follows the finger, servers first, so a short pull already shows them. It
+  opens when let go past a quarter of the way or with a flick, else it rolls
+  back. Pushing it up, tapping outside, Back or Escape closes it.
+- **A tap on the name opens it too**, on every device **(my call)**. A swipe
+  alone cannot be discovered, used with a keyboard, or done with a mouse. On
+  desktop and tablet the same panel drops down below the name.
+- It is on the main screen only. In a chat the top line is the chat's own.
+- Tapping a server goes to it.
+- Usage and hardware are those of the server on screen. A value the agent does
+  not report is left out, as today. Bars are grey and turn red at 90%, for a
+  battery only when it is draining.
+- Usage leaves the foot of the desktop list, so the list gets the room
+  **(my call)**.
+- Every bar and its number mean the same thing: how much is used (for a
+  battery, how much is left).
+- If it does not fit, the panel scrolls.
+- The pull must not trigger the browser's own pull-to-refresh.
+
+Today the app draws its server tabs itself, in a closed box before
+`header.topbar > .topbar-actions` (`crates/tauri-app/src/strip.js`), and tells
+the page nothing. It has to hand the list (id, name, which one is current) to
+a page that has the panel, and keep drawing tabs in one that has not. The new
+header keeps those two elements, so an older app still finds its place and
+draws its tabs there. That must not break the header, but it need not look
+right.
+
+## The look
+
+"Charcoal": the palette the page has today, with one rule on top. **Orange
+means the user, and nothing else is orange.**
+
+| | Light | Dark |
+|---|---|---|
+| page | `#f2f0e9` | `#1a1917` |
+| list on desktop | `#e9e6db` | `#141312` |
+| raised (selected row, field) | `#ffffff` | `#262522` |
+| line | `#ddd8c9` | `#33312d` |
+| text / muted / faint | `#1f1e1d` / `#66645b` / `#85827a` | `#f4f2ec` / `#aaa79d` / `#7f7c74` |
+| needs you: mark and button / text on it | `#bd5029` / `#ffffff` | `#e27d58` / `#1a1310` |
+| needs you: wash / text on it / label | `#f4d5c5` / `#863617` / `#ad4823` | `#382319` / `#f6bfa8` / `#ee8a66` |
+| working | `#4f6a36` | `#9dba78` |
+| own message | `#e6e2d5` | `#2f2d2a` |
+
+These replace the values of the existing tokens in `style.css`; new names only
+where no token fits.
+
+What the rule changes:
+
+- Main buttons (New session, Launch, Send, Resume) are text-coloured with page-
+  coloured labels, not clay. An orange button exists only on a card that waits
+  for the user (Submit, Approve, Open Terminal).
+- Focus rings, selection, links and the chat's spinner stop being clay: text
+  colour for rings and links (links underlined), the working green for the
+  spinner **(my call)**.
+- Red stays for errors and destructive actions, shifted away from the orange
+  so the two cannot be confused **(my call)**.
+- The logo keeps its colours.
+
+Other rules:
+
+- Inter throughout. The serif wordmark goes **(my call)**. Four weights only:
+  400, 560, 600, 650. Project names 17 px on the phone, 16 px in the desktop
+  list, 27 px on the desktop project page, all 650; session titles 15 px,
+  Finished ones 560; second lines 14 px; times 13 px in tabular figures.
+- Rows have no borders or shadows. Separation comes from space, weight and the
+  one wash. The gap above a project's name is clearly larger than between its
+  sessions: 28 px on the phone, 12 px in the denser desktop list. A single line
+  sits above quiet projects and below the tabs.
+- Corners: 11 px on rows and buttons, 16 px on the message field and cards.
+- Touch targets at least 44 px on the phone, menus and fields included.
+- Marks, titles and times line up across cards and rows. The project page and
+  the chat share one text column, 720 px.
+- The working mark is a green arc on a faint full ring, one turn in 2.4 s, all
+  in step.
+- A question asked in plain text sits on the orange wash in the chat, so it is
+  found at once. While a card blocks the session, the message box, which is
+  switched off then today too, is hidden. A card takes at most 60% of the
+  height and scrolls inside.
+- States differ by shape as well as colour, each mark has a text label for
+  screen readers, and with "reduce motion" the arc stands still.
+- Text meets WCAG AA (4.5:1) in both themes. Measured for the pairs above:
+  text, muted, the orange label, the working green, and text on the wash and
+  on the orange button. "Faint" does not reach it, so it is for marks,
+  separators and placeholders only; times, dates and paths use "muted".
+
+Today's touch behaviour stays: press layers, haptics, slides, the hover
+gating under `html.touch`.
+
+## The agent
+
+**State per session.** `GET /api/sessions` gains, for each running session:
+
+- `state`: `needs`, `working`, `finished`, `seen`; absent for a plain
+  terminal.
+- `need`: `question`, `plan`, `terminal`, `error` or `reply` (its last reply
+  asks something), with `needText`; only
+  with `needs`.
+- `background`: the turn is over but today's `working` is still true, so
+  something it started still runs.
+- `since`, in ms. The time shown on a row is the time since then **(my call;
+  today's cards show uptime)**: when it began waiting, when the turn started,
+  or when the turn ended. Finished and Seen both use the end of the turn, so
+  opening a session does not move its project; with no turn yet it is the
+  session's start. The start of a turn is its prompt's time in the transcript
+  or chat feed. When a long Claude turn has pushed its prompt out of the part
+  that is read, it is `promptedAt` in Claude's session file; a message sent
+  mid-turn moves neither.
+
+`working` keeps its meaning for pages that do not know `state`. It cannot be
+used for the new states: it is also true for background work
+(`collect/external.rs`, `claude_working`; `collect/sessions.rs` for Codex and
+OpenCode). The chat hub already tells the two apart (`chat/claude.rs` counts
+only `busy`), and sends "finished" when the turn ends.
+
+Claude's session file carries `status`, `waitingFor`, `statusUpdatedAt` (since
+when it waits) and `promptedAt`, Codex's and
+OpenCode's bridges report `waiting` in their chat feed, and the chat hub holds
+the open cards (`asks`). A failed turn is the hub's
+`error_during_execution`, which for Claude comes from `isApiErrorMessage` in
+the transcript. Claude rarely writes an end after such a record, so the
+record itself ends the turn. The "failed" notification still waits for that
+end, so for Claude it is mostly not sent.
+
+About 55 minutes after a reply Claude compacts an idle conversation and writes
+up to 250 KB of records without a message. When the last 128 KB hold no reply,
+the agent reads 512 KB, so the question or the last message is not lost.
+
+**Finished must not depend on someone watching.** A session that finished
+overnight with no page open and no push subscription must still show as
+finished in the morning. So it is derived: last turn ended after last
+opened. "Last activity" is too loose for this: Claude writes records to a
+transcript minutes after a reply, without a new prompt. Last-opened times are
+kept in `$CLAUDE_DIR`, written like `cdash-pins.json`. Sessions
+with no entry count as opened when the file was first made, so an update does
+not mark everything finished.
+
+A reply that asks something must survive the same way: it is read from the
+session's last message, so it stays orange after an agent restart. So does a
+failed Claude turn, which is in the transcript. A failed Codex or OpenCode turn
+may be known only while a hub is open; with none it shows as Finished
+**(my call)**.
+
+**Projects.** `/api/sessions` also returns every folder with past or running
+sessions and when it was last used, from the histories it already reads. It
+must not open conversation files for this during a refresh. A folder whose
+sessions were all hidden or deleted is not returned.
+
+A past session counts only with three or more replies (`collect/sessions.rs`),
+which only its conversation file tells, so some folders would open empty.
+Folders are checked in the background, again when their history changes or
+after a day (Claude deletes conversations after 30 idle days and leaves the
+history alone), and left out if nothing counts. Until checked they are listed.
+A folder that no longer exists on disk stays listed: its summaries are still
+worth reading **(my call)**.
+
+A plain terminal belongs to the project it was started in, not to the folder
+it has since moved to with `cd`, which is what the agent reads today
+**(my call)**. This shows on today's page too: its card keeps that folder, with
+the branch and Browser button of it.
+
+One folder is one project, so a session is started in the real folder, also
+when a symlink or a trailing slash was typed. Sessions started before that
+keep the path they have.
+
+**Past sessions of one project.** The page can ask for one folder's past
+sessions, pinned first, in pages. The same rules as today decide what counts
+as a past session.
+
+**Changes arrive at once.** While a page is on screen it holds a live
+connection. The agent sends a short "something changed" when any session's
+state or the set of sessions changes, and the page fetches
+`/api/sessions`. The page batches bursts. The 60 s refresh and its back-off
+stay as the safety net, and are the only source for sessions started outside
+the dashboard.
+
+It is a WebSocket, like chat, Terminal and Browser: the page's `wsUrl()`
+already reaches the agent that way from a browser, through the relay and from
+the page bundled in the app, whose `api()` cannot stream. It runs the same
+origin check and sign-in guard. Open cards and failed turns exist only in chat
+hubs, which today are opened only while a push subscription or a notification
+stream exists (`chat/notify.rs`, `spawn`); a live connection must open them
+too. A hub, once open, lives until its session ends.
+
+Target: a question shows within 2 s of its card existing, a permission prompt
+within 2 s of the 5 s rule.
+
+**Connection lost.** The page keeps the last list, stops the working marks and
+shows "Updated 3m ago", so old states do not look live.
+
+**Names.** A project is called by the last part of its folder. If two listed
+folders share it, both show their parent too: `work/api`, `old/api`. A session
+with no folder is listed under "Other" **(my call)**.
+
+## Old and new together
+
+- **New page, older agent:** no `state`, so running sessions show as Working
+  or as Seen; no "Needs you", no live connection. Earlier is filled
+  from the usual list, filtered by folder. Nothing errors.
+- **Older page, new agent:** every field and route it uses stays.
+
+## Three steps
+
+Each is its own pull request, works alone and leaves nothing half-done.
+
+1. **Agent.** State, last opened, projects, past sessions of one
+   project, the live connection. The page looks the same. The
+   only changes the user meets are that Codex's plan and mid-work questions, and
+   replies that ask something, notify as "needs an answer", and that a plain
+   terminal's card keeps the folder it was started in.
+2. **Main screen.** Phone and desktop as above, the chat beside the list, the
+   New session dialog, the past session's page, search, the panel under the
+   title (with its part in the app), the new colours.
+3. **Everything else.** Terminal, Browser, folder picker, session settings,
+   servers and remote-access dialogs get the same look; README screenshots are
+   made again with `scripts/screenshots.mjs`.
+
+Between 2 and 3 the remaining screens already use the new tokens, so they
+differ in detail, not in colour.
+
+## Checks
+
+- Agent: each state for each tool; finished with a background shell still
+  running; finished across an agent restart and with nobody watching; first run
+  marks nothing finished; the folder list opens no conversation file.
+- Questions in replies: at the end, before a closing remark, in a list, in
+  code, in quotes, in a link; in Indonesian as well as English.
+- The panel: pull, flick, let go early, tap, keyboard; in the app, in an older
+  app, in a browser.
+- Page: newest on the left, "keeps its place", and no move while the pointer is
+  on the tabs or the list; the pointer counts what is hidden on each
+  side; a session appears once; an older agent's answer renders.
+- Keyboard and screen reader: focus survives a refresh, arrow keys move in the
+  tabs, focus stays inside the dialog and returns after it, and each new
+  "Needs you" is announced once.
+- In a real browser, light and dark, 320 to 1440 px: no sideways scroll, long
+  project names, 14 running sessions, none running, ten questions left alone
+  for days.
+- `test/frontend-guards.test.mjs`, `search.test.mjs`, `polling.test.mjs` and
+  others pin today's markup. Tests of removed markup go; tests of behaviour
+  that moved are moved with it, not deleted.
+
+## Left to the builder
+
+- File layout. `app.js` is 2200 lines; the new main screen belongs in its own
+  file.
+- The names of routes and files.
+- Whether the page repaints whole lists or patches them, as long as focus,
+  scroll and open menus survive a refresh.
+- Exact spacing, within the look above.

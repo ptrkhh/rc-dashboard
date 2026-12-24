@@ -3,6 +3,7 @@
 use super::hub::{AsideChunk, ClientFrame, Hub};
 use super::media::Upload;
 use crate::collect::ctx::{Ctx, FocusGuard};
+use crate::collect::sessions::now_ms;
 use crate::collect::term::{send_or_drop, PING_EVERY};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use serde_json::json;
@@ -82,7 +83,7 @@ async fn pump(
     }
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut heard = true;
+    let (mut heard, mut heard_at) = (true, now_ms());
     let mut focus = FocusGuard::new(ctx, name);
     // The one open upload and its `ref`; dropping it deletes its folder.
     let mut upload: Option<(String, Upload)> = None;
@@ -90,12 +91,14 @@ async fn pump(
         tokio::select! {
             _ = ping.tick() => {
                 if !std::mem::take(&mut heard) || !send_or_drop(ws, Message::Ping(axum::body::Bytes::new())).await {
+                    focus.lost(heard_at);
                     return None;
                 }
             }
             live = sub.live.recv() => match live {
                 Ok(f) => {
                     if !send_or_drop(ws, Message::Text(f.as_ref().into())).await {
+                        focus.lost(heard_at);
                         return None;
                     }
                     if ends_session(&f) {
@@ -116,7 +119,7 @@ async fn pump(
                 }
             }
             msg = ws.recv() => {
-                heard = true;
+                (heard, heard_at) = (true, now_ms());
                 match msg {
                     Some(Ok(Message::Text(t))) => {
                         let Ok(frame) = serde_json::from_str::<ClientFrame>(t.as_str()) else { continue };

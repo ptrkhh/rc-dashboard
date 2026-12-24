@@ -567,7 +567,8 @@ fn clean(text: &str) -> (String, Vec<Value>) {
 }
 
 
-/// Rule 5: one event per `text`, `tool_use` or readable `thinking` block.
+/// Rule 5: one event per `text`, `tool_use` or readable `thinking` block. An API error's is marked
+/// `failed`, for `TurnReader`; chat pages do not read it.
 fn assistant(r: &Rec) -> Vec<Value> {
     let Some(m) = &r.message else { return Vec::new() };
     let Some(blocks) = m["content"].as_array() else { return Vec::new() };
@@ -584,7 +585,11 @@ fn assistant(r: &Rec) -> Vec<Value> {
                 }
                 _ => return None,
             };
-            Some(json!({"type":"assistant","uuid":r.uuid,"message":{"id":m["id"],"role":"assistant","content":[block]}}))
+            let mut ev = json!({"type":"assistant","uuid":r.uuid,"message":{"id":m["id"],"role":"assistant","content":[block]}});
+            if r.api_error == Some(true) {
+                ev["failed"] = json!(true);
+            }
+            Some(ev)
         })
         .collect()
 }

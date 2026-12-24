@@ -1,5 +1,9 @@
 use super::history::{parse_lines, usable_prompts};
 use serde_json::Value;
+use std::io::BufRead;
+
+/// A past Claude session counts from this many replies on; with fewer it is an abandoned start.
+pub const REPLIES_MIN: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Transcript {
@@ -19,9 +23,27 @@ pub struct Transcript {
 }
 
 /// Transcript records stamp RFC 3339 strings; anything else is treated as absent.
-fn timestamp_ms(v: &Value) -> Option<f64> {
+pub(crate) fn timestamp_ms(v: &Value) -> Option<f64> {
     let t = time::OffsetDateTime::parse(v.as_str()?, &time::format_description::well_known::Rfc3339).ok()?;
     Some(t.unix_timestamp_nanos() as f64 / 1e6)
+}
+
+/// What `assistant_count` counts.
+fn is_reply(e: &Value) -> bool {
+    e.get("type").and_then(Value::as_str) == Some("assistant")
+}
+
+/// Whether a transcript has `REPLIES_MIN` replies. Reads no further than the last of them: a transcript can be hundreds of MB.
+pub fn enough_replies(mut transcript: impl BufRead) -> bool {
+    let (mut replies, mut line) = (0, Vec::new());
+    while replies < REPLIES_MIN {
+        line.clear();
+        if !transcript.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            return false;
+        }
+        replies += u32::from(serde_json::from_slice(&line).is_ok_and(|e| is_reply(&e)));
+    }
+    true
 }
 
 /// Parse a session transcript (newline-delimited JSON) into summary fields.
@@ -60,7 +82,7 @@ pub fn parse_transcript(jsonl: &str) -> Transcript {
             }
         }
 
-        if e.get("type").and_then(|v| v.as_str()) == Some("assistant") {
+        if is_reply(&e) {
             t.assistant_count += 1;
             // `<synthetic>` marks a placeholder turn (an error, a local command), not a model.
             if let Some(m) = e.pointer("/message/model").and_then(|v| v.as_str()) {
@@ -147,6 +169,7 @@ pub fn parse_rc_file(json: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn typed_messages_reads_codex_and_opencode_user_text() {
@@ -267,6 +290,26 @@ mod tests {
         let t = parse_transcript(&jsonl);
         assert_eq!(t.assistant_count, 2);
         assert_eq!(t.last_assistant_text.as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn enough_replies_follows_assistant_count_and_reads_no_further_than_the_third() {
+        struct Never;
+        impl std::io::Read for Never {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { panic!("read on after the third reply") }
+        }
+        let reply = r#"{"type":"assistant","message":{}}"#;
+        for (lines, enough) in [
+            (vec![reply, "not json", "", r#"{"type":"user"}"#, reply, r#"{"type":["assistant"]}"#, reply], true),
+            (vec![reply, r#"{"type":"user"}"#, reply, "{\"type\":\"assistant\""], false),
+            (vec![], false),
+        ] {
+            let text = lines.join("\n"); // the last line without its end
+            assert_eq!((enough_replies(text.as_bytes()), parse_transcript(&text).assistant_count >= REPLIES_MIN), (enough, enough), "{text}");
+        }
+        let three = format!("{reply}\n").repeat(3);
+        assert!(enough_replies(three.as_bytes().chain(std::io::BufReader::new(Never))));
+        assert!(enough_replies([&b"\xff\n"[..], three.as_bytes()].concat().as_slice()), "a line that is not UTF-8 is skipped");
     }
 
     #[test]

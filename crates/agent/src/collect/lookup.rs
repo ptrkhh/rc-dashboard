@@ -26,6 +26,24 @@ pub struct SessionFile {
     /// `dialog open` or `input needed` while `status` is `waiting`.
     #[serde(rename = "waitingFor")]
     pub waiting_for: Option<String>,
+    /// When `status` last changed, in epoch ms.
+    #[serde(rename = "statusUpdatedAt")]
+    pub status_updated_at: Option<f64>,
+    /// When the user last sent a prompt, in epoch ms; absent on older versions.
+    #[serde(rename = "promptedAt")]
+    pub prompted_at: Option<f64>,
+}
+
+impl SessionFile {
+    /// It waits for the user; a menu they opened themselves does not count.
+    pub fn waits(&self) -> bool {
+        self.status.as_deref() == Some("waiting") && self.waiting_for.as_deref() != Some("dialog open")
+    }
+
+    /// A turn is running, or waits for something. Versions without `status` get the card's guess.
+    pub fn busy(&self, working: bool) -> bool {
+        self.status.as_deref().map_or(working, |s| s == "busy" || self.waits())
+    }
 }
 
 fn session_path(claude_dir: &Path, pid: i32) -> PathBuf {

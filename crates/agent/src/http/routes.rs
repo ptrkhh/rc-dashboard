@@ -57,6 +57,17 @@ pub async fn get_sessions(
     Json(collect_sessions(&ctx, limit, query.as_ref()).await).into_response()
 }
 
+/// One folder's past sessions, a page at a time. `dir` is only compared with theirs, never opened.
+pub async fn get_past(State(ctx): State<Arc<Ctx>>, Query(q): Query<HashMap<String, String>>) -> Result<Response, ApiError> {
+    let dir = q.get("dir").ok_or_else(|| BadRequest("missing dir".into()))?;
+    let before = match q.get("before") {
+        // "NaN" and "inf" parse too.
+        Some(b) => Some(b.parse().ok().filter(|b: &f64| b.is_finite()).ok_or_else(|| BadRequest(format!("bad before: {b}")))?),
+        None => None,
+    };
+    Ok(Json(crate::collect::past::page(&ctx, dir, before).await).into_response())
+}
+
 /// SHA-256 of this executable, hex. The crate version stays put across
 /// rebuilds, so it cannot tell a thin client whether the agent it bundles is
 /// the one already running; the digest of the bytes can.
@@ -333,6 +344,8 @@ pub async fn post_launch(
     Json(body): Json<LaunchBody>,
 ) -> Result<Response, ApiError> {
     let name = launch_session(&ctx, &body.dir, &body.model, &body.effort, body.variant.as_deref()).await?;
+    ctx.forget_running();
+    ctx.open_session(&name);
 
     // Fire-and-forget, exactly as `server.js:56`: a failed recents write logs
     // and does not fail the launch. The route resolves the directory before
@@ -358,6 +371,8 @@ pub async fn post_resume(
 ) -> Result<Response, ApiError> {
     let pick = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
     let name = resume_session(&ctx, &body.sid, pick(&body.model).as_deref(), pick(&body.effort).as_deref(), body.variant.as_deref()).await?;
+    ctx.forget_running();
+    ctx.open_session(&name);
     Ok(Json(serde_json::json!({ "name": name })).into_response())
 }
 
@@ -369,6 +384,47 @@ pub async fn post_kill(
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
+/// The page opened the session somewhere the agent cannot see ("Open in Claude").
+pub async fn post_opened(
+    State(ctx): State<Arc<Ctx>>,
+    Json(body): Json<NameBody>,
+) -> Result<Response, ApiError> {
+    assert_kill_name(&body.name)?;
+    ctx.open_session(&body.name);
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
+}
+
+/// Refuses a WebSocket that another site's page opens (see `origin_allowed`)
+/// and logs `line`, which gets the refused `Origin`.
+fn check_origin(ctx: &Ctx, headers: &axum::http::HeaderMap, line: impl FnOnce(Option<&str>) -> String) -> Result<(), ApiError> {
+    let h = |k: axum::http::HeaderName| headers.get(k).and_then(|v| v.to_str().ok());
+    let origin = h(axum::http::header::ORIGIN);
+    let public = std::env::var("CDASH_PUBLIC_URL").ok();
+    if origin_allowed(origin, h(axum::http::header::HOST), public.as_deref()) {
+        return Ok(());
+    }
+    ctx.host.log.push(line(origin));
+    Err(ApiError { status: StatusCode::FORBIDDEN, message: "origin not allowed".into() })
+}
+
+/// Says `{"t":"changed"}` whenever the page should fetch `/api/sessions` again.
+/// Ends when the server stops, like `get_notify`: an open page would otherwise
+/// follow a server that no longer answers its fetches.
+pub async fn get_live(
+    State(ctx): State<Arc<Ctx>>,
+    stop: Option<axum::Extension<tokio::sync::watch::Receiver<bool>>>,
+    headers: axum::http::HeaderMap,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    check_origin(&ctx, &headers, |origin| format!("live refused: origin {origin:?}"))?;
+    Ok(ws.on_upgrade(move |socket| async move {
+        tokio::select! {
+            () = stopped(stop) => {}
+            () = crate::collect::live::serve(ctx, socket) => {}
+        }
+    }))
+}
+
 /// The session's real TUI over a WebSocket. Every check runs before the
 /// upgrade, so a refused request spawns nothing; the browser sees only a
 /// failed handshake, so each refusal is also logged.
@@ -378,18 +434,7 @@ pub async fn get_term(
     headers: axum::http::HeaderMap,
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let h = |k: axum::http::HeaderName| headers.get(k).and_then(|v| v.to_str().ok());
-    let origin = h(axum::http::header::ORIGIN);
-    let public = std::env::var("CDASH_PUBLIC_URL").ok();
-    if !origin_allowed(origin, h(axum::http::header::HOST), public.as_deref()) {
-        ctx.host
-            .log
-            .push(format!("term refused: origin {origin:?}"));
-        return Err(ApiError {
-            status: StatusCode::FORBIDDEN,
-            message: "origin not allowed".into(),
-        });
-    }
+    check_origin(&ctx, &headers, |origin| format!("term refused: origin {origin:?}"))?;
     let name = q.get("name").cloned().unwrap_or_default();
     let checked = assert_kill_name(&name).and_then(|()| {
         parse_size(
@@ -427,11 +472,7 @@ pub async fn get_browser(
         ctx.host.log.push(format!("browser refused: {category}"));
         ApiError { status, message: message.into() }
     };
-    let h = |k: axum::http::HeaderName| headers.get(k).and_then(|v| v.to_str().ok());
-    let public = std::env::var("CDASH_PUBLIC_URL").ok();
-    if !origin_allowed(h(axum::http::header::ORIGIN), h(axum::http::header::HOST), public.as_deref()) {
-        return Err(refuse("origin", StatusCode::FORBIDDEN, "origin not allowed"));
-    }
+    check_origin(&ctx, &headers, |_| "browser refused: origin".into())?;
     let name = q.get("name").cloned().unwrap_or_default();
     if assert_kill_name(&name).is_err() {
         return Err(refuse("name", StatusCode::BAD_REQUEST, "bad session name"));
@@ -462,13 +503,7 @@ pub async fn get_chat(
     headers: axum::http::HeaderMap,
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let h = |k: axum::http::HeaderName| headers.get(k).and_then(|v| v.to_str().ok());
-    let origin = h(axum::http::header::ORIGIN);
-    let public = std::env::var("CDASH_PUBLIC_URL").ok();
-    if !origin_allowed(origin, h(axum::http::header::HOST), public.as_deref()) {
-        ctx.host.log.push(format!("chat refused: origin {origin:?}"));
-        return Err(ApiError { status: StatusCode::FORBIDDEN, message: "origin not allowed".into() });
-    }
+    check_origin(&ctx, &headers, |origin| format!("chat refused: origin {origin:?}"))?;
     let name = q.get("name").cloned().unwrap_or_default();
     if let Err(e) = assert_kill_name(&name) {
         ctx.host.log.push(format!("chat refused: {}", e.0));
@@ -1043,6 +1078,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn past_needs_a_folder_and_a_number() {
+        let b = serve(cfg_for(tempdir("past"))).await.unwrap();
+        let url = format!("http://{}/api/past", b.addr);
+        assert_eq!(http_get(&url).await, (400, r#"{"error":"missing dir"}"#.into()));
+        for bad in ["", "x", "NaN", "inf"] {
+            assert_eq!(http_get(&format!("{url}?dir=/proj&before={bad}")).await, (400, format!(r#"{{"error":"bad before: {bad}"}}"#)));
+        }
+    }
+
+    #[tokio::test]
     async fn favorites_rejects_a_relative_path_before_writing_anything() {
         // A1 reaching the route. The validator has its own test; this proves
         // the route calls it.
@@ -1132,6 +1177,16 @@ mod tests {
         .await;
         assert_eq!(status, 400);
         assert!(body.contains("bad name"));
+    }
+
+    #[tokio::test]
+    async fn opened_guards_the_name_and_marks_the_session() {
+        let b = serve(cfg_for(tempdir("opened-route"))).await.unwrap();
+        assert_eq!(post(&b, "/api/opened", r#"{"name":"; rm"}"#).await, 400);
+        let first = b.ctx.opened_at("cdash-a");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(post(&b, "/api/opened", r#"{"name":"cdash-a"}"#).await, 200);
+        assert!(b.ctx.opened_at("cdash-a") > first);
     }
 
     #[tokio::test]

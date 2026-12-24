@@ -23,6 +23,12 @@ struct Entry {
     result: Transcript,
 }
 
+/// `enough_replies` of a file, off the async threads. Not through `TranscriptCache`: it reads whole files, and many would push out those the list needs.
+pub async fn enough_replies(file: PathBuf) -> bool {
+    let read = move || std::fs::File::open(file).is_ok_and(|f| crate::parse::transcript::enough_replies(std::io::BufReader::new(f)));
+    tokio::task::spawn_blocking(read).await.unwrap_or(false)
+}
+
 /// Memoized transcript parse, keyed by path and revalidated by mtime.
 /// Mirrors `parseTranscriptCached` (`lib/collect.js:51-62`).
 #[derive(Default)]

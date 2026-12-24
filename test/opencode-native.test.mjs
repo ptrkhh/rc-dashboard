@@ -319,9 +319,10 @@ test('a stop from any door reaches chat as interrupted, and a failed turn as an 
   await f.emit({ type: 'session.execution.interrupted', data: { sessionID: sid } });
   await until(() => results().length === 1);
   await f.emit({ type: 'session.execution.started', data: { sessionID: sid } });
-  await f.emit({ type: 'session.execution.failed', data: { sessionID: sid } });
+  await f.emit({ type: 'session.execution.failed', data: { sessionID: sid, error: { type: 'unknown', message: 'provider is down' } } });
   await until(() => results().length === 2);
   assert.deepEqual(results(), ['interrupted', 'error_during_execution']);
+  assert.deepEqual(c.lines.filter(l => l.t === 'ev' && l.ev.type === 'result').map(l => l.ev.error), [undefined, 'provider is down']);
   c.close();
 });
 

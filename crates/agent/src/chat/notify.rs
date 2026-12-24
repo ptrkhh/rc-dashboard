@@ -56,29 +56,40 @@ impl Sink {
 }
 
 /// Open a hub for every session that is not a bare terminal, so their notes
-/// flow. Refusals (legacy sessions, vanished panes) are ignored.
-pub async fn ensure_hubs(ctx: &Arc<Ctx>) {
+/// flow. Refusals (legacy sessions, vanished panes) are ignored. Returns the
+/// names of all sessions, bare terminals too.
+pub async fn ensure_hubs(ctx: &Arc<Ctx>) -> Vec<String> {
     let out = ctx.runner.run("tmux", &["list-panes", "-a", "-F", crate::parse::tmux::PANE_FORMAT], "notify-panes").await;
-    for pane in crate::parse::tmux::parse_tmux_panes(&out).into_iter().filter(|p| !p.terminal) {
+    let panes = crate::parse::tmux::parse_tmux_panes(&out);
+    for pane in panes.iter().filter(|p| !p.terminal) {
         let _ = super::hub_for(ctx, &pane.name).await;
     }
+    panes.into_iter().map(|p| p.name).collect()
 }
 
-/// The notifier: keeps hubs open while anyone could be told, and pushes notes.
+/// The notifier: keeps hubs open while anyone could be told, pushes notes, and
+/// tells live pages of a session that came or went without the agent's doing.
 /// A `serve()`-based test must not hold a subscription or notify stream for 5 s
-/// or more: the tick would list the real tmux server (P4-6).
+/// or more: the tick would list the real tmux server (P4-6). A live socket
+/// (`/api/live`) lists it from the first moment, so such a test opens none.
 pub fn spawn(ctx: Arc<Ctx>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut notes = ctx.notes.subscribe();
     tokio::spawn(async move {
         let http = super::push::client();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last = Vec::new();
         loop {
             tokio::select! {
                 _ = stop.changed() => return,
                 _ = tick.tick() => {
-                    if !super::push::subscriptions(&ctx).await.is_empty() || ctx.notes.receiver_count() > 1 {
-                        ensure_hubs(&ctx).await;
+                    let told = ctx.changes.receiver_count() > 0 || ctx.notes.receiver_count() > 1 || !super::push::subscriptions(&ctx).await.is_empty();
+                    // With nobody to tell, the names are forgotten: old ones could match by chance and hide a change.
+                    let names = if told { ensure_hubs(&ctx).await } else { Vec::new() };
+                    // shortcut: a session that comes and goes between two ticks is not reported, compare with the names /api/sessions last returned if it shows
+                    if names != last {
+                        last = names;
+                        ctx.changed();
                     }
                 }
                 note = notes.recv() => match note {
@@ -92,7 +103,7 @@ pub fn spawn(ctx: Arc<Ctx>, mut stop: tokio::sync::watch::Receiver<bool>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::chat::claude::tests::{append, ctx_with_path, fixture_lines, fixture_with, write_session};
     use crate::chat::push::{self, Sub};
@@ -165,7 +176,7 @@ mod tests {
     }
 
     /// `fixture_with`, with a tmux that lists one Claude pane `cdash-a` (pid 4242).
-    fn notifier_fixture(tag: &str) -> (Arc<Ctx>, std::path::PathBuf) {
+    pub(crate) fn notifier_fixture(tag: &str) -> (Arc<Ctx>, std::path::PathBuf) {
         let (ctx, dir) = fixture_with(tag, "");
         let script = "#!/bin/sh\ncase \"$1\" in\nlist-panes) echo 'cdash-a|4242|1785050000||/proj';;\ndisplay-message) echo '4242|';;\nesac\nexit 0\n";
         install_stub(&dir, "tmux", script);
@@ -235,6 +246,19 @@ mod tests {
         append(&transcript, &(fixture_lines(13..14) + &fixture_lines(9..10)));
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(inbox.take().is_empty(), "a focused chat: nothing is pushed");
+    }
+
+    #[tokio::test]
+    async fn a_live_page_keeps_hubs_open_and_hears_of_a_session_that_appears() {
+        let (ctx, dir) = notifier_fixture("live-tick");
+        let mut changes = ctx.changes.subscribe(); // no push subscription, no notify stream
+        let (_stop, stop) = tokio::sync::watch::channel(false);
+        spawn(Arc::clone(&ctx), stop);
+        eventually("the notifier opened a hub", || ctx.chats.try_lock().is_ok_and(|c| c.contains_key("cdash-a"))).await;
+        while tokio::time::timeout(Duration::from_secs(1), changes.changed()).await.is_ok() {}
+        let two = "#!/bin/sh\ncase \"$1\" in\nlist-panes) echo 'cdash-a|4242|1785050000||/proj'; echo 'cdash-t|4343|1785050000|terminal|/proj';;\ndisplay-message) echo '4242|';;\nesac\nexit 0\n";
+        install_stub(&dir, "tmux", two);
+        tokio::time::timeout(Duration::from_secs(12), changes.changed()).await.expect("a new pane is a change").unwrap();
     }
 
     #[tokio::test]

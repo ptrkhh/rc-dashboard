@@ -158,7 +158,7 @@ export class ChatFeed {
       if (this.#uuids.has(m.uuid)) return;
       this.#uuids.add(m.uuid);
     }
-    const ev = m.type === 'result' ? { type: 'result', subtype: m.subtype } : m;
+    const ev = m.type === 'result' ? { type: 'result', subtype: m.subtype, ts: m.ts ?? new Date().toISOString(), ...(m.subtype === 'error_during_execution' && m.errors?.[0] ? { error: m.errors[0] } : {}) } : m;
     const seq = this.#log.length + 1;
     this.#log.push({ seq, ev });
     this.#broadcast({ t: 'ev', seq, ev });

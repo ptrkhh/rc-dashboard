@@ -690,10 +690,27 @@ mod tests {
         codex_that_deletes(&dir, 0);
         assert_eq!(history(&ctx).await.len(), 1);
         crate::collect::spawn::delete_session(&ctx, SID).await.unwrap();
+        assert_eq!(*ctx.changes.borrow(), 1, "open pages hear of it");
         let calls = std::fs::read_to_string(dir.join("codex-calls")).unwrap();
         assert_eq!(calls.trim(), format!("delete --force {SID}"));
         assert!(!name.exists(), "the dashboard's name for it goes too");
         assert!(history(&ctx).await.is_empty(), "the cached list must not show the card again");
+    }
+
+    #[tokio::test]
+    async fn a_launch_sits_in_the_real_folder_however_it_was_typed() {
+        let (dir, ctx) = codex_ctx("real-folder");
+        let folder = dir.join("proj");
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, dir.join("link")).unwrap();
+        let real = std::fs::canonicalize(&folder).unwrap().display().to_string();
+        for typed in [format!("{}/", folder.display()), dir.join("link").display().to_string()] {
+            let name = crate::collect::spawn::launch_session(&ctx, &typed, "codex:gpt-b", "low", None).await.unwrap();
+            assert!(name.starts_with("cdash-proj-"), "{name}");
+            assert_eq!(saved_state(&dir).dir, real, "{typed}");
+            assert!(std::fs::read_to_string(dir.join("tmux-args")).unwrap().contains(&format!(" -c {real} node ")), "{typed}");
+            std::fs::remove_file(dir.join("tmux-args")).unwrap();
+        }
     }
 
     #[tokio::test]

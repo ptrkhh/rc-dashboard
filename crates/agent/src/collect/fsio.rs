@@ -11,12 +11,12 @@ pub async fn read_if(file: &Path) -> Option<String> {
     tokio::fs::read_to_string(file).await.ok()
 }
 
-/// Read at most the last `TAIL_BYTES` of a file. A cut mid-character yields
+/// Read at most the last `max` bytes of a file. A cut mid-character yields
 /// U+FFFD, exactly as Node's `buf.toString('utf8')` did.
-pub async fn read_tail(file: &Path) -> Option<String> {
+pub async fn read_tail(file: &Path, max: u64) -> Option<String> {
     let mut fh = tokio::fs::File::open(file).await.ok()?;
     let size = fh.metadata().await.ok()?.len();
-    let start = size.saturating_sub(TAIL_BYTES);
+    let start = size.saturating_sub(max);
     if start > 0 {
         fh.seek(std::io::SeekFrom::Start(start)).await.ok()?;
     }
@@ -25,7 +25,7 @@ pub async fn read_tail(file: &Path) -> Option<String> {
     // taken moments earlier, and a live `claude` appends between the two. The
     // cap has to be on the read, or a session dumping tool output mid-poll is
     // buffered whole.
-    fh.take(TAIL_BYTES).read_to_end(&mut buf).await.ok()?;
+    fh.take(max).read_to_end(&mut buf).await.ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -95,7 +95,7 @@ mod tests {
         let dir = tempdir("short");
         let f = dir.join("a.jsonl");
         tokio::fs::write(&f, "hello\n").await.unwrap();
-        assert_eq!(read_tail(&f).await.as_deref(), Some("hello\n"));
+        assert_eq!(read_tail(&f, TAIL_BYTES).await.as_deref(), Some("hello\n"));
     }
 
     #[tokio::test]
@@ -107,7 +107,7 @@ mod tests {
         let filler = "x".repeat(TAIL_BYTES as usize);
         tokio::fs::write(&f, format!("HEAD{filler}TAIL")).await.unwrap();
 
-        let got = read_tail(&f).await.unwrap();
+        let got = read_tail(&f, TAIL_BYTES).await.unwrap();
         assert_eq!(got.len(), TAIL_BYTES as usize);
         assert!(got.ends_with("TAIL"));
         assert!(!got.contains("HEAD"), "the head of an oversized file must not be read");

@@ -59,7 +59,11 @@ test('only conversation messages are kept and approval requests set waiting', as
   feed.accept({ type: 'control_cancel_request', request_id: 'r1' });
   feed.accept({ type: 'result', subtype: 'success', is_error: false, result: 'x', num_turns: 1 });
   assert.deepEqual([feed.head, feed.state.waiting], [1, false]);
-  assert.deepEqual(feed.log[0].ev, { type: 'result', subtype: 'success' });
+  const end = feed.log[0].ev;
+  assert.ok(Math.abs(Date.now() - Date.parse(end.ts)) < 5000);
+  assert.deepEqual([end.subtype, 'error' in end], ['success', false]);
+  feed.accept({ type: 'result', subtype: 'error_during_execution', ts: '2026-12-20T10:00:00.000Z', errors: ['Rate limit reached', 'x'] });
+  assert.deepEqual(feed.log[1].ev, { type: 'result', subtype: 'error_during_execution', ts: '2026-12-20T10:00:00.000Z', error: 'Rate limit reached' });
 });
 test('every req gets exactly one res, matched by rid; unknown ops and errors come back as errors', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'cdash-feed-')); t.after(() => rm(dir, { recursive: true, force: true }));
