@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - No UI framework, no build step, no new dependency.
-- **One screen, not two.** The same elements, functions and history for every size. Only CSS knows the width: from **720 px** the main screen is the left side, `clamp(304px, 29vw, 380px)` wide, and the chat or past session is beside it instead of over it.
+- **One screen, not two.** The same elements, functions and history for every size. Only CSS knows the width. The main screen fills the window; from **720 px** an open chat or past session stands beside it, and the main screen is then `clamp(304px, 29vw, 380px)` wide.
 - "Orange means the user, and nothing else is orange."
 - Colours exactly as in the spec's table under "The look". Red is `#a81f3d` light, `#f58a9c` dark.
 - Inter only, weights 400, 560, 600, 650. Text sizes as in the spec.
@@ -133,7 +133,7 @@ The landing page's demo draws itself with the dashboard's stylesheet and copies 
 
 **Interfaces:**
 - Produces `globalThis.cdashSessions = { build, title, names, ago, when, branch, needLine, order, edges, mergeEarlier, earlierOf }`:
-  - `build(data, now) -> { old, rows, needs, live, quiet }`. `old`: the agent sends no `projects`. `needs`: rows, newest first. `live`: `[{ dir, name, at, rows }]`, newest first, rows with those that need the user first, then newest. `quiet`: `[{ dir, name, at }]`.
+  - `build(data, now) -> { old, rows, needs, live, quiet }`. `old`: the agent sends no `projects`. `needs`: rows, newest first. `live`: `[{ dir, name, at, rows, web }]`, newest first, `web` the name of a session with `browser: true` or `null`, rows with those that need the user first, then newest. `quiet`: `[{ dir, name, at }]`.
   - A row is the agent's session plus `title`, `state` (`needs|working|finished|seen|terminal`), `since` and `opens` (`chat|term|claude`).
   - `title(session) -> string`; `names(dirs) -> Map(dir -> name)`
   - `ago(ms, now) -> 'now' | '4m' | '3h' | '2d'`; `when(ts, now) -> '4m' | 'Yesterday' | 'Wed' | '14 Dec'` (`ts` in seconds or ms)
@@ -180,7 +180,7 @@ test('branches', () => { /* {branch:'main'} -> ''; {branch:'main',dirty:2} -> 'm
 test('a refreshed first page keeps the pages after it and drops what runs now', () => { /* old s1..s40, page s0..s19 more:true, running s3 -> s0..s40 without s3, each once */ });
 ```
 
-Also: `build` puts a project's place at its newest `since`; a plain terminal's at its start; a project in both lists appears once, under `live`; `opens` is `claude` for `external` and for `provider: 'codex'` without `nativeTerminal`, `chat` with `chat: true`, else `term`.
+Also: two sessions of one project with `browser: true` give one `web`; `build` puts a project's place at its newest `since`; a plain terminal's at its start; a project in both lists appears once, under `live`; `opens` is `claude` for `external` and for `provider: 'codex'` without `nativeTerminal`, `chat` with `chat: true`, else `term`.
 
 - [ ] **Step 2:** `node --test test/home-sessions.test.mjs` fails: no such file.
 - [ ] **Step 3:** Write it, in the IIFE shape of `chat/store.js`. `held` keeps the index it had in `prev`.
@@ -237,7 +237,8 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
   - `all(model, { chat, order, moreNeeds, allQuiet, now })`
   - `tabs(model, { tab, order })`
   - `project(model, dir, { chat, past, earlier, starting, now })`
-- What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude` (session name), `data-past` (sid), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
+- What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude`, `data-web` (session name), `data-past` (sid), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
+- A row or card and its shortcut are neighbours in a `.h-item`, never one inside the other: `<button data-chat=…>` and `<a data-claude=… href target="_blank" rel="noopener" aria-label="Open <title> in Claude" title="Open in Claude">`.
 
 - [ ] **Step 1: Failing tests** (assertions on the string)
   - Each state has its mark with a label: "Needs you", "Working", "Finished", "Seen", "Terminal".
@@ -245,6 +246,8 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
   - Needs card: project and time, then the text; the open one has `aria-current` (drawn as the orange ring). The session's title has its own line for `terminal`, `plan` and `error`, and when the project has two waiting.
   - Five waiting: the short form. Seven: six and "1 more"; with `moreNeeds` all seven and "Show fewer". None: "Nothing needs you." only when there is data.
   - All: every project with a session that does not wait, each with those sessions; one whose sessions all wait is not repeated. The open session's row has `aria-current`.
+  - Open in Claude: on every row and card with `rcLink`; faint and without a link ("Waiting for link…") while neither `rcLink` nor `rcUnavailable` is set; none for terminals, with `rcUnavailable`, or with Remote Control off.
+  - Browser: a globe beside the project's name, "Browser" beside its path, once per project and only with `web`.
   - Quiet: three, then "All projects".
   - Tabs: All first, with the number of waiting sessions; `role="tab"`, `aria-selected`, one `tabindex="0"`; a quiet project has a tab only while it is open.
   - Project page: path; rows with second lines, "still running in background" and the branch; "Starting…" on top; "Earlier" with pins first and "Show more" when there is more; no "Earlier" heading when there is none.
@@ -263,7 +266,7 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 **Interfaces:**
 - Consumes: Tasks 3 to 6.
 - Produces `cdashHome = { start(deps), update(data), go(where), where(), chatClosed() }`. `where` is `{ tab, chat, past }`: `tab` a dir or `null` for All, `chat` a session name, `past` a sid. `go` changes only the parts it is given, so another tab leaves the chat open, and a chat leaves the tab as it is.
-- `deps` from `app.js`: `{ api, toast, openChat, closeChat, openTerm, poll }`. Later tasks add to it.
+- `deps` from `app.js`: `{ api, toast, openChat, closeChat, openTerm, openBrowser, poll }`. Later tasks add to it.
 - Produces for later tasks: `#home` (All, a project or search results), `#tabs`, `#find`, `#side` (a past session), `#new-fab`.
 
 **The elements, for every size:**
@@ -280,7 +283,6 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
   <main id="home"></main>
   <button id="new-fab" …></button>
   <section id="side" hidden></section>
-  <p class="side-none">Choose a session on the left.</p>
 </div>
 ```
 
@@ -290,19 +292,25 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 .tabs-wrap, #find { order: 1; flex: 1 0 100%; min-width: 0; }   /* the phone: a line of their own */
 @media (min-width: 720px) {
   :root { --left: clamp(304px, 29vw, 380px); }
-  .app { grid-template-columns: var(--left) minmax(0, 1fr); }
+  .app.open { grid-template-columns: var(--left) minmax(0, 1fr); }  /* a chat or a past session is open */
+  .app.open .h-claude { display: none; }
   .topbar { grid-column: 1 / -1; flex-wrap: nowrap; }
   .tabs-wrap, #find { order: 0; flex: 1 1 0; }
   .chat { left: var(--left); top: 58px; height: auto; }          /* 58 px: the title line */
 }
 ```
 
-`#side` and `.side-none` are hidden below 720 px unless a past session is open, which then covers the screen like a chat.
+```css
+.h-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 0 26px; align-items: start; }
+.h-cols.fit { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }  /* a project's tab: running, Earlier */
+```
 
-- [ ] **Step 1: The browser check.** `scripts/check-dashboard.mjs`, built like `check-landing.mjs` (same `PLAYWRIGHT` and `CHROME` settings, everything answered from files, done within a minute, pages side by side). It answers `/api/sessions`, `/api/past` and the live socket from sample data: a usual day, 14 running, none running, ten questions left for days, an older agent. First checks: at 320, 390, 719, 720, 1024 and 1440 px in both themes nothing scrolls sideways and nothing sticks out; a long project name is cut, not wrapped; no errors in the console; a session row opens its chat and Back returns to the same tab and scroll position. They fail.
-- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back closes it; another tab leaves the chat open; a chat whose session is gone closes; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`.
+Below 720 px `#side` covers the screen like a chat.
+
+- [ ] **Step 1: The browser check.** `scripts/check-dashboard.mjs`, built like `check-landing.mjs` (same `PLAYWRIGHT` and `CHROME` settings, everything answered from files, done within a minute, pages side by side). It answers `/api/sessions`, `/api/past` and the live socket from sample data: a usual day, 14 running, none running, ten questions left for days, an older agent. First checks: at 320, 390, 719, 720, 1024 and 1440 px in both themes nothing scrolls sideways and nothing sticks out; a long project name is cut, not wrapped; no errors in the console; a session row opens its chat and Back returns to the same tab and scroll position; at 1280 px All has three columns, one column beside a chat, and three again after the ×; the Claude icon is a 44 px target that opens the link and no chat. They fail.
+- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back or `#chat-close` closes it; `.app` has `open` exactly while a chat or past session is open; opening scrolls its row into view, closing returns to the scroll position from before unless the tab changed; another tab leaves the chat open; a chat whose session is gone closes; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`; a tap on `data-claude` posts `/api/opened` and opens no chat; `data-web` calls `openBrowser` with the project's name as title.
 - [ ] **Step 3: Page.** The markup above; `#launcher` moves unchanged into `<dialog id="new">` (Task 9 finishes it); `#logs` moves into `<dialog id="logs-dialog">`, opened by a new last row "Logs" in the ⋯ menu.
-- [ ] **Step 4: `home.js`.** One `where`, one `paint()`. After each paint every working mark's animation gets `startTime = 0`, so they turn in step and a repaint does not restart them. The page starts on All with nothing open. A repaint every 30 s keeps the times right.
+- [ ] **Step 4: `home.js`.** One `where`, one `paint()`. After each paint every working mark's animation gets `startTime = 0`, so they turn in step and a repaint does not restart them. The page starts on All with nothing open. While a link is still being made, the poll keeps today's 2 s (`waitingForLink`). A repaint every 30 s keeps the times right.
 - [ ] **Step 5: `app.js`.** `render(d)` keeps `lastRunning`, `lastStats`, `paintRemoteControl`, `retitleOverlays` and calls `cdashHome.update(d)`. Remove `statTile`, `gitBadge`, `runningCard`, `resumableCard`, `renderResumable`, `markChatCards`, the body click delegation, the `.pick-dd` code, `--topbar-h` and `chatFull`. `wide`, which chat still asks for, is 720 px. A tapped notification goes through `cdashHome.go({ chat })`.
 - [ ] **Step 6: Styles.** `home.css` from the mockup's values, class names with the prefix `h-`. Remove the old sections from `style.css` (command bar, stats, search, sections, cards) after a search that nothing else uses them. While `#servers` is open in the flow, everything under the header is hidden, as today.
 - [ ] **Step 7:** Move the tests of behaviour that moved. `npm test` and the browser check pass. Look at the screenshots of all six widths next to the mockup and fix what differs.
@@ -427,7 +435,7 @@ assert.equal(settle({ open: true, share: .95, speed: -4 }), false);
 
   Also: "End session" stands below the last reply only when the row is Finished or Seen and the feed is not busy; its second step is "End it?", with background work "End it, and what still runs?"; ending closes the chat with "Ended. You can resume it from Earlier."; a refused end says why and stays; an open ⋯ menu closes when its session ends elsewhere.
   The question: the last paragraph of the last reply that holds `needText` (both without Markdown marks and extra spaces) gets the class `chat-asks`; if none does, the last one with a question mark; it goes when the user sends.
-- [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while there is one), Terminal, ⋯; "Changes" is in ⋯. Desktop: no arrow, "Changes" with its label. ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Rename, Copy session ID, End session. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
+- [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while the project has one), Terminal, ⋯; "Changes" is in ⋯. From 720 px: `#chat-close` is an × at the right end instead of the arrow, "Changes" has its label. ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Rename, Copy session ID, End session. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
 - [ ] **Step 3:** Write it. The Terminal's ⋯ and End session use `cdashPopup`.
 - [ ] **Step 4:** Pass. Commit `feat(ui): chat says where the session stands and can end it`.
 

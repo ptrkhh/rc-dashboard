@@ -3,9 +3,13 @@
 **Decided by the user** (conversation of 2026-12-22 to 24):
 
 - One main screen for every size: "Needs you" on top, then running sessions
-  under their project. On desktop and tablet it is the left side, and a chat
-  opens beside it instead of over it. (24 December; before that desktop had a
-  list of its own on the left and the open project on the right.)
+  under their project. It fills the window until a chat is open. On the phone
+  the chat opens over it; on desktop and tablet beside it, and can be closed
+  again. (24 December; before that desktop had a list of its own on the left
+  and the open project on the right.)
+- Every session has a shortcut to "Open in Claude", for people who use the
+  dashboard only as the front page of Claude Remote Control.
+- The streamed browser belongs to the folder, so its button is on the project.
 - The tabs are the projects, on the phone and on desktop, where they run along
   the top of the whole window. "All" scrolls with the others.
 - New things move to the left and what is left alone drifts to the right, plus
@@ -46,7 +50,8 @@ items on screen". Today's page is one stream sorted by last activity:
 
 - One look tells what needs the user, what is working, and which project each
   belongs to.
-- Few things on screen: a session is one row, its actions live inside it.
+- Few things on screen: a session is one row with one shortcut, "Open in
+  Claude". Its other actions live inside it.
 - A project the user is deliberately leaving (personal ones in working hours,
   and the reverse) gets out of the way by itself, with nothing to set.
 - "Needs you" is right within seconds, not a minute.
@@ -241,6 +246,16 @@ user is looking at its chat goes straight to Seen.
 3. **Quiet projects**: the three used last, then "All projects", which
    expands the list in place.
 
+**Open in Claude.** At the right end of every row and card whose session has a
+claude.ai link stands a small arrow icon. A tap opens the link and leaves the
+dashboard as it is. While the link is still being made the icon is faint and
+does nothing ("Waiting for link…"). With Remote Control off there are none
+**(my call: an icon with a tooltip, because a label cuts the titles)**.
+
+**The browser.** A project whose folder has a streamed browser shows a globe
+beside its name, and "Browser" beside its path in its tab. As today that needs
+a running session in the folder, and several folders can share one browser.
+
 **Project tabs**
 
 - One tab per project that has something running. A quiet
@@ -283,7 +298,7 @@ other sessions wait, their number stands beside the arrow.
 ```
  ┌─ 🦀 Desktop ⌄   [All 3]  mobile-app •  storefront  docs-api ──── ⌕  ⋯ ─┐
  ├────────────────────────────┬───────────────────────────────────────────┤
- │ Needs you                  │ Checkout v2              Changes ⌂ >_  ⋯  │
+ │ Needs you                  │ Checkout v2          Changes ⌂ >_  ⋯  ×   │
  │ ● mobile-app            4m │ storefront · Working, 12m · Opus · High   │
  │   Where should offline…    │                                           │
  │ storefront ›               │   (the chat, 720 px column)               │
@@ -297,21 +312,25 @@ other sessions wait, their number stands beside the arrow.
  └────────────────────────────┴───────────────────────────────────────────┘
 ```
 
-- **The left side is the phone's main screen**: the same elements, sizes and
-  rules, not a second version of them. The tabs choose what it shows: All, or
-  one project with its Earlier. New session sits at its foot, and search opens
-  in place of the tabs.
-- It is 29% of the window, at least 304 px, because a narrower one cuts project
-  names, and at most 380 px **(my call)**. It scrolls on its own.
+- **It is the phone's main screen**: the same elements, sizes and rules, not a
+  second version of them. The tabs choose what it shows: All, or one project
+  with its Earlier. New session sits in its lower right corner, and search
+  opens in place of the tabs.
+- **With nothing open it fills the window.** "Needs you", the projects and the
+  quiet projects each run in columns of at least 340 px, left to right in
+  their usual order. A project's tab has its running sessions and Earlier side
+  by side **(my call on the columns)**.
+- **Opening a chat or a past session** puts it on the right and the main screen
+  on the left in one column: 29% of the window, at least 304 px, because a
+  narrower one cuts project names, and at most 380 px **(my call)**. Nothing
+  opens there by itself.
+- **An × at the right end of the chat's bar closes it**, as does Back. The main
+  screen fills the window again, at the place it was scrolled to.
+- Another tab changes only the main screen: the chat stays open.
+- Beside an open chat the rows have no Claude icon: titles need the room, and
+  the chat's ⋯ menu has the same entry **(my call)**.
 - **The title line and the tabs share one line across the whole window**; on
   the phone the tabs have the line below **(my call)**.
-- **Right:** the chat or past session that is open. It takes the whole right
-  side; today's 400 px squeezed dashboard beside the chat goes away.
-- Another tab changes only the left side: the chat stays open. Back closes the
-  chat, as on the phone.
-- With nothing open the right side says "Choose a session on the left." Nothing
-  opens there by itself, because opening a session counts as having read it
-  **(my call)**.
 - The row of the open session is raised; a "Needs you" card has an orange ring.
 - Terminal and Browser stay full-screen overlays **(my call)**.
 - Today two panes start at 900 px; this lowers it to 720 px so a tablet held
@@ -336,8 +355,8 @@ Nothing on today's page is dropped.
 | Today | New place |
 |---|---|
 | Launcher (folder, model, effort, Launch) | **New session** dialog, folder filled with the open project; empty on All |
-| Chat, Terminal, Browser buttons | tap the row; Terminal and Browser are in the chat's bar. Browser shows only while the session has one |
-| Open in Claude | chat's ⋯ menu |
+| Chat, Terminal, Browser buttons | tap the row; Terminal is in the chat's bar. Browser is on the project, and in the chat's bar too; it shows only while the folder has one |
+| Open in Claude | the arrow icon on the row, and the chat's ⋯ menu |
 | Rename, Kill | chat's ⋯ menu; for sessions without a chat, a ⋯ in the Terminal's bar. Kill is called "End session", is also below the last reply, and keeps its "Sure?" |
 | Hold the title to copy the session ID | stays, on the chat's title; also "Copy session ID" in ⋯ |
 | Branch, changes, tool, model, effort, uptime | tool, model and effort in the chat's sub-line; branch and its counts on the project page's rows, left out for the default branch with no changes; uptime in ⋯ **(my call)** |
@@ -406,7 +425,7 @@ means the user, and nothing else is orange.**
 | | Light | Dark |
 |---|---|---|
 | page | `#f2f0e9` | `#1a1917` |
-| title line and left side on desktop | `#e9e6db` | `#141312` |
+| title line and main screen on desktop | `#e9e6db` | `#141312` |
 | raised (selected row, field) | `#ffffff` | `#262522` |
 | line | `#ddd8c9` | `#33312d` |
 | text / muted / faint | `#1f1e1d` / `#66645b` / `#85827a` | `#f4f2ec` / `#aaa79d` / `#7f7c74` |
