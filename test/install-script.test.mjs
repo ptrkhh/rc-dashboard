@@ -4,7 +4,7 @@
 // here: a second copy of the text could drift from the one that ships.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, chmodSync, copyFileSync, existsSync, statSync, rmSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, chmodSync, copyFileSync, existsSync, statSync, rmSync, readdirSync, symlinkSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
@@ -36,8 +36,8 @@ const shipped = (() => {
 })();
 
 /** The shipped command for one platform, assembled the way showSetup does. */
-const setupScript = (kind, source) =>
-  shipped.setupScript(shipped.fetchLine(kind, source), PORT, kind);
+const setupScript = (kind, source, tools) =>
+  shipped.setupScript(shipped.fetchLine(kind, source), PORT, kind, tools);
 
 /** Stands in for the app's loopback handoff on Android. */
 async function handoff() {
@@ -305,4 +305,116 @@ test('the WSL command survives a Windows path full of shell metacharacters', asy
   const source = join(winDir, 'cdash-agent');
   writeFileSync(source, AGENT);
   await checkCommon(setupScript('copy', source), HOME);
+});
+
+/** Pastes the Termux command with `tools` ticked on a phone that has only `present`.
+ *  PATH holds nothing but the utilities the command uses and stubs for what it installs, so
+ *  neither this machine's own tools nor the network can answer for them. `broken` never install. */
+async function pasteWithTools(tools, { present = [], broken = [], url } = {}) {
+  const HOME = mkdtempSync(join(tmpdir(), 'cdash-home-'));
+  const bin = mkdtempSync(join(tmpdir(), 'cdash-bin-'));
+  const { stdout } = await run('bash', ['-c', 'for c in bash sh cat chmod grep mv nohup rm sed sleep touch tr; do command -v "$c"; done; command -v curl']);
+  const real = stdout.trim().split('\n');
+  const curl = real.pop();
+  for (const path of real) symlinkSync(path, join(bin, path.split('/').pop()));
+  const stub = (name, text) => { writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`); chmodSync(join(bin, name), 0o755); };
+  for (const name of present) stub(name, 'echo mine');
+  const install = `[ -e "$HOME/cdash-agent" ] || echo "before the agent" >> "$HOME/log"
+case " ${broken.join(' ')} " in *" $p "*) echo "E: Unable to locate package $p" >&2; exit 100 ;; esac
+printf '#!/bin/sh\\necho new\\n' > "${bin}/$p"; chmod +x "${bin}/$p"`;
+  stub('pkg', `echo "pkg $*" >> "$HOME/log"; for p; do :; done; [ "$p" = nodejs ] && p=node\n${install}`);
+  writeFileSync(join(bin, 'claude-install.sh'), `echo claude-installer >> "$HOME/log"; p=claude\n${install}`);
+  stub('curl', `case "$*" in
+  *https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh*)
+    ${broken.includes('claude') ? 'exit 6' : `exec cat "${bin}/claude-install.sh"`} ;;
+esac
+exec "${curl}" "$@"`);
+  const served = url ? null : await handoff();
+  const file = join(HOME, 'setup.sh');
+  writeFileSync(file, setupScript('curl', url ?? served.url, tools));
+  try {
+    const out = await run('bash', [file], { env: { ...process.env, HOME, PATH: bin, PREFIX: join(HOME, 'prefix') } });
+    const log = existsSync(join(HOME, 'log')) ? readFileSync(join(HOME, 'log'), 'utf8').trim().split('\n') : [];
+    return { ...out, log, tool: name => readFileSync(join(bin, name), 'utf8') };
+  } finally {
+    served?.server.close();
+    await run('pkill', ['-f', join(HOME, 'cdash-agent')]).catch(() => {});
+  }
+}
+
+test('ticked tools are installed after the agent, with what they need to run here', async () => {
+  const { stdout, log } = await pasteWithTools(['claude', 'codex', 'opencode'], { present: ['git'] });
+  assert.deepEqual(log, ['pkg install -y tmux', 'pkg install -y nodejs',
+    'claude-installer', 'pkg install -y codex', 'pkg install -y opencode']);
+  for (const signIn of ['claude auth login', 'codex login', 'opencode auth login']) {
+    assert.ok(stdout.includes(signIn), `says how to sign in: ${signIn}`);
+  }
+  assert.doesNotMatch(stdout, /not working/i);
+});
+
+test('with no tool ticked the command installs nothing', async () => {
+  assert.deepEqual((await pasteWithTools([])).log, []);
+});
+
+test('a tool that is already there is left alone', async () => {
+  const all = ['tmux', 'git', 'node', 'claude', 'codex', 'opencode'];
+  const { stdout, log, tool } = await pasteWithTools(['claude', 'codex', 'opencode'], { present: all });
+  assert.deepEqual(log, [], 'nothing was downloaded');
+  assert.match(tool('opencode'), /echo mine/, 'a hand-made launcher is not overwritten');
+  assert.match(stdout, /codex login/, 'and it still counts as ready');
+});
+
+test('one tool that fails to install is named, and the others still install', async () => {
+  // `curl … | bash` exits 0 when curl fails, so Claude Code covers an exit status that lies.
+  const { stdout, log } = await pasteWithTools(['claude', 'codex', 'opencode'], { broken: ['claude', 'codex'] });
+  assert.equal(log.at(-1), 'pkg install -y opencode');
+  const [ready, failed] = stdout.split(/not working/i);
+  assert.match(ready, /opencode auth login/);
+  assert.doesNotMatch(ready, /claude auth login|codex login/);
+  assert.match(failed, /claude.*gtbuchanan/, 'gives the command to retry');
+  assert.match(failed, /pkg install -y codex/);
+  assert.match(failed, /termux-change-repo/, 'an outdated mirror is the likely cause on Termux');
+});
+
+test('no tool is installed when the agent could not be fetched', async () => {
+  // Minutes of package output would push "could not reach the app" off the screen.
+  const { stdout, stderr, log } = await pasteWithTools(['codex'], { url: `http://127.0.0.1:${await closedPort()}/cdash-agent` });
+  assert.match(stderr, /could not reach the app/i);
+  assert.deepEqual(log, []);
+  assert.match(stdout, /tick/i, 'says to tick the tools again: a relaunched app forgets them');
+});
+
+test('the setup dialog offers the tools on Android only, and ticking one rewrites the command', async () => {
+  const js = src();
+  const code = js.slice(js.indexOf('const setupScript ='), js.indexOf('/* ---------- Is the agent the one'));
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const boxes = [...html.matchAll(/<input type="checkbox" name="setup-tool" value="(\w+)">/g)].map(m => ({ value: m[1], checked: false }));
+  assert.deepEqual(boxes.map(b => b.value), ['claude', 'codex', 'opencode']);
+  const els = {};
+  const $ = id => els[id] ||= { dataset: {}, showModal() {} };
+  const document = { querySelectorAll: sel => sel === '[name="setup-tool"]:checked' ? boxes.filter(b => b.checked) : [] };
+  let answer = async () => ({ kind: 'curl', source: 'http://127.0.0.1:1/cdash-agent', port: PORT });
+  const context = { $, document, invoke: () => answer(), SHELL: {}, host: 'android', setupDismissed: false };
+  const wiring = js.match(/^\$\('#setup-tools'\)\.onchange = .*$/m)?.[0];
+  vm.runInNewContext(`${code}; globalThis.showSetup = showSetup; ${wiring}`, context);
+  const script = () => $('#setup-script').textContent;
+
+  await context.showSetup();
+  assert.equal($('#setup-tools').hidden, false);
+  assert.doesNotMatch(script(), /pkg install/, 'nothing is ticked at first');
+  boxes[1].checked = true;
+  $('#setup-tools').onchange();
+  assert.match(script(), /pkg install -y codex/);
+  assert.doesNotMatch(script(), /pkg install -y opencode|gtbuchanan/);
+
+  answer = async () => { throw new Error('no bundled agent'); };
+  await context.showSetup();
+  assert.equal($('#setup-tools').hidden, true);
+  $('#setup-tools').onchange();
+  assert.equal(script(), 'no bundled agent', 'the error is not replaced by a stale command');
+
+  answer = async () => ({ kind: 'copy', source: '/mnt/c/cdash-agent', port: PORT });
+  boxes[1].checked = false;
+  await context.showSetup();
+  assert.equal($('#setup-tools').hidden, true, 'Windows is not offered Termux packages');
 });
