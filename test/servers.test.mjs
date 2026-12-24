@@ -34,9 +34,9 @@ test('the page has the marker, the switcher, the dialog and the script before ap
   assert.match(app, /Object\.assign\(cdashServers, \{[^\n]*\bapi\b/);
 });
 
-test('the agent serves every script the page loads', () => {
+test('the agent serves every script and style the page loads', () => {
   const serve = read('../crates/agent/src/http/serve.rs');
-  for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g))
+  for (const [, src] of html.matchAll(/<(?:script src|link rel="stylesheet" href)="([^"]+)"/g))
     assert.ok(serve.includes(`"${src}" =>`), src);
 });
 

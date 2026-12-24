@@ -333,7 +333,7 @@ test('Sign out is in the dialog only through the relay', async () => {
 
 /* The page's own api(), run against a fake network. */
 function pageApi({ tauri = false, last = null, storage = 'works', status = 401 } = {}) {
-  const code = app.slice(app.indexOf('let reloading = false'), app.indexOf('const fmtUp'));
+  const code = app.slice(app.indexOf('let reloading = false'), app.indexOf('// Three significant figures'));
   assert.ok(code.includes('async function api('), 'the 401 handling sits with api()');
   const log = { reloads: 0, toasts: [], stored: [] };
   const context = {

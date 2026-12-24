@@ -16,7 +16,7 @@ function dashboard(session = {}, overrides = {}) {
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
     cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, resLimit: 20, query: '', pageMode: 'web',
-    document: { hidden: false, body: { classList: { add() {}, remove() {} } }, addEventListener: (t, f) => { listeners[t] = f; } },
+    document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
     $: selector => nodes[selector] ||= {},
@@ -30,7 +30,7 @@ function dashboard(session = {}, overrides = {}) {
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
     cdashChat: { isOpen: () => chat, open: () => { chat = true; }, close: () => { chat = false; } },
-    history: { pushState() {} }, navigator: {}, store: {}, toast() {}, markChatCards() {}, remoteControl: false,
+    cdashHome: { chatClosed() {} }, headline: () => 'New', lastRunning: [], navigator: {}, store: {}, toast() {}, remoteControl: false,
     wsUrl: async q => `ws://dash.test${q}`,
     dial: url => { const s = { url, close() { s.closed = true; } }; sockets.push(s); return s; },
     ...overrides,
@@ -145,7 +145,7 @@ test('a poll that is never answered is given up, so the next one can run', async
 test('polling goes on under a chat, full-screen too', async () => {
   const d = dashboard({ external: true });
   await d.poll();
-  d.context.openChat('cdash-new', 'New');
+  d.context.openChat('cdash-new');
   await d.advance(60000);
   assert.equal(d.calls(), 2, 'the number beside its arrow needs it');
 });
@@ -171,7 +171,7 @@ test('no setup dialog opens over a chat, also one opened while it was being prep
   const d = app();
   d.context.checkAgent = () => {};
   await d.poll();
-  d.context.openChat('cdash-new', 'New');
+  d.context.openChat('cdash-new');
   d.fail();
   await d.advance(60000 + 2000 + 5000);
   assert.deepEqual([d.nodes['#health-label'].textContent, d.dialog.open, d.asked.handoff], ['Disconnected', false, 0], 'the chat says so itself');
@@ -180,7 +180,7 @@ test('no setup dialog opens over a chat, also one opened while it was being prep
   d.context.closeChat();
   await d.settle();
   assert.equal(d.asked.handoff, 1);
-  d.context.openChat('cdash-new', 'New');
+  d.context.openChat('cdash-new');
   ready();
   await d.settle();
   assert.equal(d.dialog.open, false);
@@ -191,7 +191,7 @@ test('no setup dialog opens over a chat, also one opened while it was being prep
 
 test('"Update the agent" waits for the chat to close, its dot and the user\'s own press do not', async () => {
   const d = app({ api: async path => path === '/api/hostinfo' ? { build: 'old-build' } : { running: [] } });
-  d.context.openChat('cdash-new', 'New'); // a notification started the app
+  d.context.openChat('cdash-new'); // a notification started the app
   await d.poll();
   await d.advance(120000);
   assert.deepEqual([d.dot(), d.dialog.open, d.asked.build], [true, false, 1], 'checked once, not at every poll');
@@ -236,7 +236,7 @@ test('a refusal, which is not tried again, brings up the dialog at once, or when
     const d = app({ api: async () => { if (!up) throw refused; return { running: [], projects: [] }; } });
     d.context.checkAgent = () => {};
     await d.poll();
-    if (chat) d.context.openChat('cdash-new', 'New');
+    if (chat) d.context.openChat('cdash-new');
     up = false;
     await d.context.refresh();
     await d.settle();

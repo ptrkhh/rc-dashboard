@@ -21,14 +21,9 @@ const MODELS = ['sonnet', 'opus', 'haiku', 'fable'].map(value => ({ value, label
 // Launcher only: it is never a resume choice.
 const TERMINAL = { value: 'terminal', label: 'Terminal' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-let armedKill = null; // ponytail: survives render() replacing #running.innerHTML
-// The sid whose trash button is armed ("Delete forever?"), and whether the press that armed it is still ending.
-let armedDelete = null, foreverHeld = false;
-let armedPurge = null; // the sid whose trash asks "Sure?" before it hides the card
-const picks = {}; // explicit model/effort choices on resumable cards by sid, kept across the poll's re-render
-let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it matches the server's first page
+const picks = {}; // explicit model/effort choices for past sessions by sid, kept across the poll's re-render
+let resLimit = 20; // past sessions asked for: the server's first page
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
-let searching = false; // the last answer was a search: only an agent that understood q says so
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const { esc } = cdashHtml;
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
@@ -50,42 +45,17 @@ function leave(update) {
   if (!root.classList.contains('touch') || calm.matches || !document.startViewTransition) return update();
   document.startViewTransition(update).ready.catch(() => {}); // a skipped transition still ran the update
 }
-// Switches and the pin tick as they flip.
-document.addEventListener('click', e => { if (e.target.closest('[role="switch"], [data-pin]')) buzz(); });
-/* A card leaves at once, not after the server's answer and the poll after it: it fades, then
-   the cards after it close the gap. A failed action re-polls, which paints it back. */
-function dismiss(card) {
-  if (!card) return;
-  const rest = [...card.parentElement.children].filter(c => c !== card);
-  const gone = () => {
-    const was = new Map(rest.map(c => [c, c.getBoundingClientRect()]));
-    card.hidden = true; // not removed: an empty grid shows the loading placeholders
-    if (calm.matches) return;
-    for (const c of rest) {
-      const a = was.get(c), b = c.getBoundingClientRect();
-      if (a.top !== b.top || a.left !== b.left)
-        c.animate([{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px)` }, { transform: 'none' }], { duration: 250, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
-    }
-  };
-  card.inert = true;
-  if (calm.matches) return gone();
-  card.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(0.96)' }], { duration: 150, easing: 'ease-in', fill: 'forwards' }).finished.then(gone, gone);
-}
+// Switches tick as they flip.
+document.addEventListener('click', e => { if (e.target.closest('[role="switch"]')) buzz(); });
 
 /* ---------- Inline icons (stroke = currentColor, sized via CSS) ---------- */
 const svg = body => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
   play: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.87l12-7.5a1 1 0 0 0 0-1.74l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>`,
-  external: svg('<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
-  terminal: svg('<path d="M4 17l6-5-6-5"/><path d="M12 19h8"/>'),
-  globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/>'),
   back: svg('<path d="M15 6l-6 6 6 6"/>'),
-  chat: svg('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 21 12z"/>'),
   x: svg('<path d="M18 6 6 18"/><path d="M6 6l12 12"/>'),
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>'),
-  trash: svg('<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M18 7l-.8 12a2 2 0 0 1-2 1.9H8.8a2 2 0 0 1-2-1.9L6 7"/>'),
-  spinner: svg('<path d="M12 3a9 9 0 1 0 9 9"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
   system: svg('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
@@ -93,12 +63,14 @@ const ICONS = {
   chevronRight: svg('<path d="M9 6l6 6-6 6"/>'),
   clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   pencil: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>'),
-  pin: svg('<path d="M16 3l5 5-4 1-3 5v3l-7-7h3l5-3zM3 21l6-6"/>'),
   star: svg('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>'),
   bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
   bellOff: svg('<path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M18.6 13A17 17 0 0 1 18 8a6 6 0 0 0-9.3-5"/><path d="M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M2 2l20 20"/>'),
   cloud: svg('<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>'),
   servers: svg('<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'),
+  search: svg('<path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 20 20"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  lines: svg('<path d="M5 6h14M5 12h14M5 18h9"/>'),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
@@ -166,7 +138,7 @@ const optionsHtml = (entries, value) => entries.map(i =>
   `<li role="option" data-value="${esc(i.value)}" class="${i.value === value ? 'on' : ''}" aria-selected="${i.value === value}">${esc(i.label)}</li>`).join('');
 
 /* One open at a time: closes every open .cb-menu except `keep` (the launcher's,
-   the cards' and the ⋯ menu's all do this to each other), and resets the
+   the past sessions' and the ⋯ menu's all do this to each other), and resets the
    trigger before it — a menu's previousElementSibling — of aria-expanded. */
 function closeOtherMenus(keep) {
   document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => {
@@ -401,20 +373,9 @@ async function api(path, body, signal) {
   return data;
 }
 
-const fmtUp = s => s >= 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h` : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`;
 // Three significant figures at most: 410 MB, 13.4 GB, 612 GB, 3.3 TB.
 const fmtKb = k => { const u = k >= 1073741824 ? [1073741824, 'TB'] : k >= 1048576 ? [1048576, 'GB'] : [1024, 'MB']; const v = k / u[0]; return `${v >= 100 || u[1] === 'MB' ? Math.round(v) : +v.toFixed(1)} ${u[1]}`; };
 const fmtReset = iso => { const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
-const fmtTs = t => fmtReset(t < 1e12 ? t * 1000 : t); // history.jsonl timestamps may be seconds or ms
-
-function gitBadge(g) {
-  if (!g?.branch) return '';
-  let s = esc(g.branch);
-  if (g.dirty) s += ` ●${g.dirty}`;
-  if (g.ahead) s += ` ↑${g.ahead}`;
-  if (g.behind) s += ` ↓${g.behind}`;
-  return `<span class="branch" title="${esc(g.branch)}">${s}</span>`;
-}
 
 // `level` colours the meter when fullness is not the worry (a battery is fine at 100%).
 function statTile({ label, value, pct, sub, title, level = pct }) {
@@ -426,71 +387,9 @@ function statTile({ label, value, pct, sub, title, level = pct }) {
   return `<div class="stat"${tip}><div class="stat-top"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>${meter}${caption}</div>`;
 }
 
-// The bare session UUID, as `/status` shows it, for handing a session to another agent:
-// press and hold the title to copy it. A just-launched session has no sid until its transcript appears.
-const holdCopy = sid => sid ? ` data-copy="${esc(sid)}" title="Hold to copy the session ID"` : '';
-
-// `remote` false: Remote Control is switched off, so its link and statuses go and the actions fit one row.
-function runningCard(r, remote = true) {
-  // A Codex bridge from before native terminals has no control but its claude.ai session.
-  remote ||= r.provider === 'codex' && !r.nativeTerminal;
-  const status = r.working ? 'working' : 'idle';
-  // The headline doubles as the header of the chat, terminal and browser overlays.
-  const raw = r.displayName || r.dir.split('/').pop();
-  const title = esc(raw);
-  // "[Claude] storefront · otter": the card names the session and lists the tool with its other facts.
-  const [, tool, name] = /^\[([^\]]+)\]\s*(.+)$/.exec(raw) || [, '', raw];
-  // A bare family name reads as a name ("Opus"); a model id is shown as it is written.
-  const facts = [r.model?.replace(/^[a-z]+$/, w => w[0].toUpperCase() + w.slice(1)), r.effort && effortLabel(r.effort), r.variant && `Variant: ${r.variant}`].filter(Boolean);
-  const chipHtml = [tool, ...(facts.length ? facts : [r.external ? 'External' : 'Resumed'])].filter(Boolean)
-    .map(x => `<span class="chip">${esc(x)}</span>`).join('');
-  const peek = r.lastMessage
-    ? `<div class="peek" onclick="this.classList.toggle('open')"><span class="peek-text">${esc(r.lastMessage)}</span></div>` : '';
-  // Chat leads where the agent can serve it; Open in Claude stays beside it.
-  const chatBtn = r.chat
-    ? `<button class="action primary" type="button" data-chat="${esc(r.name)}" data-title="${title}">${ICONS.chat}<span>Chat</span></button>` : '';
-  const rc = !remote || r.provider === 'terminal' ? ''
-    : r.rcLink
-    ? `<a class="${r.chat ? 'action' : 'action primary'}" href="${esc(r.rcLink)}" target="_blank" rel="noopener">${ICONS.external}<span>Open in Claude</span></a>`
-    : r.external
-      ? '<span class="action pending">No Claude link. Run /remote-control in the original terminal.</span>'
-      : r.rcUnavailable
-        ? '<span class="action pending">Claude link unavailable. Use Terminal.</span>'
-        : `<span class="action pending">${ICONS.spinner}<span>Waiting for link…</span></span>`;
-  const kill = r.external ? ''
-    : `<button class="action danger" type="button" data-kill="${esc(r.name)}" ${r.name === armedKill ? 'data-arm="1"' : ''} aria-label="Kill session">${r.name === armedKill ? 'Sure?' : ICONS.x}</button>`;
-  // The session's real TUI. tmux-owned panes only: an external session lives
-  // in another terminal app's PTY, which nothing can attach to.
-  const termBtn = r.external ? ''
-    : r.provider === 'codex' && !r.nativeTerminal
-      ? '<span class="action pending">Terminal available for new or resumed sessions</span>'
-      : `<button class="action" type="button" data-term="${esc(r.name)}" data-title="${title}" title="Terminal">${ICONS.terminal}<span>Terminal</span></button>`;
-  // The session's Chromium tab, shown only while its configured debugging port answers.
-  const browserBtn = r.browser
-    ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}" title="Browser">${ICONS.globe}<span>Browser</span></button>` : '';
-  const rename = r.sid
-    ? `<button class="action ghost" type="button" data-rename="${esc(r.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>` : '';
-  const rows = [chatBtn + rc, termBtn + browserBtn + (kill && `<span class="action-icons">${kill}</span>`)];
-  return `
-    <div class="session ${status} ${r.external ? 'external' : ''}">
-      <div class="session-head">
-        <div class="session-headline">
-          <span class="session-title"${holdCopy(r.sid)}>${esc(name)}</span>${rename}
-        </div>
-        ${r.provider === 'terminal' ? '' : `<span class="status ${r.working ? 'on' : 'off'}"><span class="dot"></span>${r.working ? 'Working' : 'Waiting'}</span>`}
-      </div>
-      <div class="session-meta">
-        ${chipHtml}${gitBadge(r.git)}
-        <span class="time">${fmtUp(r.uptimeSec)}</span>
-      </div>
-      ${peek}
-      <div class="actions actions-stack${remote ? '' : ' actions-one'}">${(remote ? rows : [rows.join('')]).filter(Boolean).map(row => `<div class="actions-row">${row}</div>`).join('')}</div>
-    </div>`;
-}
-
 let lastRes = [];
 let listed = false; // a session list has arrived (render sets it; `polled` also counts failures)
-let lastRunning = []; // the last poll's running cards, for the chat header's Claude link
+let lastRunning = []; // the last poll's running sessions, for the chat header's Claude link
 let lastStats = null; // the last poll's stats, for the chat's usage sheet
 let lastPinned = [];
 // A session resumes only with its own provider's models: a Claude transcript and
@@ -542,54 +441,6 @@ function pickHtml(s) {
     </div>`;
 }
 
-function resumableCard(s, pinned = false) {
-  const raw = s.displayName || s.dir?.split('/').pop() || '?';
-  const [, tool, name] = /^\[([^\]]+)\]\s*(.+)$/.exec(raw) || [, '', raw]; // as on a running card
-  const facts = [tool, s.model?.replace(/^[a-z]+$/, w => w[0].toUpperCase() + w.slice(1)), s.model && s.effort && effortLabel(s.effort), s.model && s.variant && `Variant: ${s.variant}`]
-    .filter(Boolean).map(x => `<span class="chip">${esc(x)}</span>`).join('') + gitBadge({ branch: s.branch });
-  return `
-    <div class="session resumable${pinned ? ' pinned' : ''}">
-      <div class="session-head">
-        <div class="session-headline">
-          <span class="session-title"${holdCopy(s.sid)}>${esc(name)}</span>
-          <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
-        </div>
-        <span class="time">${fmtTs(s.ts)}</span>
-      </div>
-      ${facts ? `<div class="session-meta">${facts}</div>` : ''}
-      ${s.matchLine ? `<div class="match-line">↳ "${esc(s.matchLine)}"</div>`
-        : s.summary ? `<details class="peek summary" data-summary="${esc(s.sid)}"><summary class="peek-text">${esc(s.summary)}</summary></details>` : `<div class="prompts">↳ ${esc(s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available')}</div>`}
-      ${pickHtml(s)}
-      <div class="actions">
-        <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
-        <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
-        ${s.sid === armedDelete
-          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1">Delete forever?</button>`
-          : s.sid === armedPurge
-          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1" aria-label="Sure? Tap again to hide">Sure?</button>`
-          : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list" data-forever title="Tap to hide, hold to delete forever">${ICONS.trash}</button>`}
-      </div>
-    </div>`;
-}
-
-function renderResumable() {
-  const focused = document.activeElement?.closest('details[data-summary]')?.dataset.summary;
-  const focusedPin = document.activeElement?.closest('[data-pin]')?.dataset.pin;
-  const expanded = new Set([...$('#pinned').querySelectorAll('details[open]'), ...$('#resumable').querySelectorAll('details[open]')].map(el => el.dataset.summary));
-  const shownPinned = searching ? lastPinned.filter(s => s.matched) : lastPinned;
-  for (const [id, sessions, pinned] of [['#pinned', shownPinned, true], ['#resumable', lastRes, false]]) {
-    const container = $(id);
-    // Pinned conversations are returned in full; only ordinary history has pages.
-    const more = !pinned && sessions.length >= resLimit ? '<button class="action more" type="button" data-more>Show more…</button>' : '';
-    container.innerHTML = (sessions.map(s => resumableCard(s, pinned)).join('') || `<div class="empty">${searching ? 'No matches' : `No ${pinned ? 'pinned' : 'resumable'} sessions`}</div>`) + more;
-    for (const el of container.querySelectorAll('details[data-summary]')) {
-      el.open = expanded.has(el.dataset.summary);
-      if (el.dataset.summary === focused) el.querySelector('summary').focus({ preventScroll: true });
-    }
-  }
-  if (focusedPin) document.querySelector(`[data-pin="${CSS.escape(focusedPin)}"]`)?.focus({ preventScroll: true });
-}
-
 // Setting the query starts a fresh search from the first page; the answer repaints the lists.
 function setQuery(value) {
   value = value.trim();
@@ -598,21 +449,8 @@ function setQuery(value) {
   poll();
 }
 
-function render(d) {
-  lastStats = d.stats;
-  searching = Boolean(d.query);
-  // While searching, Running and Pinned show their matches; the complete lists stay in lastRunning and lastPinned.
-  const matches = list => searching ? list.filter(s => s.matched) : list;
-  const running = matches(d.running);
-  $('#nrun').textContent = running.length;
-  $('#npin').textContent = matches(d.pinned || []).length;
-  $('#nres').textContent = d.resumable.length + (searching && d.resumable.length >= resLimit ? '+' : '');
-  $('#res-scope').hidden = !searching;
-  // An agent too old to know q answers with the usual lists.
-  $('#search-note').hidden = !query || searching;
-  $('#search-note').textContent = "This agent can't search yet. Update it to search.";
-
-  const st = d.stats;
+// Not on the page for now: the panel under the title takes them.
+function statsHtml(st) {
   const hardwareTiles = [
     ...(Number.isFinite(st.cpuPct) ? [{ label: 'CPU', value: `${st.cpuPct}<span class="unit">%</span>`, pct: st.cpuPct }] : []),
     { label: 'RAM', value: `${fmtKb(st.ramUsedKb)}<span class="unit"> / ${fmtKb(st.ramTotalKb)}</span>`, pct: st.ramTotalKb ? Math.round(st.ramUsedKb / st.ramTotalKb * 100) : null },
@@ -635,91 +473,31 @@ function render(d) {
     sub: u.resetsAt ? `Resets ${fmtReset(u.resetsAt)}` : null,
     title: u.long,
   }));
-  $('#stats').innerHTML = [hardwareTiles, usageTiles].filter(row => row.length)
+  return [hardwareTiles, usageTiles].filter(row => row.length)
     .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
 
-  paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
-  $('#running').innerHTML = running.map(r => runningCard(r, remoteControl)).join('') || `<div class="empty">${searching ? 'No matches' : 'No running sessions. Choose a folder above and press Launch.'}</div>`;
-  markChatCards();
-  const runningSids = new Set(d.running.map(s => s.sid).filter(Boolean));
-  // Remove stale cards even when an unrelated open picker defers the full render.
-  for (const button of document.querySelectorAll('#pinned [data-resume], #resumable [data-resume]')) {
-    if (!runningSids.has(button.dataset.resume)) continue;
-    const card = button.closest('.session'), container = card.parentElement;
-    card.remove();
-    if (!container.querySelector('.session')) container.innerHTML = `<div class="empty">${searching ? 'No matches' : `No ${container.id === 'pinned' ? 'pinned' : 'resumable'} sessions`}</div>`;
-  }
-  lastRes = d.resumable;
+}
+
+function render(d) {
+  lastStats = d.stats;
   lastRunning = d.running;
-  retitleOverlays();
-  listed = true;
+  lastRes = d.resumable;
   lastPinned = d.pinned || [];
-  // Same rule for the pickers: re-rendering would snap an open menu shut.
-  if (!document.activeElement?.closest('.pick-dd') && !$('.pick-dd .cb-menu:not([hidden])')) renderResumable();
+  listed = true;
+  paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
+  retitleOverlays();
+  // An agent too old to know q answers with the usual lists.
+  cdashHome.update(query && !d.query ? { ...d, unsearched: true } : d);
 
   // Search results are a subset of history: folder suggestions come from the usual lists only.
-  if (!searching) {
+  if (!d.query) {
     const dirs = [...new Set([...lastPinned, ...lastRes].map(s => s.dir).filter(Boolean))];
     $('#dirs').innerHTML = dirs.map(x => `<option value="${esc(x)}">`).join('');
   }
 }
 
-document.body.addEventListener('click', async e => {
-  const t = e.target.closest('[data-term]');
-  if (t) { openTerm(t.dataset.term, t.dataset.title); return; }
-  const b = e.target.closest('[data-browser]');
-  if (b) { openBrowser(b.dataset.browser, b.dataset.title); return; }
-  const ch = e.target.closest('[data-chat]');
-  if (ch) { openChat(ch.dataset.chat, ch.dataset.title); return; }
-  const el = e.target.closest('[data-kill],[data-resume],[data-purge],[data-more],[data-pin],[data-rename]');
-  if (!el) return;
-  try {
-    if (el.dataset.more !== undefined) { resLimit += 20; poll(); }
-    else if (el.dataset.kill) {
-      if (armedKill === el.dataset.kill) {
-        armedKill = null; buzz(20);
-        dismiss(el.closest('.session'));
-        await api('/api/kill', { name: el.dataset.kill }); poll();
-      } else {
-        armedKill = el.dataset.kill; el.dataset.arm = '1'; el.textContent = 'Sure?'; buzz();
-        setTimeout(() => { if (armedKill === el.dataset.kill) armedKill = null; delete el.dataset.arm; el.innerHTML = ICONS.x; }, 3000);
-      }
-    } else if (el.dataset.resume) {
-      // Says so at once, and keeps saying it until the poll has moved the session to Running.
-      const label = el.querySelector('span');
-      el.disabled = true; el.ariaBusy = 'true'; label.textContent = 'Resuming…';
-      const selection = resumePayload([...lastPinned, ...lastRes].find(s => s.sid === el.dataset.resume) || { sid: el.dataset.resume });
-      try { await api('/api/resume', selection); delete picks[el.dataset.resume]; await poll(); }
-      finally { el.disabled = false; el.ariaBusy = null; label.textContent = 'Resume'; } // a repainted list has dropped `el`
-    } else if (el.dataset.rename) {
-      openRename(el.dataset.rename);
-    } else if (el.dataset.purge) {
-      if (foreverHeld) return; // the press that just armed the delete ends in a click: not the confirming tap
-      const sid = el.dataset.purge, forever = armedDelete === sid;
-      // A hide outlives restarts (#104), so a tap first asks "Sure?", like Kill.
-      if (!forever && armedPurge !== sid) {
-        armedPurge = sid; renderResumable(); buzz();
-        setTimeout(() => { if (armedPurge === sid) { armedPurge = null; renderResumable(); } }, 3000);
-        return;
-      }
-      armedDelete = armedPurge = null; buzz(20);
-      dismiss(el.closest('.session'));
-      if (lastPinned.some(s => s.sid === sid)) await api('/api/pin', { sid, pinned: false });
-      await api(forever ? '/api/delete' : '/api/purge', { sid }); poll();
-    } else if (el.dataset.pin) {
-      if (el.dataset.busy) return;
-      // Flips at once; the poll then moves the card between Pinned and Resumable.
-      const pinned = el.getAttribute('aria-pressed') !== 'true';
-      el.setAttribute('aria-pressed', pinned); el.title = el.lastElementChild.textContent = pinned ? 'Unpin' : 'Pin';
-      el.dataset.busy = '1';
-      try { await api('/api/pin', { sid: el.dataset.pin, pinned }); poll(); }
-      finally { delete el.dataset.busy; }
-    }
-  } catch (err) { toast(err.message); poll(); } // re-arm even when the action failed
-});
-
-// Resume-card dropdowns: the launcher's look and keys, but delegated, because
-// render() replaces the cards every poll and per-card listeners would pile up.
+// Dropdowns of past sessions: the launcher's look and keys, but delegated, because
+// a repaint replaces the rows and listeners of their own would pile up.
 const ddMenu = dd => dd.querySelector('.cb-menu');
 const ddTrigger = dd => dd.querySelector('.cb-trigger');
 function ddClose(dd) {
@@ -750,7 +528,7 @@ function ddPick(dd, li, refocus) {
   const selected = picks[sid] ||= {};
   if (pick === 'model' && selected.model !== li.dataset.value) delete selected.variant;
   selected[pick] = li.dataset.value;
-  renderResumable();
+  cdashHome.update();
   // Keyboard users keep their place; a mouse click lets the list refresh again.
   if (refocus) document.querySelector(`.pick-dd[data-sid="${CSS.escape(sid)}"][data-pick="${pick}"] .cb-trigger`)?.focus();
 }
@@ -790,7 +568,7 @@ more.onclick = () => {
   else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
 };
 // Focus goes back to ⋯ first, so the dialog's showModal() records it as where to return (the row is hidden by then).
-for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
+for (const sel of ['#server-switch', '#agent-update', '#remote-toggle', '#logs-open']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
 document.addEventListener('click', e => {
   // composedPath, not target: a row's own handler can replace the icon that was clicked (Theme does), which detaches e.target before this runs.
   const path = e.composedPath();
@@ -798,21 +576,20 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) { closeMore(); more.focus(); } });
 
-// The search box waits for a pause in typing; the clear button does not wait.
-const searchBox = $('#search'), searchClear = $('#search-clear');
+// The search box waits for a pause in typing; closing it (home/home.js) does not wait.
+const searchBox = $('#search');
 let searchTimer = null;
-searchClear.innerHTML = ICONS.x;
+$('#find-open').innerHTML = ICONS.search;
+$('#search-clear').innerHTML = ICONS.x;
 searchBox.addEventListener('input', () => {
-  searchClear.hidden = !searchBox.value;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => setQuery(searchBox.value), 300);
 });
-searchClear.addEventListener('click', () => {
+function endSearch() {
   clearTimeout(searchTimer);
-  searchBox.value = ''; searchClear.hidden = true;
+  searchBox.value = '';
   setQuery('');
-  searchBox.focus();
-});
+}
 
 /* ---------- Terminal: the session's real TUI over a WebSocket ----------
    The agent runs `tmux attach` in a PTY and pipes it here. tmux owns the
@@ -955,7 +732,7 @@ function openTerm(name, title) {
   // Rotation and the keyboard opening both resize the container.
   term.ro = new ResizeObserver(() => fit.fit());
   term.ro.observe($('#term-screen'));
-  history.pushState({ term: name }, ''); // Android back closes the overlay
+  history.pushState({ ...history.state, term: name }, ''); // Android back closes the overlay
   term.unwatch = cdashChat.watchFocus(on => {
     if (term?.ws?.readyState === WebSocket.OPEN) term.ws.send(JSON.stringify({ t: 'focus', on }));
   });
@@ -1323,7 +1100,7 @@ async function browserConnect() {
 }
 
 function openBrowser(name, title) {
-  if (browserView || term) return; // one overlay at a time; each covers the cards
+  if (browserView || term) return; // one overlay at a time; each covers the page
   browserView = {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
@@ -1333,7 +1110,7 @@ function openBrowser(name, title) {
   browserDrag(browserView, false);
   $('#browser-title').textContent = `Browser · ${title}`;
   $('#browser').hidden = false;
-  history.pushState({ browser: name }, ''); // Android back closes the overlay
+  history.pushState({ ...history.state, browser: name }, ''); // Android back closes the overlay
   browserConnect();
 }
 
@@ -1529,36 +1306,25 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- Chat: the session's conversation, through the agent only ----------
-   Full screen on narrow windows, beside the dashboard's narrow column on wide
-   ones. Polling goes on under both. */
-// Wide chat starts under the header (style.css), whose height varies.
-new ResizeObserver(() => document.body.style.setProperty('--topbar-h', $('.topbar').offsetHeight + 'px'))
-  .observe($('.topbar'), { box: 'border-box' }); // the header's padding changes when chat opens
-let chatOpenName = null; // the session whose chat overlay is open; its running card is highlighted
+   Full screen on a phone, beside the main screen from 720 px on (home/home.css).
+   Polling goes on under both. */
+let chatOpenName = null; // the session whose chat overlay is open; its row is highlighted
 
-// render() repaints the grid on every poll, so the highlight rides along there;
-// opening and closing apply it immediately.
+// The headline of a running session, for the bars of what is opened from it.
+const headline = name => { const r = lastRunning.find(r => r.name === name); return r && (r.displayName || r.dir?.split('/').pop()); };
 // A rename lands on the next poll; overlays already open take the new headline too.
 function retitleOverlays() {
-  const title = name => { const r = lastRunning.find(r => r.name === name); return r && (r.displayName || r.dir.split('/').pop()); };
-  const chat = chatOpenName && title(chatOpenName);
+  const chat = chatOpenName && headline(chatOpenName);
   if (chat) cdashChat.retitle(chat);
-  const t = term && title(term.name);
+  const t = term && headline(term.name);
   if (t) $('#term-title').textContent = t;
-  const b = browserView && title(browserView.name);
-  if (b) $('#browser-title').textContent = `Browser · ${b}`;
 }
 
-function markChatCards() {
-  for (const b of document.querySelectorAll('#running [data-chat]'))
-    b.closest('.session')?.classList?.toggle('chat-active', b.dataset.chat === chatOpenName);
-}
-
-function openChat(name, title) {
+// Called by home/home.js, which keeps the history and the layout.
+function openChat(name) {
   chatOpenName = name;
-  const already = cdashChat.isOpen();
   cdashChat.open({
-    name, title, wsUrl, toast,
+    name, title: headline(name) || name, wsUrl, toast,
     rcLink: remoteControl && lastRunning.find(r => r.name === name)?.rcLink || null,
     openTerm: (n, t) => openTerm(n, t),
     store,
@@ -1566,14 +1332,10 @@ function openChat(name, title) {
     api,
     limits: () => ({ claude: lastStats?.claudeUsage || [], codex: lastStats?.codexUsage || [] }),
   });
-  document.body.classList.add('chat-open');
-  // Switching cards replaces the entry, so back always leaves chat in one step.
-  history[already ? 'replaceState' : 'pushState']({ chat: name }, '');
   // Opening the chat answers the notification: clear it, ignoring failures.
   if (pageMode !== 'web') { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
   else if ('serviceWorker' in navigator) navigator.serviceWorker.ready
     .then(r => r.getNotifications({ tag: name })).then(ns => ns.forEach(n => n.close())).catch(() => {});
-  markChatCards();
 }
 
 function closeChat() {
@@ -1582,15 +1344,12 @@ function closeChat() {
   leave(() => {
     if (chatOpenName) return; // another session's chat replaced this one meanwhile
     cdashChat.close();
-    document.body.classList.remove('chat-open');
-    markChatCards();
+    cdashHome.chatClosed();
   });
   poll(); // an older agent does not tell of what the chat changed
 }
 
 $('#chat-close').innerHTML = ICONS.x;
-$('#chat-close').addEventListener('click', () => history.back()); // popstate closes it
-addEventListener('popstate', () => { if (!history.state?.chat) closeChat(); });
 
 /* Remote access: the dialog lives in remote.js and talks through api(). In the app a computer's page reaches it through the Servers button. */
 cdashRemote.api = api;
@@ -1645,10 +1404,6 @@ function notifyBlocked({ tauri, secure, push, permission }) {
   if (permission === 'denied') return 'notifications are blocked for this site';
   return '';
 }
-function chatFromQuery(search) {
-  const q = new URLSearchParams(search), s = q.get('chat');
-  return s ? { s, p: q.get('title') || s } : null;
-}
 function b64urlBytes(s) {
   return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 }
@@ -1666,14 +1421,14 @@ async function syncPush(pm, key, post) {
 }
 // A tap before the first session list is held; after it, the list says whether the session still runs.
 let pendingOpen = null;
-function noteOpen(s, p) {
-  if (!listed) { pendingOpen = [s, p]; return; }
-  if (lastRunning.some(r => r.name === s && r.chat)) openChat(s, lastRunning.find(r => r.name === s)?.displayName || p || s);
+function noteOpen(s) {
+  if (!listed) { pendingOpen = s; return; }
+  if (lastRunning.some(r => r.name === s && r.chat)) cdashHome.go({ chat: s });
   else toast('That session has ended');
 }
 function flushOpen() {
-  const o = pendingOpen;
-  if (o && listed) { pendingOpen = null; noteOpen(...o); }
+  const s = pendingOpen;
+  if (s && listed) { pendingOpen = null; noteOpen(s); }
 }
 /* notify wiring */
 window.cdashOpenChat = noteOpen;
@@ -1697,7 +1452,7 @@ window.cdashOpenChat = noteOpen;
       btn.addEventListener('click', () => set(btn.getAttribute('aria-checked') !== 'true').catch(e => toast(String(e?.message ?? e))));
       // The app keeps the switch for every server's page; until it has one, this page's own from before.
       invoke('notify_get').then(on => { if (on ?? store.get(KEY) === '1') { paint(true); set(true).catch(() => {}); } }).catch(() => {});
-      try { invoke('notify_take_open').then(o => { if (o) noteOpen(o.s, o.p); }).catch(() => {}); } catch {}
+      try { invoke('notify_take_open').then(o => { if (o) noteOpen(o.s); }).catch(() => {}); } catch {}
     } else {
       const toggle = async () => {
         const pm = (await reg()).pushManager, sub = await pm.getSubscription();
@@ -1713,11 +1468,11 @@ window.cdashOpenChat = noteOpen;
       };
       btn.addEventListener('click', () => toggle().catch(e => toast(String(e?.message ?? e))));
       reg().then(async r => paint(await syncPush(r.pushManager, (await api('/api/push/key')).key, post))).catch(() => {});
-      navigator.serviceWorker.addEventListener('message', e => { if (e.data?.t === 'open-chat') noteOpen(e.data.s, e.data.p); });
+      navigator.serviceWorker.addEventListener('message', e => { if (e.data?.t === 'open-chat') noteOpen(e.data.s); });
     }
   }
-  const tapped = chatFromQuery(location.search);
-  if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped.s, tapped.p); }
+  const tapped = new URLSearchParams(location.search).get('chat');
+  if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
 
 let modelDirTimer;
@@ -1725,6 +1480,18 @@ $('#dir').addEventListener('input', () => {
   clearTimeout(modelDirTimer);
   modelDirTimer = setTimeout(() => refreshModels(gen), 250);
 });
+
+$('#new-fab').innerHTML = ICONS.plus;
+$('#new-fab').onclick = () => $('#new').showModal();
+$('#new-close').innerHTML = ICONS.x;
+$('#new-close').onclick = () => $('#new').close();
+$('#new').addEventListener('click', e => { if (e.target === $('#new')) $('#new').close(); }); // backdrop
+
+$('#logs-open').innerHTML = ICONS.lines;
+$('#logs-open').onclick = () => { $('#logs-dialog').showModal(); poll(); };
+$('#logs-close').innerHTML = ICONS.x;
+$('#logs-close').onclick = () => $('#logs-dialog').close();
+$('#logs-dialog').addEventListener('click', e => { if (e.target === $('#logs-dialog')) $('#logs-dialog').close(); }); // backdrop
 
 // Launch: submitting the command bar (button or Enter in the directory field).
 $('#launcher').addEventListener('submit', async e => {
@@ -1735,7 +1502,7 @@ $('#launcher').addEventListener('submit', async e => {
   const model = modelDD.value;
   const selection = model.startsWith('opencode:') ? { model, variant: effortDD.value } : { model, effort: effortDD.value };
   btn.disabled = true; btn.innerHTML = `${ICONS.play}<span>Launching…</span>`;
-  try { await api('/api/launch', { dir, ...selection }); $('#dir').value = ''; poll(); }
+  try { await api('/api/launch', { dir, ...selection }); $('#dir').value = ''; $('#new').close(); poll(); }
   catch (err) { toast(err.message); poll(); } // re-arm even when the launch failed
   finally { btn.disabled = false; btn.innerHTML = `${ICONS.play}<span>Launch</span>`; }
 });
@@ -1929,7 +1696,7 @@ async function tick() {
     flushOpen();
     if (data.projects && !live) listen();
     $('#health').className = 'dot ok';
-    // The title is the label's tooltip where the phone width hides the label.
+    // The title is the label's tooltip where it is cut.
     $('#health-label').textContent = $('.health').title = 'Connected';
     markConnected();
     refreshModels(g);
@@ -1951,7 +1718,7 @@ async function tick() {
   }
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.
-  if ($('#logbox').open && outcome === 'ok') {
+  if ($('#logs-dialog').open && outcome === 'ok') {
     try { $('#logs').textContent = (await api('/api/logs', undefined, pollSignal())).lines.join('\n'); } catch {}
   }
   if (g !== gen) return;
@@ -2239,10 +2006,10 @@ $('#setup-copy').onclick = async () => {
 // Give the launch button its resting icon + label.
 $('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
 
+cdashHome.start({ api, toast, openChat, closeChat, openTerm, openBrowser, poll, endSearch });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.
-// Delegated like the clicks: render() replaces the cards every poll.
 let holdTimer;
 document.body.addEventListener('pointerdown', e => {
   clearTimeout(holdTimer);
@@ -2278,26 +2045,4 @@ if (pageMode !== 'web') document.body.addEventListener('click', e => {
   }
 });
 
-// Press and hold a Claude card's trash button to arm "Delete forever?"; the next tap on it deletes for good.
-// A plain tap still only hides the card. Delegated like the clicks: render() replaces the cards every poll.
-let foreverTimer;
-document.body.addEventListener('pointerdown', e => {
-  clearTimeout(foreverTimer);
-  const t = e.button === 0 && e.target.closest('[data-forever]');
-  if (!t) return;
-  foreverTimer = setTimeout(() => {
-    foreverHeld = true;
-    const sid = armedDelete = t.dataset.purge;
-    renderResumable();
-    // Like Kill's "Sure?": walking away disarms it.
-    setTimeout(() => { if (armedDelete === sid) { armedDelete = null; renderResumable(); } }, 3000);
-  }, 600);
-});
-// A scroll ends in pointercancel, so scrolling past the button never arms it. The click that ends a
-// press comes right after pointerup, so the flag only needs to outlive that.
-for (const type of ['pointerup', 'pointercancel']) {
-  document.addEventListener(type, () => { clearTimeout(foreverTimer); setTimeout(() => { foreverHeld = false; }); });
-}
-// Touch browsers open a menu on a long press.
-document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-forever]')) e.preventDefault(); });
 })();

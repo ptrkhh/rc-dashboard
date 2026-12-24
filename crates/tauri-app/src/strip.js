@@ -23,7 +23,7 @@
   /* The look approved in the mock: the dashboard's .picker-tabs (style.css:550-561), a little shorter. */
   const HOST =
     ':host{display:flex;flex:1 1 0;min-width:0;justify-content:flex-end}' +
-    /* On a phone the tabs take their own row under the logo and ⋯ (.topbar wraps: style.css:205). */
+    /* On a phone the tabs take their own row under the logo and ⋯ (.topbar wraps: home/home.css). */
     '@media (max-width:560px){:host{order:1;flex-basis:100%;justify-content:flex-start}}';
   const TABS =
     '.tabs{display:flex;gap:2px;width:fit-content;max-width:100%;box-sizing:border-box;padding:3px;' +

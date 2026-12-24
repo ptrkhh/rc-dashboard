@@ -34,7 +34,7 @@ function launcher(dir = '') {
   const context = { gen: 1, document, cap: s => s[0].toUpperCase() + s.slice(1),
     esc: s => s, effortLabel: String, $: selector => ({ '#model': model, '#effort': effort, '#dir': directory })[selector],
     api: path => new Promise((resolve, reject) => pending.push({ path, resolve, reject })), toast: text => notices.push(text) };
-  const definitions = source.slice(source.indexOf('const MODELS ='), source.indexOf('let armedKill'));
+  const definitions = source.slice(source.indexOf('const MODELS ='), source.indexOf('const picks ='));
   const controls = source.slice(source.indexOf('const optionsHtml ='), source.indexOf('// navigator.clipboard'));
   runInNewContext(`${definitions}\n${controls}\nthis.refresh = refreshModels; this.models = modelDD; this.catalogs = modelCatalogs;`, context);
   return { context, model, directory, pending, notices,

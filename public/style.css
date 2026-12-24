@@ -24,7 +24,6 @@
   --fs-base: 14px;
   --fs-lg: 15px;
   --fs-xl: 17px;
-  --fs-2xl: 20px;
 
   --h-sm: 32px;
   --h-md: 40px;
@@ -148,19 +147,11 @@ body {
   background: var(--bg);
   color: var(--text);
   font: var(--fs-base)/1.5 var(--font-ui);
-  /* Edge to edge (the Android app, an installed PWA): keep clear of the system bars and a cutout. */
-  padding: calc(16px + env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) calc(48px + env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
-  overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 ::selection { background: var(--selection); color: var(--text); }
-/* The Android app draws under a transparent status bar: the page must not scroll beneath its clock. */
-body::before {
-  content: ""; position: fixed; inset: 0 0 auto; z-index: 30; height: env(safe-area-inset-top);
-  background: var(--bg); transition: background-color var(--dur) var(--ease);
-}
 /* Touch: an app, not a document. A long press selects only what is worth copying. */
 :where(html.touch) body { -webkit-user-select: none; user-select: none; }
 :where(html.touch) :is(.chat-log, .chat-cards, .chat-sheet-body, #logs, #toast) { -webkit-user-select: text; user-select: text; }
@@ -170,7 +161,6 @@ button, input, select, textarea { font: inherit; }
 /* An outline follows the element's own corners; a ring drawn with box-shadow
    needed a border-radius that reshaped whatever was focused. */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.app { max-width: 1180px; margin: 0 auto; }
 
 /* ---------- Buttons ----------
    .btn is the button. The other names are the same button under the class its
@@ -196,31 +186,31 @@ button, input, select, textarea { font: inherit; }
 :is(.btn, .action, .chat-bar-btn) svg { width: 16px; height: 16px; flex: none; }
 
 /* Primary: one per view or card. */
-.btn-primary, .action.primary, .chat-rewind-actions .chat-rewind-go {
+.btn-primary, .chat-rewind-actions .chat-rewind-go {
   background: var(--accent-solid); border-color: transparent; color: var(--accent-contrast);
 }
-:where(html:not(.touch)) :is(.btn-primary, .action.primary):hover,
+:where(html:not(.touch)) .btn-primary:hover,
 :where(html:not(.touch)) .chat-rewind-actions .chat-rewind-go:hover { background: var(--accent-solid-hover); }
 /* Orange: only on a card that waits for the user. */
 .btn-you, .chat-card-actions button:first-child { background: var(--you-fill); border-color: transparent; color: var(--you-on); }
 :where(html:not(.touch)) .btn-you:hover,
 :where(html:not(.touch)) .chat-card-actions button:first-child:hover { background: color-mix(in srgb, var(--you-fill) 90%, var(--text)); }
-/* Quiet: no box until hovered. Toolbars and the icon actions on a card. */
-.btn-quiet, .action.ghost, .action.pin, .action.danger, .icon-btn, .chat-bar .chat-bar-btn {
+/* Quiet: no box until hovered. Toolbars and the icon actions of a row. */
+.btn-quiet, .action.ghost, .action.danger, .icon-btn, .chat-bar .chat-bar-btn {
   background: transparent; border-color: transparent; color: var(--text-muted);
 }
-:where(html:not(.touch)) :is(.btn-quiet, .action.ghost, .action.pin, .icon-btn):hover,
+:where(html:not(.touch)) :is(.btn-quiet, .action.ghost, .icon-btn):hover,
 :where(html:not(.touch)) .chat-bar .chat-bar-btn:hover { color: var(--text); background: var(--fill-hover); }
 /* Pressed: every button gives under the finger at once, and eases back when let go.
    `scale`, not `transform`, so a button positioned by a transform (.cb-browse) stays put. */
-:is(.btn, .action, .icon-btn, .chat-bar-btn, .cb-browse, .pk-star):active:not(:disabled, .pending),
+:is(.btn, .action, .icon-btn, .chat-bar-btn, .cb-browse, .pk-star):active:not(:disabled),
 :is(.chat-card-actions, .chat-rewind-actions) button:active:not(:disabled) { scale: 0.97; transition-duration: 0s; }
 /* Touch has no hover, so the press shows instead: a tint of the control's own text colour
    laid over its fill, like a native state layer. Rows and menu items get it too. */
 :where(html.touch) :is(.btn, .action, .icon-btn, .chat-bar-btn, .chat-card-actions button, .chat-rewind-actions button,
     .cb-browse, .cb-trigger, .cb-menu li, .chat-menu-item, .pk-main, .picker-tabs button, .picker-crumb,
     .browser-tabs button, .chat-card-opt, .chat-tool, .chat-thinking-btn, .chat-meta button,
-    .chat-actions button, .chat-code-copy, .chat-staged button, .chat-held-item button, .chat-att button):active:not(:disabled, .pending) {
+    .chat-actions button, .chat-code-copy, .chat-staged button, .chat-held-item button, .chat-att button):active:not(:disabled) {
   --press: color-mix(in srgb, currentColor 12%, transparent);
   background-image: linear-gradient(var(--press), var(--press));
 }
@@ -230,16 +220,11 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) .chat-go.stop:hover { background: var(--text); border-color: transparent; color: var(--bg); }
 .btn-danger, .action.danger { color: var(--danger); }
 :where(html:not(.touch)) :is(.btn-danger, .action.danger):hover { background: var(--danger-weak); }
-/* "Sure?" fits the icon's footprint: arming must not push the row onto a second line. */
-.action.danger[data-arm="1"] { font-size: var(--fs-xs); background: var(--danger); color: var(--bg); }
-.actions .action.danger[data-arm="1"] { padding: 0 8px; }
-/* A long press on it arms the permanent delete: no text selection or callout. */
-.action[data-forever] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 
 .btn-sm { min-height: var(--h-sm); padding: 0 12px; font-size: var(--fs-sm); border-radius: var(--r-sm); }
 .btn-lg { min-height: var(--h-lg); padding: 0 20px; font-size: var(--fs-base); }
 /* Icon only: as wide as it is tall. */
-.btn-icon, .icon-btn, .action.ghost, .action.pin, .action.danger { padding: 0; min-width: var(--h-md); }
+.btn-icon, .icon-btn, .action.ghost, .action.danger { padding: 0; min-width: var(--h-md); }
 .btn-icon.btn-sm { min-width: var(--h-sm); }
 .btn-icon.btn-lg { min-width: var(--h-lg); }
 .icon-btn svg, .btn-icon svg { width: 18px; height: 18px; }
@@ -251,33 +236,11 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) :is(.chat-meta, .chat-actions, .chat-staged, .chat-held-item, .chat-att) button:hover,
 :where(html:not(.touch)) .chat-code-copy:hover { background: var(--accent-weak); }
 
-.sr-only, .action.pin span {
+.sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
 
-/* ---------- Top bar ---------- */
-.topbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: auto; }
-.brand-mark { width: 30px; height: 30px; flex: none; display: grid; place-items: center; }
-.brand-mark img { width: 100%; height: 100%; display: block; }
-.brand-mark .brand-dark { display: none; }
-:root[data-theme="dark"] .brand-mark .brand-light { display: none; }
-:root[data-theme="dark"] .brand-mark .brand-dark { display: block; }
-.brand-text { display: flex; flex-direction: column; min-width: 0; }
-.brand-name { font: 600 var(--fs-2xl)/1.15 var(--font-ui); letter-spacing: -0.01em; }
-.brand-sub { font-size: var(--fs-sm); line-height: 1.35; color: var(--text-muted); }
-.topbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: -8px; position: relative; }
-
-.health, .health-fail {
-  display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-right: 4px;
-  font-size: var(--fs-sm); color: var(--text-muted);
-}
-/* While the Servers dialog shows a failed open in its non-modal state, the
-   failure stands in for .health: the polls behind the error keep updating
-   .health, which must not overwrite it. */
-.health-fail { display: none; }
-.app:has(#servers[open]:not(:modal)) .health { display: none; }
-.app:has(#servers[open]:not(:modal)) .health-fail { display: inline-flex; }
+/* ---------- Header parts (the title line itself: home/home.css) ---------- */
 .dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint);
   flex: none; transition: background-color var(--dur) var(--ease);
@@ -308,32 +271,22 @@ button, input, select, textarea { font: inherit; }
   content: ""; position: absolute; top: 5px; right: 6px;
   width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
 }
-@media (max-width: 560px) {
-  .brand-sub { display: none; }
-  /* The label leaves the screen but stays for screen readers (.sr-only above);
-     .health's title is the dot's tooltip in its place. */
-  #health-label, #health-fail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-}
-
 /* ---------- Fields ---------- */
-.cb-dir, .cb-trigger, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q {
+.cb-dir, .cb-trigger, .chat-form textarea, .chat-card-other, .chat-aside-q {
   color: var(--text); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: var(--r-md);
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
-:is(.cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q)::placeholder { color: var(--text-faint); }
-:is(.cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q):focus,
+:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q)::placeholder { color: var(--text-faint); }
+:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q):focus,
 .cb-trigger:focus-visible, .cb-trigger[aria-expanded="true"] {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-/* ---------- Command bar (launcher) ---------- */
-.command-bar {
-  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--r-lg); padding: 16px; margin-bottom: 16px; box-shadow: var(--shadow-sm);
-}
-.cb-dir-wrap { position: relative; display: flex; align-items: center; flex: 1 1 240px; min-width: 0; }
+/* ---------- Launcher, and the fields and dropdowns it shares ---------- */
+.command-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 4px 16px 16px; }
+#new .dialog-body { overflow: visible; }  /* its dropdowns hang out of it */
+.cb-dir-wrap { position: relative; display: flex; align-items: center; flex: 1 0 100%; min-width: 0; }
 .cb-dir {
   flex: 1; min-width: 0; width: 100%; height: var(--h-lg); padding: 0 44px 0 12px;
   font-family: var(--font-mono); font-size: var(--fs-md);
@@ -357,7 +310,6 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) .cb-trigger:hover { background: var(--surface-hover); }
 /* The selected value says what the dropdown is; the aria-label still names it. */
 .cb-trigger .cb-lead { display: none; }
-/* A drawn chevron: the same two strokes as the logs drawer's. */
 .cb-trigger .cb-caret {
   flex: none; width: 7px; height: 7px; margin: 0 4px 3px auto;
   border-right: 1.5px solid var(--text-faint); border-bottom: 1.5px solid var(--text-faint);
@@ -381,6 +333,8 @@ button, input, select, textarea { font: inherit; }
 .cb-menu li.on::before { background: var(--accent); }
 .cb-menu li.active { background: var(--surface-hover); color: var(--text); }
 :where(html:not(.touch)) .cb-menu li:hover { background: var(--surface-hover); color: var(--text); }
+#model { flex: 1 1 auto; }
+.cb-launch { flex: 1 1 100%; }
 .cb-launch svg { width: 14px; height: 14px; }
 /* The small ⋯ menu (home/popup.js). The veil under it takes the touch outside, so nothing there is pressed. */
 #popup-say { position: fixed; }  /* .sr-only is absolute, and at the body's end that can add a pixel of scroll */
@@ -407,221 +361,20 @@ button, input, select, textarea { font: inherit; }
 /* #popup in the :is() lends both halves an id's weight, over every button's hover. */
 :is(button, #popup button).armed { background: var(--surface); box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-sm); color: var(--danger); font-weight: 600; }
 #popup button.armed { background: var(--danger); box-shadow: none; color: var(--bg); }
-@media (max-width: 899px) {
-  .cb-dir-wrap { flex-basis: 100%; }
-  .cb-select { flex: 1 1 auto; }
-}
-@media (max-width: 560px) { .cb-launch { flex: 1 1 100%; } }
-
-/* ---------- Stats strip ----------
-   One panel, a row for the machine and a row for plan usage. Cells have no box
-   of their own, so a reading that comes and goes does not reshuffle a grid of
-   cards. */
-.stats-strip {
-  container-type: inline-size;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--r-lg); margin-bottom: 32px; box-shadow: var(--shadow-sm);
-}
-.stats-strip:empty { min-height: 88px; animation: skeleton 1.6s var(--ease) infinite; }
-body:has(#health.bad) .stats-strip:empty { display: none; }
-/* Wide: every tile of a row on one line, so none is orphaned. Narrow: pairs. */
-.stats-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 16px 24px; padding: 16px; }
-@container (max-width: 823px) { .stats-row { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (max-width: 479px) { .stat-top { flex-direction: column; align-items: flex-start; gap: 0; } .stat-label { max-width: 100%; } }
-.stats-row + .stats-row { border-top: 1px solid var(--border); }
-.stat { min-width: 0; }
-.stat-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.stat-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--text-muted); }
-.stat-value { flex: none; font-size: var(--fs-md); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.stat-value .unit { color: var(--text-muted); font-weight: 400; font-size: var(--fs-sm); }
-.meter { height: 4px; border-radius: var(--r-pill); background: var(--border); margin-top: 8px; overflow: hidden; }
-.meter-fill {
-  height: 100%; border-radius: var(--r-pill); background: var(--text-faint);
-  transition: width 400ms var(--ease), background-color var(--dur) var(--ease);
-}
-.meter-fill.warn { background: var(--warn); }
-.meter-fill.crit { background: var(--danger); }
-.stat-sub { margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-
-/* ---------- Search ---------- */
-.search { position: relative; display: flex; margin-bottom: 16px; }
-.search input {
-  flex: 1; min-width: 0; height: var(--h-lg); padding: 0 44px 0 12px;
-  font: var(--fs-md) var(--font-ui); appearance: none;
-}
-.search input::-webkit-search-cancel-button { display: none; } /* the clear button below does it */
-.search .icon-btn {
-  position: absolute; right: 6px; top: 0; bottom: 0; margin: auto 0;
-  height: var(--h-sm); min-height: var(--h-sm); min-width: var(--h-sm);
-}
-#search-note { margin: -4px 0 16px; color: var(--text-muted); font-size: var(--fs-md); }
-
-/* ---------- Sections ---------- */
-.section { margin-bottom: 32px; }
-/* Nothing pinned: no heading over an empty box. */
-.section:has(#pinned > .empty), .section:has(#pinned:empty) { display: none; }
-/* Before the first answer: placeholders, not a row of zeros. */
-.section:has(.grid:empty) .count { visibility: hidden; }
-.grid:empty::before, .grid:empty::after {
-  content: ""; height: 200px; border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--border);
-  animation: skeleton 1.6s var(--ease) infinite;
-}
-.grid:empty::after { animation-delay: 0.2s; }
-@keyframes skeleton { 50% { opacity: 0.45; } }
-/* The agent never answered: say so once, in the first section. */
-body:has(#health.bad) .grid:empty::before, body:has(#health.bad) .grid:empty::after { display: none; }
-body:has(#health.bad) .section:has(.grid:empty) { display: none; }
-body:has(#health.bad) .section:has(#running:empty) { display: block; }
-body:has(#health.bad) #running:empty::before {
-  content: "Can’t reach the agent. Retrying…"; display: block; grid-column: 1 / -1; height: auto; animation: none;
-  color: var(--text-muted); font-size: var(--fs-md); padding: 32px 24px; text-align: center;
-  background: none; border: 1px dashed var(--border-strong); border-radius: var(--r-lg);
-}
-.section-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
-.section-head h2 { font-size: var(--fs-base); font-weight: 600; }
-.count { font-size: var(--fs-md); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
-@media (min-width: 640px) { .grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); } }
-
-/* ---------- Session cards ---------- */
-.session {
-  position: relative; display: flex; flex-direction: column; gap: 12px;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--r-lg); padding: 16px; box-shadow: var(--shadow-sm);
-  min-width: 0; overflow-wrap: anywhere;
-  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
-}
-:where(html:not(.touch)) .session:hover { border-color: var(--border-strong); }
-.session.resumable { background: var(--surface-2); box-shadow: none; }
-/* The card whose chat is open in the overlay beside the grid. */
-.session.chat-active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-
-.session-head { display: flex; align-items: center; gap: 8px; }
-/* The title truncates; the status pill and the time never do. */
-.session-headline { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
-/* Holding the title copies the session ID; the hold must not select the title text. */
-.session-title[data-copy] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-/* Rename pencil: a 32px target beside the title that does not make the header taller. */
-.session-headline .action.ghost { flex: none; min-height: var(--h-sm); min-width: var(--h-sm); margin: -4px 0 -4px -4px; }
-.session-title {
-  font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.status {
-  flex: none; display: inline-flex; align-items: center; gap: 6px;
-  font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
-  padding: 2px 10px 2px 8px; border-radius: var(--r-pill);
-}
-.status.on { color: var(--ok-text); background: var(--ok-weak); }
-.status.off { color: var(--warn-text); background: var(--warn-weak); }
-.status .dot { width: 6px; height: 6px; }
-.status.on .dot { background: var(--ok); animation: pulse 1.8s var(--ease) infinite; }
-.status.off .dot { background: var(--warn); }
-@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-
-/* One line of facts: Claude · Opus · High · branch, and the time at the far end. */
-.session-meta {
-  display: flex; align-items: baseline; margin-top: -8px; white-space: nowrap; overflow: hidden;
-  font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums;
-}
-/* The branch gives way first; the short facts only when it has nothing left to give. */
-.session-meta > .chip { flex: 0 1 auto; min-width: 0; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
-.session-meta > .branch { flex: 0 1000 auto; }
-.session-meta > :not(.time) + :not(.time)::before { content: "·"; margin: 0 6px; color: var(--text-faint); }
-.branch {
-  font-family: var(--font-mono); font-size: var(--fs-sm);
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.time { flex: none; margin-left: auto; padding-left: 8px; font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-
-/* The last message or the summary: two lines, the rest on a click. */
-.peek { color: var(--text-muted); font-size: var(--fs-md); line-height: 1.5; cursor: pointer; transition: color var(--dur) var(--ease); }
-:where(html:not(.touch)) .peek:hover { color: var(--text); }
-.peek-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.peek.open .peek-text { -webkit-line-clamp: unset; }
-.peek.summary[open] .peek-text { -webkit-line-clamp: unset; }
-.peek.summary summary { cursor: pointer; }
-.peek.summary summary::marker { content: ''; }
-.prompts {
-  color: var(--text-muted); font-size: var(--fs-md);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
-}
-/* The words that matched a search: like .prompts, but whole, since a long message is the match. */
-.match-line { color: var(--text-muted); font-size: var(--fs-md); overflow-wrap: anywhere; }
-
-/* Resume pickers reuse the launcher's .cb-select dropdown, sized down for a card. */
-.pick { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
-/* The pickers and the buttons under them are one block of controls. */
-.pick + .actions { margin-top: -4px; padding-top: 0; }
+/* A past session's pickers reuse the launcher's .cb-select dropdown. */
+.pick { display: flex; gap: 8px; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
 /* Fixed at the width of "Medium", the longest effort name, so the model dropdown gets the rest. */
 #effort, .pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
 :where(html:not(.touch)) .pick .cb-trigger:hover { background: var(--surface-hover); }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* Lift the card with an open menu so the menu is not painted under the next card. */
-.session:has(.cb-menu:not([hidden])) { z-index: 20; }
 
-/* Actions sit on the card's bottom edge, so a row of cards lines its buttons up.
-   Labelled buttons share the width and wrap before they clip; icons keep theirs. */
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 4px; }
-.actions-stack { flex-direction: column; flex-wrap: nowrap; }
-.actions-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.actions .action { flex: 1 0 auto; padding-inline: 10px; }
-.actions :is(.action.ghost, .action.pin, .action.danger) { flex: 0 0 auto; padding: 0; }
-.action-icons { display: flex; flex: none; margin-left: auto; }
-/* Icon actions read as one group. */
-.actions :is(.action.ghost, .action.pin, .action.danger) + :is(.action.ghost, .action.pin, .action.danger) { margin-left: -6px; }
-/* A borderless icon ends the row: its glyph, not its hit area, meets the card's content edge. */
-.actions :is(.action.ghost, .action.pin, .action.danger):last-child { margin-right: -8px; }
-/* The ways into the conversation split their row evenly. */
-.actions-row:has(.primary) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
-/* Remote Control off: Chat, Terminal, Browser and the icons share one line. */
-.actions-one { container-type: inline-size; }
-.actions-one .actions-row { display: flex; flex-wrap: nowrap; }
-/* Where every label cannot fit, Terminal and Browser fall back to their icons, then Chat does.
-   The label stays for screen readers, as in .sr-only. */
-@container (max-width: 409px) {
-  .actions-one .actions-row:has([data-browser]) :is([data-term], [data-browser]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-}
-@container (max-width: 299px) {
-  .actions-one .actions-row:has([data-chat]) [data-term] span,
-  .actions-one .actions-row:has([data-browser]) [data-chat] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-}
-.action.pin[aria-pressed="true"] { color: var(--accent-text); }
-.action.pin[aria-pressed="true"] svg { fill: currentColor; } /* a shape, not just a shade */
-.actions .action.pending {
-  flex: 1 1 0; min-width: 0; padding: 0; border-color: transparent; background: transparent; cursor: default;
-  justify-content: flex-start; text-align: left;
-  color: var(--text-muted); font-size: var(--fs-sm); font-weight: 400; line-height: 1.35; white-space: normal;
-}
-.actions-row:has(.primary) .action.pending { justify-content: center; text-align: center; }
-.action.pending svg, .action[aria-busy="true"] svg { animation: spin 1.4s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.action.more { grid-column: 1 / -1; justify-self: center; padding-inline: 24px; }
-
-.empty {
-  grid-column: 1 / -1; color: var(--text-muted); font-size: var(--fs-md); padding: 32px 24px; text-align: center;
-  border: 1px dashed var(--border-strong); border-radius: var(--r-lg);
-}
-
-/* ---------- Logs drawer ---------- */
-.logs { color: var(--text-muted); font-size: var(--fs-sm); }
-.logs summary {
-  cursor: pointer; padding: 8px 0; font-weight: 500; list-style: none;
-  display: inline-flex; align-items: center; gap: 8px; user-select: none; border-radius: var(--r-sm);
-}
-:where(html:not(.touch)) .logs summary:hover { color: var(--text); }
-.logs summary::-webkit-details-marker { display: none; }
-.logs summary::before {
-  content: ""; width: 6px; height: 6px;
-  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg); transition: transform var(--dur) var(--ease);
-}
-.logs[open] summary::before { transform: rotate(45deg); }
+/* ---------- Logs ---------- */
+#logs-dialog { width: min(860px, calc(100% - 32px)); }
 #logs {
   font: var(--fs-xs)/1.65 var(--font-mono); color: var(--text-muted);
-  overflow-x: auto; white-space: pre; margin: 4px 0 0; padding: 12px 14px;
+  overflow: auto; white-space: pre; margin: 0 16px 16px; padding: 12px 14px;
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md);
 }
 
@@ -672,15 +425,6 @@ body:has(#health.bad) #running:empty::before {
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 16px; }
 .dialog-foot .btn { min-width: 96px; }
 @media (max-width: 560px) { .dialog-foot .btn { flex: 1; } }
-
-/* The servers dialog open non-modally (a tab that failed to open) sits in the
-   page's flow below the header, which stays interactive; the dashboard behind
-   it hides for as long as that state matches. */
-#servers[open]:not(:modal) { position: static; width: auto; margin: 0 0 16px; }
-#servers[open]:not(:modal) .setup-lede { overflow-wrap: anywhere; } /* a long error must wrap, not widen the panel */
-#servers[open]:not(:modal) ~ #launcher,
-#servers[open]:not(:modal) ~ #stats,
-#servers[open]:not(:modal) ~ .content { display: none; }
 
 /* Folder picker */
 .picker-tabs {
@@ -1210,33 +954,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
   .chat-text.streaming > :last-child:not(.chat-code)::after, .chat-text.streaming > .chat-code:last-child > pre::after { animation: none; }
 }
 
-/* Phones: the dashboard keeps the gutter chat uses. */
-@media (max-width: 599px) { body { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); } }
-
 /* iOS zooms the page when a field under 16px takes focus. */
 @media (pointer: coarse) {
-  .cb-dir, .search input, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
-}
-
-/* Wide windows: the header stays full width on top, the rest of the dashboard
-   folds into a narrow left column under it and chat sits on the right. ponytail:
-   the narrow launcher rules are duplicated from the 560px block; move both to a
-   container query if a third copy appears. */
-@media (min-width: 900px) {
-  body.chat-open { padding-top: 0; }
-  body.chat-open .app { max-width: none; margin: 0; }
-  body.chat-open .app > :not(.topbar, :modal) { max-width: 400px; }
-  /* The body's top gap moves into the header, so the lists scroll under it.
-     Above chat (40) for the ⋯ menu, under the terminal (50). */
-  body.chat-open .topbar {
-    position: sticky; top: 0; z-index: 45; background: var(--bg);
-    margin-bottom: 0; padding: calc(16px + env(safe-area-inset-top)) 0 16px;
-  }
-  /* 24px gutter + 400px column + 24px gutter; app.js keeps --topbar-h. */
-  body.chat-open .chat { top: var(--topbar-h, 0); height: auto; left: 448px; border-left: 1px solid var(--border); }
-  body.chat-open .chat-bar { min-height: 56px; padding-top: 8px; }
-  body.chat-open .grid { grid-template-columns: 1fr; }
-  body.chat-open .cb-dir-wrap { flex-basis: 100%; }
-  body.chat-open .cb-select { flex: 1 1 auto; }
-  body.chat-open .cb-launch { flex: 1 1 100%; }
+  .cb-dir, #search, .chat-form textarea, .chat-card-other, .chat-aside-q { font-size: 16px; }
 }
