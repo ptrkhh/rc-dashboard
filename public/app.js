@@ -30,7 +30,7 @@ let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
 let searching = false; // the last answer was a search: only an agent that understood q says so
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const { esc } = cdashHtml;
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
 
 /* ---------- Native feel: what a touch screen expects of an app ---------- */

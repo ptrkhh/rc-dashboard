@@ -1,0 +1,120 @@
+/* The rows, cards and tabs of the main screen as HTML, from what sessions.js makes of the agent's answers.
+   Pure: everything comes in as an argument, so node --test can drive it. Same IIFE shape as chat/store.js. */
+(function (g) {
+  const S = g.cdashSessions;
+  const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  const svg = (body, size, width = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const ICON = {
+    work: svg('<circle cx="12" cy="12" r="9" opacity=".28"/><path d="M12 3a9 9 0 1 1-8.5 6"/>', 17, 3),
+    done: svg('<path d="M5 12.5 10 17.5 19.5 7"/>', 16, 3),
+    term: svg('<path d="M4 17l6-5-6-5M12 19h8"/>', 18),
+    out: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>', 17),
+    globe: svg('<path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9.5h17M3.5 14.5h17M12 3c-5 5.5-5 12.5 0 18M12 3c5 5.5 5 12.5 0 18"/>', 18),
+    chev: svg('<path d="M9 5l7 7-7 7"/>', 15, 2.6),
+    pin: svg('<path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v6"/>', 14),
+    more: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+  };
+
+  const MARKS = { needs: ['Needs you'], working: ['Working', ICON.work], starting: ['Starting', ICON.work], finished: ['Finished', ICON.done], seen: ['Seen'], terminal: ['Terminal', ICON.term] };
+  function mark(state) {
+    if (!MARKS[state]) state = 'seen';  // an agent newer than the page may know more states
+    const [label, icon = ''] = MARKS[state];
+    return `<span class="h-mark ${state}" role="img" aria-label="${label}">${icon}</span>`;
+  }
+
+  // The space before each part keeps a screen reader from joining two words.
+  const part = (cls, text, attrs = '') => text ? ` <span class="${cls}"${attrs}>${esc(text)}</span>` : '';
+  const time = (text, pinned, attrs = '') => text || pinned
+    ? ` <span class="h-time"${attrs}>${pinned ? `<span class="h-pin" role="img" aria-label="Pinned">${ICON.pin}</span> ` : ''}${text}</span>` : '';
+
+  // An open project may have no session any more.
+  const find = (model, dir) => [...model.live, ...model.quiet].find(p => p.dir === dir) || { dir, name: S.names([dir]).get(dir) };
+  function sorted(projects, order) {
+    const at = p => order.includes(p.dir) ? order.indexOf(p.dir) : order.length;
+    return [...projects].sort((a, b) => at(a) - at(b));
+  }
+
+  function claude(r, rc) {
+    if (!rc || r.provider === 'terminal') return '';
+    if (r.rcLink) return `<a class="h-claude" data-claude="${esc(r.name)}" data-key="claude:${esc(r.name)}" href="${esc(r.rcLink)}" target="_blank" rel="noopener" aria-label="Open ${esc(r.title)} in Claude" title="Open in Claude">${ICON.out}</a>`;
+    // A session started elsewhere gets its link only when its user asks for one there.
+    if (r.rcUnavailable || r.external) return '';
+    return `<span class="h-claude wait" role="img" aria-label="Waiting for link…" title="Waiting for link…">${ICON.out}</span>`;
+  }
+
+  // A running session, as a row or a card, and its shortcut beside it.
+  function item(r, kind, title, lines, { model, chat, now }) {
+    const tap = r.state === 'starting' ? 'aria-disabled="true"' : `data-${r.opens}="${esc(r.name)}"`;
+    return `<div class="h-item"><button type="button" class="${kind} ${esc(r.state)}" ${tap} data-key="session:${esc(r.name)}"${r.name === chat ? ' aria-current="true"' : ''}>${mark(r.state)}${part('h-title', title)}${time(S.ago(r.since, now), r.pinned)}${lines}</button>${claude(r, model.rc)}</div>`;
+  }
+  function row(r, view, full) {
+    const branch = full ? S.branch(r.git) : '';
+    const still = !r.background ? '' : branch ? ', still running in background' : 'Still running in background';
+    return item(r, 'h-row', r.title, part('h-line', r.state === 'starting' ? 'Starting…' : full && r.lastMessage) + part('h-branch', branch + still), view);
+  }
+  const asks = r => part('h-ask', S.needLine(r.needText || ''));
+  // On All a card goes by its project, and names the session only when the text does not tell which one it is.
+  function card(r, view, short) {
+    const dir = r.dir || '', { needs } = view.model;
+    const named = ['terminal', 'plan', 'error'].includes(r.need) || needs.filter(n => (n.dir || '') === dir).length > 1;
+    return item(r, 'h-card', find(view.model, dir).name, (named ? part('h-name', r.title) : '') + (named && short ? '' : asks(r)), view);
+  }
+
+  const web = (p, named) => p.web ? `<button type="button" class="h-web" data-web="${esc(p.web)}" data-key="web:${esc(p.dir)}" title="Browser" aria-label="Browser of ${esc(p.name)}">${ICON.globe}${named ? '<span>Browser</span>' : ''}</button>` : '';
+  const more = (what, text) => `<button type="button" class="h-more" data-more="${what}" data-key="more:${what}">${text}</button>`;
+
+  function past(s, { opened, pick, now }, { project, pinned }) {
+    const sid = esc(s.sid), open = opened.has(s.sid), id = name => ` id="h-${name}-${sid}"`;
+    const said = s.matchLine ? `↳ "${s.matchLine}"` : s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`;
+    const about = ['time', project && 'project', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
+    const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}" aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), pinned, id('time'))}${part('h-line', project, id('project'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
+    if (!open) return `<div class="h-item">${button}</div>`;
+    const tool = s.modelId?.startsWith('opencode:') || s.sid.startsWith('ses_') ? 'OpenCode' : s.modelId?.startsWith('codex') ? 'Codex' : 'Claude';
+    return `<div class="h-item open">${button}<div class="h-open">${part('h-facts', [tool, s.branch].filter(Boolean).join(', '))}${pick(s)}<button type="button" class="h-resume" data-resume="${sid}" data-key="resume:${sid}">Resume</button><button type="button" class="h-menu" data-menu="past" data-sid="${sid}" data-key="menu:${sid}" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More">${ICON.more}</button></div></div>`;
+  }
+  // The heading, the sessions and "Show more", or nothing.
+  function earlier(view, cls, project = () => '') {
+    const { pinned = [], sessions = [], more: rest } = view.earlier || {};
+    if (!pinned.length && !sessions.length && !rest) return '';
+    const list = [...pinned.map(s => past(s, view, { project: project(s), pinned: true })), ...sessions.map(s => past(s, view, { project: project(s) }))];
+    return `<section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="${cls}">${list.join('')}</div>${rest ? more('past', 'Show more') : ''}</section>`;
+  }
+
+  // `model` is null until the first answer: "Nothing needs you." would be a guess.
+  function all(model, view) {
+    if (!model) return '';
+    view = { ...view, model };
+    const { needs, quiet } = model;
+    const cards = (view.moreNeeds ? needs : needs.slice(0, 6)).map(r => card(r, view, needs.length > 4)).join('');
+    const projects = sorted(model.live, view.order).map(p => {
+      const rows = p.rows.filter(r => r.state !== 'needs');
+      return rows.length ? `<section><div class="h-head"><h2 class="h-project"><button type="button" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}"><span>${esc(p.name)}</span>${ICON.chev}</button></h2>${web(p)}</div>${rows.map(r => row(r, view)).join('')}</section>` : '';
+    }).join('');
+    const rest = (view.allQuiet ? quiet : quiet.slice(0, 3)).map(p => `<button type="button" class="h-quiet" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}">${part('h-title', p.name)}${time(S.when(p.at, view.now))}</button>`).join('');
+    return (needs.length
+      ? `<h2 class="h-label you">Needs you</h2><div class="h-cols${needs.length > 4 ? ' short' : ''}">${cards}</div>${needs.length > 6 ? more('needs', view.moreNeeds ? 'Show fewer' : `${needs.length - 6} more`) : ''}`
+      : '<p class="h-none">Nothing needs you.</p>')
+      + (projects && `<div class="h-cols">${projects}</div>`)
+      + (rest && `<div class="h-cols h-rest">${rest}${quiet.length > 3 ? more('quiet', view.allQuiet ? 'Show fewer' : 'All projects') : ''}</div>`)
+      + earlier(view, 'h-cols', s => find(model, s.dir || '').name);
+  }
+
+  function project(model, dir, view) {
+    view = { ...view, model };
+    const p = find(model, dir), top = part('h-path', dir) + web(p, true);
+    const rows = (p.rows || []).map(r => r.state === 'needs' ? item(r, 'h-card', r.title, asks(r), view) : row(r, view, true)).join('');
+    return `${top && `<div class="h-top">${top}</div>`}<div class="h-cols fit">${rows && `<section>${rows}</section>`}${earlier(view, 'h-list')}</div>`;
+  }
+
+  function tabs(model, { tab, order }) {
+    const open = tab === null || model.live.some(p => p.dir === tab) ? [] : [find(model, tab)];
+    const button = (attr, key, on, body) => `<button type="button" role="tab" ${attr} data-key="${key}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${body}</button>`;
+    const n = model.needs.length;
+    return button('data-all', 'all', tab === null, `All${n ? ` <span class="h-count" role="img" aria-label="${n} ${n > 1 ? 'need' : 'needs'} you">${n}</span>` : ''}`)
+      + sorted([...model.live, ...open], order).map(p => button(`data-project="${esc(p.dir)}"`, `project:${esc(p.dir)}`, p.dir === tab,
+        `<span>${esc(p.name)}</span>${p.rows?.some(r => r.state === 'needs') ? ' <span class="h-dot" role="img" aria-label="Needs you"></span>' : ''}`)).join('');
+  }
+
+  g.cdashHtml = { esc, mark, all, tabs, project, ICON };
+})(typeof globalThis === 'undefined' ? this : globalThis);
