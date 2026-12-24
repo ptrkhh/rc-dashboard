@@ -37,122 +37,75 @@ Open Termux and update it. You type each command and press Enter. If it asks a q
 pkg update && pkg upgrade
 ```
 
-Then install the tools:
+## Install RC Dashboard and the agents
 
-```sh
-pkg install git nodejs python tmux
-```
+Anthropic, OpenAI and the OpenCode team do not offer Android versions, so you get builds made by the community:
 
-It ends back at the `$` prompt with no error.
+- **Codex** and **OpenCode** are packages that Termux volunteers build from the published source code.
+- **Claude Code** comes from [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux), which downloads Anthropic's own program, about 240 MB, and adjusts it so that Termux can start it. [What its script changes](#claude-code) is listed below.
 
-## Install the agents
+1. Download the [Android app](https://github.com/ptrkhh/rc-dashboard/releases/latest/download/cdash-dashboard-android-arm64.apk) and install it. Android asks you to allow installing apps from your browser.
+2. Open it and tap **Use this device**. A window titled **Can't reach the agent** shows a setup command.
+3. Under **Install coding tools too?**, tick the agents you want. The command then installs them, and tmux, git and Node.js if they are missing. If you see no checkboxes, your app is version 0.14.0 or older: update it.
+4. Put RC Dashboard and Termux side by side (on most phones, open the recent apps, tap an app's icon and choose **Split screen**). The app must stay on screen: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen.
+5. Tap **Copy**, paste into Termux (press and hold, then **Paste**) and press Enter.
+6. If Android asks whether Termux may ignore battery optimisation, allow it. This keeps the agent running.
+7. Wait until Termux is back at the `$` prompt. Above it, **Ready to use** lists the agents that work. If one is under **Not working**, read the error above the list, then run the command shown next to its name. If that does not help, [install it by hand](#if-an-agent-did-not-install).
+8. Back in the app, tap **Try again** if the window is still open. The dashboard appears.
 
-Anthropic, OpenAI and the OpenCode team do not offer Android versions. These builds are made by the community. Install only the agents you want. To use Codex with RC Dashboard 0.14.0 or older, install Claude Code as well.
+If Termux says it could not reach the app, open RC Dashboard again, tick the agents again, copy the command and paste it with the app still on screen. If you closed the window with **X**, open the **⋯** menu and tap **Update the agent** to get it back. In that window the button reads **Done**, not **Try again**.
 
-### Claude Code
+To add an agent later, open the same window, tick it, and copy and paste the command again. Agents already on the phone are left alone, so [update](#update-the-agents) an old one yourself: RC Dashboard needs Codex 0.162.1 or later and OpenCode 2.1.4 or later.
 
-This uses [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux). It downloads Anthropic's own Linux program from Anthropic and adjusts which system loader the file asks for, so that Termux can start it.
+The command also makes Termux start the agent whenever you open it. Keep Termux running; after restarting the phone, open Termux once.
 
-The line below runs that project's install script. The script:
+## Sign in to the agents
 
-- adds a second package source (`glibc-repo`) and installs `glibc-runner`, `patchelf-glibc` and `jq`
-- downloads Claude Code from Anthropic, about 240 MB
-- edits `~/.claude/settings.json`, which turns off Claude's automatic updates
-- links `~/.local/bin/claude`
+Do this in Termux, once for each agent you installed.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh | bash
-```
-
-Look for the line `claude-code-termux: ready`. The script says `Done` even when this step failed. If you see `binary not fetched` instead, read the error above it. After a network problem, run `claude-code-termux-update`.
-
-If the error says Claude Code can't run on this device, the installer suggests an old version from `npm`. Whether RC Dashboard works with it is unknown. To try it:
-
-```sh
-pkg uninstall claude-code-termux
-npm install -g @anthropic-ai/claude-code@2.1.112
-```
-
-Either way, start Claude Code, sign in as it asks, and leave it with `/exit`:
+**Claude Code:** start it, sign in as it asks, and leave it with `/exit`:
 
 ```sh
 claude
 ```
 
-To update Claude Code later (not for the `npm` version above):
-
-```sh
-claude-code-termux-update
-```
-
-That updates only Anthropic's program. To update the community launcher around it, run the install line again. Do not install a current Claude Code with `npm` or with Anthropic's installer: neither runs in Termux.
-
-### Codex
-
-This is the [`codex` package](https://github.com/termux/termux-packages/tree/master/packages/codex) that Termux volunteers build from OpenAI's source code.
-
-```sh
-pkg install codex
-```
-
-Check the version. RC Dashboard needs 0.162.1 or later:
-
-```sh
-codex --version
-```
-
-Sign in. The command shows a web address and a code to enter in your browser. For a personal ChatGPT account, first turn on device code login in ChatGPT's security settings.
+**Codex:** this shows a web address and a code to enter in your browser. For a personal ChatGPT account, first turn on device code login in ChatGPT's security settings.
 
 ```sh
 codex login --device-auth
 ```
 
-When you have entered the code in the browser, check the sign-in:
+When you have entered the code in the browser, check the sign-in. It should say that you are logged in:
 
 ```sh
 codex login status
 ```
 
-It should say that you are logged in.
-
-### OpenCode
-
-This is the [`opencode` package](https://github.com/termux/termux-packages/tree/master/packages/opencode) that Termux volunteers build from OpenCode's source code.
-
-```sh
-pkg install opencode
-```
-
-Check the version. RC Dashboard needs version 2, at 2.1.4 or later, under the command name `opencode`:
-
-```sh
-opencode --version
-```
-
-Start it, type `/connect` to add a model provider, then leave it with `/exit`:
+**OpenCode:** start it, type `/connect` to add a model provider, then leave it with `/exit`:
 
 ```sh
 opencode
 ```
 
-To update Codex and OpenCode later, run `pkg upgrade`.
+Now pick a project in RC Dashboard and tap **Launch**. If the phone has no project yet, clone one in Termux first (`git clone <repository address>`) and pick its folder. Launching in a folder that does not exist fails: RC Dashboard does not create it.
 
-The older, well-known [guysoft/opencode-termux](https://github.com/guysoft/opencode-termux) does not work with RC Dashboard. Its stable build is OpenCode 1, and its version 2 preview is older than 2.1.4 and installs as `opencode2`.
+If your projects use Python, install it with `pkg install python`.
 
-## Connect RC Dashboard
+## Update the agents
 
-1. Download the [Android app](https://github.com/ptrkhh/rc-dashboard/releases/latest/download/cdash-dashboard-android-arm64.apk) and install it. Android asks you to allow installing apps from your browser.
-2. Open it and tap **Use this device**. A window titled **Can't reach the agent** shows a setup command.
-3. Put RC Dashboard and Termux side by side (on most phones, open the recent apps, tap an app's icon and choose **Split screen**). The app must stay on screen: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen.
-4. Tap **Copy**, paste into Termux (press and hold, then **Paste**) and press Enter.
-5. If Android asks whether Termux may ignore battery optimisation, allow it. This keeps the agent running.
-6. Back in the app, tap **Try again** if the window is still open. The dashboard appears.
+Codex and OpenCode, with everything else in Termux:
 
-If Termux says it could not reach the app, open RC Dashboard again, copy the command and paste it with the app still on screen. If you closed the window with **X**, open the **⋯** menu and tap **Update the agent** to get it back. In that window the button reads **Done**, not **Try again**.
+```sh
+pkg upgrade
+```
 
-The command also makes Termux start the agent whenever you open it. Keep Termux running; after restarting the phone, open Termux once.
+Claude Code:
 
-Now pick a project and tap **Launch**. If the phone has no project yet, clone one in Termux first (`git clone <repository address>`) and pick its folder. Launching in a folder that does not exist fails: RC Dashboard does not create it.
+```sh
+claude-code-termux-update
+```
+
+That updates only Anthropic's program. To update the community launcher around it, run [its install line](#claude-code) again. Do not install a current Claude Code with `npm` or with Anthropic's installer: neither runs in Termux.
 
 ## Open the phone's sessions from your laptop
 
@@ -230,6 +183,70 @@ Shizuku can then start directly with root, without pairing. If you do that and a
 Separately, if your root manager asks whether Termux may have root, saying yes lets every agent on the phone do anything: read and delete system files and other apps' data, or leave the phone unable to start. Say no unless a task needs it.
 
 This guide does not explain how to root a phone.
+
+## If an agent did not install
+
+These are the same installs as the setup command's, one step at a time. First the tools all three need:
+
+```sh
+pkg install git nodejs tmux
+```
+
+It ends back at the `$` prompt with no error. If Termux is `unable to locate` a package, run `termux-change-repo`, pick another mirror and try again. If a program could not be linked, run `pkg upgrade` first.
+
+### Claude Code
+
+The line below runs the install script of [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux). The script:
+
+- adds a second package source (`glibc-repo`) and installs `glibc-runner`, `patchelf-glibc` and `jq`
+- downloads Claude Code from Anthropic, about 240 MB, and changes which system loader the file asks for
+- edits `~/.claude/settings.json`, which turns off Claude's automatic updates
+- links `~/.local/bin/claude`
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh | bash
+```
+
+Look for the line `claude-code-termux: ready`. The script says `Done` even when this step failed. If you see `binary not fetched` instead, read the error above it. After a network problem, run `claude-code-termux-update`.
+
+If the error says Claude Code can't run on this device, the installer suggests an old version from `npm`. Whether RC Dashboard works with it is unknown. To try it:
+
+```sh
+pkg uninstall claude-code-termux
+npm install -g @anthropic-ai/claude-code@2.1.112
+```
+
+### Codex
+
+This is the [`codex` package](https://github.com/termux/termux-packages/tree/master/packages/codex) that Termux volunteers build from OpenAI's source code.
+
+```sh
+pkg install codex
+```
+
+Check the version. RC Dashboard needs 0.162.1 or later:
+
+```sh
+codex --version
+```
+
+### OpenCode
+
+This is the [`opencode` package](https://github.com/termux/termux-packages/tree/master/packages/opencode) that Termux volunteers build from OpenCode's source code.
+
+```sh
+pkg install opencode
+```
+
+Check the version. RC Dashboard needs version 2, at 2.1.4 or later, under the command name `opencode`:
+
+```sh
+opencode --version
+```
+
+The older, well-known [guysoft/opencode-termux](https://github.com/guysoft/opencode-termux) does not work with RC Dashboard. Its stable build is OpenCode 1, and its version 2 preview is older than 2.1.4 and installs as `opencode2`.
+
+Then [sign in](#sign-in-to-the-agents).
 
 ## If Termux stops with `signal 9`
 
