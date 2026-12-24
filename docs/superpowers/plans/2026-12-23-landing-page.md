@@ -319,8 +319,9 @@ test('efforts per agent', () => {
 1. On a real Android device, follow `docs/android.md`, launch all three agents and try the four example prompts. Remove from the page what does not work.
    Watch three things the reviews could only read: OpenCode's start through `bun` (the agent waits
    5 s for `--version` and 10 s for `serve`), whether a Claude session started by hand in Termux
-   is listed (its process may be named `current`), and the steps for Shizuku. Then drop the
-   guide's first line; until then the page's "The guide lists the ones that work" is a promise.
+   is listed (its process may be named `current`), and the steps for Shizuku. Start from a clean
+   Termux with all three agents ticked in the setup window (#115), which nobody has done yet.
+   Then drop the guide's first line.
 2. A notification from a finished session on a real phone and on a Windows computer.
 3. A release containing #110 and #111, made as a draft until its files are attached, so "whichever agents you already use" is true and no download link breaks. First check that the workflow can attach to a draft.
    Best before or together with the merge: merging publishes `docs/android.md`, and v0.14.0
