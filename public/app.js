@@ -51,7 +51,6 @@ document.addEventListener('click', e => { if (e.target.closest('[role="switch"]'
 /* ---------- Inline icons (stroke = currentColor, sized via CSS) ---------- */
 const svg = body => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
-  play: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.87l12-7.5a1 1 0 0 0 0-1.74l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>`,
   back: svg('<path d="M15 6l-6 6 6 6"/>'),
   x: svg('<path d="M18 6 6 18"/><path d="M6 6l12 12"/>'),
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
@@ -178,7 +177,7 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
   trigger.addEventListener('click', e => { e.stopPropagation(); isOpen() ? close() : open(); });
   menu.addEventListener('click', e => { const li = e.target.closest('[data-value]'); if (li) pick(li); });
   el.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { if (isOpen()) { close(); trigger.focus(); } return; }
+    if (e.key === 'Escape') { if (isOpen()) { e.preventDefault(); close(); trigger.focus(); } return; }  // the dialog around it stays
     if (e.key === 'ArrowDown') { e.preventDefault(); isOpen() ? setActive(Math.min(opts.length - 1, active + 1)) : open(); return; }
     if (e.key === 'ArrowUp') { e.preventDefault(); if (isOpen()) setActive(Math.max(0, active - 1)); return; }
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!isOpen()) open(); else if (opts[active]) pick(opts[active]); }
@@ -488,9 +487,9 @@ function render(d) {
   // An agent too old to know q answers with the usual lists.
   cdashHome.update(query && !d.query ? { ...d, unsearched: true } : d);
 
-  // Search results are a subset of history: folder suggestions come from the usual lists only.
+  // Folder suggestions: the projects. An older agent has none, and its search results are only a part of the history.
   if (!d.query) {
-    const dirs = [...new Set([...lastPinned, ...lastRes].map(s => s.dir).filter(Boolean))];
+    const dirs = [...new Set((d.projects || [...lastPinned, ...lastRes]).map(s => s.dir).filter(Boolean))];
     $('#dirs').innerHTML = dirs.map(x => `<option value="${esc(x)}">`).join('');
   }
 }
@@ -1474,36 +1473,79 @@ window.cdashOpenChat = noteOpen;
   if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
 
+/* ---------- Dialogs with a step in the history ----------
+   Back closes them, as it does the Terminal, and not what is under them. Returns what opens the dialog. */
+function stepped(dlg, key) {
+  let down; // where the press began: text selected past the edge of a field also ends in a click out there
+  dlg.addEventListener('pointerdown', e => { down = e.target; });
+  dlg.addEventListener('click', e => { if (e.target === dlg && down === dlg && e.detail < 2) dlg.close(); }); // backdrop, but not the second click of the two that opened it
+  dlg.addEventListener('close', () => { if (history.state?.[key]) history.back(); });
+  // First of all (capture): home.js then finds it closed, and the focus back in the page.
+  addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); }, { capture: true });
+  return () => { dlg.showModal(); history.pushState({ ...history.state, [key]: true }, ''); };
+}
+
+$('#logs-open').innerHTML = ICONS.lines;
+const showLogs = stepped($('#logs-dialog'), 'logs');
+$('#logs-open').onclick = () => { showLogs(); poll(); };
+$('#logs-close').innerHTML = ICONS.x;
+$('#logs-close').onclick = () => $('#logs-dialog').close();
+
+/* ---------- New session ---------- */
+const newDlg = $('#new'), showNew = stepped(newDlg, 'new');
+let form = { dir: '' }; // one for each time the dialog opens: the folder it came with, when that was, and whether it is being launched
+const typed = () => newDlg.open && $('#dir').value.trim() !== form.dir;
+function paintLaunch() {
+  $('#launch').textContent = form.busy ? 'Launching…' : 'Launch';
+  $('#launch').disabled = form.busy || !$('#dir').value.trim();
+}
+
+function openNew(dir) {
+  form = { dir: dir || '', at: performance.now(), busy: false };
+  $('#dir').value = form.dir;
+  $('#launch-error').textContent = '';
+  paintLaunch();
+  refreshModels(gen);
+  closeOtherMenus();
+  // On a touch screen the title has the focus: the field would bring up the keyboard.
+  $('#dir').toggleAttribute('autofocus', !root.classList.contains('touch'));
+  showNew();
+  showEnd();
+}
+// Of a long path the end tells which project it is.
+const showEnd = () => { $('#dir').scrollLeft = $('#dir').scrollWidth; };
+
 let modelDirTimer;
 $('#dir').addEventListener('input', () => {
+  paintLaunch();
   clearTimeout(modelDirTimer);
   modelDirTimer = setTimeout(() => refreshModels(gen), 250);
 });
-
 $('#new-fab').innerHTML = ICONS.plus;
-$('#new-fab').onclick = () => $('#new').showModal();
-$('#new-close').innerHTML = ICONS.x;
-$('#new-close').onclick = () => $('#new').close();
-$('#new').addEventListener('click', e => { if (e.target === $('#new')) $('#new').close(); }); // backdrop
-
-$('#logs-open').innerHTML = ICONS.lines;
-$('#logs-open').onclick = () => { $('#logs-dialog').showModal(); poll(); };
-$('#logs-close').innerHTML = ICONS.x;
-$('#logs-close').onclick = () => $('#logs-dialog').close();
-$('#logs-dialog').addEventListener('click', e => { if (e.target === $('#logs-dialog')) $('#logs-dialog').close(); }); // backdrop
-
-// Launch: submitting the command bar (button or Enter in the directory field).
+$('#new-cancel').onclick = () => newDlg.close();
 $('#launcher').addEventListener('submit', async e => {
   e.preventDefault();
-  const btn = $('#launch');
-  const dir = $('#dir').value.trim();
-  if (!dir) { toast('Enter a project directory first'); $('#dir').focus(); return; }
-  const model = modelDD.value;
+  if (performance.now() - form.at < 500) return; // on a phone Launch lies where the plus was: the second tap of two on it
+  const dir = $('#dir').value.trim().replace(/(.)\/+$/, '$1'), model = modelDD.value;
   const selection = model.startsWith('opencode:') ? { model, variant: effortDD.value } : { model, effort: effortDD.value };
-  btn.disabled = true; btn.innerHTML = `${ICONS.play}<span>Launching…</span>`;
-  try { await api('/api/launch', { dir, ...selection }); $('#dir').value = ''; $('#new').close(); poll(); }
-  catch (err) { toast(err.message); poll(); } // re-arm even when the launch failed
-  finally { btn.disabled = false; btn.innerHTML = `${ICONS.play}<span>Launch</span>`; }
+  const mine = form, shown = () => form === mine && newDlg.open;
+  mine.busy = true;
+  $('#launch-error').textContent = '';
+  paintLaunch();
+  try {
+    const { name } = await api('/api/launch', { dir, ...selection });
+    mine.dir = $('#dir').value.trim(); // launched, so nothing typed is lost now
+    cdashHome.started({ name, dir, stay: !shown() }); // opening the project closes the dialog, and until then the button stays off
+  } catch (err) {
+    mine.busy = false;
+    paintLaunch();
+    if (!shown()) toast(err.message);
+    else {
+      $('#launch-error').textContent = err.message;
+      if (document.activeElement === document.body) $('#launch').focus(); // switched off, it had lost the focus
+    }
+  }
+  poll(); // also after a refusal: it ends a halt
 });
 
 /* ---------- Rename dialog ----------
@@ -1542,7 +1584,7 @@ $('#rename-form').addEventListener('submit', async e => {
 $('#browse').innerHTML = ICONS.folder;
 $('#picker-close').innerHTML = ICONS.x;
 
-const picker = $('#picker');
+const picker = $('#picker'), showPicker = stepped(picker, 'picker');
 const pkList = $('#picker-list');
 const pkCrumbs = $('#picker-crumbs');
 const pkFoot = document.querySelector('.picker-foot');
@@ -1555,13 +1597,12 @@ function openPicker() {
   const typed = $('#dir').value.trim();
   pkPath = typed.startsWith('/') ? typed : null; // seed from field, else server default (home)
   api('/api/places').then(p => { favorites = p.favorites; }).catch(() => {}).finally(() => setTab('browse'));
-  picker.showModal();
+  showPicker();
 }
 function closePicker() { if (picker.open) picker.close(); }
 
 $('#browse').onclick = openPicker;
 $('#picker-close').onclick = closePicker;
-picker.addEventListener('click', e => { if (e.target === picker) closePicker(); }); // backdrop
 pkHiddenInput.addEventListener('change', () => { if (pkTab === 'browse') browseTo(pkPath); });
 $('#picker-select').onclick = () => { if (pkPath) selectFolder(pkPath); };
 $('#picker-tabs').addEventListener('click', e => { const t = e.target.dataset.tab; if (t) setTab(t); });
@@ -1651,7 +1692,7 @@ async function toggleFav(path) {
     if (pkTab === 'favorites') renderPlaces('favorites'); else refreshStars();
   } catch (err) { toast(err.message); }
 }
-function selectFolder(path) { $('#dir').value = path; closePicker(); $('#dir').focus(); refreshModels(gen, path); }
+function selectFolder(path) { $('#dir').value = path; paintLaunch(); closePicker(); $('#launch').focus(); showEnd(); refreshModels(gen, path); }
 
 pkList.addEventListener('click', e => {
   const fav = e.target.closest('[data-fav]');
@@ -2002,13 +2043,10 @@ $('#setup-copy').onclick = async () => {
   }
 };
 
-// Give the launch button its resting icon + label.
-$('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
-
-// What another chat would throw away: edited settings, and a question for the side sheet that was not asked yet.
-const unsaved = () => ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
+// What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
+const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openChat, closeChat, openTerm, openBrowser, poll, endSearch, unsaved });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, unsaved });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.

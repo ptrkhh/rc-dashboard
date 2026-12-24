@@ -120,6 +120,10 @@ test('a project stands where something last happened, whatever is pinned or wait
   const plain = build(running.map(s => ({ ...s, pinned: false })), { projects });
   assert.deepEqual([of(plain.needs, 'name'), of(plain.live, 'dir')], [of(m.needs, 'name'), of(m.live, 'dir')], 'a pin moves a session only within its project');
 });
+test('a session that starts stands with those that need the user, newest first, and is not one of them', () => {
+  const m = build([run('pin', { pinned: true }), run('q', { since: min(3), state: 'needs' }), run('new', { since: NOW, state: 'starting' }), run('late', { since: NOW + 1, state: 'needs' }), run('a', { since: min(1) })]);
+  assert.deepEqual([of(m.live[0].rows, 'name'), of(m.needs, 'name')], [['late', 'new', 'q', 'pin', 'a'], ['late', 'q']]);
+});
 test('a running and a quiet project that share a name both show their parent', () => {
   const m = build([run('x', { dir: '/w/work/api' })], { projects: [{ dir: '/w/work/api', ts: min(1) }, { dir: '/w/old/api', ts: min(2) }] });
   assert.deepEqual([m.live[0].name, m.quiet[0].name], ['work/api', 'old/api']);

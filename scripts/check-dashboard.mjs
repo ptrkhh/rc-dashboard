@@ -69,6 +69,11 @@ const DAYS = {
   old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined },
 };
 
+const MODELS = [
+  { value: 'sonnet', label: 'Claude Sonnet 5.5' }, { value: 'opus', label: 'Claude Opus 5.5' }, { value: 'codex:gpt-6.1-sol', model: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', efforts: ['low', 'high'] },
+  ...['a-provider/a-model', 'another-provider-with-a-long-name/and-a-model-whose-name-no-phone-can-show-in-one-line'].map(name => ({ value: `opencode:${name}`, label: `OpenCode ${name}`, variants: ['fast', 'as-careful-as-it-gets-and-slow'] })),
+];
+
 // 14 projects, the first one used last. These wait, one of them twice, and at both ends of the tabs.
 const MANY = [...NAMES, 'newsletter', 'staff-tools', 'old-website', 'press-kit', 'handbook', 'status-page', 'a-name-too-long-for-its-tab'];
 const WAIT = { 'storefront': 1, 'api-gateway': 2, 'infra': 1, 'newsletter': 1, 'handbook': 3, 'a-name-too-long-for-its-tab': 1 };
@@ -83,13 +88,19 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME || un
 
 async function answer(route, page) {
   const req = route.request(), url = new URL(req.url()), json = (body, status = 200) => route.fulfill({ status, json: body });
-  if (req.method() === 'POST') { page.posts.push([url.pathname, req.postDataJSON()]); return json({ ok: true }); }
+  if (req.method() === 'POST') {
+    page.posts.push([url.pathname, req.postDataJSON()]);
+    if (url.pathname !== '/api/launch') return json({ ok: true });
+    return page.refusal ? json({ error: page.refusal }, 400) : json({ name: 'new-session' });
+  }
   if (url.pathname === '/api/sessions') {
     page.asked.push(url.searchParams.get('q') || '');
     return json(page.data);
   }
   if (url.pathname === '/api/past') return json({ pinned: [], sessions: [], more: false });
-  if (url.pathname === '/api/models') return json([]);
+  if (url.pathname === '/api/models') return json(MODELS);
+  if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: [] });
+  if (url.pathname === '/api/browse') return json({ path: url.searchParams.get('path') || '/proj', entries: NAMES.map(name => ({ name, path: `/proj/${name}` })), truncated: false });
   if (url.pathname === '/api/logs') return json({ lines: ['the first line', 'the second line'] });
   if (url.pathname.startsWith('/api/')) return json({ error: 'not made up here' }, 404);
   const path = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -313,7 +324,7 @@ async function covered() {
     await page.evaluate(() => history.back());
     await until(() => at(page), 'no chat', `${over}: one Back closes it`);
     assert.equal(await page.evaluate(() => history.state.chat), null);
-    assert.deepEqual(page.errors.filter(e => !e.includes('404')), []);
+    assert.deepEqual(page.errors.filter(e => !/404|'dimensions'/.test(e)), []);  // xterm looks for its size once more after a Terminal closed as soon as it was open
   };
   await Promise.all([['#chat-term', '#term'], ['#home [data-web]', '#browser'], ['#chat-chip', '#chat-settings']].map(async ([opener, over]) => {
     const page = await start(opener, over);
@@ -668,6 +679,14 @@ async function twice() {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     assert.match(await chosen(phone), new RegExp(`^${name}`), 'two quick taps on two tabs are two');
   }
+  for (const p of [page, phone]) {
+    await tab(p, 'storefront').click();
+    const { x, y, width, height } = await p.locator('#new-fab').boundingBox();
+    if (p === page) await p.mouse.dblclick(x + width / 2, y + height / 2);
+    else for (const type of ['touchStart', 'touchEnd', 'touchStart', 'touchEnd']) await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x: x + width / 2, y: y + height / 2 }] : [] });
+    await rested(p);
+    assert.deepEqual([await over(p), p.posts], ['new', []], 'two on the plus open the dialog and launch nothing');
+  }
 }
 
 /* Tabs differ in width: the open one stays where it is while the others change places, unless the user scrolled away. */
@@ -701,6 +720,132 @@ async function changes() {
   assert.ok(now.length === 2 && now[0] === now[1] && now[0] > 0, `still in step: ${now}`);
 }
 
+// The open dialogs, or those that the history still has a step of.
+const over = page => page.evaluate(() => ['new', 'picker', 'logs'].filter(key => history.state[key] || document.getElementById({ logs: 'logs-dialog' }[key] || key).open).join(' '));
+const focus = page => page.evaluate(() => document.activeElement.id);
+const press = page => (page.viewportSize().width < 700 ? page.locator('#new-fab').tap() : page.locator('#new-fab').click());
+
+/* New session: all of it in the window, with its lists and whatever the agent answers. */
+async function newFits(width, height) {
+  const page = await open(width, { height }), path = '/home/someone/projects/customers/a-customer-with-a-long-name/2026/storefront-and-its-many-friends';
+  // Boxes that are cut off or covered, and targets too small for a finger.
+  const look = (what, targets) => page.evaluate(async ([targets, low]) => (await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))), [...document.querySelectorAll(targets)].flatMap(e => {
+    if (low) e.scrollIntoView({ block: 'nearest' });
+    const r = e.getBoundingClientRect(), at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    const bad = r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight || !(e.contains(at)) || (e.matches('#new :is(button, input, .cb-trigger, li)') && (r.width < 44 || r.height < 44));
+    return bad ? [`${e.tagName}#${e.id}.${e.className} ${[r.left, r.top, r.right, r.bottom].map(Math.round)} under ${at?.tagName}`] : [];
+  })), [targets, height < 430]).then(bad => assert.deepEqual(bad, [], `${what} at ${width} × ${height}`));
+  const all = '#new :is(h2, label, .cb-lead, .cb-dir, .cb-browse, .cb-trigger, .btn)';
+  await page.evaluate(dir => window.cdashHome.go({ tab: dir }), path);
+  await press(page);
+  await look('the dialog', all);
+  await page.locator('#model .cb-trigger').click();
+  for (const li of await page.locator('#model li').all()) {
+    await li.scrollIntoViewIfNeeded();
+    const [box, list] = await Promise.all([li, page.locator('#model .cb-menu')].map(l => l.boundingBox()));
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.height >= 44 && (height < 430 || (list.y >= 0 && list.y + list.height <= height)), `a model at ${width} × ${height}: ${JSON.stringify([box, list])}`);
+    assert.equal(await li.evaluate(e => e.scrollWidth <= e.clientWidth), true, 'a long name wraps');
+  }
+  await page.locator('#model li', { hasText: 'another-provider' }).click();
+  await until(() => page.locator('#effort .cb-lead').innerText(), 'Variant', 'OpenCode has variants');
+  await page.locator('#effort .cb-trigger').click();
+  await look('the variants', '#effort li:first-child');
+  await page.keyboard.press('Escape');
+  page.refusal = `not a directory: ${path}`;
+  await page.locator('#launch').click();
+  await until(() => page.locator('#launch-error').innerText(), page.refusal, 'the refusal');
+  await look('the dialog with a message', `${all}, #launch-error`);
+  await page.locator('#model .cb-trigger').click();
+  await look('a list over the message', height < 430 ? '#model li:first-child' : '#model .cb-menu');
+  await page.keyboard.press('Escape');
+  await page.locator('#browse').click();
+  await page.locator('#picker-list .pk-row').first().waitFor();
+  await look('the picker', '#picker :is(h2, #picker-select)');
+}
+
+async function newSession(width) {
+  const page = await open(width), dir = page.locator('#dir'), launch = page.locator('#launch');
+  const closed = async what => { await until(() => over(page), '', what); await until(() => focus(page), 'new-fab', `${what}: the plus has the focus again`); };
+  await press(page);
+  assert.deepEqual([await dir.inputValue(), await launch.isDisabled()], ['', true], 'empty from All');
+  await until(() => focus(page), width < 700 ? 'new-title' : 'dir', 'no keyboard comes up on a phone');
+  await dir.fill('/proj/typed');
+  assert.equal(await launch.isDisabled(), false);
+  await page.goBack();
+  await closed('Back');
+  assert.equal(await chosen(page), 'All\n3');
+
+  await tab(page, 'storefront').click();
+  await press(page);
+  assert.deepEqual([await dir.inputValue(), await launch.isDisabled()], ['/proj/storefront', false], 'the open project, and not what was typed before');
+  for (let i = 0; i < 9; i++) { await page.keyboard.press('Tab'); assert.equal(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement.closest('#new')), true, 'the focus stays inside'); }
+  await page.locator('#effort .cb-trigger').click();
+  await page.keyboard.press('Escape');
+  assert.deepEqual([await over(page), await page.locator('#effort .cb-menu').isVisible()], ['new', false], 'Escape closes the list, not the dialog');
+  await page.keyboard.press('Escape');
+  await closed('Escape');
+  await press(page);
+  await page.locator('#new-cancel').click();
+  await closed('Cancel');
+  await press(page);
+  await page.mouse.click(width / 2, 5);
+  await closed('a tap outside');
+
+  await press(page);
+  await page.locator('#browse').click();
+  await page.locator('#picker-list .pk-row').first().waitFor();
+  await page.goBack();
+  await until(() => over(page), 'new', 'Back closes the picker alone');
+  await page.locator('#browse').click();
+  await page.locator('#picker-list').getByText('mobile-app').click();
+  await until(() => page.locator('#picker-current').innerText(), '/proj/mobile-app', 'the chosen folder');
+  await page.locator('#picker-select').click();
+  await until(() => over(page), 'new', 'a choice closes the picker');
+  assert.deepEqual([await dir.inputValue(), await focus(page)], ['/proj/mobile-app', 'launch']);
+
+  page.refusal = 'not a directory: /proj/mobile-app';
+  await launch.click();
+  await until(() => page.locator('#launch-error').innerText(), page.refusal, 'the refusal');
+  assert.deepEqual([await over(page), await dir.inputValue(), await launch.innerText(), await launch.isDisabled(), await focus(page)], ['new', '/proj/mobile-app', 'Launch', false, 'launch']);
+
+  page.refusal = null;
+  await launch.click();
+  await until(() => over(page), '', 'Launch closes the dialog');
+  await until(async () => (await chosen(page)).trim(), 'mobile-app', 'and opens the project');
+  const first = page.locator('#home .h-item').first();
+  assert.match(await first.innerText(), /New session[^]*Starting…/);
+  assert.equal(await page.locator('#chat').isVisible(), false, 'no chat');
+  assert.deepEqual(page.posts.map(([path, body]) => [path, body.dir]), Array(2).fill(['/api/launch', '/proj/mobile-app']));
+  await page.mouse.move(5, 3);
+  page.data = day([run('mobile-app', 'Sorted lists', 'working', 0, { name: 'new-session' }), ...usual]);
+  page.says();
+  await until(() => page.locator('#home').getByText('Starting…').count(), 0, 'the agent reports it');
+  assert.equal(await row(page, 'new-session').count(), 1);
+  await page.goBack();
+  await until(() => chosen(page), 'All\n3', 'one Back to All');
+  assert.deepEqual(page.errors.filter(e => !e.includes('400')), []);
+}
+
+/* A tapped notification waits for a form that was edited, and only for that one. */
+async function newAndNotification() {
+  for (const typed of [false, true]) {
+    const page = await open(390);
+    await press(page);
+    if (typed) await page.locator('#dir').fill('/proj/typed');
+    await page.evaluate(() => window.cdashOpenChat('storefront-guest-login'));
+    if (typed) {
+      await rested(page);
+      assert.deepEqual([await over(page), await page.locator('#dir').inputValue(), await page.locator('#chat').isVisible()], ['new', '/proj/typed', false], 'what was typed stays');
+      await page.locator('#new-cancel').click();
+    }
+    await page.locator('#chat').waitFor();
+    assert.equal(await over(page), '');
+    await page.goBack();
+    await shut(page, 'one Back');
+    assert.equal(await page.evaluate(() => Object.keys(history.state).includes('new')), false);
+  }
+}
+
 async function tools() {
   const page = await open(390);
   await page.locator('#find-open').click();
@@ -716,16 +861,19 @@ async function tools() {
   await until(() => page.locator('#tabs').isVisible(), true, 'Back closes the field');
   await until(() => page.asked.at(-1), '', 'and ends the search');
 
-  await page.locator('#new-fab').click();
-  await page.locator('#dir').fill('/proj/storefront');
-  await page.locator('#launch').click();
-  await until(() => page.locator('#new').evaluate(d => d.open), false, 'Launch closes the dialog');
-  assert.deepEqual(page.posts.map(([path, body]) => [path, body.dir]), [['/api/launch', '/proj/storefront']]);
-
-  await page.locator('#more').click();
-  await page.locator('#more-menu').getByText('Logs').click();
-  await until(() => page.locator('#logs').innerText(), 'the first line\nthe second line', 'the logs');
-  await page.locator('#logs-close').click();
+  const wide = await open(1280);
+  await row(wide, 'storefront-checkout-v2').click();
+  for (const close of [p => p.locator('#logs-close').click(), p => p.goBack(), p => p.mouse.click(5, 5)]) {
+    await wide.locator('#more').click();
+    await wide.locator('#more-menu').getByText('Logs').click();
+    await until(() => wide.locator('#logs').innerText(), 'the first line\nthe second line', 'the logs');
+    await close(wide);
+    await until(() => over(wide), '', 'the logs are closed');
+    assert.equal(await wide.locator('#chat').isVisible(), true, 'and not the chat under them');
+  }
+  await wide.goBack();
+  await shut(wide, 'Back, with no dead step before it');
+  assert.deepEqual(wide.errors, []);
 
   await page.locator('#servers').evaluate(d => d.show()); // as when a server's tab failed to open
   for (const s of ['#home', '#tabs', '#new-fab']) assert.equal(await page.locator(s).isVisible(), false, `${s} under the servers`);
@@ -759,7 +907,11 @@ const checks = [
   ['a double click opens one thing', twice],
   ...[320, 390].map(width => [`the open tab stays where it is at ${width} px`, () => still(width)]),
   ['a session that ends closes its chat; the arcs turn in step', changes],
-  ['search, new session, logs, servers', tools],
+  ...[[320, 640], [390, 844], [390, 450], [720, 900], [844, 390], [844, 200], [1280, 900]].map(([w, h]) => [`New session fits at ${w} × ${h} px`, () => newFits(w, h)]),
+  ['New session: folder, focus, Back, picker, refusal, launch at 390 px', () => newSession(390)],
+  ['New session: folder, focus, Back, picker, refusal, launch at 1280 px', () => newSession(1280)],
+  ['a tapped notification over New session', newAndNotification],
+  ['search, logs, servers', tools],
 ];
 const passed = await Promise.all(checks.map(async ([name, check]) => {
   try { await check(); console.log(`ok   ${name}`); return true; }

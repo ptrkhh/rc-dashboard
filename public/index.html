@@ -75,23 +75,27 @@
   <button id="new-fab" type="button" aria-label="New session" title="New session"></button>
 </div>
 
-<dialog id="new" class="dialog" aria-label="New session">
-  <div class="dialog-body">
-    <div class="dialog-head">
-      <h2 class="dialog-title">New session</h2>
-      <button id="new-close" class="icon-btn" type="button" aria-label="Close"></button>
-    </div>
-    <form class="command-bar" id="launcher">
+<dialog id="new" class="dialog" aria-labelledby="new-title">
+  <form id="launcher" class="dialog-body">
+    <h2 id="new-title" tabindex="-1">New session</h2>
+    <div>
+      <label for="dir">Folder</label>
       <div class="cb-dir-wrap">
-        <input id="dir" class="cb-dir" list="dirs" placeholder="/path/to/project" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Project directory">
+        <input id="dir" class="cb-dir" list="dirs" placeholder="/path/to/project" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button id="browse" class="cb-browse" type="button" aria-label="Browse folders"></button>
       </div>
       <datalist id="dirs"></datalist>
+    </div>
+    <div class="new-picks">
       <div class="cb-select" id="model"></div>
       <div class="cb-select" id="effort"></div>
-      <button id="launch" class="btn btn-primary btn-lg cb-launch" type="submit"></button>
-    </form>
-  </div>
+    </div>
+    <p id="launch-error" role="alert"></p>
+    <div class="new-foot">
+      <button id="new-cancel" class="btn" type="button">Cancel</button>
+      <button id="launch" class="btn btn-primary" type="submit">Launch</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="logs-dialog" class="dialog" aria-label="Logs">

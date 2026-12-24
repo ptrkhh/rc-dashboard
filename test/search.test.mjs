@@ -39,6 +39,14 @@ test('folder suggestions ignore search results', () => {
   assert.match(nodes['#dirs'].innerHTML, /\/a/); assert.doesNotMatch(nodes['#dirs'].innerHTML, /\/b/);
 });
 
+test('the projects are the folder suggestions, last used first; an older agent has none, so its lists are', () => {
+  const values = () => [...nodes['#dirs'].innerHTML.matchAll(/value="([^"]*)"/g)].map(m => m[1]);
+  render({ projects: [{ dir: '/p/new', ts: 9 }, { dir: '', ts: 8 }, { dir: '/p/old', ts: 7 }], resumable: [res('r1', '/a')] });
+  assert.deepEqual(values(), ['/p/new', '/p/old']);
+  render({ pinned: [res('p1', '/b')], resumable: [res('r1', '/a'), res('r2', '/b')] });
+  assert.deepEqual(values(), ['/b', '/a']);
+});
+
 test('a new query starts from the first page and polls once', () => {
   context.resLimit = 60;
   context.setQuery('  codec ');

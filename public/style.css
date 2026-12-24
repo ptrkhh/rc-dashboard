@@ -202,7 +202,7 @@ button, input, select, textarea { font: inherit; }
 :where(html:not(.touch)) :is(.btn-quiet, .action.ghost, .icon-btn):hover,
 :where(html:not(.touch)) .chat-bar .chat-bar-btn:hover { color: var(--text); background: var(--fill-hover); }
 /* Pressed: every button gives under the finger at once, and eases back when let go.
-   `scale`, not `transform`, so a button positioned by a transform (.cb-browse) stays put. */
+   `scale`, not `transform`, so a button positioned by a transform stays put. */
 :is(.btn, .action, .icon-btn, .chat-bar-btn, .cb-browse, .pk-star):active:not(:disabled),
 :is(.chat-card-actions, .chat-rewind-actions) button:active:not(:disabled) { scale: 0.97; transition-duration: 0s; }
 /* Touch has no hover, so the press shows instead: a tint of the control's own text colour
@@ -283,19 +283,16 @@ button, input, select, textarea { font: inherit; }
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-/* ---------- Launcher, and the fields and dropdowns it shares ---------- */
-.command-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 4px 16px 16px; }
-#new .dialog-body { overflow: visible; }  /* its dropdowns hang out of it */
-.cb-dir-wrap { position: relative; display: flex; align-items: center; flex: 1 0 100%; min-width: 0; }
+/* ---------- The fields and dropdowns that dialogs share (New session itself: home/home.css) ---------- */
+.cb-dir-wrap { position: relative; display: flex; align-items: center; }
 .cb-dir {
   flex: 1; min-width: 0; width: 100%; height: var(--h-lg); padding: 0 44px 0 12px;
   font-family: var(--font-mono); font-size: var(--fs-md);
 }
 .cb-dir::placeholder { font-family: var(--font-ui); }
 .cb-browse {
-  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-  width: var(--h-sm); height: var(--h-sm); display: grid; place-items: center; border: 0;
-  background: transparent; color: var(--text-muted); cursor: pointer; border-radius: var(--r-sm);
+  position: absolute; right: 0; width: 44px; height: 44px; display: grid; place-items: center; border: 0;
+  background: transparent; color: var(--text-muted); cursor: pointer; border-radius: var(--r-md);
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), scale var(--dur) var(--ease);
 }
 :where(html:not(.touch)) .cb-browse:hover { background: var(--fill-hover); color: var(--text); }
@@ -333,9 +330,6 @@ button, input, select, textarea { font: inherit; }
 .cb-menu li.on::before { background: var(--accent); }
 .cb-menu li.active { background: var(--surface-hover); color: var(--text); }
 :where(html:not(.touch)) .cb-menu li:hover { background: var(--surface-hover); color: var(--text); }
-#model { flex: 1 1 auto; }
-.cb-launch { flex: 1 1 100%; }
-.cb-launch svg { width: 14px; height: 14px; }
 /* The small ⋯ menu (home/popup.js). The veil under it takes the touch outside, so nothing there is pressed. */
 #popup-say { position: fixed; }  /* .sr-only is absolute, and at the body's end that can add a pixel of scroll */
 #popup-veil { position: fixed; inset: 0; z-index: 199; touch-action: none; }
@@ -365,7 +359,7 @@ button, input, select, textarea { font: inherit; }
 .pick { display: flex; gap: 8px; }
 .pick .cb-select { flex: 1 1 0; min-width: 0; }
 /* Fixed at the width of "Medium", the longest effort name, so the model dropdown gets the rest. */
-#effort, .pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
+.pick .cb-select:not([data-pick="model"]) { flex: none; width: 96px; }
 .pick .cb-trigger { min-height: var(--h-md); background: var(--surface); }
 :where(html:not(.touch)) .pick .cb-trigger:hover { background: var(--surface-hover); }
 .pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -456,7 +450,7 @@ button, input, select, textarea { font: inherit; }
 .picker-crumb:last-child { color: var(--text); font-weight: 600; }
 .picker-crumb-sep { color: var(--text-faint); flex: none; font-size: var(--fs-xs); }
 
-.picker-list { flex: 1; overflow-y: auto; padding: 0 8px; min-height: 180px; -webkit-overflow-scrolling: touch; }
+.picker-list { flex: 1; overflow-y: auto; padding: 0 8px; min-height: min(180px, 80vh - 260px); -webkit-overflow-scrolling: touch; }
 .pk-row { display: flex; align-items: center; border-radius: var(--r-md); }
 :where(html:not(.touch)) .pk-row:hover { background: var(--fill-hover); }
 .pk-main {

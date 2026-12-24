@@ -48,8 +48,13 @@
     const now = Date.now(), hits = list => (list || []).filter(s => s.matched);
     running = new Set(data.running.map(s => s.name));
     for (const name of running) listed.add(name);
+    for (const s of data.running.filter(reported)) {
+      const was = starting.get(s.name);
+      if (was && !was.stay && s.dir && s.dir !== was.dir) moved = { from: was.dir, to: s.dir };
+      starting.delete(s.name);
+    }
     found = null;
-    if (!data.query) usual = { data, at: now, model: S.build(data, now) };
+    if (!data.query) usual = made(data, now);
     else {
       data = { ...data, running: hits(data.running), pinned: hits(data.pinned), projects: [] };
       found = { data, at: now, model: { ...S.build(data, now), results: true } };
@@ -57,6 +62,42 @@
     if (!onScreen || now - onScreen.at > 90000 || (data.query || '') !== (onScreen.data.query || '')) wanted = true;
     news = true;
     land();
+  }
+
+  /* ---------- Sessions started here ---------- */
+  const starting = new Map();  // name -> its row until the agent has reported it, at most 30 s
+  let moved = null;            // a link was typed, and the agent says which folder it is: { from, to }
+  const reported = s => s.displayName || s.sid || s.provider === 'terminal';  // a plain terminal never has a name or an ID
+
+  function made(data, at) {
+    const running = [...starting.values(), ...data.running.filter(s => !starting.has(s.name))];
+    return { data, at, model: S.build({ ...data, running }, at) };
+  }
+
+  // Launch and Resume call this with the agent's answer. An older agent may not say the name.
+  function started({ name, dir, title, stay }) {
+    const known = usual?.data.running.find(s => s.name === name && reported(s));  // the update can be faster than the answer
+    if (name && !known) {
+      const newest = usual?.model.rows[0]?.since ?? 0;  // this device's clock may be behind the agent's
+      starting.set(name, { name, dir, displayName: title, state: 'starting', since: Math.max(Date.now(), newest), stay });
+      setTimeout(() => {
+        if (!starting.delete(name) || !usual) return;
+        usual = made(usual.data, usual.at);
+        land();
+      }, 30000);
+      if (usual) usual = made(usual.data, usual.at);
+    }
+    onScreen = here.find && found || usual;
+    paint();
+    if (!stay) go({ tab: known?.dir || dir, find: false });
+  }
+
+  // Not under what lies on top, like endChat().
+  function follow() {
+    if (!moved || covered() || deps.unsaved()) return;
+    const { from, to } = moved;
+    moved = null;
+    if (here.tab === from) go({ tab: to });
   }
 
   /* ---------- Under a finger or the mouse ----------
@@ -83,6 +124,7 @@
     if (!news) return;
     news = false;
     endChat();
+    follow();
   }
   function lift() {
     hold(400);  // the click comes after it, up to 350 ms on a zoomed iPhone
@@ -205,16 +247,17 @@
   /* ---------- What is open, and the history ----------
      Each open part (a project, a chat, the search field) has one entry, so Back closes the last one opened. */
   const steps = at => (at?.tab != null) + (at?.chat != null) + Boolean(at?.find);
-  // The Terminal, the browser, the chat's settings and a picture lie on top, each with an entry of its own.
+  // The Terminal, the browser, a picture and some dialogs lie on top, each with an entry of its own.
   const covered = () => Object.keys(history.state || {}).some(k => !(k in here));
   let travelling = false;  // on the way back to an entry of ours: popstate says when it is there
   let held = null;         // what to open once nothing lies on top any more, and no typed text would be lost
 
   // Gives the history as many entries as parts are open, the last one saying all of them.
   function settle() {
-    const by = steps(here) - steps(history.state);
-    if (by < 0) { travelling = true; history.go(by); }
-    else history[by ? 'pushState' : 'replaceState']({ ...here }, '');
+    const by = steps(here) - steps(history.state) - covered();
+    if (by < 0) { travelling = true; return history.go(by); }
+    if (by > 1) history.pushState({ ...here, chat: null }, '');  // a project and a chat at once
+    history[by ? 'pushState' : 'replaceState']({ ...here }, '');
   }
 
   // Changes only the parts it is given, and those that were held.
@@ -242,6 +285,7 @@
     show(was);
     if (held) go({});
     endChat();
+    follow();
   });
 
   // The focused element went with a repaint or with what closed.
@@ -313,9 +357,7 @@
 
   function start(d) {
     deps = d;
-    // After a reload the history is still where it was. The page starts at its first step.
-    const by = steps(history.state) + covered();
-    if (by) { travelling = true; history.go(-by); } else settle();
+    settle();  // after a reload the history is still where it was: back to the first step
     $('#home').addEventListener('click', tapped);
     $('#tabs').addEventListener('click', tapped);
     $('#tabs').addEventListener('keydown', arrows);
@@ -330,11 +372,12 @@
     addEventListener('keydown', () => $('.app').classList.remove('no-ring'), { capture: true });
     for (const type of ['blur', 'visibilitychange']) addEventListener(type, letGo);
     $('#chat-close').addEventListener('click', () => go({ chat: null }));
+    $('#new-fab').addEventListener('click', () => { $('#new-fab').focus(); deps.openNew(here.tab); });  // Safari gives a clicked button no focus, and the dialog returns it
     $('#find-open').addEventListener('click', () => go({ find: !here.find }));
     $('#search-clear').addEventListener('click', () => go({ find: false }));
     $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') go({ find: false }); });
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed };
+  g.cdashHome = { start, update, started, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed };
 })(typeof globalThis === 'undefined' ? this : globalThis);

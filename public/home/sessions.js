@@ -93,7 +93,7 @@
       if (!live.has(dir)) quiet.set(dir, Math.max(quiet.get(dir) ?? 0, ms(p.ts)));
     }
     const name = names([...live.keys(), ...quiet.keys()]);
-    const rank = r => waits(r) ? 0 : r.pinned ? 1 : 2;
+    const rank = r => waits(r) || r.state === 'starting' ? 0 : r.pinned ? 1 : 2;
     return {
       old: !data.projects,
       rc: data.remoteControl !== false,  // agents from before the switch do not send it

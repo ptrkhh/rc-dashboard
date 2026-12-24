@@ -91,7 +91,7 @@ function open({ entries = [null], unsaved = () => false, calm = false } = {}) {
   for (const file of ['home/sessions.js', 'home/html.js', 'home/home.js']) runInNewContext(read(file), context);
   const home = context.cdashHome, list = $('#home');
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
-  const deps = Object.fromEntries(['toast', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
+  const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
   deps.unsaved = unsaved;
   let slide = f => f();
   home.start({ ...deps, api: async (path, body) => { calls.push(['api', path, { ...body }]); }, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
@@ -253,7 +253,7 @@ test('Terminal, settings and pictures lie on top: their own steps change nothing
 });
 
 test('a chat opened from a notification waits for the Terminal, browser, settings or picture on top to go', async () => {
-  for (const kind of ['term', 'browser', 'settings', 'viewer']) {
+  for (const kind of ['term', 'browser', 'settings', 'viewer', 'new', 'logs']) {
     const p = open();
     p.home.update(usual());
     if (kind !== 'browser') p.tap('data-chat="checkout"');
@@ -309,7 +309,7 @@ test('a chat waits for everything on top to go, not only the last one', async ()
 });
 test('a reload starts on All with no old steps under it, whatever was open', async () => {
   const all = { ...ALL, find: false }, project = { ...at('storefront'), find: false }, chat = { ...at('storefront', 'gone'), find: false };
-  for (const old of [[project], [project, chat], [project, chat, { ...chat, term: 'gone' }], [{ ...all, browser: 'checkout' }], [chat, { ...chat, term: 'gone' }, { ...chat, term: 'gone', browser: 'gone' }], [{ chat: 'checkout' }]]) {
+  for (const old of [[project], [project, chat], [project, chat, { ...chat, term: 'gone' }], [{ ...all, browser: 'checkout' }], [{ ...all, new: true }, { ...all, new: true, picker: true }], [chat, { ...chat, term: 'gone' }, { ...chat, term: 'gone', browser: 'gone' }], [{ chat: 'checkout' }]]) {
     const p = open({ entries: [all, ...old] });
     p.home.update(usual());
     await p.settled();
@@ -484,6 +484,254 @@ test('a search without a match says so, and so does an agent that cannot search'
   p.home.update({ ...usual(), unsearched: true });
   assert.match(p.list.text, /^This agent can't search yet\. Update it to search\./);
   assert.ok(p.find('data-chat="checkout"'));
+});
+
+/* ---------- New session ---------- */
+const bare = (name, project, more) => run(name, project, { displayName: null, sid: null, rcLink: null, ...more });  // as the agent lists it first
+const keysOf = p => p.list.querySelectorAll('button').map(b => b.dataset.key).filter(key => key?.startsWith('session:')).map(key => key.slice(8));
+const startingOf = p => p.list.querySelectorAll('.h-item').filter(e => /Starting…/.test(e.text)).map(e => e.text.replace(/\s+/g, ' ').trim());
+const NEW = 'New session now Starting…', busyDay = () => listOf([run('q', 'storefront', { state: 'needs', need: 'reply', needText: 'Go on?', since: min(1) }), run('pin', 'storefront', { pinned: true }), run('limits', 'api-gateway')]);
+
+test('the plus asks for a folder: that of the open project, none on All', () => {
+  const p = open();
+  p.home.update(usual());
+  p.$('#new-fab').click(); p.tab('storefront'); p.$('#new-fab').click();
+  assert.deepEqual([p.calls, p.doc.activeElement], [[['openNew', null], ['openNew', '/proj/storefront']], p.$('#new-fab')], 'and has the focus, for the dialog to give it back');
+});
+test('a started session opens its project and stands on top of it, "Starting…", until the agent reports it', async () => {
+  for (const more of [{}, { displayName: null }, { sid: null }]) {
+    const p = open();
+    p.home.update(busyDay());
+    p.home.started({ name: 'new', dir: '/proj/storefront' });
+    assert.deepEqual([p.where(), p.depth(), keysOf(p), startingOf(p)], [at('storefront'), 1, ['new', 'q', 'pin'], [NEW]]);
+    p.find('data-key="session:new"').click();
+    p.home.update({ ...busyDay(), running: [...busyDay().running, bare('new')] });
+    assert.deepEqual([keysOf(p), startingOf(p), p.find('data-chat="new"')], [['new', 'q', 'pin'], [NEW], null], 'in place of the bare row');
+    p.pass(5000);
+    p.home.update({ ...busyDay(), running: [run('new', 'storefront', { since: min(0), ...more }), ...busyDay().running] });
+    assert.deepEqual([startingOf(p), p.find('data-chat="new"') !== null, p.calls], [[], true, []], 'it opens nothing by itself');
+    p.home.update(busyDay());
+    assert.deepEqual(keysOf(p), ['q', 'pin'], 'and when it ends it is gone');
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [ALL, 0]);
+  }
+});
+test('after 30 s without a report it is what the agent says, or gone', () => {
+  for (const [listed, after] of [[[bare('new')], ['q', 'pin', 'new']], [[], ['q', 'pin']]]) {
+    const p = open();
+    p.home.update(busyDay());
+    p.home.started({ name: 'new', dir: '/proj/storefront' });
+    p.home.update({ ...busyDay(), running: [...busyDay().running, ...listed] });
+    p.pass(29900);
+    assert.deepEqual([startingOf(p).length, p.timers.size], [1, 1], 'one timer, for the end');
+    p.pass(100);
+    assert.deepEqual([startingOf(p), keysOf(p), p.timers.size], [[], after, 0]);
+  }
+});
+test('the end of the 30 s waits for the mouse like any update', () => {
+  const p = open();
+  p.home.update(busyDay());
+  p.home.started({ name: 'new', dir: '/proj/storefront' });
+  p.pass(29000);
+  mouse(p.list, 'pointermove');
+  p.pass(4900);
+  p.home.update();
+  assert.equal(startingOf(p).length, 1);
+  p.pass(100);
+  assert.equal(startingOf(p).length, 0);
+});
+test('a project that never ran here has a name and a place while its session starts', () => {
+  const p = open();
+  p.home.update(busyDay());
+  p.home.started({ name: 'new', dir: '/proj/press-kit' });
+  assert.deepEqual([tabsOf(p), p.$('#tabs').querySelector('[aria-selected="true"]').text, startingOf(p)], [['press-kit', 'storefront', 'api-gateway'], 'press-kit', [NEW]]);
+  p.home.update(busyDay());
+  p.tab(null);
+  assert.ok(headsOf(p).includes('press-kit'), 'also on All');
+  p.pass(30000);
+  assert.deepEqual([tabsOf(p), headsOf(p).includes('press-kit')], [['storefront', 'api-gateway'], false]);
+});
+test('Resume stays where it is, and the session has its title', () => {
+  const p = open();
+  p.home.update(busyDay());
+  p.home.started({ name: 'new', dir: '/proj/infra', title: '[Claude] infra · Restore a backup', stay: true });
+  assert.deepEqual([p.where(), startingOf(p), headsOf(p)[0]], [ALL, ['Restore a backup now Starting…'], 'infra']);
+});
+test('it shows at once, whatever waits or is newer, and before the first answer there is only its tab', () => {
+  const p = open();
+  p.home.update(busyDay());
+  mouse(p.list, 'pointermove');
+  p.home.update(listOf([run('q', 'storefront', { state: 'needs', needText: 'Go on?', since: NOW + 99000 })]));
+  p.home.started({ name: 'new', dir: '/proj/storefront' });
+  assert.equal(keysOf(p)[0], 'new', 'under the mouse, and with a clock behind the agent\'s');
+  const early = open();
+  early.home.started({ name: 'new', dir: '/proj/storefront' });
+  assert.deepEqual(early.where(), at('storefront'));
+  early.home.update(busyDay());
+  assert.equal(keysOf(early)[0], 'new');
+});
+test('the tab moves to the folder the agent reports, when a link was typed', async () => {
+  const link = p => { p.home.started({ name: 'new', dir: '/link' }); p.pass(200); }, real = () => listOf([run('new', 'mobile-app'), ...usual().running]);  // the tab has glided to the middle
+  const p = open();
+  p.home.update(usual());
+  link(p);
+  assert.deepEqual(p.where(), { tab: '/link', chat: null });
+  p.home.update(real());
+  assert.deepEqual([p.where(), p.depth(), keysOf(p), tabsOf(p).length], [at('mobile-app'), 1, ['new'], 3]);
+  await p.back();
+  assert.deepEqual(p.where(), ALL);
+
+  const other = open();
+  other.home.update(usual());
+  link(other); other.tab('storefront'); other.pass(200);
+  other.home.update(real());
+  assert.deepEqual(other.where(), at('storefront'), 'the user has gone elsewhere');
+  other.home.started({ name: 'again', dir: '/proj/storefront', stay: true });
+  other.home.update(listOf([run('again', 'infra'), ...real().running]));
+  assert.deepEqual(other.where(), at('storefront'), 'nothing was opened for it');
+
+  const under = open();
+  under.home.update(usual());
+  link(under);
+  under.history.pushState({ ...under.history.state, term: 'x' }, '');
+  under.home.update(real());
+  await under.settled();
+  assert.deepEqual([under.where().tab, under.depth()], ['/link', 2], 'it takes no Terminal away');
+  await under.back();
+  assert.deepEqual([under.where(), under.depth()], [at('mobile-app'), 1]);
+});
+test('a report that comes before the dialog has gone, or before the answer to Launch', async () => {
+  const real = () => listOf([run('new', 'mobile-app'), ...usual().running]), dialog = p => p.history.pushState({ ...p.history.state, new: true }, '');
+  const p = open();
+  p.home.update(usual());
+  dialog(p);
+  p.home.started({ name: 'new', dir: '/link' });
+  p.home.update(real());
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth(), startingOf(p)], [at('mobile-app'), 1, []]);
+
+  const late = open();
+  late.home.update(real());
+  late.home.started({ name: 'new', dir: '/link' });
+  assert.deepEqual([late.where(), startingOf(late), late.timers.size], [at('mobile-app'), [], 0]);
+});
+test('a chat that was held back opens with the project of a launch, one step each', async () => {
+  let typed = true;
+  const p = open({ unsaved: () => typed });
+  p.home.update(usual());
+  p.history.pushState({ ...p.history.state, new: true }, '');
+  p.home.go({ chat: 'limits' });
+  typed = false;
+  p.home.started({ name: 'new', dir: '/proj/storefront' });
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at('storefront', 'limits'), 2]);
+  await p.back();
+  assert.deepEqual([p.where(), p.depth()], [at('storefront'), 1]);
+});
+test('a plain terminal is ready as soon as it is listed', () => {
+  const p = open();
+  p.home.update(usual());
+  p.home.started({ name: 'sh', dir: '/proj/infra' });
+  p.pass(200);
+  p.home.update(listOf([bare('sh', 'infra', { provider: 'terminal', chat: false, state: undefined }), ...usual().running]));
+  assert.ok(p.find('data-term="sh"') && !startingOf(p).length);
+});
+test('an agent that does not say the name gets its project opened', () => {
+  const p = open();
+  p.home.update(usual());
+  p.home.started({ dir: '/proj/infra' });
+  assert.deepEqual([p.where(), startingOf(p), p.timers.size], [at('infra'), [], 0]);
+});
+test('a session started from a search ends it, and is no result of one', () => {
+  const p = open(), results = () => listOf([run('limits', 'api-gateway', { matched: true }), run('checkout')], { query: 'limit' });
+  p.home.update(usual());
+  p.$('#find-open').click();
+  p.home.update(results());
+  p.home.started({ name: 'old', dir: '/proj/infra', stay: true });
+  p.home.update(results());
+  assert.deepEqual(keysOf(p), ['limits']);
+  p.home.started({ name: 'new', dir: '/proj/storefront' });
+  assert.deepEqual([p.where(), p.$('#find').hidden, startingOf(p)], [at('storefront'), true, [NEW]]);
+});
+
+// The dialog itself is app.js: its section, on stand-ins for the elements, the history and the agent.
+function launcher() {
+  let now = 0;
+  const nodes = {}, listeners = [], entries = [{ tab: null }], calls = [], asked = [];
+  const $ = selector => nodes[selector] ||= {
+    on: {}, value: '', textContent: '', disabled: false, open: false,
+    addEventListener(type, f) { (this.on[type] ||= []).push(f); },
+    fire(type, e = {}) { for (const f of this.on[type] || []) f({ target: this, detail: 1, preventDefault() {}, ...e }); },
+    showModal() { this.open = true; }, close() { if (this.open) { this.open = false; this.fire('close'); } },
+    focus() {}, toggleAttribute() {},
+  };
+  const history = { get state() { return entries.at(-1); }, pushState(s) { entries.push(s); }, back() { entries.pop(); for (const f of listeners) f(); } };
+  const source = read('app.js');
+  const context = {
+    $, history, performance: { now: () => now }, gen: 1, ICONS: {}, root: { classList: { contains: () => false } }, document: { activeElement: null, body: null },
+    addEventListener: (_, f) => listeners.push(f), clearTimeout() {}, setTimeout() {}, closeOtherMenus() {},
+    modelDD: { value: 'opus' }, effortDD: { value: 'high' }, refreshModels: (_, dir) => { calls.push(['models', dir ?? $('#dir').value]); },
+    api: (path, body) => new Promise((yes, no) => { asked.push({ path, body: { ...body }, yes, no: text => no(new Error(text)) }); }),
+    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashHome: { started: s => calls.push(['started', { ...s }]) },
+  };
+  runInNewContext(`${source.slice(source.indexOf('/* ---------- Dialogs with'), source.indexOf('/* ---------- Rename dialog'))}\nthis.openNew = openNew; this.typed = typed;`, context);
+  const dir = $('#dir');
+  return {
+    $, asked, calls, entries, back: () => history.back(), open: dir => { context.openNew(dir); now += 1000; }, openNew: context.openNew, typed: () => Boolean(context.typed()),
+    type: text => { dir.value = text; dir.fire('input'); }, launch: () => $('#launcher').fire('submit'), settled: () => new Promise(setImmediate),
+    says: () => [$('#new').open, dir.value, $('#launch').textContent, $('#launch').disabled, $('#launch-error').textContent],
+  };
+}
+test('New session opens with the folder it is given, and forgets what was typed and not launched', () => {
+  const p = launcher();
+  p.open('/proj/storefront');
+  assert.deepEqual([p.says(), p.typed()], [[true, '/proj/storefront', 'Launch', false, ''], false]);
+  p.type('  ');
+  assert.equal(p.$('#launch').disabled, true, 'no folder, no launch');
+  p.type('/proj/x');
+  assert.deepEqual([p.$('#launch').disabled, p.typed()], [false, true]);
+  p.$('#new-cancel').onclick();
+  assert.deepEqual([p.$('#new').open, p.typed(), p.entries.length], [false, false, 1], 'its step in the history went with it');
+  p.open(null);
+  assert.deepEqual([p.says(), p.entries.length], [[true, '', 'Launch', true, ''], 2]);
+  p.back();
+  assert.equal(p.$('#new').open, false, 'Back closes it');
+  p.openNew('/proj/storefront');
+  p.launch();
+  assert.deepEqual([p.says(), p.asked], [[true, '/proj/storefront', 'Launch', false, ''], []], 'the second tap of two on the plus lands on Launch');
+});
+test('a refused launch keeps the dialog open with what was typed, says why, and can be tried again', async () => {
+  const p = launcher();
+  p.open('/proj/storefront');
+  p.type('/proj/nowhere/');
+  p.launch();
+  assert.deepEqual([p.says(), { ...p.asked[0], yes: 0, no: 0 }], [[true, '/proj/nowhere/', 'Launching…', true, ''], { path: '/api/launch', body: { dir: '/proj/nowhere', model: 'opus', effort: 'high' }, yes: 0, no: 0 }]);
+  p.type('/proj/nowhere');
+  assert.equal(p.$('#launch').disabled, true, 'one at a time');
+  p.asked[0].no('not a directory: /proj/nowhere');
+  await p.settled();
+  assert.deepEqual([p.says(), p.typed(), p.calls.filter(c => c[0] !== 'models')], [[true, '/proj/nowhere', 'Launch', false, 'not a directory: /proj/nowhere'], true, [['poll']]]);
+  p.launch();
+  assert.equal(p.$('#launch-error').textContent, '');
+  p.asked[1].yes({ name: 'new' });
+  await p.settled();
+  assert.equal(p.$('#launch').disabled, true, 'the second click of two launches no second one');
+  assert.deepEqual([p.typed(), p.calls.slice(-2)], [false, [['started', { name: 'new', dir: '/proj/nowhere', stay: false }], ['poll']]], 'nothing typed holds the page back any more');
+});
+test('a launch whose dialog was closed meanwhile opens nothing, and says so when it is refused', async () => {
+  const p = launcher();
+  for (const answer of ['yes', 'no']) {
+    p.open('/proj/storefront');
+    p.launch();
+    p.$('#new').close();
+    p.open('/proj/infra');  // for another one
+    assert.deepEqual(p.says(), [true, '/proj/infra', 'Launch', false, '']);
+    p.asked.at(-1)[answer](answer === 'yes' ? { name: 'new' } : 'no tmux');
+    await p.settled();
+    assert.deepEqual(p.says(), [true, '/proj/infra', 'Launch', false, '']);
+    p.$('#new').close();
+  }
+  assert.deepEqual(p.calls.filter(c => c[0] === 'started' || c[0] === 'toast'), [['started', { name: 'new', dir: '/proj/storefront', stay: true }], ['toast', 'no tmux']]);
 });
 
 /* ---------- Under a finger or the mouse ---------- */
