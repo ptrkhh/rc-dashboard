@@ -723,6 +723,8 @@ function launcher() {
     pass: ms => { now += ms; },
     // A tap on Launch, or the click that Enter makes in the field: that one has the detail 0.
     press: (detail, late = 0) => { let on = !$('#launch').disabled; $('#launch').fire('click', { detail, timeStamp: now - late, preventDefault() { on = false; } }); if (on) $('#launcher').fire('submit'); },
+    // Enter, as a browser takes it: the key first, and its click only where nobody stopped the key.
+    enter: (on, repeat) => { let go = true; $(on).fire('keydown', { key: 'Enter', repeat, preventDefault() { go = false; } }); return go; },
     type: text => { dir.value = text; dir.fire('input'); }, launch: () => $('#launcher').fire('submit'), settled: () => new Promise(setImmediate),
     says: () => [$('#new').open, dir.value, $('#launch').textContent, $('#launch').disabled, $('#launch-error').textContent],
   };
@@ -770,6 +772,10 @@ test('the second tap of two starts nothing and opens nothing; Enter counts at on
   await p.settled();
   p.openNew('/proj/infra');
   assert.deepEqual(p.says(), [true, '/proj/infra', 'Launch', false, ''], 'it was closed before, by the user');
+});
+test('a held Enter is one Enter, in the dialog and on the plus', () => {
+  const p = launcher();
+  for (const on of ['#new', '#new-fab']) assert.deepEqual([p.enter(on, false), p.enter(on, true)], [true, false], on);
 });
 test('a refused launch keeps the dialog open with what was typed, says why, and can be tried again', async () => {
   const p = launcher();

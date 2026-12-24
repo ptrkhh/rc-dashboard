@@ -888,11 +888,16 @@ async function fastEnter() {
   const mine = MODELS[3], page = await open(1280), model = () => page.locator('#model .cb-current').innerText(), launched = () => page.posts.at(-1)?.[1];
   await tab(page, 'storefront').click();
   await page.locator('#new-fab').focus();
+  const held = async () => { for (let i = 0; i < 12; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(30); } await page.keyboard.up('Enter'); };  // as a keyboard repeats it
+  await held();
+  assert.deepEqual([await over(page), page.posts], ['new', []], 'a held Enter on the plus opens the dialog, and launches nothing');
+  await page.keyboard.press('Escape');
+  await until(() => over(page), '', 'Escape');
   await page.keyboard.press('Enter');
-  await page.keyboard.press('Enter');
-  await until(() => page.posts.length, 1, 'Enter right after the dialog opened');
+  await held();
+  await until(() => page.posts.length, 1, 'Enter right after the dialog opened, held: one');
   assert.equal(launched().dir, '/proj/storefront');
-  await until(() => over(page), '', 'it is closed');
+  await until(() => over(page), '', 'it is closed, and stays so');
 
   await page.waitForTimeout(500);  // the plus is deaf for that long after a launch
   await press(page);

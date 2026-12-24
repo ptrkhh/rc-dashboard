@@ -150,6 +150,18 @@ test('the last choice stays while another project loads, falls back only where t
   assert.deepEqual(ui.chosen(), ['sonnet', 'Claude Sonnet 5.5', 'high'], 'an effort chosen for the other model is a choice too');
 });
 
+test('a variant comes back after a project that offers the model without it', async () => {
+  const ui = launcher('/a'), model = catalog[3], at = dir => { ui.directory.value = dir; return ui.context.refresh(1); };
+  const first = at('/a');
+  ui.pending[0].resolve(catalog); await first;
+  ui.pick(ui.model, model.value); ui.pick(ui.effort, 'deep');
+  const without = at('/b');
+  ui.pending[1].resolve([{ ...model, variants: ['fast'] }]); await without;
+  assert.deepEqual(ui.chosen(), [model.value, model.label, '']);
+  await at('/a');
+  assert.deepEqual(ui.chosen(), [model.value, model.label, 'deep']);
+});
+
 test('the last choice shows at once in a project whose models a card has already asked for', async () => {
   const ui = launcher('/a'), first = ui.context.refresh(1);
   ui.pending[0].resolve(catalog); await first;

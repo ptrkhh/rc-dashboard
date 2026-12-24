@@ -234,7 +234,7 @@ function updateEfforts() {
   const choices = isOpenCode ? [{ value: '', label: 'Default' }, ...variants.map(value => ({ value, label: value }))]
     : (model?.efforts || EFFORTS).map(value => ({ value, label: effortLabel(value) }));
   const again = modelDD.value === lastChoice.model.value && choices.some(c => c.value === lastChoice.effort);
-  effortDD.setItems(choices, again ? lastChoice.effort : isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed);
+  effortDD.setItems(choices, again ? lastChoice.effort : isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed || again);
 }
 let modelsGeneration = -1;
 async function refreshModels(g, dir = $('#dir').value.trim()) {
@@ -1532,6 +1532,8 @@ newDlg.addEventListener('close', () => { if (!newDlg.open) $('#dir').value = '';
 // On a phone Launch and the plus lie in the same place, so the second tap of two on one lands on the other. Its detail is 2, except
 // perhaps on iOS: there only the time tells. Enter is meant, however fast: its click has the detail 0.
 $('#launch').addEventListener('click', e => { if (e.detail > 1 || (e.detail && e.timeStamp - form.at < 500)) e.preventDefault(); });
+// Launch closes the dialog and the plus has the focus again: a held Enter would go round and launch each time.
+for (const el of [newDlg, $('#new-fab')]) el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
 $('#launcher').addEventListener('submit', async e => {
   e.preventDefault();
   refreshModels(gen); // Enter can be faster than the pause after typing: the model chosen last, if this folder may have it
