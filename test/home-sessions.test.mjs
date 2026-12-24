@@ -134,6 +134,10 @@ test('a long text is cut to its last question', () => {
   const plain = 'The API answered 529 three times in a row, so this turn was given up. "Overloaded?" is all that the log says about it.';
   assert.equal(S.needLine(plain), plain);
   assert.equal(S.needLine('Done. Merge it?'), 'Done. Merge it?', 'short enough');
+  const bold = '**Should I merge it now?**', first = 'Is the first name fine? I changed the rest of them as you asked.\n';
+  for (const q of [bold, '(Should I merge it now?)', '_Should I merge it now?_']) assert.equal(S.needLine(`${first}${q}\nYes merges it at once, No waits for you.`), q);
+  assert.equal(S.needLine('He movido el almacén a su propio archivo y he cambiado dos de los tres. ¿Lo añado también al tercero?'), '¿Lo añado también al tercero?');
+  assert.equal(S.needLine('Ist der erste Name gut? Der Dialog sagt jetzt „Weiter?“ statt „Fertig“, wie besprochen. Soll ich ihn auch auf dem Handy ändern?'), 'Soll ich ihn auch auf dem Handy ändern?');
 });
 test('a question is never cut in half', () => {
   const before = 'I looked at the callers and wrote down what each one needs. ';
@@ -148,6 +152,9 @@ test('a question is never cut in half', () => {
     'Should I replace `echo "Sure? Y"; read a` in the install script with a prompt that also works without a terminal?',
     'Should I keep the note (It is out of date. Is it still read?) at the top of the page, or move it to the end?',
     'Should the search page keep its results in memory between two visits,\nor should it ask the agent again?',
+    'Should the search page keep its results in memory (all of them)\nor should it ask the agent again on each visit?',
+    'Which of the two should I put in front of the search page, now that it is this slow:\n\nRedis or Memcached?',
+    'Should I ask Dr. Smith about the old numbers first, or go on with the ones that are in the sheet today?',
     'Is it fine to follow https://example.com/why? for the names, or do you want to keep the ones we have today?',
   ]) {
     assert.equal(S.needLine(q), q);
@@ -160,11 +167,18 @@ test('a text that may ask something else comes back whole', () => {
     'See https://example.com/why? for the reasons. The agent stopped because the account has no credit left for this month.',
     'Is the first name fine? I changed the rest as you asked for. Should I merge it? 3 tests still fail on the older version.',
     'The dialog now says "This cannot be undone. Continue?" and the text was cut here, "so the last quote is open. Go on?',
+    'Is the first name fine? I changed the rest. It now works on the 5" screen, and the old tablet is off the list. Should I also support it on phones?',
+    'Is the first name fine? I changed the rest. The stray ` in the script is gone, and it runs on both machines. Should I also run it on the third?',
+    'Is the first name fine? I changed the rest of them as you asked, and the dialog has a new text: "Should we go on with this?"',
+    'Is the first name fine? I changed the rest of them as you asked. これで進めてよいですか？ The tests pass on both of the machines.',
+    "Rename the text 'This can't be undone. Continue? It is final.' to something shorter, as the review of the dialog asked for.",
+    'Which of these should I do first, now that the store has moved to its own file and the tests pass:\n- Rename it\n- Delete the old one?',
+    'Which of these should I do first, now that the store has moved to its own file and the tests pass:\n1. Rename it\n2. Delete the old one?',
   ]) assert.equal(S.needLine(text), text);
 });
 test('a long text is cut in no time', () => {
   const start = performance.now();
-  for (const part of ['a', 'word ', 'A. ', 'a? ', '. ', '?', '.*', '(', '(a ', '"', '“', '`', ' ', '\n', 'a \n', 'a\nb']) {
+  for (const part of ['a', 'word ', 'A. ', 'a? ', '. ', '?', '.*', '(', '(a ', '"', '“', '„', " '", '`', ' ', '\n', 'a \n', 'a\nb']) {
     const text = 'A' + part.repeat(20000 / part.length);
     S.needLine(text);
     S.needLine(text + 'x');

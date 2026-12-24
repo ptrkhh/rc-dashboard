@@ -45,20 +45,25 @@
     return !counts.length && /^(main|master)$/.test(git.branch) ? '' : [git.branch, ...counts].join(', ');
   }
 
-  // No sentence ends in a quote, code, brackets (but for their last "?") or an abbreviation. An open quote runs to the end.
-  // Abbreviations are listed because a name often follows them ("e.g. Redis", "vs. Postgres"): its capital would pass for a new sentence.
-  const INSIDE = /"[^"]*"?|`[^`]*`?|“[^”]*”?|«[^»]*»?|\([^()]*?(?=\??\))|\b(?:[a-z]|vs|cf|etc|approx|incl|no)\./gi;
-  // A line that stops without punctuation goes on in the next.
-  const WRAP = /[^\s.!?:][^\S\n]*\n[^\S\n]*(?=\p{L})/gu;
+  // No sentence ends in a quote, code, brackets (but for their last "?") or an abbreviation.
+  // Abbreviations count because a name often follows them ("e.g. Redis", "Dr. Smith"): its capital would pass for a new sentence.
+  // Any word of up to three letters is taken for one, and a number for that of a list.
+  const INSIDE = /"[^"]*"|`+[^`]*`+|[“„][^“”]*[“”]|«[^»]*»?|(?:\B'(?=\w)|‘)[^]*?(?:['’](?![a-z])|$)|\([^()]*?(?=\??\))|\b(?:[a-z]{1,3}|\d+|approx|incl|resp|prof|corp)\./gi;
+  // A line that stops without . ! or ? goes on in the next.
+  const WRAP = /[^\s.!?)*_][)*_]*[^\S\n]*\n\s*(?=\p{L})/gu;
   // A sentence ends before a capital letter, or with its line.
-  const SENTENCE = /\S[^\n]*?[.!?][)*_]*(?=\s+[[(*_]*(?!\p{Ll})\p{L}|[^\S\n]*(?:\n|$))|\S[^\n]*/gu;
-  // The last question of a long text; the whole text when it is not clear where that begins or ends.
-  // shortcut: only "?" asks, a text with "？" or "؟" comes back whole; add them to both patterns when an agent asks in such a language.
+  const SENTENCE = /\S[^\n]*?[.!?][)*_]*(?=\s+[[(*_¿¡]*(?!\p{Ll})\p{L}|[^\S\n]*(?:\n|$))|\S[^\n]*/gu;
+  // The last question of a long text. When it is not clear where that begins or ends, or something may be asked after it, the whole text.
+  // shortcut: a question with "？" or "؟" is not cut out; add them to the patterns when an agent asks in such a language.
+  // shortcut: two lone quotation marks of one kind pass for a pair, so what stands around them can be cut wrong; parse quotes properly if that shows.
   function needLine(text) {
     if (text.length <= 90) return text;
+    if ([/"/, /`+/, /[“”„]/].some(quote => text.split(quote).length % 2 === 0)) return text;  // one stands alone: a 5" screen
     const blank = m => 'x'.repeat(m.length);  // the same length, so places stay right
-    const last = [...text.replace(INSIDE, blank).replace(WRAP, blank).matchAll(SENTENCE)].filter(([s]) => /\?[)*_]*(?:\s|$)/.test(s)).pop();
-    return last && /\?[)*_]*$/.test(last[0]) ? text.slice(last.index, last.index + last[0].length) : text;
+    const last = [...text.replace(INSIDE, blank).replace(WRAP, blank).matchAll(SENTENCE)].filter(([s]) => /\?[)*_]*$/.test(s)).pop();
+    if (!last) return text;
+    const end = last.index + last[0].length, asked = text.slice(last.index, end);
+    return /^[[(*_¿¡]*(?!\p{Ll})\p{L}/u.test(asked) && !/[?？؟]/.test(text.slice(end)) ? asked : text;
   }
 
   const waits = row => row.state === 'needs';
