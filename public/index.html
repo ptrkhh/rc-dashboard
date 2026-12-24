@@ -304,6 +304,8 @@
 <dialog id="chat-viewer" class="chat-viewer" aria-label="Image"><img id="chat-viewer-img" alt=""></dialog>
 
 <div id="toast" role="status" aria-live="polite" popover="manual"></div>
+<div id="popup-veil" hidden></div>
+<div id="popup" role="menu" tabindex="-1" hidden></div>
 <!-- Before app.js, deliberately: an error thrown while app.js is still loading
      leaves a dead shell reading "Connecting…", and a phone has no console to
      ask. Registered here, the header reports it instead. -->
@@ -344,6 +346,7 @@
 <script src="chat/view.js"></script>
 <script src="home/sessions.js"></script>
 <script src="home/live.js"></script>
+<script src="home/popup.js"></script>
 <script src="remote.js"></script>
 <script src="servers.js"></script>
 <script src="app.js"></script>

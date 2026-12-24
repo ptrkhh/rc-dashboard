@@ -382,6 +382,28 @@ button, input, select, textarea { font: inherit; }
 .cb-menu li.active { background: var(--surface-hover); color: var(--text); }
 :where(html:not(.touch)) .cb-menu li:hover { background: var(--surface-hover); color: var(--text); }
 .cb-launch svg { width: 14px; height: 14px; }
+/* The small ⋯ menu (home/popup.js). The veil under it takes the touch outside, so nothing there is pressed. */
+#popup-veil { position: fixed; inset: 0; z-index: 199; touch-action: none; }
+#popup {
+  position: fixed; z-index: 200; top: max(var(--y), 8px + env(safe-area-inset-top));
+  width: max-content; min-width: 236px; max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto; overscroll-behavior: contain; padding: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-lg);
+}
+#popup :is(button, a) {
+  display: flex; align-items: center; width: 100%; min-height: 44px; padding: 9px 12px;
+  text-align: left; text-decoration: none; cursor: pointer; overflow-wrap: anywhere;
+  color: var(--text); background: none; border: 0; border-radius: var(--r-md);
+}
+#popup p { padding: 6px 12px; font-size: var(--fs-md); color: var(--text-muted); overflow-wrap: anywhere; }
+#popup hr { border: 0; border-top: 1px solid var(--border); margin: 6px; }
+:where(html:not(.touch)) #popup :is(button, a):hover { background: var(--surface-hover); }
+:where(html.touch) #popup :is(button, a):active:not([aria-disabled]) { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
+#popup .danger { color: var(--danger); }
+#popup [aria-disabled] { opacity: 0.5; cursor: default; background: none; }
+/* The second step, in the menu or on a button of its own (cdashPopup.sure). */
+button.armed:enabled, #popup button.armed { background: var(--danger); border-color: transparent; color: var(--bg); font-weight: 600; }
 @media (max-width: 899px) {
   .cb-dir-wrap { flex-basis: 100%; }
   .cb-select { flex: 1 1 auto; }

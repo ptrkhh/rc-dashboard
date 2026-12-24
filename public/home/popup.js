@@ -1,0 +1,111 @@
+/* The small ⋯ menu, and the two taps before anything ends. Same IIFE shape as chat/store.js. */
+(function (g) {
+  const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4;
+  const doc = g.document;
+  const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil');
+  let at = null, watch = null;  // the anchor of the open menu
+  const buzz = ms => { try { g.navigator?.vibrate?.(ms); } catch {} };
+
+  function sure(button, { label, confirm, run }) {
+    let armed = null, timer;  // when the first tap came
+    const back = () => {
+      if (armed === null) return;
+      armed = null; g.clearTimeout(timer);
+      button.textContent = label; button.style.minWidth = ''; button.classList.remove('armed');
+    };
+    button.textContent = label;
+    button.onclick = () => {
+      if (armed === null) {
+        button.style.minWidth = `${button.offsetWidth}px`;
+        button.textContent = confirm; button.classList.add('armed');
+        button.focus();  // so that blur and Escape find it where a click gives no focus
+        armed = Date.now(); timer = g.setTimeout(back, FORGET); buzz(8);
+      } else if (Date.now() - armed >= TOO_SOON) { back(); buzz(20); run(); }
+    };
+    button.onblur = back;
+    button.onmousedown = e => { if (armed !== null) e.preventDefault(); };  // Safari would blur it before the second click
+    button.onkeydown = e => {
+      if (e.repeat) e.preventDefault();  // a held Enter is not a second tap
+      else if (e.key === 'Escape' && armed !== null) { e.preventDefault(); e.stopPropagation(); back(); }
+    };
+  }
+
+  function row(item) {
+    if (item === '-') return doc.createElement('hr');
+    if (item.note !== undefined) {
+      const note = doc.createElement('p');
+      note.textContent = item.note;
+      return note;
+    }
+    const link = item.href && !item.off;
+    const el = doc.createElement(link ? 'a' : 'button');
+    if (link) Object.assign(el, { href: item.href, target: '_blank', rel: 'noopener' });
+    else el.type = 'button';
+    el.setAttribute('role', 'menuitem');
+    el.tabIndex = -1;
+    el.textContent = item.label;
+    if (item.danger) el.classList.add('danger');
+    const run = () => { close(); item.run?.(); };  // a rejected promise stays unhandled, so it shows
+    if (item.off) el.setAttribute('aria-disabled', 'true');
+    else if (item.confirm) sure(el, { label: item.label, confirm: item.confirm, run });
+    else el.onclick = run;
+    return el;
+  }
+
+  // Below the anchor with right edges aligned, above it for want of room, never off the window.
+  // shortcut: it does not follow a scrolling page (the veil stops a finger's scroll), listen to scroll if a wheel's matters.
+  function place() {
+    if (!at) return;
+    const a = at.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
+    const clamp = (v, room) => Math.max(EDGE, Math.min(v, room - EDGE));
+    const under = a.bottom + GAP;
+    menu.style.left = `${clamp(a.right - w, doc.documentElement.clientWidth - w)}px`;
+    menu.style.setProperty('--y', `${clamp(under + h > g.innerHeight - EDGE ? a.top - GAP - h : under, g.innerHeight - h)}px`);
+  }
+
+  function open(anchor, items) {
+    const again = anchor === at;
+    close();
+    if (again || !anchor.isConnected) return;
+    at = anchor;
+    menu.replaceChildren(...items.map(row));
+    menu.setAttribute('aria-label', anchor.getAttribute('aria-label') || anchor.textContent);
+    anchor.setAttribute('aria-haspopup', 'menu');
+    anchor.setAttribute('aria-expanded', 'true');
+    menu.hidden = veil.hidden = false;
+    menu.scrollTop = 0;
+    place();
+    (menu.querySelectorAll('[role=menuitem]')[0] || menu).focus({ preventScroll: true });
+    watch = new g.MutationObserver(() => { if (!at.isConnected) close(); });
+    watch.observe(doc.body, { childList: true, subtree: true });
+  }
+
+  function close() {
+    if (!at) return;
+    const anchor = at;
+    at = null;
+    watch.disconnect();
+    menu.hidden = veil.hidden = true;  // the rows stay until the next open: a tapped link still has to be followed
+    anchor.setAttribute('aria-expanded', 'false');
+    if (anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+
+  function key(e) {
+    if (!at) return;
+    if (e.key === 'Tab') return close();  // from the anchor the browser moves on by itself
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) return e.preventDefault();
+    if (e.key === ' ' && doc.activeElement.href) { e.preventDefault(); return doc.activeElement.click(); }
+    const rows = [...menu.querySelectorAll('[role=menuitem]')], n = rows.length, i = rows.indexOf(doc.activeElement);
+    const to = { ArrowDown: (i + 1) % n, ArrowUp: i > 0 ? i - 1 : n - 1, Home: 0, End: n - 1 }[e.key];
+    if (e.key !== 'Escape' && to === undefined) return;
+    e.preventDefault(); e.stopPropagation();  // the chat and the Terminal have an Escape of their own
+    if (e.key === 'Escape') close(); else rows[to]?.focus();
+  }
+
+  menu.onclick = place;  // the second step's words change the size
+  veil.onclick = () => close();  // on click, not on press: the finger's click must not reach what is under it
+  doc.addEventListener('keydown', key, true);
+  g.addEventListener('resize', () => close());
+
+  g.cdashPopup = { open, close, sure };
+})(typeof globalThis === 'undefined' ? this : globalThis);
