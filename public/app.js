@@ -456,16 +456,20 @@ function pickHtml(s) {
 function setQuery(value) {
   value = value.trim();
   if (value === query) return;
+  answered();
   query = value; findLimit = 20;
   poll();
 }
-// "Show more" of a search. Gives the error when there was one, and then the next poll asks for no more than before.
+let finding = null; // ends the wait of "Show more" of a search
+function answered(err) { finding?.(err); finding = null; }
+// Gives the error when there was one, and then the next poll asks for no more than before.
+// It does not wait for its own poll: another can take the place of that one, and then answers for it.
 async function findMore(most) {
-  if (most === findLimit) return; // on its way
-  const mine = query;
+  if (finding) return; // on its way
+  const before = findLimit;
   findLimit = most;
-  const err = await poll();
-  if (err && query === mine) findLimit = most - 20;
+  const err = await new Promise(done => { finding = done; poll(); });
+  if (err) findLimit = before;
   return err;
 }
 
@@ -1753,11 +1757,12 @@ async function tick() {
   // the listener below is attached — which left the app arming forever on
   // "Connecting…", with no request ever sent.
   if (document.hidden && polled) { arm(); return; }
-  let outcome, failure, waitingForLink = false;
+  let outcome, waitingForLink = false;
   try {
     const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     render(data);
+    answered();
     if (!data.query) paged = Boolean(data.projects);
     flushOpen();
     if (data.projects && !live) listen();
@@ -1774,7 +1779,7 @@ async function tick() {
     // Only transport errors and 401/403 reach here as distinct things;
     // everything non-auth backs off. A halt is cleared only by poll(),
     // which is user-initiated.
-    failure = err;
+    answered(err);
     outcome = cdashBackoff.outcomeFor(err.status);
     $('#health').className = 'dot bad';
     $('#health-label').textContent = $('.health').title = 'Disconnected';
@@ -1792,7 +1797,6 @@ async function tick() {
   polled = true;
   bk = cdashBackoff.next(bk, outcome);
   if (!bk.halted) arm(waitingForLink ? 2000 : cdashBackoff.delay(bk));
-  return failure;
 }
 
 // Any user-initiated action (launch, kill, resume, purge) calls poll():
@@ -1802,7 +1806,7 @@ function poll() {
   gen++;
   bk = cdashBackoff.initial();
   overtake();
-  return ticking = tick(); // awaited where a button waits for the repaint
+  ticking = tick();
 }
 // A socket that died with the network can look open for minutes, so it is dialled anew.
 addEventListener('online', () => { poll(); live?.stop(); live?.sync(); });

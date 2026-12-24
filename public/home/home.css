@@ -74,7 +74,7 @@
   overflow-anchor: none;  /* home.js keeps what is on screen in its place, in every browser */
 }
 /* The agent never answered. */
-body:has(#health.bad) #home:empty::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
+body:has(#health.bad) #home:is(:empty, :has(> .h-body[hidden]))::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
 
 .h-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 0 26px; align-items: start; }
 .h-cols > * { min-width: 0; }

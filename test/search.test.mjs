@@ -8,22 +8,22 @@ const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 // Only function declarations may sit in these ranges, so they run without the page.
 const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
 const nodes = {};
-let pollCount = 0, painted = [], failure;
+let pollCount = 0, painted = [];
 const context = {
   $: selector => nodes[selector] ||= { innerHTML: '' },
   esc: s => s,
-  poll: async () => { pollCount++; return failure; },
+  poll: () => { pollCount++; },
   cdashHome: { update: d => painted.push(d) },
   retitleOverlays() {}, paintRemoteControl() {},
   query: '', findLimit: 20,
 };
-runInNewContext(`${cut('function setQuery(', '// Not on the page for now')}\n${cut('function render(d) {', '// Dropdowns of past sessions')}`, context);
+runInNewContext(cut('function setQuery(', '// Dropdowns of past sessions'), context);
 
 const polls = () => pollCount;
 const render = d => context.render({ running: [], pinned: [], resumable: [], ...d });
 const res = (sid, dir = '/p') => ({ sid, dir, ts: 1, prompts: [] });
 
-beforeEach(() => { painted = []; pollCount = 0; failure = undefined; context.query = ''; context.findLimit = 20; });
+beforeEach(() => { painted = []; pollCount = 0; context.query = ''; context.findLimit = 20; });
 
 test('an answer without the query is marked: an old agent sends its usual lists', () => {
   render({});
@@ -83,19 +83,4 @@ test('the box waits for a pause in typing, the end of a search does not', () => 
   assert.equal(box.value, '');
   assert.deepEqual(queries, ['codec', ''], 'the pending keystroke never fires after the end');
   assert.equal(timers.at(-1), null);
-});
-
-test('Show more asks for a longer list once, and one that failed is as long as before', async () => {
-  context.query = 'codec';
-  assert.equal(await context.findMore(40), undefined);
-  assert.deepEqual([context.findLimit, polls()], [40, 1]);
-  await context.findMore(40);
-  assert.equal(polls(), 1, 'it is on its way');
-  failure = new Error('offline');
-  assert.equal(await context.findMore(60), failure);
-  assert.deepEqual([context.findLimit, polls()], [40, 2], 'nothing asks for it by itself');
-  const late = context.findMore(60);
-  context.setQuery('other');
-  await late;
-  assert.deepEqual([context.query, context.findLimit], ['other', 20]);
 });

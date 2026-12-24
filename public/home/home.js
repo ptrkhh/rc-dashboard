@@ -13,7 +13,7 @@
   let before = null;                        // where this one was when the chat was opened
 
   /* ---------- Painting ---------- */
-  const FRAME = '<p class="h-said" role="status"></p><div class="h-hits h-cols"></div><div class="h-top"></div><div class="h-body"><section class="h-now"></section><section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="h-past"></div><div class="h-next"></div></section></div>';
+  const FRAME = '<p class="h-said" role="status"></p><div class="h-hits h-cols"></div><div class="h-top"></div><div class="h-body" hidden><section class="h-now"></section><section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="h-past"></div><div class="h-next"></div></section></div>';
   const painted = new WeakMap();
   // The focus stays with what has the same key.
   function change(el, how) {
@@ -60,9 +60,12 @@
   function paint() {
     const text = sought();
     if (!onScreen || onScreen.data.query && !text) onScreen = usual;
-    if (!onScreen) return;
+    const list = $('#home');
+    if (!list.children.length) list.innerHTML = FRAME;
+    const [said, hits, top, body, now, past, next, whole] = ['.h-said', '.h-hits', '.h-top', '.h-body', '.h-now', '.h-past', '.h-next', '.h-earlier'].map(part => list.querySelector(part));
+    if (!onScreen) return put(said, text && 'Searching…');
     const { data, model, at, full } = onScreen, results = Boolean(data.query), answered = data.asked === text;
-    const tab = results ? null : here.tab, list = $('#home');
+    const tab = results ? null : here.tab;
     // The open project has a tab, and so a place, also when nothing runs there any more.
     const tabbed = here.tab === null || model.live.some(p => p.dir === here.tab) ? model.live : [...model.live, { dir: here.tab }];
     const order = S.order(tabOrder, tabbed, { held: here.tab, frozen: moving() });
@@ -72,9 +75,8 @@
     const more = full && answered && data.limit < 100;  // the agent gives no more than that
     const view = { model, more, chat: here.chat, opened, pick: deps.pickHtml, order, moreNeeds, allQuiet, earlier, now: Date.now() };
     if (!results) { tabOrder = order; paintTabs(model); }
-    if (!list.children.length) list.innerHTML = FRAME;
-    const [said, hits, top, body, now, past, next, whole] = ['.h-said', '.h-hits', '.h-top', '.h-body', '.h-now', '.h-past', '.h-next', '.h-earlier'].map(part => list.querySelector(part));
     still(list, () => {
+      body.hidden = false;
       body.className = tab === null ? 'h-body' : 'h-body h-cols fit';
       past.className = tab === null ? 'h-past h-cols' : 'h-past';
       put(said, !text ? '' : !answered ? 'Searching…' : results ? counted(groups, full, more) : 'This agent can\'t search yet. Update it to search.');
@@ -113,7 +115,9 @@
     if (!(found?.data.limit > limit) || choosing()) return;
     onScreen = found;
     paint();
-    if (lost() || document.activeElement.dataset.more) refocus(pastRows().find(e => !had.has(e.dataset.past)) || pastRows().at(-1));
+    if (!lost() && !document.activeElement.dataset.more) return;
+    const { top } = $('#home').getBoundingClientRect(), fresh = pastRows().filter(e => !had.has(e.dataset.past));
+    refocus(fresh.find(e => e.getBoundingClientRect().bottom > top) || fresh[0] || pastRows().at(-1));
   }
 
   // Without `data` the user changed something: it paints again what it has, at once.
@@ -530,12 +534,12 @@
     changed();
   }
 
+  const GIVE_UP = 180000;  // the agent's own time limits for a Resume add up to less than two minutes
   function resume(s) {
     const title = S.title(s);
-    deps.toast(`Starting ${title}…`, null, 30000);
+    deps.toast(`Starting ${title}…`, null, GIVE_UP);
     leave(s.sid, async () => {
-      // The agent's own time limits add up to less than two minutes.
-      const late = new Promise((_, no) => setTimeout(() => no(new Error('The agent did not answer.')), 180000));
+      const late = new Promise((_, no) => setTimeout(() => no(new Error('The agent did not answer.')), GIVE_UP));
       const { name } = await Promise.race([deps.api('/api/resume', deps.resumePayload(s)), late]);
       setTimeout(() => { if (gone.delete(s.sid)) { went = performance.now(); land(); } }, 30000);  // it may have ended before a list had it
       started({ name, dir: s.dir || '', title, stay: true });

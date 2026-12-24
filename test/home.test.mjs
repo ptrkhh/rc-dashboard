@@ -77,7 +77,7 @@ function fakeDocument() {
     get offsetWidth() { return this.tag === 'button' ? 40 + 10 * this.text.trim().length : 300; }
     get clientWidth() { return 300; }
     get offsetLeft() { const all = this.parentElement?.children.filter(c => c.tag) ?? []; return all.slice(0, Math.max(0, all.indexOf(this))).reduce((sum, e) => sum + e.offsetWidth, 0); }
-    getBoundingClientRect() { let left = this.offsetLeft; for (let e = this.parentElement; e; e = e.parentElement) left -= e.scrollLeft; return { left, right: left + this.offsetWidth }; }
+    getBoundingClientRect() { let left = this.offsetLeft; for (let e = this.parentElement; e; e = e.parentElement) left -= e.scrollLeft; return { left, right: left + this.offsetWidth, ...doc.placed?.(this) }; }
     scrollTo({ left, behavior }) { this.scrollLeft = left; this.scrolled.push([this.scrollLeft, behavior]); }
     animate(frames, timing) { this.slid.push([frames[0].transform, timing.duration, timing.easing]); return {}; }
   }
@@ -1525,7 +1525,7 @@ test('Resume: the row leaves at once, the session starts in its project, and the
   p.row('s1').click(); p.find('data-resume="s1"').focus();
   p.tap('data-resume="s1"');
   assert.deepEqual([p.past(), p.doc.activeElement.dataset.past], [['s0', 's2'], 's2'], 'the next row has the focus');
-  assert.deepEqual(p.calls.filter(([what]) => what === 'toast'), [['toast', 'Starting Title s1…', null, 30000]], 'and it says so until the agent answers');
+  assert.deepEqual(p.calls.filter(([what]) => what === 'toast'), [['toast', 'Starting Title s1…', null, 180000]], 'and it says so until the agent answers, or the page gives up');
   await give({ name: 'again' });
   assert.deepEqual(posts(p), [['/api/resume', { sid: 's1', model: 'opus' }]]);
   assert.match(p.list.text, /Title s1.*Starting…/s);
@@ -1854,6 +1854,18 @@ test('Show more asks for 20 more on a tap alone, keeps the place, and the first 
   more(p).click(); await p.settled();
   assert.deepEqual([p.said(), p.doc.activeElement.dataset.past], ['40 matches', 's39'], 'there were no more: the button has gone, and the last row has the focus');
 });
+test('after Show more the focus is not above what is on screen, as long as a new row stands there or below', async () => {
+  const all = Array.from({ length: 40 }, (_, i) => past(`s${i}`, 100 + i, i % 2 ? 'infra' : 'storefront'));
+  // All of storefront comes first: its new rows are above those of infra.
+  for (const [top, focused] of [[0, 's20'], [25, 's21'], [35.5, 's31'], [900, 's20']]) {
+    const p = await searched('t', found('t', [], hits(...all.slice(0, 20)))), rect = p.list.getBoundingClientRect.bind(p.list);
+    p.list.getBoundingClientRect = () => ({ ...rect(), top: 0, bottom: 8 });
+    p.doc.placed = e => { const i = p.past().indexOf(e.dataset.past); return { top: i - top, bottom: i - top + 1 }; };
+    p.reply('findMore', { ...found('t', [], hits(...all)), limit: 40 });
+    more(p).focus(); more(p).click(); await p.settled();
+    assert.equal(p.doc.activeElement.dataset.past, focused, `scrolled to ${top}`);
+  }
+});
 test('more of a search the user has left moves nothing', async () => {
   const p = await searched('t', found('t', [], hits(...pasts(20)))), give = p.held('findMore');
   more(p).click();
@@ -1959,6 +1971,19 @@ test('an agent that cannot search says so once, and its usual list stays usable'
   assert.deepEqual([p.past(), p.said()], [['s0', 's2'], sentence]);
   p.type('');
   assert.deepEqual([p.said(), shown(p)], ['', true]);
+});
+test('what is typed before the first list is there says "Searching…" too', async () => {
+  const p = open({ past: pasts(3) });
+  p.$('#find-open').click();
+  assert.deepEqual([p.said(), p.list.text], ['', ''], 'nothing typed yet, and nothing stands there');
+  const line = p.list.querySelector('[role="status"]');
+  p.type('c');
+  assert.deepEqual([p.said(), p.list.text], ['Searching…', 'Searching…']);
+  p.type('');
+  assert.equal(p.said(), '');
+  p.type('c');
+  p.home.update(found('c', [run('checkout', 'storefront', { matched: true })]));
+  assert.deepEqual([p.said(), p.list.querySelector('[role="status"]')], ['1 match', line], 'one line all the time');
 });
 test('a search that is faster than the first list works, and leaves a list behind', async () => {
   const p = open({ past: pasts(3) });

@@ -118,7 +118,7 @@ async function answer(route, page) {
     const query = url.searchParams.get('q') || '', limit = Number(url.searchParams.get('resumable'));
     page.asked.push(query);
     if (query) { page.limits.push(limit); await page.gate; }
-    if (query && page.offline) return route.abort();
+    if (page.offline) return route.abort();
     return json(query && page.data.projects ? searched(page, query, limit) : page.data);  // the old one does not search
   }
   if (url.pathname === '/api/past') {
@@ -1031,6 +1031,9 @@ async function searches(width) {
   const page = await open(width), wide = width >= 720, field = page.locator('#search'), shown = () => page.locator('#home [data-chat]').count();
   await tab(page, 'storefront').click();
   if (wide) await row(page, 'storefront-checkout-v2').click();
+  await page.locator('#home').evaluate(e => { e.scrollTop = 150; });
+  const was = await place(page);
+  assert.ok(was > 100, `the list has something to scroll: ${was}`);
   await page.locator('#find-open').click();
   await until(() => page.evaluate(() => document.activeElement.id), 'search', 'the field has the focus');
   assert.equal(await page.locator('#tabs').isVisible(), false, 'in place of the tabs');
@@ -1054,7 +1057,7 @@ async function searches(width) {
   await page.goBack();
   await until(() => page.locator('#tabs').isVisible(), true, 'Back closes the field');
   await until(() => page.asked.at(-1), '', 'and ends the search');
-  assert.deepEqual([await chosen(page), await said(page)], ['storefront', '']);
+  assert.deepEqual([await chosen(page), await said(page), await place(page)], ['storefront', '', was], 'to the list, where it was');
 
   await find(page, 'zebra', 'No matches');
   assert.equal(await page.locator('#home').innerText(), 'No matches');
@@ -1068,6 +1071,22 @@ async function searches(width) {
   await until(() => chosen(page), 'docs-site', 'a heading opens the tab');
   assert.equal(await field.isVisible(), false);
   assert.deepEqual(page.errors, []);
+}
+
+/* As long as the agent has never answered the page says so, also under a search. */
+async function unreached() {
+  const page = await open(390), words = () => page.locator('#home').evaluate(e => [getComputedStyle(e, '::before').content, e.innerText].join(' '));
+  page.offline = true;
+  await page.reload();
+  await until(words, '"Can’t reach the agent. Retrying…" ', 'the message');
+  await page.locator('#find-open').click();
+  await page.locator('#search').fill('ferry');
+  await until(words, '"Can’t reach the agent. Retrying…" Searching…', 'and that it looks');
+  page.offline = false;
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await until(words, 'none No matches', 'then the answer alone');
+  await page.locator('#search-clear').click();
+  await until(() => page.locator('#home .h-item').count().then(n => n > 9), true, 'and the list');
 }
 
 /* Each project is one block, whatever it holds, with its rows below its name and in columns of 340 px or more. */
@@ -1100,12 +1119,17 @@ async function furtherOn(width) {
   await home.evaluate(e => { e.scrollTop = e.scrollHeight; });
   await page.waitForTimeout(400);  // it would have asked by now
   assert.deepEqual([page.limits, await count()], [[20], 20], 'not by coming near');
-  const was = await firstSeen(page);
+  const was = await firstSeen(page), had = await page.locator('#home [data-past]').evaluateAll(all => all.map(e => e.dataset.past));
   if (width < 700) await button.tap(); else { await button.focus(); await page.keyboard.press('Enter'); }
   await until(() => said(page), '40+ matches', 'twenty more');
   const is = await firstSeen(page);
   assert.ok(is[0] === was[0] && Math.abs(is[1] - was[1]) <= 1, `nothing on screen has moved: ${was}, then ${is}`);
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.past), page.past[21].sid, 'the first new one has the focus');
+  const [focused, wanted, above] = await page.evaluate(old => {
+    const { top } = document.querySelector('#home').getBoundingClientRect(), fresh = [...document.querySelectorAll('#home [data-past]')].filter(e => !old.includes(e.dataset.past)), i = fresh.findIndex(e => e.getBoundingClientRect().bottom > top);
+    return [document.activeElement.dataset.past, fresh[i].dataset.past, i];
+  }, had);
+  assert.equal(focused, wanted, 'the first new one that is on screen or below it has the focus');
+  assert.ok(above > 0, 'others stand above');
   page.offline = true;
   await button.click();
   await until(() => page.locator('#toast').isVisible(), true, 'a failure is a toast');
@@ -1380,6 +1404,7 @@ const checks = [
     [`Show more in a search at ${width} px`, () => furtherOn(width)],
   ]),
   ['what is found works as in the lists', foundWork],
+  ['an agent that never answered', unreached],
   ['the menus of a past session', pastMenus],
   ['a refused Delete leaves an old pin where it is', oldPin],
   ...[320, 390, 719, 720, 1024, 1440].flatMap(width => ['light', 'dark'].map(theme => [`nothing sticks out at ${width} px, ${theme}`, () => fits(width, theme)])),

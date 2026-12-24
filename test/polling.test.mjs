@@ -7,6 +7,7 @@ await import('../public/transport/backoff.js');
 await import('../public/home/live.js');
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const polling = source.slice(source.indexOf('let bk = cdashBackoff.initial();'), source.indexOf('/* ---------- Agent setup'));
+const search = source.slice(source.indexOf('function setQuery('), source.indexOf('function render(d) {'));
 const openChat = source.slice(source.indexOf('function openChat('), source.indexOf("$('#chat-close').innerHTML"));
 const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.indexOf("$('#term-close').innerHTML"));
 
@@ -38,7 +39,7 @@ function dashboard(session = {}, overrides = {}) {
   const clock = { now: () => now, setTimeout: context.setTimeout, clearTimeout: context.clearTimeout };
   const { batch, start } = globalThis.cdashLive;
   context.cdashLive = { batch: run => batch(run, clock), start: o => start({ ...o, ...clock }) };
-  runInNewContext(`${polling}\n${openChat}\n${closeTerm}`, context);
+  runInNewContext(`${search}\n${polling}\n${openChat}\n${closeTerm}`, context);
   return {
     context, running, rendered, listeners, nodes, sockets, timers, calls: () => calls,
     fail: () => { error = Error('offline'); },
@@ -284,20 +285,56 @@ test('an agent with pages of past sessions is not asked for them in the list, bu
   assert.deepEqual(urls, ['?resumable=20', '?resumable=0', '?resumable=20&q=x', '?resumable=0']);
 });
 
-test('a search asks for as many as Show more made it, and whoever asked hears what went wrong', async () => {
-  const urls = [], d = dashboard({}, { api: async url => { urls.push(url.split('?')[1]); if (urls.length > 1) throw Error('offline'); return { running: [], query: 'x' }; } });
-  Object.assign(d.context, { paged: true, query: 'x', findLimit: 40 });
-  assert.equal(await d.context.poll(), undefined);
-  assert.equal((await d.context.poll()).message, 'offline');
-  assert.deepEqual(urls, ['resumable=40&q=x', 'resumable=40&q=x']);
-});
-
 // Requests the test answers by hand.
 function slow() {
   const asked = [];
   const d = dashboard({}, { api: () => new Promise((answer, fail) => asked.push({ answer: n => answer({ running: [], n }), fail })) });
   return Object.assign(d, { asked, shown: () => d.rendered.map(r => r.n), settle: () => new Promise(setImmediate) });
 }
+
+// A search with "Show more" tapped: `ended` are the errors, or undefined, of the taps that are over.
+async function furtherOn() {
+  const d = slow(), limits = [], ended = [], ask = d.context.api;
+  d.context.api = url => { limits.push(url.split('?')[1]); return ask(url); };
+  Object.assign(d.context, { paged: true, query: 'x' });
+  const more = most => { d.context.findMore(most).then(err => ended.push(err?.message)); return d.settle(); };
+  await more(40);
+  return Object.assign(d, { limits, ended, more });
+}
+test('Show more of a search asks for a longer list once, and one that failed is as long as before', async () => {
+  const d = await furtherOn();
+  await d.more(40);
+  assert.deepEqual([d.limits, d.ended], [['resumable=40&q=x'], [undefined]], 'it is on its way: the second tap asks nothing');
+  d.asked[0].answer('forty'); await d.settle();
+  assert.deepEqual([d.shown(), d.ended, d.context.findLimit], [['forty'], [undefined, undefined], 40]);
+  await d.more(60);
+  d.asked[1].fail(Error('offline')); await d.settle();
+  assert.deepEqual([d.ended.at(-1), d.context.findLimit, d.limits.length], ['offline', 40, 2], 'nothing asks for it by itself');
+  await d.more(60);
+  assert.equal(d.limits.at(-1), 'resumable=60&q=x', 'a tap does');
+});
+test('another poll that takes the place of Show more answers for it', async () => {
+  for (const fails of [true, false]) {
+    const d = await furtherOn();
+    d.listeners.online(); await d.settle();
+    assert.deepEqual([d.limits, d.ended], [Array(2).fill('resumable=40&q=x'), []]);
+    if (fails) d.asked[1].fail(Error('offline')); else d.asked[1].answer('forty');
+    await d.settle();
+    assert.deepEqual([d.ended, d.context.findLimit], fails ? [['offline'], 20] : [[undefined], 40], 'without the wait for the first one');
+    d.asked[0].fail(Error('too late')); await d.settle();
+    await d.more(fails ? 40 : 60);
+    assert.deepEqual([d.ended.length, d.limits.at(-1)], [1, `resumable=${fails ? 40 : 60}&q=x`], 'the next tap asks again');
+  }
+});
+test('a new search ends the wait of Show more, and starts with twenty', async () => {
+  const d = await furtherOn();
+  d.context.setQuery('other'); await d.settle();
+  assert.deepEqual([d.ended, d.limits.at(-1)], [[undefined], 'resumable=20&q=other']);
+  d.asked[1].answer('twenty'); await d.settle();
+  await d.more(40);
+  assert.equal(d.limits.at(-1), 'resumable=40&q=other');
+});
+
 const refused = Object.assign(Error('forbidden'), { status: 403 });
 
 test('a refresh keeps the answer under way, then asks again, and leaves one timer', async () => {
