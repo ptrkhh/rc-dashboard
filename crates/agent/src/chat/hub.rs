@@ -252,6 +252,7 @@ impl Hub {
             idle_since: None,
             spell: None,
             asked: false,
+            failed: None,
             now: now_tx,
             watchers: 0,
         };
@@ -444,6 +445,8 @@ struct Actor<E> {
     spell: Option<(Instant, f64)>,
     /// This spell notified already.
     asked: bool,
+    /// When a turn failed that has no end yet: Claude mostly writes none, and sometimes goes on by itself.
+    failed: Option<Instant>,
     now: watch::Sender<Option<Now>>,
     /// Attached clients the engine was last told about.
     watchers: usize,
@@ -678,6 +681,7 @@ impl<E: Engine> Actor<E> {
             }
             EngineMsg::Reset => {
                 self.live = false;
+                self.failed = None;
                 self.reader = TurnReader::default();
                 self.epoch = new_epoch();
                 self.log_events.clear();
@@ -707,6 +711,9 @@ impl<E: Engine> Actor<E> {
     fn event(&mut self, mut ev: Value) {
         self.reader.feed(&ev, self.live.then(now_ms));
         self.heard = self.live;
+        if ["user", "assistant", "result"].iter().any(|t| ev["type"] == *t) {
+            self.failed = (self.live && ev["failed"] == true).then(Instant::now);
+        }
         if is_cut(&ev) {
             if let Some(len) = place_cut(&self.log_events, self.base, &ev) {
                 self.cut_to(len);
@@ -1036,6 +1043,10 @@ impl<E: Engine> Actor<E> {
         if self.live && !self.asked && self.spell.is_some_and(|(at, _)| now.duration_since(at) >= ASK_AFTER) {
             self.asked = true;
             self.note(NoteKind::Ask);
+        }
+        if !self.running() && self.failed.is_some_and(|at| now.duration_since(at) >= ASK_AFTER) {
+            self.failed = None;
+            self.note(NoteKind::Error);
         }
         let (late, keep): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending)
             .into_iter()
@@ -1703,6 +1714,35 @@ mod tests {
         tx.send(turn_end("success")).await.unwrap();
         settle(&hub, &tx).await;
         assert_eq!(note_kinds(&mut notes), ["done"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claude_turn_that_failed_without_an_end_notifies_once_when_it_stays_stopped() {
+        let failed = || json!({"type":"assistant","uuid":"f","failed":true,"message":{"id":"m","role":"assistant","content":[{"type":"text","text":"API Error"}]}});
+        let (hub, tx, _ctx, mut notes) = rig_noting(false);
+        play(&hub, &tx, vec![prompt("u0", "go"), failed()]).await; // replayed history
+        tx.send(EngineMsg::Ready).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "an old failure is no news");
+        play(&hub, &tx, vec![prompt("u1", "go"), failed()]).await;
+        tokio::time::sleep(ASK_AFTER - Duration::from_secs(1)).await;
+        assert!(note_kinds(&mut notes).is_empty(), "it may go on by itself");
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert_eq!(note_kinds(&mut notes), ["error"], "once");
+        play(&hub, &tx, vec![prompt("u2", "go"), failed(), says("k", "Going on.")]).await;
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "it went on");
+        tx.send(engine_status(true, false)).await.unwrap();
+        play(&hub, &tx, vec![failed()]).await;
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "still working");
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(ASK_AFTER).await;
+        assert_eq!(note_kinds(&mut notes), ["error"], "it stopped after all");
+        play(&hub, &tx, vec![prompt("u3", "go"), failed()]).await;
+        tx.send(turn_end("error_during_execution")).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert_eq!(note_kinds(&mut notes), ["error"], "an end right after it is the same failure");
     }
 
     #[tokio::test]

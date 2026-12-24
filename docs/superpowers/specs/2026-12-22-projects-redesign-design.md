@@ -504,8 +504,9 @@ OpenCode's bridges report `waiting` in their chat feed, and the chat hub holds
 the open cards (`asks`). A failed turn is the hub's
 `error_during_execution`, which for Claude comes from `isApiErrorMessage` in
 the transcript. Claude rarely writes an end after such a record, so the
-record itself ends the turn. The "failed" notification still waits for that
-end, so for Claude it is mostly not sent.
+record itself ends the turn. The "failed" notification is sent when nothing
+follows it for 5 s and Claude has stopped, because it sometimes goes on by
+itself.
 
 About 55 minutes after a reply Claude compacts an idle conversation and writes
 up to 250 KB of records without a message. When the last 128 KB hold no reply,
