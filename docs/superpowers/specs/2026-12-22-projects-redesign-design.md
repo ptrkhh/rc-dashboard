@@ -12,7 +12,8 @@
 - The streamed browser belongs to the folder, so its button is on the project,
   and in the chat's bar.
 - All past sessions, whatever their project, can be scrolled through in one
-  list.
+  list. Each shows its summary below its title, and a long one can be opened
+  in place.
 - The tabs are the projects, on the phone and on desktop, where they run along
   the top of the whole window. "All" scrolls with the others.
 - New things move to the left and what is left alone drifts to the right, plus
@@ -250,7 +251,7 @@ user is looking at its chat goes straight to Seen.
 3. **Quiet projects**: the three used last, then "All projects", which
    expands the list in place.
 4. **Earlier**: the past sessions of all projects, newest first with pinned
-   ones on top. The second line is the project. It stands below everything
+   ones on top. The second line is the project. This part stands below everything
    else, so it is in nobody's way **(my call on the place)**.
 
 **Open in Claude.** At the right end of every row and card whose session has a
@@ -291,6 +292,14 @@ a running session in the folder, and several folders can share one browser.
 those that need the user first, then newest; then **Earlier**, its past
 sessions, newest first with pinned ones on top. Running sessions here
 have a second line.
+
+**A past session** in Earlier, on All and in a project's tab: title and time, on
+All its project, then its summary. Four lines of it show, which is its first
+sentence even on a phone: what the session was about **(my call; today's cards
+show two)**. A tap on a longer one opens it in place and another closes it, as
+today; it stays open through refreshes. A tap on the title opens the session's
+page. Without a summary the prompts stand there, as today, in up to two lines.
+A summary written while the list is on screen appears by itself.
 
 **Earlier goes on while the user scrolls**, on All and in a project's tab: the
 next 20 are fetched before the end is reached, down to the oldest session. A
