@@ -20,7 +20,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
-  <img src="docs/screenshots/hero-light.png" alt="The dashboard on a desktop with Claude Code and Codex sessions running, and the chat of one session open on a phone">
+  <img src="docs/screenshots/hero-light.png" alt="The dashboard on a desktop with Claude Code, OpenCode and Codex sessions running, and the chat of one session open on a phone">
 </picture>
 
 ## Why RC Dashboard
@@ -222,8 +222,7 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 
 **Windows.** The app connects to the agent in WSL 2 over localhost. Start the Linux distro, install tmux and your coding CLI there, then paste the setup command shown by the app. Choose the x64 or ARM64 build that matches the Windows machine; WSL uses the host architecture.
 
-**Android.** The app connects to an agent in F-Droid Termux; the Play Store Termux build cannot run the agent from its private app directory. Paste the setup command shown by RC Dashboard into Termux. It installs or updates the agent and adds a shell guard, so opening Termux starts it. To install coding tools as well, tick Claude Code, Codex or OpenCode above the command before you copy it. That also installs tmux, git and Node.js if they are missing, leaves tools you already have alone, and ends by listing how to sign in to each one. Codex and OpenCode are Termux packages. Claude Code comes from the community installer [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux), which downloads it from Anthropic. If Termux cannot locate a package, its mirror is out of date: run `termux-change-repo` and pick another one. It also points the agent at Termux's CA certificate bundle without overriding a custom `SSL_CERT_FILE`; paste the command again to apply this to an existing installation. Keep the app visible beside Termux (split-screen) while you paste: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen. If the paste says it could not reach the app, reopen the setup dialog, copy the new command, and paste it with the app still on screen.
-
+**Android.** The app connects to an agent in F-Droid Termux; the Play Store Termux build cannot run the agent from its private app directory. Paste the setup command shown by RC Dashboard into Termux. It installs or updates the agent and adds a shell guard, so opening Termux starts it. It also points the agent at Termux's CA certificate bundle without overriding a custom `SSL_CERT_FILE`; paste the command again to apply this to an existing installation. To install coding tools as well, tick Claude Code, Codex or OpenCode above the command before you copy it. That also installs tmux, git and Node.js if they are missing, leaves tools you already have alone, and ends by listing how to sign in to each one. Codex and OpenCode are Termux packages. Claude Code comes from the community installer [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux), which downloads it from Anthropic. If Termux cannot locate a package, its mirror is out of date: run `termux-change-repo` and pick another one. Keep the app visible beside Termux (split-screen) while you paste: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen. If the paste says it could not reach the app, reopen the setup dialog, copy the new command, and paste it with the app still on screen. [Set up an Android phone](docs/android.md) has each step.
 **Android security.** Android apps share loopback access, and the local agent can control coding sessions. Use it on a phone where you trust the installed apps.
 
 **From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for Codex, OpenCode and conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
@@ -367,7 +366,7 @@ The macOS DMG and the Windows installers are unsigned; [On your own device](#on-
 
 **Branding.** RC Dashboard uses the pixel Clawd mascot and S2 broadcast signal. Launcher icons use the fixed ink-and-apricot palette; the header and favicon follow the selected light or dark theme. The editable web sources are **public/icon.svg** and **public/icon-light.svg**. The Tauri icon manifest is **crates/tauri-app/icons/source.json**. Regenerate native assets with the pinned Tauri CLI 2.12.1. Keep the PWA maskable artwork and Android foreground inside their safe regions.
 
-**Screenshots.** `node scripts/screenshots.mjs` regenerates every image in **docs/screenshots** from the real dashboard fed sample data; nothing touches a running agent. It needs Playwright (`npm i --no-save playwright && npx playwright install chromium`).
+**Screenshots.** `node scripts/screenshots.mjs` regenerates every image in **docs/screenshots** from the real dashboard fed sample data; nothing touches a running agent. It needs Playwright (`npm i --no-save playwright && npx playwright install chromium`). It also writes the landing page's pictures in **crates/relay/page/img**, and `node scripts/check-landing.mjs` checks the landing page, or a deployed one when given its address, in a real browser.
 
 </details>
 

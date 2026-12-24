@@ -10,11 +10,13 @@ const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.in
 
 function dashboard(session = {}, overrides = {}) {
   let now = 0, id = 0, calls = 0, error;
-  const timers = new Map(), rendered = [], nodes = {};
+  const timers = new Map(), rendered = [], nodes = {}, listeners = {};
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
     cdashBackoff: globalThis.cdashBackoff, term: null, chatFull: false, browserView: null, resLimit: 20, query: '', pageMode: 'web',
-    document: { hidden: false },
+    document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
+    addEventListener: (t, f) => { listeners[t] = f; },
+    AbortSignal,
     $: selector => nodes[selector] ||= {},
     api: async () => {
       calls++;
@@ -29,8 +31,9 @@ function dashboard(session = {}, overrides = {}) {
   };
   runInNewContext(`${polling}\n${closeTerm}`, context);
   return {
-    context, running, rendered, calls: () => calls,
+    context, running, rendered, listeners, nodes, calls: () => calls,
     fail: () => { error = Error('offline'); },
+    recover: () => { error = null; },
     poll: async () => { context.poll(); await new Promise(setImmediate); },
     advance: async ms => {
       const end = now + ms;
@@ -92,10 +95,42 @@ test('a pending link retains failure backoff and pauses polling under Terminal',
   d.context.browserView = null;
   d.fail();
   await d.poll();
-  await d.advance(119999);
+  await d.advance(1999);
   assert.equal(d.calls(), 2);
   await d.advance(1);
   assert.equal(d.calls(), 3);
+});
+
+test('a lost connection comes back by itself, and at once when the network does', async () => {
+  const d = dashboard({ external: true });
+  const label = () => d.nodes['#health-label'].textContent;
+  d.fail();
+  await d.poll();
+  assert.equal(label(), 'Disconnected');
+  d.recover();
+  await d.advance(2000);
+  assert.equal(label(), 'Connected', 'with no event and no reload');
+
+  d.fail();
+  await d.advance(60000 + 2000 + 5000 + 10000 + 30000); // a long outage: the slowest rung
+  assert.equal(label(), 'Disconnected');
+  d.recover();
+  d.listeners.online();
+  await new Promise(setImmediate);
+  assert.equal(label(), 'Connected', 'the online event does not wait for the timer');
+});
+
+test('a poll that is never answered is given up, so the next one can run', async () => {
+  // A connection that died in a sleep can leave a fetch pending for minutes.
+  let signal;
+  const d = dashboard({}, { api: (url, body, s) => { signal = s; return new Promise(() => {}); } });
+  d.context.poll();
+  assert.ok(signal instanceof AbortSignal);
+  // A browser without AbortSignal.timeout still polls.
+  let calls = 0;
+  const old = dashboard({}, { AbortSignal: class {}, api: async () => { calls++; return { running: [] }; } });
+  await old.poll();
+  assert.equal(calls, 1);
 });
 
 test('polling pauses under a full-screen chat and continues beside a split one', async () => {
