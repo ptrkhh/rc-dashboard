@@ -313,6 +313,12 @@ mod tests {
             let d = tempdir("folders-meanwhile");
             seed(&d, "a1", "/a", 100, 3);
             let file = d.join("projects").join(project_dir_name("/a")).join("a1.jsonl");
+            let replies = std::fs::read(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            // A pipe: reading it takes until this test has written to it.
+            #[allow(clippy::disallowed_types)] // test fixture
+            let made = std::process::Command::new("mkfifo").arg(&file).status().unwrap();
+            assert!(made.success());
             let ctx = quiet(d, "");
             let mut changes = ctx.changes.subscribe();
             let past = |dirs: &[&str]| dirs.iter().map(|dir| PastRef { dir: dir.to_string(), ts: 100.0, transcript: Some(file.clone()) }).collect();
@@ -322,11 +328,14 @@ mod tests {
                 let a = state.known.get_mut("/a").unwrap();
                 (a.listed, a.checked) = (false, Instant::now().checked_sub(RECHECK));
             }
-            tokio::task::yield_now().await; // the check asks for the file
-            std::thread::sleep(Duration::from_millis(200)); // it is read, and the check cannot go on: this is its thread
+            let pipe = file.clone();
+            let open = tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(pipe));
+            let mut pipe = tokio::time::timeout(Duration::from_secs(30), open).await.expect("the check asks for the file").unwrap().unwrap();
             std::fs::remove_file(&file).unwrap();
             ctx.folders.forget();
             assert_eq!(projects(&ctx, past(&["/a", "/new"]), &[]).len(), 2, "{was_out}");
+            std::io::Write::write_all(&mut pipe, &replies).unwrap();
+            drop(pipe);
             tokio::time::timeout(Duration::from_secs(30), changes.changed()).await.expect("checked").unwrap();
             assert!(projects(&ctx, past(&["/a", "/new"]), &[]).is_empty(), "{was_out}");
             assert_eq!(*changes.borrow(), 1, "one pass, one report");
