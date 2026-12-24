@@ -1,10 +1,13 @@
 # Projects first: redesigning the main screen
 
-**Decided by the user** (conversation of 2026-12-22 and 23):
+**Decided by the user** (conversation of 2026-12-22 to 24):
 
-- Desktop and tablet: project list on the left, one project or chat on the
-  right. Phone: "Needs you" on top, then running sessions under their project.
-- The tabs are the projects, on the phone and on desktop.
+- One main screen for every size: "Needs you" on top, then running sessions
+  under their project. On desktop and tablet it is the left side, and a chat
+  opens beside it instead of over it. (24 December; before that desktop had a
+  list of its own on the left and the open project on the right.)
+- The tabs are the projects, on the phone and on desktop, where they run along
+  the top of the whole window. "All" scrolls with the others.
 - New things move to the left and what is left alone drifts to the right, plus
   a pointer at the edge for waiting ones off-screen. This replaces parking
   projects, which they had asked for earlier and then dropped. Reordering is
@@ -79,9 +82,10 @@ items on screen". Today's page is one stream sorted by last activity:
   spread down the page.
 - What each session wants from the user. Fastest answer to "what needs me",
   but projects are only a label again.
-- **A project list with one project open. Chosen for desktop and tablet.**
-- **On the phone: what needs the user, then running sessions under their
-  project. Chosen.** It combines the first and third.
+- A project list with one project open. Chosen first for desktop and tablet,
+  then dropped by the user: a second screen with rules of its own.
+- **What needs the user, then running sessions under their project, and a tab
+  for each project. Chosen, for every size.** It combines the others.
 
 **Leaving things for later**
 
@@ -254,13 +258,12 @@ user is looking at its chat goes straight to Seen.
   finger is on the tabs or the list, the order waits. Tabs slide to their new
   place in 260 ms, or jump with reduced motion **(my call)**.
 - An orange dot marks a project that needs the user.
-- **All** is pinned at the left and shows how many sessions need the user.
+- **All** shows how many sessions need the user. It scrolls with the others.
 - **Pointer:** when a waiting project's dot is off-screen, an orange pointer at
   that edge shows how many waiting sessions are hidden there. Tapping it
   scrolls to the nearest one without opening it. Both edges can have one.
 - **Numbers match:** All and the pointers both count sessions, not projects.
-- The open tab is centred in the space between All and the right edge, so a
-  pointer does not cover its name.
+- The open tab is scrolled to the middle, so a pointer does not cover its name.
 
 **A project's tab**: its folder path; its running sessions,
 those that need the user first, then newest; then **Earlier**, its past
@@ -278,52 +281,39 @@ other sessions wait, their number stands beside the arrow.
 ## Desktop and tablet (720 px and up)
 
 ```
- ┌─ 🦀 Desktop ⌄       +  ⋯ ──┬─ mobile-app •  [storefront]  docs-api ────────┐
- │ ⌕ Search                   ├──────────────────────────────────────────────┤
- │ Needs you                  │ Checkout v2                 Changes ⌂ >_  ⋯  │
- │ ● mobile-app            4m │ storefront · Working, 12m · Opus · High      │
- │   Where should offline…    │                                              │
- │ Projects                   │   (the chat, 720 px column)                  │
- │ storefront                 │                                              │
- │   ◌ Checkout v2            │                                              │
- │   ✓ Missing binaries       │                                              │
- │ docs-api                   │                                              │
- │   ◌ Search page            │                                              │
- │ ────────────────────────── │                                              │
- │ docs-site               7d │                                              │
- │ All projects               │  [ Message…                         ] [Send] │
- └────────────────────────────┴──────────────────────────────────────────────┘
+ ┌─ 🦀 Desktop ⌄   [All 3]  mobile-app •  storefront  docs-api ──── ⌕  ⋯ ─┐
+ ├────────────────────────────┬───────────────────────────────────────────┤
+ │ Needs you                  │ Checkout v2              Changes ⌂ >_  ⋯  │
+ │ ● mobile-app            4m │ storefront · Working, 12m · Opus · High   │
+ │   Where should offline…    │                                           │
+ │ storefront ›               │   (the chat, 720 px column)               │
+ │   ◌ Checkout v2        12m │                                           │
+ │   ✓ Missing binaries    2h │                                           │
+ │ docs-api ›                 │                                           │
+ │   ◌ Search page        26m │                                           │
+ │ ────────────────────────── │                                           │
+ │ docs-site               7d │                                           │
+ │ All projects         [ + ] │  [ Message…                      ] [Send] │
+ └────────────────────────────┴───────────────────────────────────────────┘
 ```
 
-- **Left:** a list that never goes away: Needs you, Projects, then quiet
-  projects, as on the phone's All screen. It is 304 px wide at every size,
-  because a narrower one cuts project names **(my call)**. It scrolls on its
-  own.
-- **Project tabs** run along the top of the right side, level with the title
-  line. They follow the phone's rules: order, "keeps its place", orange dot and
-  pointer. There is no All tab, because the list on the left is that screen
+- **The left side is the phone's main screen**: the same elements, sizes and
+  rules, not a second version of them. The tabs choose what it shows: All, or
+  one project with its Earlier. New session sits at its foot, and search opens
+  in place of the tabs.
+- It is 29% of the window, at least 304 px, because a narrower one cuts project
+  names, and at most 380 px **(my call)**. It scrolls on its own.
+- **The title line and the tabs share one line across the whole window**; on
+  the phone the tabs have the line below **(my call)**.
+- **Right:** the chat or past session that is open. It takes the whole right
+  side; today's 400 px squeezed dashboard beside the chat goes away.
+- Another tab changes only the left side: the chat stays open. Back closes the
+  chat, as on the phone.
+- With nothing open the right side says "Choose a session on the left." Nothing
+  opens there by itself, because opening a session counts as having read it
   **(my call)**.
-- The selected tab is raised, like the selected row in the list, not dark as
-  on the phone: it stays in view all day **(my call)**.
-- **A tab remembers** what was open in it. Going to another project and back
-  returns to the same chat. Clicking the tab that is already open, or the
-  project's name in the list, shows the project's page **(my call)**.
-- The list shows the projects that have Working or Finished sessions, with those
-  sessions, one line each. Seen and Terminal sessions show only in the open
-  project. A project with nothing else to show is found by its tab.
-- A session that needs the user is listed once, under Needs you. Its project's
-  tab has the orange dot; the list does not repeat it. The open one has an
-  orange ring.
-- The list has the same order as the tabs.
-- **Right:** either a project's page (as the phone's project tab, with a large
-  title, path and New session) or a chat. Clicking a project shows its
-  page, clicking a session or a "Needs you" item shows its chat.
-- The chat takes the whole right side. Today's 400 px squeezed dashboard
-  beside the chat goes away.
+- The row of the open session is raised; a "Needs you" card has an orange ring.
 - Terminal and Browser stay full-screen overlays **(my call)**.
-- On first open the right side shows the project opened last on this device,
-  or the first in the list. With nothing running and no project open it says
-  "Nothing is running" with a New session button **(my call)**.
 - Today two panes start at 900 px; this lowers it to 720 px so a tablet held
   upright gets them **(my call)**.
 
@@ -354,7 +344,7 @@ Nothing on today's page is dropped.
 | Pinned section | pinned ones first under Earlier in their project |
 | Pin, Rename, hide, delete forever (past) | the past session's ⋯ menu, each with today's confirmation |
 | Resumable section | Earlier, per project |
-| Search box | top of the list on desktop, a magnifier in the top line on the phone. Covers everything; results are grouped by project |
+| Search box | a magnifier in the title line; the field opens in place of the tabs. Covers everything; results are grouped by project |
 | Server tabs (app) | the panel under the title |
 | CPU, RAM, disk, battery | the panel under the title |
 | Logs | main ⋯ menu |
@@ -395,8 +385,6 @@ Dashboard". Only projects look like tabs.
 - Usage and hardware are those of the server on screen. A value the agent does
   not report is left out, as today. Bars are grey and turn red at 90%, for a
   battery only when it is draining.
-- Usage leaves the foot of the desktop list, so the list gets the room
-  **(my call)**.
 - Every bar and its number mean the same thing: how much is used (for a
   battery, how much is left).
 - If it does not fit, the panel scrolls.
@@ -418,7 +406,7 @@ means the user, and nothing else is orange.**
 | | Light | Dark |
 |---|---|---|
 | page | `#f2f0e9` | `#1a1917` |
-| list on desktop | `#e9e6db` | `#141312` |
+| title line and left side on desktop | `#e9e6db` | `#141312` |
 | raised (selected row, field) | `#ffffff` | `#262522` |
 | line | `#ddd8c9` | `#33312d` |
 | text / muted / faint | `#1f1e1d` / `#66645b` / `#85827a` | `#f4f2ec` / `#aaa79d` / `#7f7c74` |
@@ -445,17 +433,15 @@ What the rule changes:
 Other rules:
 
 - Inter throughout. The serif wordmark goes **(my call)**. Four weights only:
-  400, 560, 600, 650. Project names 17 px on the phone, 16 px in the desktop
-  list, 27 px on the desktop project page, all 650; session titles 15 px,
+  400, 560, 600, 650. Project names 17 px and 650; session titles 15 px,
   Finished ones 560; second lines 14 px; times 13 px in tabular figures.
 - Rows have no borders or shadows. Separation comes from space, weight and the
   one wash. The gap above a project's name is clearly larger than between its
-  sessions: 28 px on the phone, 12 px in the denser desktop list. A single line
-  sits above quiet projects and below the tabs.
+  sessions: 28 px. A single line sits above quiet projects and below the tabs.
 - Corners: 11 px on rows and buttons, 16 px on the message field and cards.
-- Touch targets at least 44 px on the phone, menus and fields included.
-- Marks, titles and times line up across cards and rows. The project page and
-  the chat share one text column, 720 px.
+- Touch targets at least 44 px, menus and fields included.
+- Marks, titles and times line up across cards and rows. The chat's text column
+  is 720 px.
 - The working mark is a green arc on a faint full ring, one turn in 2.4 s, all
   in step.
 - A question asked in plain text sits on the orange wash in the chat, so it is
@@ -594,7 +580,7 @@ Each is its own pull request, works alone and leaves nothing half-done.
    only changes the user meets are that Codex's plan and mid-work questions, and
    replies that ask something, notify as "needs an answer", and that a plain
    terminal's card keeps the folder it was started in.
-2. **Main screen.** Phone and desktop as above, the chat beside the list, the
+2. **Main screen.** One screen for every size, the chat beside or over it, the
    New session dialog, the past session's page, search, the panel under the
    title (with its part in the app), the new colours.
 3. **Everything else.** Terminal, Browser, folder picker, session settings,

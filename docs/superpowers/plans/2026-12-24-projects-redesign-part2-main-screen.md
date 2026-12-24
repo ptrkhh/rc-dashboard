@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the dashboard's one long page with a project list, project tabs and one project or chat at a time, on phone, tablet and desktop.
+**Goal:** Replace the dashboard's one long page with one main screen for every size: what needs you, your projects and their tabs. A chat opens over it on the phone and beside it from 720 px.
 
 **Architecture:** The page stays plain classic scripts without a build step. The new screen lives in `public/home/`: rules without a page (`sessions.js`), markup as strings (`html.js`), state and painting (`home.js`), and three small parts (`live.js`, `popup.js`, `panel.js`). `app.js` keeps models, Terminal, Browser, chat opening, the poll loop and the dialogs, and hands the new files what they need, as it does for `servers.js` and `remote.js` today. The agent already sends everything (step 1); three leftovers are fixed there first.
 
@@ -15,12 +15,12 @@
 ## Global Constraints
 
 - No UI framework, no build step, no new dependency.
-- Two panes from **720 px**; the list is **304 px** wide at every size. Below 720 px everything is one column.
+- **One screen, not two.** The same elements, functions and history for every size. Only CSS knows the width: from **720 px** the main screen is the left side, `clamp(304px, 29vw, 380px)` wide, and the chat or past session is beside it instead of over it.
 - "Orange means the user, and nothing else is orange."
 - Colours exactly as in the spec's table under "The look". Red is `#a81f3d` light, `#f58a9c` dark.
 - Inter only, weights 400, 560, 600, 650. Text sizes as in the spec.
 - Corners 11 px on rows and buttons, 16 px on the message field and cards. Rows have no borders or shadows.
-- Touch targets at least 44 px on the phone.
+- Touch targets at least 44 px.
 - Text meets WCAG AA (4.5:1). `--text-faint` is for marks, separators and placeholders only.
 - Reduced motion: the arc stands still, tabs jump, the panel does not slide.
 - Everything from the agent goes through `esc()` or `textContent`. `localStorage` only through `store`.
@@ -37,7 +37,7 @@
 ## Review Focus
 
 1. A list update lands between touching a row and letting go: the tap opens the row that was touched (Task 8).
-2. A session ends or is renamed while its chat, menu or past page is open: no error, the page says so and goes back to the project (Tasks 7, 10, 13).
+2. A session ends or is renamed while its chat, menu or past page is open: no error, the page says so and closes it (Tasks 7, 10, 13).
 3. Folder names that collide, `/`, no folder at all, and names with markup in them (Tasks 3, 6).
 4. The device's clock is behind the agent's: times read "now", never "-3m" (Task 3).
 5. A double tap on Resume, or Resume on two devices: one session, not two on one conversation (Task 1).
@@ -233,20 +233,20 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 
 **Interfaces:**
 - Consumes: Task 3's model.
-- Produces `cdashHtml = { esc, mark, needs, list, tabs, project, results, ICON }`:
-  - `list(model, { wide, open, chat, order, moreNeeds, allQuiet, now })`: the All screen and the desktop list
-  - `tabs(model, { wide, open, order })`
-  - `project(model, dir, { wide, earlier, starting, now })`
+- Produces `cdashHtml = { esc, mark, all, tabs, project, results, ICON }`. `chat` and `past` say what is open, `tab` is a dir or `null` for All:
+  - `all(model, { chat, order, moreNeeds, allQuiet, now })`
+  - `tabs(model, { tab, order })`
+  - `project(model, dir, { chat, past, earlier, starting, now })`
 - What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude` (session name), `data-past` (sid), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
 
 - [ ] **Step 1: Failing tests** (assertions on the string)
   - Each state has its mark with a label: "Needs you", "Working", "Finished", "Seen", "Terminal".
-  - A session that needs the user is in "Needs you" once and nowhere else in the list; its tab has the dot.
-  - Needs card: project and time, then the text; the open one has the class for the orange ring. The session's title has its own line for `terminal`, `plan` and `error`, and when the project has two waiting.
+  - A session that needs the user is in "Needs you" once and nowhere else on All; its tab has the dot.
+  - Needs card: project and time, then the text; the open one has `aria-current` (drawn as the orange ring). The session's title has its own line for `terminal`, `plan` and `error`, and when the project has two waiting.
   - Five waiting: the short form. Seven: six and "1 more"; with `moreNeeds` all seven and "Show fewer". None: "Nothing needs you." only when there is data.
-  - Phone: projects whose sessions all wait are not repeated. Desktop: Seen and Terminal rows only in the open project; the open row has `aria-current`.
+  - All: every project with a session that does not wait, each with those sessions; one whose sessions all wait is not repeated. The open session's row has `aria-current`.
   - Quiet: three, then "All projects".
-  - Tabs: All with the number of waiting sessions on the phone, no All on desktop; `role="tab"`, `aria-selected`, one `tabindex="0"`; a quiet project has a tab only while it is open.
+  - Tabs: All first, with the number of waiting sessions; `role="tab"`, `aria-selected`, one `tabindex="0"`; a quiet project has a tab only while it is open.
   - Project page: path; rows with second lines, "still running in background" and the branch; "Starting…" on top; "Earlier" with pins first and "Show more" when there is more; no "Earlier" heading when there is none.
   - `<img src=x onerror=alert(1)>` as title, folder, branch, message and need text stays text everywhere.
 - [ ] **Step 2–4:** Fail, write, pass. The marks' and icons' paths are in the mockup's `I`.
@@ -262,38 +262,48 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 
 **Interfaces:**
 - Consumes: Tasks 3 to 6.
-- Produces `cdashHome = { start(deps), update(data), go(where), where(), chatClosed() }`. `where` is `{ dir, chat, past }`: `dir: null` is All, `chat` a session name, `past` a sid.
-- `deps` from `app.js`: `{ api, toast, wide, store, openChat, closeChat, openTerm, poll }`. Later tasks add to it.
-- Produces for later tasks: `#list`, `#tabs`, `#page`, `#find`, `#new-fab`, and the class `.app[data-view="all|project|past|search"]`.
+- Produces `cdashHome = { start(deps), update(data), go(where), where(), chatClosed() }`. `where` is `{ tab, chat, past }`: `tab` a dir or `null` for All, `chat` a session name, `past` a sid. `go` changes only the parts it is given, so another tab leaves the chat open, and a chat leaves the tab as it is.
+- `deps` from `app.js`: `{ api, toast, openChat, closeChat, openTerm, poll }`. Later tasks add to it.
+- Produces for later tasks: `#home` (All, a project or search results), `#tabs`, `#find`, `#side` (a past session), `#new-fab`.
 
-**One set of elements for both layouts:**
+**The elements, for every size:**
 
 ```html
 <div class="app">
-  <header class="topbar"> #title (logo, name) … .topbar-actions (#health, #find-open, #new-open, #more, #more-menu) </header>
+  <header class="topbar">
+    #title (logo, name)
+    <div class="tabs-wrap"><div id="tabs" role="tablist" aria-label="Projects"></div><div id="edges"></div></div>
+    <div id="find" hidden>…#search…</div>
+    .topbar-actions (#health, #find-open, #more, #more-menu)
+  </header>
   <dialog id="servers">…</dialog>
-  <div id="find" class="find">…#search…</div>
-  <div class="tabs-wrap"><div id="tabs" role="tablist" aria-label="Projects"></div><div id="edges"></div></div>
-  <nav id="list" aria-label="Projects"></nav>
-  <main id="page"></main>
+  <main id="home"></main>
   <button id="new-fab" …></button>
+  <section id="side" hidden></section>
+  <p class="side-none">Choose a session on the left.</p>
 </div>
 ```
 
 ```css
-.app { height: 100dvh; display: flex; flex-direction: column; }
+.app { height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.topbar { display: flex; flex-wrap: wrap; }
+.tabs-wrap, #find { order: 1; flex: 1 0 100%; min-width: 0; }   /* the phone: a line of their own */
 @media (min-width: 720px) {
-  .app { display: grid; grid-template: "top tabs" 56px "find page" auto "list page" minmax(0, 1fr) / 304px minmax(0, 1fr);
-         background: linear-gradient(90deg, var(--surface-2) 304px, var(--bg) 0); }
-  .chat { left: 304px; top: 56px; height: auto; }
+  :root { --left: clamp(304px, 29vw, 380px); }
+  .app { grid-template-columns: var(--left) minmax(0, 1fr); }
+  .topbar { grid-column: 1 / -1; flex-wrap: nowrap; }
+  .tabs-wrap, #find { order: 0; flex: 1 1 0; }
+  .chat { left: var(--left); top: 58px; height: auto; }          /* 58 px: the title line */
 }
 ```
 
+`#side` and `.side-none` are hidden below 720 px unless a past session is open, which then covers the screen like a chat.
+
 - [ ] **Step 1: The browser check.** `scripts/check-dashboard.mjs`, built like `check-landing.mjs` (same `PLAYWRIGHT` and `CHROME` settings, everything answered from files, done within a minute, pages side by side). It answers `/api/sessions`, `/api/past` and the live socket from sample data: a usual day, 14 running, none running, ten questions left for days, an older agent. First checks: at 320, 390, 719, 720, 1024 and 1440 px in both themes nothing scrolls sideways and nothing sticks out; a long project name is cut, not wrapped; no errors in the console; a session row opens its chat and Back returns to the same tab and scroll position. They fail.
-- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; opening from All pushes one history entry and project to project replaces it; Back from a project on the phone returns to All; desktop remembers a project's chat, and a second click on its tab shows the project's page; a chat whose session is gone returns to the project's page; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`.
+- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back closes it; another tab leaves the chat open; a chat whose session is gone closes; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`.
 - [ ] **Step 3: Page.** The markup above; `#launcher` moves unchanged into `<dialog id="new">` (Task 9 finishes it); `#logs` moves into `<dialog id="logs-dialog">`, opened by a new last row "Logs" in the ⋯ menu.
-- [ ] **Step 4: `home.js`.** One `where`, one `paint()`. After each paint every working mark's animation gets `startTime = 0`, so they turn in step and a repaint does not restart them. On desktop the first view is the project in `store` under `cdash-project`, else the first in the list, else "Nothing is running" with New session. A repaint every 30 s keeps the times right.
-- [ ] **Step 5: `app.js`.** `render(d)` keeps `lastRunning`, `lastStats`, `paintRemoteControl`, `retitleOverlays` and calls `cdashHome.update(d)`. Remove `statTile`, `gitBadge`, `runningCard`, `resumableCard`, `renderResumable`, `markChatCards`, the body click delegation, the `.pick-dd` code, `--topbar-h` and `chatFull`. `wide` is 720 px. A tapped notification goes through `cdashHome.go({ dir, chat })`.
+- [ ] **Step 4: `home.js`.** One `where`, one `paint()`. After each paint every working mark's animation gets `startTime = 0`, so they turn in step and a repaint does not restart them. The page starts on All with nothing open. A repaint every 30 s keeps the times right.
+- [ ] **Step 5: `app.js`.** `render(d)` keeps `lastRunning`, `lastStats`, `paintRemoteControl`, `retitleOverlays` and calls `cdashHome.update(d)`. Remove `statTile`, `gitBadge`, `runningCard`, `resumableCard`, `renderResumable`, `markChatCards`, the body click delegation, the `.pick-dd` code, `--topbar-h` and `chatFull`. `wide`, which chat still asks for, is 720 px. A tapped notification goes through `cdashHome.go({ chat })`.
 - [ ] **Step 6: Styles.** `home.css` from the mockup's values, class names with the prefix `h-`. Remove the old sections from `style.css` (command bar, stats, search, sections, cards) after a search that nothing else uses them. While `#servers` is open in the flow, everything under the header is hidden, as today.
 - [ ] **Step 7:** Move the tests of behaviour that moved. `npm test` and the browser check pass. Look at the screenshots of all six widths next to the mockup and fix what differs.
 - [ ] **Step 8:** Commit `feat(ui): the main screen is your projects`.
@@ -307,10 +317,10 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 
 **Interfaces:**
 - Consumes: `cdashSessions.order`, `cdashSessions.edges`.
-- Produces: `paint()` asks `moving()` first: true while a finger is down on the tabs or the list, or a mouse moved over them within the last second.
+- Produces: `paint()` asks `moving()` first: true while a finger is down on the tabs or `#home`, or a mouse moved over them within the last second.
 
-- [ ] **Step 1: Failing tests:** with the pointer over the tabs or the list the order waits, and it catches up when the pointer leaves; while `moving()` nothing in them is repainted, and the update lands afterwards; the open project keeps its place, also after its question is answered, and moves when another one is opened; a tap that starts before an update opens the row it started on.
-- [ ] **Step 2: Browser checks:** with 14 projects at 390 px, waiting ones off both ends show pointers whose numbers add up with the visible dots to the number on All; tapping one scrolls to the nearest dot and opens nothing; the open tab is centred between All and the right edge, clear of the pointers; Left, Right, Home and End move between tabs; with reduced motion nothing animates.
+- [ ] **Step 1: Failing tests:** with the pointer over the tabs or `#home` the order waits, and it catches up when the pointer leaves; while `moving()` nothing in them is repainted, and the update lands afterwards; the open project keeps its place, also after its question is answered, and moves when another one is opened; a tap that starts before an update opens the row it started on.
+- [ ] **Step 2: Browser checks:** with 14 projects at 390 px, waiting ones off both ends show pointers whose numbers add up with the visible dots to the number on All; tapping one scrolls to the nearest dot and opens nothing; All scrolls away with the others; the open tab is centred, clear of the pointers; Left, Right, Home and End move between tabs; with reduced motion nothing animates.
 - [ ] **Step 3:** Write it. A tab that changed place slides from its old `getBoundingClientRect().left` in 260 ms, `cubic-bezier(.2,.8,.2,1)`.
 - [ ] **Step 4:** Tests and browser check pass. Commit `feat(ui): tabs keep still under your finger and point at what waits`.
 
@@ -324,7 +334,7 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 **Interfaces:**
 - Produces: `cdashHome.started({ name, dir, title })`, and `openNew(dir)` in `deps`.
 
-- [ ] **Step 1: Failing tests:** `started` shows "Starting…" on top of the project's page until the running list has that name with a `displayName` or `sid`, at most 30 s; when the agent reports the session under another folder (a symlink was typed), the page moves to that project; launching does not open the chat; a refused launch keeps the dialog open with what was typed.
+- [ ] **Step 1: Failing tests:** `started` opens the project's tab and shows "Starting…" on top of the project's page until the running list has that name with a `displayName` or `sid`, at most 30 s; when the agent reports the session under another folder (a symlink was typed), the tab moves to that project; launching does not open the chat; a refused launch keeps the dialog open with what was typed.
 - [ ] **Step 2: Browser check:** the plus opens the dialog with the open project's folder, and empty from All; focus stays inside and returns to the plus; the folder picker opens above it and fills the field; at 320 px it fits.
 - [ ] **Step 3:** Write it. The folder field stays typeable, with the picker button. Its suggestions are the `projects` list. Launch is off while the field is empty.
 - [ ] **Step 4:** Pass. Commit `feat(ui): New session is a dialog`.
@@ -340,10 +350,10 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 - Consumes: `GET /api/past?dir=&before=` → `{ pinned, sessions, more }`; `cdashPopup`.
 - `deps` gains `dropdown` (`buildDropdown`), `pickState`, `resumePayload`, `picks`, `openRename({ sid, tool, dir, name })`, `copy`.
 
-- [ ] **Step 1: Failing tests:** opening a project asks for its first page once; "Show more" asks with the last session's raw `ts`; the first page is asked again when the project's running sessions change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; the past page of a session that now runs goes to its project, and an action the agent refuses as "unknown session" says so and does the same.
+- [ ] **Step 1: Failing tests:** opening a project asks for its first page once; "Show more" asks with the last session's raw `ts`; the first page is asked again when the project's running sessions change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; the past page of a session that now runs closes, and an action the agent refuses as "unknown session" says so and closes it too.
   Moved from `frontend-guards.test.mjs`: the payloads of Resume for Claude, Codex and OpenCode, saved variants, and the prompts shown when there is no summary.
-- [ ] **Step 2: Browser check:** the page shows title, tool, model, branch, time, summary, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). Back returns to the list where it was. Resume goes to the project's page with "Starting…". An open Model menu survives a refresh.
-- [ ] **Step 3:** Write it. The past page is painted when it opens and after its own actions, not by the poll. Hiding or deleting returns to the project. Deleting a pinned one unpins it first, as today.
+- [ ] **Step 2: Browser check:** the page shows title, tool, model, branch, time, summary, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). It opens in `#side`: over the main screen on the phone, beside it from 720 px. Back closes it, with the main screen where it was. Resume closes it and shows "Starting…" in the project's tab. An open Model menu survives a refresh.
+- [ ] **Step 3:** Write it. The past page is painted when it opens and after its own actions, not by the poll. Hiding or deleting closes it. Deleting a pinned one unpins it first, as today.
 - [ ] **Step 4:** Remove the hold-to-delete code (`data-forever`) and its tests; holding the title to copy stays.
 - [ ] **Step 5:** Pass. Commit `feat(ui): past sessions live in their project`.
 
@@ -357,7 +367,7 @@ Also: `build` puts a project's place at its newest `since`; a plain terminal's a
 While a query is on, the page asks with `q` and `resumable=20`, and "Show more" raises it as today.
 
 - [ ] **Step 1: Failing tests:** results are grouped by project, the project of the best match first, running ones before past ones; pinned ones that do not match stay out; the matched line is shown and escaped; "No matches"; an agent that cannot search says "This agent can't search yet. Update it to search."; a new query starts from the first page. The debounce, clear button and stale-answer tests move over unchanged.
-- [ ] **Step 2: Browser check:** on the phone the magnifier opens a field in place of the tabs with focus in it, and Back or the clear button closes it; on desktop results replace the list and the right side stays as it was; a result opens like its row, and Back returns to the results.
+- [ ] **Step 2: Browser check:** the magnifier opens a field in place of the tabs with focus in it, and Back or the clear button closes it; results replace what `#home` shows, and an open chat stays; a result opens like its row, and Back returns to the results.
 - [ ] **Step 3–4:** Write, pass. Commit `feat(ui): search results by project`.
 
 ---
@@ -415,7 +425,7 @@ assert.equal(settle({ open: true, share: .95, speed: -4 }), false);
 | finished or seen, with a reply in the log | Finished 2h ago, plus ", still running in background" |
 | else | nothing |
 
-  Also: "End session" stands below the last reply only when the row is Finished or Seen and the feed is not busy; its second step is "End it?", with background work "End it, and what still runs?"; ending returns to the project with "Ended. You can resume it from Earlier."; a refused end says why and stays; an open ⋯ menu closes when its session ends elsewhere.
+  Also: "End session" stands below the last reply only when the row is Finished or Seen and the feed is not busy; its second step is "End it?", with background work "End it, and what still runs?"; ending closes the chat with "Ended. You can resume it from Earlier."; a refused end says why and stays; an open ⋯ menu closes when its session ends elsewhere.
   The question: the last paragraph of the last reply that holds `needText` (both without Markdown marks and extra spaces) gets the class `chat-asks`; if none does, the last one with a question mark; it goes when the user sends.
 - [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while there is one), Terminal, ⋯; "Changes" is in ⋯. Desktop: no arrow, "Changes" with its label. ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Rename, Copy session ID, End session. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
 - [ ] **Step 3:** Write it. The Terminal's ⋯ and End session use `cdashPopup`.
