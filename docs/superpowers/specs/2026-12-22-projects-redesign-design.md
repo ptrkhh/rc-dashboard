@@ -277,7 +277,8 @@ a running session in the folder, and several folders can share one browser.
   worked in. A new question is the newest thing anyway, so it lands on the
   left by itself.
 - **Nothing slides away under the finger.** The tab the user is in keeps its
-  place on screen until they leave it, also after answering. While a finger is
+  place on screen until they leave it, also after answering, as far as the tabs
+  can scroll; where all of them fit it keeps its number in the row. While a finger is
   on the tabs or the list, or a mouse moved over them in the last 5 s, nothing
   in them changes; what came in meanwhile lands right after. A mouse left lying
   there for longer holds nothing up. Tabs slide to their new place in 260 ms,
