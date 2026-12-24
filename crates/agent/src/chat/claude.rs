@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_millis(150);
 const SLOW_TICK: Duration = Duration::from_secs(1);
 /// How often `has-session` checks the pane is still there.
 const ALIVE_EVERY: Duration = Duration::from_secs(2);
+/// The same while its process lives: each check starts a `tmux`, for every open hub.
+const RUNNING_ALIVE_EVERY: Duration = Duration::from_secs(30);
 /// How long after the status file says idle a turn the tap still holds open
 /// keeps the fast poll. The turn end lands about 0.2 s after `idle`; a local
 /// command such as `/model` opens a turn that never ends.
@@ -753,7 +755,8 @@ async fn run(
                 }
             }
         }
-        if alive_at.elapsed() >= ALIVE_EVERY {
+        let running = || rustix::process::Pid::from_raw(pid).is_some_and(|p| rustix::process::test_kill_process(p).is_ok());
+        if alive_at.elapsed() >= RUNNING_ALIVE_EVERY || (alive_at.elapsed() >= ALIVE_EVERY && !running()) {
             alive_at = Instant::now();
             if ctx.runner.run_checked("tmux", &["has-session", "-t", &target], "tmux has-session").await.is_err() {
                 let _ = tx.send(EngineMsg::Ended).await;
@@ -1049,6 +1052,17 @@ pub(crate) mod tests {
         assert!(matches!(next_status(&mut rx).await, EngineMsg::Status { working: true, .. }));
         make_tmux_fail(&dir);                                      // rewrite the stub so has-session exits 1
         assert!(matches!(next_of(&mut rx, |m| matches!(m, EngineMsg::Ended)).await, EngineMsg::Ended));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_whose_process_lives_is_not_asked_about_every_two_seconds() {
+        let (ctx, dir) = fixture_ctx("alive");
+        make_tmux_fail(&dir); // so the engine ends as soon as it asks, at the latest after the 5 s a command gets
+        let (_engine, mut rx) = start(ctx, "cdash-a".into(), std::process::id() as i32);
+        assert!(tokio::time::timeout(Duration::from_secs(25), rx.recv()).await.is_err(), "it was asked");
+        assert!(!std::fs::read_to_string(dir.join("tmux-args")).unwrap_or_default().contains("has-session"));
+        let end = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+        assert!(matches!(end, Ok(Some(EngineMsg::Ended))), "a pane that is gone while its process lives is still found");
     }
 
     #[tokio::test]

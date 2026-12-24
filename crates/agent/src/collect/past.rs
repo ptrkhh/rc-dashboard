@@ -9,6 +9,7 @@ use crate::parse::history::group_history;
 use crate::parse::search::Query;
 use crate::parse::transcript::REPLIES_MIN;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ pub struct Want<'a> {
     /// Only sessions last used before this time, and no pinned ones: they came with the first page.
     // shortcut: of two sessions with the same `ts` at a page's end the second is never listed; send the sid along if that shows.
     pub before: Option<f64>,
+    /// One page of the list: scanned until it is full, and the summaries still to be made stay as the last list left them.
+    pub page: bool,
 }
 
 pub struct Found {
@@ -31,11 +34,12 @@ pub struct Found {
     pub resumable: Vec<Resumable>,
     /// Every session `dir` and `before` allow, whatever `limit` and `query` say.
     pub refs: Vec<PastRef>,
+    pub pins: BTreeSet<String>,
 }
 
 /// The past sessions, newest first. The sessions in `ctx.running_sids` are left out.
 pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
-    let &Want { limit, query, dir, before } = want;
+    let &Want { limit, query, dir, before, page } = want;
     let running_sids = ctx.running_sids.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|(_, sids)| sids).unwrap_or_default();
     let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
     let pins = super::pins::read_pins(ctx).await.unwrap_or_else(|e| {
@@ -57,16 +61,18 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
     let mut refs = Vec::new();
     for g in groups.iter().filter(|g| !hidden(&g.sid)) {
         let source = transcript_file(ctx, g);
-        refs.push(PastRef { dir: g.cwd.clone().unwrap_or_default(), ts: g.ts, transcript: Some(source.clone()) });
+        // A pinned one counts with any number of replies, so nobody has to read it; without a conversation it is not listed.
+        let counts = pins.contains(&g.sid) && tokio::fs::try_exists(&source).await.unwrap_or(false);
+        refs.push(PastRef { dir: g.cwd.clone().unwrap_or_default(), ts: g.ts, transcript: (!counts).then(|| source.clone()) });
         fill.push((g.ts, Candidate { source, claude: true }));
     }
     let mut resumable = Vec::new();
     let mut ordinary = 0;
     let mut candidates = 0;
     // Scan three candidates per entry wanted, so ghosts (history without a
-    // transcript) and abandoned starts do not starve the list. One folder is
-    // scanned to its end: a budget would end a page with sessions left.
-    // shortcut: a folder with hundreds of short sessions empties the 200-entry transcript cache and the next list parses its own again, count replies outside that cache if it shows.
+    // transcript) and abandoned starts do not starve the list. A page has no
+    // such budget: it would end with sessions left.
+    // shortcut: a page that passes hundreds of short sessions empties the 200-entry transcript cache and the next list parses its own again, count replies outside that cache if it shows.
     for g in groups {
         let pinned = pins.contains(&g.sid);
         let mut hit = None;
@@ -77,7 +83,7 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
             if hit.is_none() && !pinned { continue; }
         }
         if !pinned {
-            if ordinary >= limit || (dir.is_none() && candidates >= limit.saturating_mul(3)) { continue; }
+            if ordinary >= limit || (!page && candidates >= limit.saturating_mul(3)) { continue; }
             candidates += 1;
         }
         if hidden(&g.sid) {
@@ -85,7 +91,7 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
         }
         let file = transcript_file(ctx, &g);
         let Some(t) = ctx.transcripts.get(&file).await else { continue };
-        if t.assistant_count < REPLIES_MIN {
+        if !pinned && t.assistant_count < REPLIES_MIN {
             continue;
         }
         let model = t.model.as_deref().and_then(model_alias).map(str::to_owned);
@@ -135,8 +141,8 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
         None => super::summaries::SummaryCache::attach(ctx, &mut resumable).await,
     }
     // After `attach`, so what is on screen is queued first. It replaces the
-    // whole list, so one folder's sessions must not go in.
-    if dir.is_none() {
+    // whole list, so the sessions of one page must not go in.
+    if !page {
         fill.sort_by(|a, b| b.0.total_cmp(&a.0));
         super::summaries::SummaryCache::fill_in(ctx, fill.into_iter().map(|(_, c)| c).collect());
     }
@@ -151,7 +157,7 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
             }
         }
     }
-    Found { pinned, resumable, refs }
+    Found { pinned, resumable, refs, pins }
 }
 
 #[derive(Serialize)]
@@ -161,13 +167,13 @@ pub struct Page {
     pub more: bool,
 }
 
-/// One folder's past sessions, newest first. The next page starts `before` the last one's `ts`.
-pub async fn page(ctx: &Arc<Ctx>, dir: &str, before: Option<f64>) -> Page {
+/// The past sessions of one folder, or of all, newest first. The next page starts `before` the last one's `ts`.
+pub async fn page(ctx: &Arc<Ctx>, dir: Option<&str>, before: Option<f64>) -> Page {
     // Resuming a running session starts a second copy, and a hidden page asks for no lists.
     if ctx.running_sids.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|(at, _)| at.elapsed() >= RUNNING_TTL) {
         collect_sessions(ctx, 0, None).await;
     }
-    let want = Want { limit: RESUMABLE_MAX + 1, query: None, dir: Some(dir), before };
+    let want = Want { limit: RESUMABLE_MAX + 1, query: None, dir, before, page: true };
     let Found { pinned, resumable: mut sessions, .. } = past_sessions(ctx, &want).await;
     let more = sessions.len() > RESUMABLE_MAX;
     sessions.truncate(RESUMABLE_MAX);
@@ -193,12 +199,34 @@ mod tests {
         std::fs::write(d.join("cdash-pins.json"), r#"["a03","b00"]"#).unwrap();
         let ctx = quiet(d, "");
         let sids = |v: &[Resumable]| v.iter().map(|s| s.sid.clone()).collect::<Vec<_>>();
-        let one = page(&ctx, "/a", None).await;
+        let one = page(&ctx, Some("/a"), None).await;
         assert_eq!((sids(&one.pinned), one.sessions.len(), one.sessions[0].sid.as_str(), one.more), (vec!["a03".into()], 20, "a44", true));
-        let two = page(&ctx, "/a", Some(one.sessions[19].ts)).await;
+        let two = page(&ctx, Some("/a"), Some(one.sessions[19].ts)).await;
         assert_eq!((two.pinned.len(), two.sessions[0].sid.as_str(), two.sessions.len(), two.more), (0, "a24", 20, true), "history without a conversation ends no page");
-        let three = page(&ctx, "/a", Some(two.sessions[19].ts)).await;
+        let three = page(&ctx, Some("/a"), Some(two.sessions[19].ts)).await;
         assert_eq!((sids(&three.sessions), three.more), (vec!["a04".into(), "a02".into(), "a01".into(), "a00".into()], false));
+    }
+
+    #[tokio::test]
+    async fn all_past_sessions_come_in_pages_to_the_oldest() {
+        let d = tempdir("past-all");
+        let dirs = ["/a", "/b", "/c"];
+        let mut hist = String::new();
+        for i in 0..45 { hist.push_str(&seed(&d, &format!("s{i:02}"), dirs[i % 3], 1000 + 10 * i as i64, 3)); }
+        for i in 0..200 { hist.push_str(&format!("{{\"sessionId\":\"ghost{i}\",\"project\":\"/a\",\"timestamp\":{},\"display\":\"x\"}}\n", 1001 + 2 * i)); }
+        for (i, dir) in dirs.iter().enumerate() { hist.push_str(&seed(&d, &format!("pin{i}"), dir, i as i64, 3)); }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        std::fs::write(d.join("cdash-pins.json"), r#"["pin0","pin1","pin2"]"#).unwrap();
+        let ctx = quiet(d, "");
+        let (mut before, mut got) = (None, Vec::new());
+        for (pinned, sessions, more) in [(3, 20, true), (0, 20, true), (0, 5, false)] {
+            let p = page(&ctx, None, before).await;
+            assert_eq!((p.pinned.len(), p.sessions.len(), p.more), (pinned, sessions, more), "before {before:?}");
+            before = p.sessions.last().map(|s| s.ts);
+            got.extend(p.pinned.into_iter().chain(p.sessions).map(|s| s.sid));
+        }
+        let want: Vec<_> = (0..3).rev().map(|i| format!("pin{i}")).chain((0..45).rev().map(|i| format!("s{i:02}"))).collect();
+        assert_eq!(got, want, "each once, the newest first");
     }
 
     #[tokio::test]
@@ -215,7 +243,7 @@ mod tests {
         let opencode = serde_json::json!([thread("ses_1", "/proj", 200), thread("ses_2", "/other", 150)]);
         *ctx.opencode_threads.lock().await = Some((Instant::now(), serde_json::from_value(opencode).unwrap()));
         for (dir, want) in [("/proj", vec!["c1", "ses_1", "old"]), ("", vec!["c3", "nowhere"]), ("/pro", vec![])] {
-            let r = serde_json::to_value(page(&ctx, dir, None).await).unwrap();
+            let r = serde_json::to_value(page(&ctx, Some(dir), None).await).unwrap();
             let got: Vec<_> = r["sessions"].as_array().unwrap().iter().map(|s| s["sid"].as_str().unwrap()).collect();
             assert_eq!((got, &r["pinned"], &r["more"]), (want, &serde_json::json!([]), &serde_json::json!(false)), "{dir}");
         }
@@ -230,7 +258,7 @@ mod tests {
         for (age, listed, running) in [(0, "run", "ended"), (11, "ended", "run")] {
             let then = Instant::now().checked_sub(Duration::from_secs(age)).unwrap();
             *ctx.running_sids.lock().unwrap() = Some((then, HashSet::from(["ended".to_string()])));
-            let got: Vec<_> = page(&ctx, "/proj", None).await.sessions.into_iter().map(|s| s.sid).collect();
+            let got: Vec<_> = page(&ctx, Some("/proj"), None).await.sessions.into_iter().map(|s| s.sid).collect();
             assert_eq!(got, [listed], "a set {age} s old");
             let (at, sids) = ctx.running_sids.lock().unwrap().clone().unwrap();
             assert_eq!((at == then, sids), (age == 0, HashSet::from([running.to_string()])), "a set {age} s old");
@@ -243,9 +271,9 @@ mod tests {
         std::fs::write(d.join("history.jsonl"), seed(&d, "ended", "/proj", 100, 3)).unwrap();
         let ctx = quiet(d, "");
         *ctx.running_sids.lock().unwrap() = Some((Instant::now(), HashSet::from(["ended".to_string()])));
-        assert!(page(&ctx, "/proj", None).await.sessions.is_empty(), "it still runs");
+        assert!(page(&ctx, Some("/proj"), None).await.sessions.is_empty(), "it still runs");
         crate::collect::spawn::kill_session(&ctx, "cdash-a").await.unwrap();
-        let got: Vec<_> = page(&ctx, "/proj", None).await.sessions.into_iter().map(|s| s.sid).collect();
+        let got: Vec<_> = page(&ctx, Some("/proj"), None).await.sessions.into_iter().map(|s| s.sid).collect();
         assert_eq!(got, ["ended"]);
     }
 }

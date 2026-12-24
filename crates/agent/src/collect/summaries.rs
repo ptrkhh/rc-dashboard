@@ -56,6 +56,8 @@ struct Job {
     source: PathBuf,
     cache: PathBuf,
     kind: Kind,
+    /// A list shows the session, so its pages want to hear of the text. Not for a fill-in: hundreds can run in a row.
+    listed: bool,
 }
 
 impl Kind {
@@ -221,6 +223,7 @@ impl SummaryCache {
                 source: source.to_owned(),
                 cache,
                 kind,
+                listed: true,
             });
             wake(ctx, &mut state);
         }
@@ -298,6 +301,7 @@ async fn fill_job(ctx: &Arc<Ctx>, candidate: Candidate) -> Option<Job> {
         cache: cache_file(ctx, &source, Kind::Summary),
         source,
         kind: Kind::Summary,
+        listed: false,
     })
 }
 
@@ -341,6 +345,7 @@ async fn worker(ctx: Arc<Ctx>) {
             .and_then(|v| v.get(job.kind.field()).and_then(Value::as_str).map(str::to_owned));
         // No title yet, or not the final one: nothing failed, the session is read again once it has grown.
         let pending = reply.is_some_and(|v| v.get("pending") == Some(&Value::Bool(true)));
+        let news = job.listed && text.is_some();
         let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = state.entries.get_mut(&(job.source, job.kind)) {
             entry.busy = false;
@@ -350,6 +355,10 @@ async fn worker(ctx: Arc<Ctx>) {
             if text.is_some() {
                 entry.text = text;
             }
+        }
+        drop(state);
+        if news {
+            ctx.changed();
         }
     }
 }
@@ -717,7 +726,7 @@ mod tests {
         let key = (a.clone(), Kind::Summary);
         {
             let mut state = ctx.summaries.0.lock().unwrap();
-            state.queue.push_back(Job { cache: dir.join("card.json"), source: card, kind: Kind::Summary });
+            state.queue.push_back(Job { cache: dir.join("card.json"), source: card, kind: Kind::Summary, listed: true });
             state.tried.insert(a.clone()); // `next_job` marks it before `fill_job` runs
         }
         assert!(fill_job(&ctx, candidate.clone()).await.is_none());
@@ -731,6 +740,46 @@ mod tests {
         }
         assert!(fill_job(&ctx, candidate).await.is_some());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_summary_a_list_asked_for_is_reported_when_it_is_saved() {
+        let dir = scratch("summary-report");
+        install_stub(&dir, "node", &format!("#!/bin/sh\necho '{}'\n", json!({ "summary": SUMMARY })));
+        let ctx = ctx_on(&dir, format!("{}:/usr/bin:/bin", dir.join("bin").display()));
+        let [filled, listed, failed] = ["filled.jsonl", "listed.jsonl", "failed.jsonl"].map(|name| {
+            std::fs::write(dir.join(name), "history").unwrap();
+            dir.join(name)
+        });
+        SummaryCache::fill_in(&ctx, vec![Candidate { source: filled.clone(), claude: false }]);
+        idle(&ctx).await;
+        assert_eq!(SummaryCache::saved_summary(&ctx, &filled).await.as_deref(), Some(SUMMARY));
+        assert_eq!(*ctx.changes.borrow(), 0, "hundreds of these can run in a row");
+
+        SummaryCache::attach(&ctx, &mut [resumable("sid-l", &listed, None)]).await;
+        idle(&ctx).await;
+        assert_eq!(SummaryCache::saved_summary(&ctx, &listed).await.as_deref(), Some(SUMMARY));
+        assert_eq!(*ctx.changes.borrow(), 1);
+
+        install_stub(&dir, "node", "#!/bin/sh\necho '{\"error\":\"unavailable\"}'\n");
+        SummaryCache::attach(&ctx, &mut [resumable("sid-f", &failed, None)]).await;
+        idle(&ctx).await;
+        assert_eq!(*ctx.changes.borrow(), 1, "nothing new to show");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_page_leaves_the_summaries_queue_alone() {
+        use crate::collect::sessions::tests::{quiet, seed, tempdir};
+        let dir = tempdir("summary-page");
+        std::fs::write(dir.join("history.jsonl"), seed(&dir, "new", "/a", 200, 3) + &seed(&dir, "old", "/b", 100, 3)).unwrap();
+        let ctx = quiet(dir, ""); // without node nothing takes from the list
+        let waiting = || ctx.summaries.0.lock().unwrap().fill.iter().map(|c| c.source.clone()).collect::<Vec<_>>();
+        crate::collect::sessions::collect_sessions(&ctx, 20, None).await;
+        let listed = waiting();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(crate::collect::past::page(&ctx, None, Some(150.0)).await.sessions.len(), 1);
+        assert_eq!(waiting(), listed);
     }
 
     #[tokio::test]

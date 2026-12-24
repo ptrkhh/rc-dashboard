@@ -40,6 +40,8 @@ pub struct Ctx {
     /// When each session was last opened; see `opened_at`.
     pub opened: Opened,
     pub pin_lock: tokio::sync::Mutex<()>,
+    /// The tmux session each conversation was last resumed in, and when; see `spawn::resume_session`.
+    pub resumed: tokio::sync::Mutex<HashMap<String, (std::time::Instant, String)>>,
     pub transcripts: TranscriptCache,
     pub search: super::search::SearchCache,
     pub summaries: super::summaries::SummaryCache,
@@ -102,6 +104,7 @@ impl Ctx {
             running_sids: Mutex::new(None),
             folders: super::projects::Folders::default(),
             pin_lock: tokio::sync::Mutex::new(()),
+            resumed: tokio::sync::Mutex::new(HashMap::new()),
             transcripts: TranscriptCache::new(),
             search: super::search::SearchCache::default(),
             summaries: super::summaries::SummaryCache::default(),

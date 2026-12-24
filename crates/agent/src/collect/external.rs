@@ -60,6 +60,9 @@ pub struct Session {
     /// Set while searching: the card's name, folder or branch matched. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub matched: bool,
+    /// Its conversation is pinned. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(flatten)]
     pub status: Status,
 }
@@ -230,6 +233,7 @@ pub async fn external_sessions(
             external: true,
             chat: false,
             matched: false,
+            pinned: false,
             status,
         });
     }
