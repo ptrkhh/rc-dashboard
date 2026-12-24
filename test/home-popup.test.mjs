@@ -16,10 +16,11 @@ class El {
   replaceChildren(...c) { this.children = c; }
   querySelectorAll() { return this.children.filter(c => c.attrs.role === 'menuitem'); }
   getBoundingClientRect() { return this.rect; }
+  getClientRects() { return this.isConnected && !this.hidden ? [this.rect] : []; }
   focus() { if (active !== this) { const old = active; active = this; old?.onblur?.(); } }
   click() { this.onclick?.(); ids.popup.onclick?.(); }
 }
-const ids = { popup: new El('div'), 'popup-veil': new El('div') };
+const ids = { popup: new El('div'), 'popup-veil': new El('div'), 'popup-say': new El('div') };
 ids.popup.hidden = ids['popup-veil'].hidden = true;
 const listeners = {};
 let now = 0, timers = [];
@@ -31,7 +32,7 @@ Object.assign(globalThis, {
     addEventListener: (type, fn) => { listeners[type] = fn; },
   },
   addEventListener: (type, fn) => { listeners[type] = fn; },
-  MutationObserver: class { constructor(fn) { this.fn = fn; } observe() { watch = this; } disconnect() { if (watch === this) watch = null; } },
+  MutationObserver: class { constructor(fn) { this.fn = fn; } observe(_, o) { watch = this; this.options = o; } disconnect() { if (watch === this) watch = null; } },
   setTimeout: (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
   clearTimeout: t => { timers = timers.filter(x => x !== t); },
 });
@@ -44,7 +45,7 @@ const menu = ids.popup, veil = ids['popup-veil'];
 const anchor = (rect = { left: 300, top: 100, right: 344, bottom: 144 }) => Object.assign(new El('button'), { rect });
 const rows = () => menu.querySelectorAll();
 const press = (key, over = {}) => {
-  const e = { key, stopped: false, prevented: false, preventDefault() { e.prevented = true; }, stopPropagation() { e.stopped = true; }, ...over };
+  const e = { repeat: false, key, stopped: false, prevented: false, preventDefault() { e.prevented = true; }, stopPropagation() { e.stopped = true; }, ...over };
   listeners.keydown(e);
   return e;
 };
@@ -119,8 +120,86 @@ test('one menu at a time, and it goes with its anchor or a resize', () => {
   b.isConnected = false; watch.fn();
   assert.equal(menu.hidden, true);
   assert.equal(watch, null);
-  open(a, [{ label: 'a' }]); listeners.resize();
+});
+
+test('it goes with an anchor that gets hidden, as the chat’s does', () => {
+  const a = anchor();
+  open(a, [{ label: 'a' }]);
+  assert.deepEqual(watch.options.attributeFilter, ['hidden']);
+  a.hidden = true; watch.fn();
   assert.equal(menu.hidden, true);
+  open(a, [{ label: 'a' }]);
+  assert.equal(menu.hidden, true, 'nor does it open for one');
+});
+
+test('a resize places it again, a phone’s keyboard folds as it opens', () => {
+  const a = anchor();
+  open(a, [{ label: 'a' }]);
+  a.rect = { left: 0, top: 500, right: 344, bottom: 544 };
+  listeners.resize();
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.style['--y'], '548px');
+  a.hidden = true; listeners.resize();
+  assert.equal(menu.hidden, true, 'unless the anchor went with the new size');
+});
+
+test('it goes when what holds the anchor scrolls, not when something else does', () => {
+  const a = anchor();
+  open(a, [{ label: 'a' }]);
+  listeners.scroll({ target: { contains: () => false } });
+  assert.equal(menu.hidden, false);
+  listeners.scroll({ target: { contains: n => n === a } });
+  assert.equal(menu.hidden, true);
+});
+
+test('a held key does its thing once: no reopening, and Escape goes no further', () => {
+  const a = anchor();
+  for (const key of ['Enter', 'Escape']) {
+    open(a, [{ label: 'x' }]);
+    press(key);
+    close();
+    const again = press(key, { repeat: true });
+    assert.ok(again.prevented && again.stopped, key);
+    assert.ok(!press(key).prevented, 'a new press is its own');
+    assert.ok(!press(key, { repeat: true }).prevented, 'and so are its repeats');
+  }
+});
+
+test('a press on the veil keeps the focus, a middle click on a link runs', () => {
+  let runs = 0, kept = false;
+  open(anchor(), [{ label: 'l', href: 'https://example.test/s', run: () => runs++ }]);
+  veil.onmousedown({ preventDefault: () => { kept = true; } });
+  assert.ok(kept);
+  const [link] = rows();
+  link.onauxclick({ button: 2 });
+  assert.equal(runs, 0);
+  link.onauxclick({ button: 1 });
+  assert.equal(runs, 1);
+  assert.equal(menu.hidden, true);
+});
+
+test('the second step is said aloud, and unsaid', () => {
+  const b = new El('button');
+  sure(b, { label: 'End session', confirm: 'End it?', run() {} });
+  b.click();
+  assert.equal(ids['popup-say'].textContent, 'End it?');
+  advance(3000);
+  assert.equal(ids['popup-say'].textContent, '');
+});
+
+test('sure again on an armed button disarms it, and the old 3 s cannot turn one tap into two', () => {
+  let runs = 0;
+  const b = new El('button');
+  const step = confirm => sure(b, { label: 'End session', confirm, run: () => runs++ });
+  step('End it?');
+  b.click(); advance(2000);
+  step('End it, and what still runs?');
+  assert.equal(b.textContent, 'End session');
+  assert.ok(!b.classes.has('armed'));
+  b.click(); advance(1500);
+  assert.equal(b.textContent, 'End it, and what still runs?', 'the old timer is gone');
+  assert.ok(b.classes.has('armed'));
+  assert.equal(runs, 0);
 });
 
 test('labels are text, links are links, and run goes with the link', () => {

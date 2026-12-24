@@ -403,7 +403,9 @@ button, input, select, textarea { font: inherit; }
 #popup .danger { color: var(--danger); }
 #popup [aria-disabled] { opacity: 0.5; cursor: default; background: none; }
 /* The second step, in the menu or on a button of its own (cdashPopup.sure). */
-button.armed:enabled, #popup button.armed { background: var(--danger); border-color: transparent; color: var(--bg); font-weight: 600; }
+/* #popup in the :is() lends both halves an id's weight, over every button's hover. */
+:is(button, #popup button).armed { background: var(--surface); border: 1px solid var(--border-strong); box-shadow: var(--shadow-sm); color: var(--danger); font-weight: 600; }
+#popup button.armed { background: var(--danger); border-color: transparent; box-shadow: none; color: var(--bg); }
 @media (max-width: 899px) {
   .cb-dir-wrap { flex-basis: 100%; }
   .cb-select { flex: 1 1 auto; }
