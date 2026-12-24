@@ -214,6 +214,7 @@
     x.base = httpBase(url);
     const ws = new WebSocket(url);
     x.ws = ws;
+    setTimeout(() => { if (ws.readyState === 0) ws.close(); }, 15000); // an unanswered dial, as in app.js: onclose retries
     let opened = false;
     ws.onopen = () => { opened = true; };
     ws.onmessage = e => {

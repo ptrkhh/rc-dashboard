@@ -10,13 +10,13 @@ test('a fresh state polls every 60 seconds', () => {
   assert.equal(b.delay(s), 60000);
 });
 
-test('failure climbs the ladder 120, 240 and caps at 240', () => {
+test('failure retries after 2 s, then backs off to every 30 s', () => {
+  // A lost connection must come back by itself, sooner than a person reaches for reload.
   let s = b.initial();
-  s = b.next(s, 'fail'); assert.equal(b.delay(s), 120000);
-  s = b.next(s, 'fail'); assert.equal(b.delay(s), 240000);
-  s = b.next(s, 'fail'); assert.equal(b.delay(s), 240000);
-  s = b.next(s, 'fail'); assert.equal(b.delay(s), 240000);
-  s = b.next(s, 'fail'); assert.equal(b.delay(s), 240000);
+  for (const ms of [2000, 5000, 10000, 30000, 30000, 30000]) {
+    s = b.next(s, 'fail');
+    assert.equal(b.delay(s), ms);
+  }
 });
 
 test('success resets to 60 seconds', () => {

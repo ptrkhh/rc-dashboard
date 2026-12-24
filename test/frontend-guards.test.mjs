@@ -693,6 +693,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
   const els = {};
   const $ = sel => (els[sel] ||= makeEl('div'));
   class FakeWS {
+    static CONNECTING = 0;
     static OPEN = 1;
     constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); }
     send(d) { this.sent.push(d); }
@@ -733,7 +734,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     api: async () => ({}),
     ...globals,
   };
-  for (const file of ['term/keys.js', 'browser/view.js']) runInNewContext(readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
+  for (const file of ['transport/backoff.js', 'term/keys.js', 'browser/view.js']) runInNewContext(readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
   runInNewContext(`${region}\nthis.overlay = { openTerm, closeTerm, openBrowser, closeBrowser, isOpen: () => !!browserView, termOpen: () => !!term };`, context);
   const flush = () => new Promise(r => setImmediate(r));
   const live = () => sockets.filter(s => s.readyState === 0 || s.readyState === 1).length;
@@ -1136,7 +1137,7 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
     h.api.openBrowser('cdash-a', 'JOBS');
     await h.flush();
 
-    // A network drop retries once, when the page is next visible.
+    // A network drop retries when the page is next visible.
     const ws = h.sockets.at(-1);
     ws.open();
     ws.serverClose(1006);
@@ -1172,6 +1173,86 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
     h.history.back();
     assert.equal(h.api.isOpen(), false);
     assert.equal(h.live(), 0);
+  }
+});
+
+test('a dropped terminal or browser dials again by itself, never twice at once', async () => {
+  for (const [open, message] of [['openTerm', new ArrayBuffer(1)], ['openBrowser', '{"tabs":[],"active":null}']]) {
+    let now = 0, id = 0;
+    const timers = new Map();
+    const h = overlayHarness({
+      setTimeout: (fn, ms = 0) => { timers.set(++id, { fn, at: now + ms }); return id; },
+      clearTimeout: key => timers.delete(key),
+    });
+    const advance = async ms => {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        now = next[1].at; timers.delete(next[0]); next[1].fn();
+        await h.flush();
+      }
+      now = end;
+    };
+    const fire = async name => { for (const f of h.listeners[name] || []) f(); await h.flush(); };
+    const last = () => h.sockets.at(-1);
+
+    h.api[open]('cdash-a', 'JOBS');
+    await h.flush();
+    last().open();
+    last().recv(message);
+    last().serverClose(1006);
+    await advance(1999);
+    assert.equal(h.sockets.length, 1, open);
+    await advance(1);
+    assert.equal(h.sockets.length, 2, `${open}: no click and no event needed`);
+    last().serverClose(1006); // still down: the wait grows
+    await advance(4999);
+    assert.equal(h.sockets.length, 2);
+    await advance(1);
+    assert.equal(h.sockets.length, 3);
+
+    // The network's return does not wait for the timer, and leaves no second one behind.
+    last().serverClose(1006);
+    await fire('online');
+    assert.equal(h.sockets.length, 4);
+    last().serverClose(1006);
+    await advance(29999);
+    assert.equal(h.sockets.length, 4);
+    await advance(1);
+    assert.equal(h.sockets.length, 5);
+
+    // A dial nobody answers is closed, which hands it back to the retry.
+    await advance(15000);
+    assert.equal(last().readyState, 3, `${open}: an unanswered dial is given up`);
+    last().serverClose(1006);
+
+    // Hidden, nothing dials; shown again, it does at once. Data starts the ladder over.
+    h.doc.hidden = true;
+    await advance(60000);
+    assert.equal(h.sockets.length, 5);
+    h.doc.hidden = false;
+    await fire('doc:visibilitychange');
+    assert.equal(h.sockets.length, 6);
+    last().open();
+    last().recv(message);
+    await advance(15000);
+    assert.equal(last().readyState, 1, 'an answered dial stays');
+    last().serverClose(1006);
+    await advance(2000);
+    assert.equal(h.sockets.length, 7);
+
+    // The agent's own refusal is not the network's: its words stay up, with the button.
+    last().open();
+    last().serverClose(1011, 'no such thing');
+    await advance(120000);
+    assert.equal(h.sockets.length, 7);
+
+    // Closing the overlay ends it.
+    h.history.back();
+    await advance(120000);
+    await fire('online');
+    assert.equal(h.sockets.length, 7);
   }
 });
 
