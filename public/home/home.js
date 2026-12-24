@@ -4,7 +4,7 @@
   const S = g.cdashSessions, H = g.cdashHtml, $ = s => document.querySelector(s);
   // The open tab (a folder, or null for All), the session whose chat is open, and whether the search field is.
   const here = { tab: null, chat: null, find: false };
-  let deps, usual = null, found = null;     // the last answers, each { data, model }: the list, and a search's
+  let deps, usual = null, found = null;     // the last answers, each { data, at, model }: the list, and a search's
   let onScreen = null;                      // the one that is painted: a newer one may wait
   let running = new Set();
   const listed = new Set();                 // every session a list has had
@@ -49,12 +49,12 @@
     running = new Set(data.running.map(s => s.name));
     for (const name of running) listed.add(name);
     found = null;
-    if (!data.query) usual = { data, model: S.build(data, now) };
+    if (!data.query) usual = { data, at: now, model: S.build(data, now) };
     else {
       data = { ...data, running: hits(data.running), pinned: hits(data.pinned), projects: [] };
-      found = { data, model: { ...S.build(data, now), results: true } };
+      found = { data, at: now, model: { ...S.build(data, now), results: true } };
     }
-    if (!onScreen || (data.query || '') !== (onScreen.data.query || '')) wanted = true;
+    if (!onScreen || now - onScreen.at > 90000 || (data.query || '') !== (onScreen.data.query || '')) wanted = true;
     news = true;
     land();
   }
@@ -66,7 +66,7 @@
   let pressed = '';           // 'button' of the mouse or 'key', while it is down
   let until = 0, rest = 0;    // when a scroll, a glide or a tap is over, and when the mouse has lain still long enough
   let spot = '', timer;       // where the mouse was
-  let news = false, wanted = false;  // an update waits; it is the first, or the answer to a search: no mouse holds those up
+  let news = false, wanted = false;  // an update waits; it is the first, the answer to a search, or takes the place of an old list: no mouse holds those up
   const end = () => wanted ? until : Math.max(until, rest);
   const moving = () => pressed || [...fingers].some(e => e.isConnected) || performance.now() < end();
   const hold = ms => { until = Math.max(until, performance.now() + ms); };
@@ -175,7 +175,7 @@
       const needed = S.edges(dots, view), pointers = [...$('#edges').querySelectorAll('[data-edge]')];
       for (const b of pointers) {
         const side = b.dataset.edge;
-        if (!needed[side] && b === document.activeElement) reach(openTab());
+        if (!needed[side] && b === document.activeElement) reach(tabs().find(t => t.dataset.project === hidden[side]?.dir) ?? openTab());
         b.hidden = !needed[side];
         view[side] += side === 'left' ? b.offsetWidth : -b.offsetWidth;
       }
@@ -292,7 +292,7 @@
   /* ---------- Taps ---------- */
   function tapped(e) {
     const at = e.target.closest('[data-key]');
-    if (!at) return;
+    if (!at || e.detail > 1) return;  // the first click of two may have moved the page
     const { chat, term, claude, web, project, more } = at.dataset;
     if (chat !== undefined) go({ chat });
     else if (term !== undefined) {
@@ -326,7 +326,7 @@
     new ResizeObserver(point).observe($('.tabs-wrap'));
     // A release can go unseen, under a menu or outside the window. The next move tells: 5 is the main and the middle button.
     for (const type of ['pointerup', 'pointercancel', 'pointermove']) addEventListener(type, e => { if (!(e.buttons & 5)) released('button'); }, { passive: true });
-    addEventListener('keyup', e => { if (e.key === ' ') released('key'); }, { capture: true });
+    addEventListener('keyup', () => released('key'), { capture: true });  // any: a modifier pressed since gives Space another name
     addEventListener('keydown', () => $('.app').classList.remove('no-ring'), { capture: true });
     for (const type of ['blur', 'visibilitychange']) addEventListener(type, letGo);
     $('#chat-close').addEventListener('click', () => go({ chat: null }));

@@ -558,11 +558,35 @@ test('the answer to a search does not wait for the mouse, but for a finger', () 
   p.pass(100);
   assert.deepEqual(rowsOf(p), ['checkout']);
 });
+test('a list older than 90 s does not wait for the mouse: the user comes back to the page with a hand on it', () => {
+  const p = open();
+  p.home.update(used(PROJECTS));
+  p.pass(90000);
+  mouse(p.list, 'pointermove');
+  p.home.update(NEWS);
+  assert.deepEqual(tabsOf(p), PROJECTS, 'not older yet');
+  p.pass(1);
+  p.home.update(NEWS);
+  assert.deepEqual(tabsOf(p), NEWS_ORDER);
+  mouse(p.list, 'pointermove');
+  p.home.update(used(PROJECTS));
+  assert.deepEqual(tabsOf(p), NEWS_ORDER, 'and this one is new');
+});
 test('the first list does not wait for a mouse that moves over the empty page', () => {
   const p = open();
   mouse(p.list, 'pointermove');
   p.home.update(listOf([run('guest', 'storefront')]));
   assert.deepEqual(rowsOf(p), ['guest']);
+});
+test('the second click of two does nothing, two clicks beside each other are two', () => {
+  const p = open(), click = (attr, detail) => p.list.querySelector(`[${attr}]`).dispatch('click', { detail });
+  p.home.update(usual());
+  click('data-project="/proj/storefront"', 1); click('data-chat="checkout"', 2);
+  assert.deepEqual(p.where(), at('storefront'), 'the page had turned under it');
+  p.$('#tabs').querySelector('[data-all]').dispatch('click', { detail: 1 }); p.$('#tabs').querySelector('[data-project="/proj/api-gateway"]').dispatch('click', { detail: 1 });
+  assert.deepEqual(p.where(), at('api-gateway'));
+  click('data-chat="limits"', 0);
+  assert.deepEqual(p.where(), at('api-gateway', 'limits'), 'a key');
 });
 test('a click paints what it does, and leaves the update that waits for later', () => {
   const p = open();
@@ -607,6 +631,7 @@ test('nothing is painted under a finger, a button, Space, a moving mouse or a sc
     ['the middle button', p => { mouse(p.list, 'pointerdown', { button: 1, buttons: 4 }); mouse(p.doc.body, 'pointermove', { buttons: 4 }); }, p => mouse(p.doc.body, 'pointerup', { button: 1 })],
     ['Space', p => p.find('data-chat="s-infra"').dispatch('keydown', { key: ' ' }), p => p.doc.body.dispatch('keyup', { key: ' ' })],
     ['a mouse', p => mouse(p.list, 'pointermove'), () => {}, 4900],
+    ['Space with a modifier pressed since, which gives it another name', p => p.find('data-chat="s-infra"').dispatch('keydown', { key: ' ' }), p => p.doc.body.dispatch('keyup', { key: '\u00a0' })],
     ['the list scrolls', p => p.list.dispatch('scroll'), () => {}, 150],
     ['the tabs scroll', p => p.$('.tabs-wrap').dispatch('scroll'), () => {}, 150],
   ]) {

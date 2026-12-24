@@ -388,7 +388,8 @@ async function details() {
   await phone.locator('#find-open').click();
   assert.equal(await phone.locator('#search').evaluate(e => getComputedStyle(e).fontSize), '16px', 'iOS zooms into a smaller field');
   await phone.locator('#search-clear').click();
-  assert.ok(await phone.locator('#tabs button').first().evaluate(e => e.getBoundingClientRect().top - e.parentElement.getBoundingClientRect().top) >= 4, 'room for the focus ring');
+  const above = await phone.locator('#tabs button').first().evaluate(e => e.getBoundingClientRect().top - e.closest('.tabs-wrap').getBoundingClientRect().top);
+  assert.ok(above >= 4, `the focus ring is cut off: ${above} px above the tab`);
   await row(phone, 'storefront-checkout-v2').click();
   const { width, height } = await phone.locator('#chat-close').boundingBox();
   assert.ok(width >= 44 && height >= 44, `the × is ${width} × ${height}`);
@@ -511,13 +512,21 @@ async function arrows() {
   await rested(page);
   await news(page, many(MANY.toReversed()));
   await until(async () => (await names(page))[0], MANY.at(-1), 'the update');
-  await until(() => page.evaluate(() => document.querySelector('#tabs').getAnimations({ subtree: true }).length), 0, 'the others slide past it');
+  const slid = what => until(() => page.evaluate(() => document.querySelector('#tabs').getAnimations({ subtree: true }).length), 0, what);
+  await slid('the others slide past it');
   assert.deepEqual(await page.evaluate(() => { const b = document.activeElement, r = b.querySelector('span').getBoundingClientRect(); return [b.dataset.project, ...[r.left + 1, r.right - 1].map(x => b.contains(document.elementFromPoint(x, r.top + 5)))]; }), [`/proj/${MANY[4]}`, true, true], 'the tab with the ring stays in sight');
 
-  await page.locator('[data-edge="right"]').focus();
-  await news(page, many(MANY, {}));
-  await until(() => page.locator('[data-edge="right"]').isVisible(), false, 'nobody waits');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'all', 'a pointer that goes gives the focus to the open tab');
+  for (const stays of [true, false]) {
+    await news(page, many());
+    await until(() => page.locator('[data-edge="right"]').isVisible(), true, 'some wait');
+    await slid('the tabs are in their places');
+    await rested(page);
+    const { right } = (await waiting(page)).nearest;
+    await page.locator('[data-edge="right"]').focus();
+    await news(page, many(MANY.filter(name => stays || name !== right), {}));
+    await until(() => page.locator('[data-edge="right"]').isVisible(), false, 'nobody waits');
+    assert.equal(await focused(), stays ? right : 'All', 'a pointer that goes gives the focus to the tab it pointed at, or to the open one');
+  }
 
   const row = page.locator('#home .h-row').nth(3), session = await row.getAttribute('data-chat');
   await row.focus();
@@ -643,6 +652,24 @@ async function pointedAt() {
   }));
 }
 
+/* The first click of two turns the page. The second must not open what is there now. */
+async function twice() {
+  const page = await open(1280), phone = await open(390), where = p => p.evaluate(() => { const { tab, chat } = window.cdashHome.where(); return `${tab} ${chat}`; });
+  for (const [on, want] of [['[data-chat="api-gateway-missing-binaries"]', 'null api-gateway-missing-binaries'], ['.h-project [data-project="/proj/storefront"]', '/proj/storefront null'], ['.h-quiet', '/proj/docs-site null']]) {
+    await page.locator(`#home ${on}`).first().dblclick();
+    assert.equal(await where(page), want, `two clicks on ${on}`);
+    await page.goBack();
+    await until(() => where(page), 'null null', 'Back');
+  }
+  const cdp = await phone.context().newCDPSession(phone);
+  for (const name of ['storefront', 'All']) {
+    const { x, y } = await tab(phone, name).boundingBox();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 20, y: y + 20 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    assert.match(await chosen(phone), new RegExp(`^${name}`), 'two quick taps on two tabs are two');
+  }
+}
+
 /* Tabs differ in width: the open one stays where it is while the others change places, unless the user scrolled away. */
 async function still(width) {
   const page = await open(width, { data: many() }), left = name => tab(page, name).evaluate(b => b.getBoundingClientRect().left);
@@ -729,6 +756,7 @@ const checks = [
   ['updates wait for a finger that scrolls or taps', finger],
   ['updates wait 5 s for a mouse, or until it leaves', resting],
   ['a click opens what the resting mouse pointed at', pointedAt],
+  ['a double click opens one thing', twice],
   ...[320, 390].map(width => [`the open tab stays where it is at ${width} px`, () => still(width)]),
   ['a session that ends closes its chat; the arcs turn in step', changes],
   ['search, new session, logs, servers', tools],
