@@ -15,7 +15,7 @@ const landingSrc = read('../crates/relay/page/landing.js');
 const demoStateSrc = read('../crates/relay/page/demo-state.js');
 const demoSrc = read('../crates/relay/page/demo.js');
 const demoCss = read('../crates/relay/page/demo.css');
-const dashCss = read('../public/style.css'); // the demo's /dash.css
+const dashCss = read('../crates/relay/page/dash.css'); // the demo's /dash.css
 const workflow = read('../.github/workflows/native-desktop.yml');
 
 await import('../crates/relay/page/boot.js');

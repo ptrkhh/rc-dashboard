@@ -4,8 +4,9 @@
    - Type: every font-size is a --fs-* step (markdown inside chat is em-based).
    - Controls: one button (.btn) in four looks, three heights (--h-*).
    - Shape: rectangles (--r-*) for anything you operate; pills only for status.
-   - Colour: the accent marks the primary action, focus and selection. Meters
-     and metadata stay neutral until something needs attention. */
+   - Colour: orange means the user, and nothing else is orange. Actions, focus,
+     selection and links take the text colour; meters and metadata stay neutral
+     until something needs attention. */
 
 @font-face {
   font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap;
@@ -15,7 +16,6 @@
 /* ---------- Design tokens ---------- */
 :root {
   --font-ui: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-serif: ui-serif, Georgia, "Times New Roman", serif; /* the wordmark only */
   --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
 
   --fs-xs: 11px;
@@ -31,8 +31,8 @@
   --h-lg: 44px;
 
   --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
+  --r-md: 11px;
+  --r-lg: 16px;
   --r-pill: 999px;
 
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
@@ -41,36 +41,44 @@
   --ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
   --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
 
-  /* Light theme (claude.ai light — warm "oat" canvas, clay accent) */
+  /* Light theme: warm "oat" canvas, orange only for the user */
   --bg: #f2f0e9;
-  --surface: #ffffff;
-  --surface-2: #faf9f5;
+  --surface: #ffffff;       /* raised: selected row, field */
+  --surface-2: #e9e6db;     /* title line, main screen on desktop */
   --surface-hover: #f4f2ec;
   --fill-hover: rgba(28, 26, 23, 0.06);
-  --selection: color-mix(in srgb, var(--accent) 30%, transparent);
-  --border: #e7e4d8;
+  --selection: color-mix(in srgb, var(--text) 22%, transparent);
+  --border: #ddd8c9;
   --border-strong: #d9d5c6;
 
   --text: #1f1e1d;
-  --text-muted: #6f6d64;  /* anything meant to be read */
+  --text-muted: #66645b;  /* anything meant to be read */
   --text-faint: #85827a;  /* placeholders, separators, idle icons */
 
-  --accent: #d97757;        /* the brand clay: rings, borders, icons */
-  --accent-solid: #ba5a38;  /* behind white text (4.5:1) */
-  --accent-solid-hover: #a84c2d;
-  --accent-text: #ae5030;   /* as text on the canvas (4.5:1) */
-  --accent-contrast: #ffffff;
-  --accent-weak: #f7e8e1;
-  --accent-ring: color-mix(in srgb, var(--accent) 32%, transparent);
+  --you: #ad4823;         /* "needs you": the label */
+  --you-fill: #bd5029;    /* mark and button */
+  --you-on: #ffffff;      /* text on --you-fill */
+  --wash: #f4d5c5;
+  --you-ink: #863617;     /* text on --wash */
+  --work: #4f6a36;
+  --mine: #e6e2d5;        /* own message */
+
+  --accent: var(--text);
+  --accent-solid: var(--text);
+  --accent-solid-hover: color-mix(in srgb, var(--text) 86%, var(--bg));
+  --accent-text: var(--text);
+  --accent-contrast: var(--bg);
+  --accent-weak: var(--mine);
+  --accent-ring: color-mix(in srgb, var(--text) 22%, transparent);
 
   --ok: #6d8a4f;
-  --ok-text: #55713a;
+  --ok-text: var(--work);
   --ok-weak: #eaefe0;
   --warn: #bd8b2f;
-  --warn-text: #8a6110;
+  --warn-text: #7a560e;
   --warn-weak: #f5ecd7;
-  --danger: #bd5445;
-  --danger-weak: #f6e3df;
+  --danger: #a81f3d;
+  --danger-weak: #f7e1e5;
   --info: #5a86b3;
 
   --shadow-sm: 0 1px 2px rgba(28, 26, 23, 0.05);
@@ -80,38 +88,46 @@
   color-scheme: light;
 }
 
-/* Dark theme (claude.ai dark — warm charcoal, never pure black). The terminal
+/* Dark theme (warm charcoal, never pure black). The terminal
    and browser overlays are dark in either theme, so they take the same set. */
 :root[data-theme="dark"], .term {
   --bg: #1a1917;
-  --surface: #262523;
-  --surface-2: #201f1d;
+  --surface: #262522;
+  --surface-2: #141312;
   --surface-hover: #302e2b;
   --fill-hover: rgba(255, 255, 255, 0.07);
-  --selection: color-mix(in srgb, var(--accent) 55%, transparent);
-  --border: #383632;
+  --selection: color-mix(in srgb, var(--text) 22%, transparent);
+  --border: #33312d;
   --border-strong: #47443f;
 
   --text: #f4f2ec;
-  --text-muted: #b0aea5;
-  --text-faint: #83817a;
+  --text-muted: #aaa79d;
+  --text-faint: #7f7c74;
 
-  --accent: #d97757;
-  --accent-solid: #d97757;
-  --accent-solid-hover: #e08a6c;
-  --accent-text: #e08a6c;
-  --accent-contrast: #1a1917;
-  --accent-weak: #3a2a22;
-  --accent-ring: color-mix(in srgb, var(--accent) 40%, transparent);
+  --you: #ee8a66;
+  --you-fill: #e27d58;
+  --you-on: #1a1310;
+  --wash: #382319;
+  --you-ink: #f6bfa8;
+  --work: #9dba78;
+  --mine: #2f2d2a;
+
+  --accent: var(--text);
+  --accent-solid: var(--text);
+  --accent-solid-hover: color-mix(in srgb, var(--text) 86%, var(--bg));
+  --accent-text: var(--text);
+  --accent-contrast: var(--bg);
+  --accent-weak: var(--mine);
+  --accent-ring: color-mix(in srgb, var(--text) 22%, transparent);
 
   --ok: #94b06f;
-  --ok-text: #94b06f;
+  --ok-text: var(--work);
   --ok-weak: #2b3320;
   --warn: #d1a44a;
   --warn-text: #d1a44a;
   --warn-weak: #38301c;
-  --danger: #d97a6b;
-  --danger-weak: #3a2422;
+  --danger: #f58a9c;
+  --danger-weak: #3a2127;
   --info: #82abd6;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
@@ -180,12 +196,15 @@ button, input, select, textarea { font: inherit; }
 :is(.btn, .action, .chat-bar-btn) svg { width: 16px; height: 16px; flex: none; }
 
 /* Primary: one per view or card. */
-.btn-primary, .action.primary, .chat-card-actions button:first-child, .chat-rewind-actions .chat-rewind-go {
+.btn-primary, .action.primary, .chat-rewind-actions .chat-rewind-go {
   background: var(--accent-solid); border-color: transparent; color: var(--accent-contrast);
 }
 :where(html:not(.touch)) :is(.btn-primary, .action.primary):hover,
-:where(html:not(.touch)) .chat-card-actions button:first-child:hover,
 :where(html:not(.touch)) .chat-rewind-actions .chat-rewind-go:hover { background: var(--accent-solid-hover); }
+/* Orange: only on a card that waits for the user. */
+.btn-you, .chat-card-actions button:first-child { background: var(--you-fill); border-color: transparent; color: var(--you-on); }
+:where(html:not(.touch)) .btn-you:hover,
+:where(html:not(.touch)) .chat-card-actions button:first-child:hover { background: color-mix(in srgb, var(--you-fill) 90%, var(--text)); }
 /* Quiet: no box until hovered. Toolbars and the icon actions on a card. */
 .btn-quiet, .action.ghost, .action.pin, .action.danger, .icon-btn, .chat-bar .chat-bar-btn {
   background: transparent; border-color: transparent; color: var(--text-muted);
@@ -205,14 +224,14 @@ button, input, select, textarea { font: inherit; }
   --press: color-mix(in srgb, currentColor 12%, transparent);
   background-image: linear-gradient(var(--press), var(--press));
 }
-/* Stop: the opposite of the canvas, so it cannot be mistaken for Send. */
+/* Stop: the opposite of the canvas. */
 .btn-inverse, .chat-go.stop { background: var(--text); border-color: transparent; color: var(--bg); }
 :where(html:not(.touch)) .btn-inverse:hover,
 :where(html:not(.touch)) .chat-go.stop:hover { background: var(--text); border-color: transparent; color: var(--bg); }
 .btn-danger, .action.danger { color: var(--danger); }
 :where(html:not(.touch)) :is(.btn-danger, .action.danger):hover { background: var(--danger-weak); }
 /* "Sure?" fits the icon's footprint: arming must not push the row onto a second line. */
-.action.danger[data-arm="1"] { font-size: var(--fs-xs); background: var(--danger); color: #fff; }
+.action.danger[data-arm="1"] { font-size: var(--fs-xs); background: var(--danger); color: var(--bg); }
 .actions .action.danger[data-arm="1"] { padding: 0 8px; }
 /* A long press on it arms the permanent delete: no text selection or callout. */
 .action[data-forever] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -245,7 +264,7 @@ button, input, select, textarea { font: inherit; }
 :root[data-theme="dark"] .brand-mark .brand-light { display: none; }
 :root[data-theme="dark"] .brand-mark .brand-dark { display: block; }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
-.brand-name { font: 600 var(--fs-2xl)/1.15 var(--font-serif); letter-spacing: -0.01em; }
+.brand-name { font: 600 var(--fs-2xl)/1.15 var(--font-ui); letter-spacing: -0.01em; }
 .brand-sub { font-size: var(--fs-sm); line-height: 1.35; color: var(--text-muted); }
 .topbar-actions { display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: -8px; position: relative; }
 
@@ -545,6 +564,7 @@ body:has(#health.bad) #running:empty::before {
   .actions-one .actions-row:has([data-browser]) [data-chat] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .action.pin[aria-pressed="true"] { color: var(--accent-text); }
+.action.pin[aria-pressed="true"] svg { fill: currentColor; } /* a shape, not just a shade */
 .actions .action.pending {
   flex: 1 1 0; min-width: 0; padding: 0; border-color: transparent; background: transparent; cursor: default;
   justify-content: flex-start; text-align: left;
@@ -823,7 +843,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
    padding does the centring so rows need no wrapper. Spacing steps: 4, 8,
    12, 16, 24. */
 .chat {
-  --chat-measure: 46rem;
+  --chat-measure: 720px;
   --chat-pad: max(16px, calc((100% - var(--chat-measure)) / 2));
   position: fixed; inset: 0; z-index: 40;
   display: flex; flex-direction: column;
@@ -925,7 +945,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-text th { background: var(--surface-2); font-weight: 600; }
 .chat-text blockquote { padding-left: 14px; border-left: 3px solid var(--border-strong); color: var(--text-muted); }
 .chat-text hr { border: 0; border-top: 1px solid var(--border); }
-.chat-text a { color: var(--accent-text); text-underline-offset: 2px; }
+.chat-text a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
 /* Text still arriving ends in a caret. */
 .chat-text.streaming > :last-child:not(.chat-code)::after, .chat-text.streaming > .chat-code:last-child > pre::after {
   content: ''; display: inline-block; width: 0.5em; height: 1em; margin-left: 2px; vertical-align: -0.12em;
@@ -950,7 +970,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-tool.running { color: var(--text); }
 .chat-spinner {
   flex: none; width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  border: 2px solid var(--border-strong); border-top-color: var(--work);
   animation: chat-spin 0.8s linear infinite;
 }
 @keyframes chat-spin { to { transform: rotate(360deg); } }
@@ -1016,6 +1036,8 @@ label.chat-card-opt input { accent-color: var(--accent-solid); }
 label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-card-opt[aria-pressed="true"], .chat-card-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-weak); }
 .chat-card-desc { display: block; margin-top: 2px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-muted); }
+.chat-cards .chat-card-opt[aria-pressed="true"] { background: var(--you-fill); border-color: transparent; color: var(--you-on); }
+.chat-cards .chat-card-opt[aria-pressed="true"] .chat-card-desc { color: inherit; }
 .chat-card-other { min-width: 0; flex: 1; min-height: var(--h-md); padding: 0 12px; font: inherit; }
 .chat-card-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 /* A narrow card: the note gets its own row, above the two answers. */
@@ -1159,7 +1181,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-aside-out { display: flex; flex-direction: column; gap: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-spinner { animation: none; border-color: var(--accent); }
+  .chat-spinner { animation: none; border-color: var(--work); }
   .chat-text.streaming > :last-child:not(.chat-code)::after, .chat-text.streaming > .chat-code:last-child > pre::after { animation: none; }
 }
 
