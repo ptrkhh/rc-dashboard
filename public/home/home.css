@@ -28,8 +28,10 @@
 
 /* On a phone the tabs and the search field have a line of their own. */
 .tabs-wrap, #find { order: 1; flex: 1 0 100%; min-width: 0; }
-.tabs-wrap { position: relative; }
-#tabs { display: flex; gap: 3px; margin-top: -2px; padding: 4px 14px 9px; overflow-x: auto; scrollbar-width: none; }
+/* The pointers lie over the tabs, and scroll them when a swipe starts there. */
+.tabs-wrap { position: relative; display: grid; overflow-x: auto; scrollbar-width: none; }
+#tabs, #edges button { grid-area: 1 / 1; }
+#tabs { display: flex; gap: 3px; margin-top: -2px; padding: 4px 14px 9px; }
 #tabs button {
   flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 13px;
   font-weight: 560; color: var(--text-muted); background: none; border: 0; border-radius: var(--r-md); cursor: pointer;
@@ -41,13 +43,13 @@
   font-size: 12px; font-weight: 650; background: var(--you-fill); color: var(--you-on);
 }
 /* A pointer at either end of the tabs. A dot counts as hidden behind its box, which reaches halfway into the fade. */
-#edges { --under: var(--bg); position: absolute; inset: 2px 0 9px; pointer-events: none; }
+#edges { --under: var(--bg); display: contents; }
 #edges button {
-  position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; justify-content: flex-end; width: 72px; padding: 0 12px;
-  background: none; border: 0; border-radius: var(--r-md); outline-offset: -2px; isolation: isolate; pointer-events: auto; cursor: pointer;
+  position: sticky; right: 0; justify-self: end; display: flex; align-items: center; justify-content: flex-end; width: 72px; height: 44px; margin-top: 2px; padding: 0 12px;
+  background: none; border: 0; border-radius: var(--r-md); outline-offset: -2px; isolation: isolate; cursor: pointer;
 }
 #edges button::before { content: ""; position: absolute; inset: -4px 0 -4px -16px; z-index: -1; background: linear-gradient(90deg, transparent, var(--under) 32px); pointer-events: none; }
-#edges button[data-edge="left"] { inset: 0 auto 0 0; justify-content: flex-start; }
+#edges button[data-edge="left"] { left: 0; justify-self: start; justify-content: flex-start; }
 #edges button[data-edge="left"]::before { inset: -4px -16px -4px 0; background: linear-gradient(270deg, transparent, var(--under) 32px); }
 #edges [data-edge="left"] svg { rotate: 180deg; }
 #edges span { display: flex; align-items: center; gap: 3px; height: 28px; padding: 0 9px; border-radius: 14px; font-size: 13px; font-weight: 650; color: var(--you-on); background: var(--you-fill); pointer-events: none; }
@@ -187,8 +189,10 @@ html.touch .no-ring :focus-visible { outline: none; }
   .topbar-actions { margin-left: auto; }
   .topbar { grid-column: 1 / -1; flex-wrap: nowrap; height: var(--head); position: relative; z-index: 45; }  /* its menu lies over the chat */
   .tabs-wrap, #find { order: 0; flex: 1 1 0; margin: 0 10px; padding: 0; }
-  #tabs { margin: 0 -4px; padding: 4px; }
-  #edges { --under: var(--surface-2); inset: 4px -4px; }
+  .tabs-wrap { margin: 0 6px; }
+  #tabs { margin: 0; padding: 4px; }
+  #edges { --under: var(--surface-2); }
+  #edges button { margin-top: 4px; }
   #find { max-width: 640px; }
   #search-clear { top: 0; right: 0; }
   .chat { left: var(--left); top: var(--head); height: auto; padding-left: 0; }

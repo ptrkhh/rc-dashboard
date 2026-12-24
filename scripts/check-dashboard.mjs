@@ -167,14 +167,14 @@ const names = page => page.locator('#tabs [data-project]').evaluateAll(all => al
 const waiting = page => page.evaluate(waits => {
   const seen = dot => { const r = dot.getBoundingClientRect(), x = (r.left + r.right) / 2; return x > 0 && x < innerWidth && dot.closest('button').contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)); };
   const all = [...document.querySelectorAll('#tabs .h-dot')], name = dot => dot.closest('button').dataset.project.slice(6), dots = all.filter(seen).map(name);
-  const { left, width } = document.querySelector('#tabs').getBoundingClientRect(), onLeft = dot => dot.getBoundingClientRect().left < left + width / 2, unseen = all.filter(dot => !seen(dot));
+  const { left, width } = document.querySelector('.tabs-wrap').getBoundingClientRect(), onLeft = dot => dot.getBoundingClientRect().left < left + width / 2, unseen = all.filter(dot => !seen(dot));
   const nearest = { left: unseen.filter(onLeft).map(name).at(-1), right: unseen.filter(dot => !onLeft(dot)).map(name)[0] };
   const pointer = side => { const b = document.querySelector(`[data-edge="${side}"]`); return b?.checkVisibility() ? Number(b.innerText) : 0; };
   return { all: Number(document.querySelector('#tabs .h-count').innerText), dots, seen: dots.reduce((n, name) => n + waits[name], 0), left: pointer('left'), right: pointer('right'), nearest };
 }, WAIT);
 // Resolves with the place of the tabs when they have stood still for some frames: few after a jump, more where a smooth scroll may start.
 const rested = (page, frames = 8) => page.evaluate(frames => new Promise(done => {
-  const tabs = document.querySelector('#tabs');
+  const tabs = document.querySelector('.tabs-wrap');
   let at, same = 0;
   requestAnimationFrame(function look() { same = tabs.scrollLeft === at ? same + 1 : 0; at = tabs.scrollLeft; if (same >= frames) done(at); else requestAnimationFrame(look); });
 }), frames);
@@ -423,7 +423,7 @@ async function details() {
 
 /* 14 projects do not fit: who waits out of sight is counted at the edge, and a tap there goes to the nearest. */
 async function pointers(width) {
-  const page = await open(width, { data: many() }), strip = page.locator('#tabs'), pointer = side => page.locator(`[data-edge="${side}"]`);
+  const page = await open(width, { data: many() }), strip = page.locator('.tabs-wrap'), pointer = side => page.locator(`[data-edge="${side}"]`);
   const adds = async what => { const w = await waiting(page); assert.equal(w.left + w.seen + w.right, w.all, `${what}: ${JSON.stringify(w)}`); return w; };
   await until(async () => (await adds('at the start')).right > 0, true, 'some wait on the right');
   assert.equal((await waiting(page)).left, 0);
@@ -466,14 +466,15 @@ async function middle(width) {
   const centred = async what => {
     await rested(page);
     const { off, atEnd, clear } = await selected.evaluate(b => {
-      const tabs = b.parentElement, t = tabs.getBoundingClientRect(), r = b.getBoundingClientRect(), name = b.querySelector('span').getBoundingClientRect();
+      const tabs = b.closest('.tabs-wrap'), t = tabs.getBoundingClientRect(), r = b.getBoundingClientRect(), name = b.querySelector('span').getBoundingClientRect();
       const hits = [name.left + 1, name.right - 1].map(x => b.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)));
       return { off: Math.abs((r.left + r.right - t.left - t.right) / 2), atEnd: tabs.scrollLeft <= 0 || tabs.scrollLeft >= tabs.scrollWidth - tabs.clientWidth - 1, clear: hits.every(Boolean) };
     });
     assert.ok((off <= 1 || atEnd) && clear, `${what}: ${off} px beside the middle, ${clear ? 'clear' : 'covered'}`);
   };
   await page.locator('#tabs [data-project="/proj/docs-site"]').evaluate(b => b.click());
-  await centred('from the tabs');
+  await page.evaluate(() => new Promise(requestAnimationFrame).then(() => window.cdashHome.update()));
+  await centred('from the tabs, and painted again on its way');
   await page.goBack();
   await centred('All');
   for (const name of ['old-website', 'a-name-too-long-for-its-tab', 'api-gateway']) {
@@ -483,11 +484,11 @@ async function middle(width) {
   }
   await page.locator('#home .h-project [data-project="/proj/old-website"]').click();
   await rested(page);
-  await page.locator('#tabs').evaluate(e => e.scrollTo({ left: 0, behavior: 'instant' }));
+  await page.locator('.tabs-wrap').evaluate(e => e.scrollTo({ left: 0, behavior: 'instant' }));
   await page.mouse.move(5, 5);
   await news(page, many(MANY.toReversed()));
   await until(async () => (await names(page))[0], MANY.at(-1), 'the new order');
-  assert.equal(await page.locator('#tabs').evaluate(e => e.scrollLeft), 0, 'a repaint leaves it where the user put it');
+  assert.equal(await page.locator('.tabs-wrap').evaluate(e => e.scrollLeft), 0, 'a repaint leaves it where the user put it');
 }
 
 async function arrows() {
@@ -503,6 +504,28 @@ async function arrows() {
   await page.keyboard.press('Enter');
   await until(() => chosen(page), MANY.at(-2), 'Enter opens it');
   assert.equal(await focused(), MANY.at(-2));
+
+  await page.goBack();
+  await page.locator('#tabs [data-all]').focus();
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
+  await rested(page);
+  await news(page, many(MANY.toReversed()));
+  await until(async () => (await names(page))[0], MANY.at(-1), 'the update');
+  await until(() => page.evaluate(() => document.querySelector('#tabs').getAnimations({ subtree: true }).length), 0, 'the others slide past it');
+  assert.deepEqual(await page.evaluate(() => { const b = document.activeElement, r = b.querySelector('span').getBoundingClientRect(); return [b.dataset.project, ...[r.left + 1, r.right - 1].map(x => b.contains(document.elementFromPoint(x, r.top + 5)))]; }), [`/proj/${MANY[4]}`, true, true], 'the tab with the ring stays in sight');
+
+  await page.locator('[data-edge="right"]').focus();
+  await news(page, many(MANY, {}));
+  await until(() => page.locator('[data-edge="right"]').isVisible(), false, 'nobody waits');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'all', 'a pointer that goes gives the focus to the open tab');
+
+  const row = page.locator('#home .h-row').nth(3), session = await row.getAttribute('data-chat');
+  await row.focus();
+  await page.keyboard.down('Space');
+  await news(page, many(MANY.toReversed()));
+  await page.keyboard.up('Space');
+  await page.locator('#chat').waitFor();
+  assert.equal(await page.evaluate(() => window.cdashHome.where().chat), session, 'Space opens the row it was pressed on');
 }
 
 /* Tabs slide to a new place in 260 ms. With reduced motion everything is there at once. */
@@ -520,7 +543,7 @@ async function motion() {
   await news(calm, many(moved));
   assert.deepEqual([await sliding(calm), await names(calm)], [[], moved], 'reduced motion');
   await calm.locator('[data-edge="right"]').click();
-  const at = await calm.locator('#tabs').evaluate(e => e.scrollLeft);
+  const at = await calm.locator('.tabs-wrap').evaluate(e => e.scrollLeft);
   assert.ok(at > 0 && await rested(calm) === at, 'and no smooth scroll');
 }
 
@@ -528,7 +551,7 @@ async function motion() {
 async function finger() {
   const page = await open(390, { data: many() }), cdp = await page.context().newCDPSession(page), moved = [...MANY.slice(5), ...MANY.slice(0, 5)];
   const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
-  const left = () => page.locator('#tabs').evaluate(e => Math.round(e.scrollLeft)), y = await page.locator('#tabs').boundingBox().then(b => b.y + 24);
+  const left = () => page.locator('.tabs-wrap').evaluate(e => Math.round(e.scrollLeft)), y = await page.locator('.tabs-wrap').boundingBox().then(b => b.y + 24);
   await touch('touchStart', 220, y);
   for (let x = 210; x > 60; x -= 10) {
     await touch('touchMove', x, y);
@@ -541,7 +564,14 @@ async function finger() {
   await until(async () => (await names(page)).join(), moved.join(), 'the order catches up by itself');
   assert.ok(await left() >= held, 'the tabs stay where the finger left them');
 
-  const row = page.locator('#home .h-row').first(), box = await row.boundingBox(), session = await row.getAttribute('data-chat');
+  const edge = await page.locator('[data-edge="right"]').boundingBox(), from = await left(), sessions = page.locator('#home .h-row');
+  await touch('touchStart', edge.x + 36, y);
+  for (let x = edge.x + 26; x > 150; x -= 10) await touch('touchMove', x, y);
+  await touch('touchEnd');
+  assert.ok(await rested(page) > from + 100, `a swipe that starts on a pointer scrolls too: from ${from} to ${await left()}`);
+  assert.equal(await chosen(page), 'All\n9', 'and is no tap');
+
+  const row = sessions.first(), box = await row.boundingBox(), session = await row.getAttribute('data-chat');
   await touch('touchStart', box.x + 60, box.y + 20);
   await news(page, many());
   assert.equal(await row.getAttribute('data-chat'), session, 'nothing is painted under the finger');
@@ -566,22 +596,66 @@ async function finger() {
   await until(async () => (await ring()).join(), ',none', 'nor on the button of the search');
 }
 
-/* The mouse: what it rests on keeps its place. */
+/* The mouse: nothing changes until it has moved nowhere on the page for 5 s, or has left. */
 async function resting() {
-  const page = await open(1280, { data: many() }), moved = MANY.toReversed();
-  for (const part of ['#tabs', '#home']) {
-    await news(page, many());
-    await until(async () => (await names(page)).join(), MANY.join(), 'the usual order');
-    const { x, y } = await page.locator(part).boundingBox();
+  await Promise.all(['.tabs-wrap', '#home'].map(async part => {
+    const page = await open(1280, { data: many() }), moved = MANY.toReversed(), { x, y } = await page.locator(part).boundingBox(), number = () => page.locator('#tabs .h-count').innerText();
     await page.mouse.move(x + 200, y + 20);
+    const start = Date.now();
     await news(page, many(moved, { ...WAIT, playground: 1 }));
-    assert.equal(await page.locator('#tabs .h-count').innerText(), '9', `${part}: nothing while it moves`);
-    await until(() => page.locator('#tabs .h-count').innerText(), '10', `${part}: then the update`);
-    assert.deepEqual(await names(page), MANY, `${part}: in the old order`);
-    await page.mouse.move(5, 5);
-    await until(async () => (await names(page)).join(), moved.join(), `${part}: the mouse has left`);
+    assert.deepEqual([await number(), await names(page)], ['9', MANY], `${part}: nothing yet`);
+    await until(number, '10', `${part}: then the update`);
+    const took = Date.now() - start;
+    assert.ok(took > 4500, `${part}: after ${took} ms`);
+    assert.deepEqual(await names(page), moved, `${part}: and the order with it`);
+    await page.mouse.move(x + 210, y + 20);
+    await news(page, many());
+    assert.deepEqual(await names(page), moved, `${part}: it moves again`);
+    await page.mouse.move(5, 3);
+    await until(async () => (await names(page)).join(), MANY.join(), `${part}: it has left`);
+    assert.ok(Date.now() - start - took < 4500, `${part}: at once`);
+    assert.deepEqual(page.errors, []);
+  }));
+}
+
+/* What a resting mouse points at is what its click opens, whatever came in meanwhile. */
+async function pointedAt() {
+  const checkout = 'storefront-checkout-v2', change = (name, more) => usual.map(s => s.name === name ? { ...s, ...more } : s), question = [ask('infra', 'New question', 0, 'Go on?'), ...usual];
+  await Promise.all([
+    ['another session of the project finishes', null, checkout, change('storefront-guest-login', { pinned: false, since: NOW, state: 'finished' })],
+    ['a new question', null, checkout, question],
+    ['a question answered elsewhere', null, checkout, change('mobile-app-offline-drafts', { state: 'working', need: undefined, since: NOW })],
+    ['a new question, on a card', null, 'mobile-app-offline-drafts', question],
+    ['another session finishes, in a project', 'api-gateway', 'api-gateway-missing-binaries', change('api-gateway-slow-queries', { state: 'finished', since: NOW })],
+    ['a new question, with two clicks beside a chat', 'chat', checkout, question],
+  ].map(async ([what, first, session, running]) => {
+    const page = await open(1280);
+    if (first === 'chat') await row(page, 'storefront-guest-login').click();
+    else if (first) await tab(page, first).click();
+    const { x, y } = await row(page, session).boundingBox();
+    await page.mouse.move(x + 60, y + 15);
+    await page.waitForTimeout(1300);  // resting is what this is about
+    await news(page, day(running));
+    for (let i = 0; i < (first === 'chat' ? 2 : 1); i++) {
+      await page.mouse.down(); await page.mouse.up();
+      assert.equal(await page.evaluate(() => window.cdashHome.where().chat), session, `${what}, click ${i + 1}`);
+    }
+  }));
+}
+
+/* Tabs differ in width: the open one stays where it is while the others change places, unless the user scrolled away. */
+async function still(width) {
+  const page = await open(width, { data: many() }), left = name => tab(page, name).evaluate(b => b.getBoundingClientRect().left);
+  await tab(page, 'newsletter').evaluate(b => b.click());
+  await rested(page);
+  const was = await left('newsletter');
+  let order = MANY;
+  for (const used of ['a-name-too-long-for-its-tab', 'infra', 'press-kit', 'handbook', 'storefront', 'status-page']) {
+    order = [used, ...order.filter(name => name !== used)];
+    await news(page, many(order));
+    await until(async () => (await names(page))[0], used, 'the update');
+    assert.ok(Math.abs(await left('newsletter') - was) <= 2, `after ${used} it went from ${was} to ${await left('newsletter')}`);
   }
-  assert.deepEqual(page.errors, []);
 }
 
 /* A session that ends takes its chat with it, and the arcs go on turning in step through a repaint. */
@@ -589,6 +663,7 @@ async function changes() {
   const page = await open(1280);
   await row(page, 'storefront-checkout-v2').click();
   await page.locator('#chat').waitFor();
+  await page.mouse.move(5, 3);
   const times = () => page.evaluate(() => [...document.querySelectorAll('#home .h-mark.working svg')].map(e => e.getAnimations()[0]?.currentTime ?? null));
   assert.equal(new Set(await times()).size, 1, 'the arcs are in step');
   page.data = { ...DAYS.usual, running: usual.filter(s => s.name !== 'storefront-checkout-v2') };
@@ -606,6 +681,10 @@ async function tools() {
   assert.equal(await page.locator('#tabs').isVisible(), false, 'in place of the tabs');
   await page.keyboard.type('draft');
   await until(() => page.asked.at(-1), 'draft', 'the query goes to the agent');
+  await page.mouse.move(200, 400);
+  await news(page, { ...DAYS.usual, query: 'draft', running: usual.map(s => ({ ...s, matched: s.name === 'mobile-app-offline-drafts' })) });
+  assert.equal(await page.locator('#home [data-chat]').count(), 1, 'what was asked for does not wait for the mouse');
+  page.data = DAYS.usual;
   await page.goBack();
   await until(() => page.locator('#tabs').isVisible(), true, 'Back closes the field');
   await until(() => page.asked.at(-1), '', 'and ends the search');
@@ -648,7 +727,9 @@ const checks = [
   ['arrow keys walk the tabs', arrows],
   ['tabs slide to a new place, or jump', motion],
   ['updates wait for a finger that scrolls or taps', finger],
-  ['the order waits for a mouse that rests', resting],
+  ['updates wait 5 s for a mouse, or until it leaves', resting],
+  ['a click opens what the resting mouse pointed at', pointedAt],
+  ...[320, 390].map(width => [`the open tab stays where it is at ${width} px`, () => still(width)]),
   ['a session that ends closes its chat; the arcs turn in step', changes],
   ['search, new session, logs, servers', tools],
 ];
