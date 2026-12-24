@@ -11,12 +11,12 @@ const openChat = source.slice(source.indexOf('function openChat('), source.index
 const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.indexOf("$('#term-close').innerHTML"));
 
 function dashboard(session = {}, overrides = {}) {
-  let now = 0, id = 0, calls = 0, error;
+  let now = 0, id = 0, calls = 0, chat = false, error;
   const timers = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [];
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, resLimit: 20, query: '', pageMode: 'web',
-    document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
+    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, resLimit: 20, query: '', pageMode: 'web',
+    document: { hidden: false, body: { classList: { add() {}, remove() {} } }, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
     $: selector => nodes[selector] ||= {},
@@ -29,6 +29,8 @@ function dashboard(session = {}, overrides = {}) {
     markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {}, leave: update => update(),
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    cdashChat: { isOpen: () => chat, open: () => { chat = true; }, close: () => { chat = false; } },
+    history: { pushState() {} }, navigator: {}, store: {}, toast() {}, markChatCards() {}, remoteControl: false,
     wsUrl: async q => `ws://dash.test${q}`,
     dial: url => { const s = { url, close() { s.closed = true; } }; sockets.push(s); return s; },
     ...overrides,
@@ -141,16 +143,27 @@ test('a poll that is never answered is given up, so the next one can run', async
 });
 
 test('polling goes on under a chat, full-screen too', async () => {
-  let open = false;
-  const d = dashboard({ external: true }, {
-    cdashChat: { isOpen: () => open, open: () => { open = true; } },
-    history: { pushState() {} }, navigator: {}, store: {}, toast() {}, markChatCards() {}, remoteControl: false,
-  });
-  d.context.document.body = { classList: { add() {} } };
+  const d = dashboard({ external: true });
   await d.poll();
   d.context.openChat('cdash-new', 'New');
   await d.advance(60000);
   assert.equal(d.calls(), 2, 'the number beside its arrow needs it');
+});
+
+test('the setup dialog never opens over a chat', async () => {
+  let shown = 0;
+  const d = dashboard({ external: true }, {
+    pageMode: 'bundled', SHELL: { android: 'Termux' }, hostPlatform: async () => 'android',
+    cdashServers: { dashboardShown: async () => true }, showSetup: () => { shown++; },
+  });
+  await d.poll();
+  d.context.openChat('cdash-new', 'New');
+  d.fail();
+  await d.advance(60000);
+  assert.deepEqual([d.nodes['#health-label'].textContent, shown], ['Disconnected', 0], 'the chat says so itself');
+  d.context.closeChat();
+  await new Promise(setImmediate);
+  assert.equal(shown, 1);
 });
 
 test('a stale search response is dropped', async () => {
@@ -270,11 +283,22 @@ test('an agent that sends projects is listened to, an older one is not', async (
   assert.equal(calls, 2, 'a hidden page asks nothing');
   await page(false);
   assert.equal(d.sockets.length, 2);
-  d.sockets[1].onopen();
-  say(); // the agent's greeting
-  await d.advance(5000);
-  assert.equal(calls, 3, 'coming back is one request');
-  say();
+  assert.equal(calls, 3);
+});
+
+test('a change right after the page is shown is asked for after it', async () => {
+  const asked = [];
+  const d = dashboard({}, { api: () => new Promise(answer => asked.push(() => { answer({ running: [], projects: [] }); return new Promise(setImmediate); })) });
+  d.context.document.hidden = true;
+  d.context.poll(); // the first request goes out even from a hidden page
+  await asked[0]();
+  d.context.document.hidden = false;
+  d.listeners.visibilitychange();
+  await new Promise(setImmediate);
+  d.sockets[0].onopen();
+  d.sockets[0].onmessage({ data: '{"t":"changed"}' }); // the agent's greeting
   await d.advance(1000);
-  assert.equal(calls, 4);
+  assert.equal(asked.length, 2, 'the page\'s own request is still under way');
+  await asked[1]();
+  assert.equal(asked.length, 3, 'its answer may be older than the change');
 });

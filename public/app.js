@@ -1949,7 +1949,7 @@ async function tick() {
     $('#health-label').textContent = $('.health').title = 'Disconnected';
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
-    if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
+    if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p] && !chatOpenName) showSetup(); })); // a chat shows its own connection state
   }
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.

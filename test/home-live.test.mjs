@@ -107,30 +107,7 @@ test('hiding the page closes the socket, showing it dials at once', async () => 
   assert.equal(p.sockets.length, 2);
   p.last().onopen();
   p.last().say(CHANGED);
-  assert.equal(p.changes, 0, 'the page has just asked by itself');
-  p.last().say(CHANGED);
-  assert.equal(p.changes, 1);
-});
-
-test('a socket that opens late, or on a second try, catches up', async () => {
-  const p = page();
-  p.visible = false;
-  await p.sync();
-  p.visible = true;
-  await p.sync();
-  await p.advance(2000);
-  p.last().onopen();
-  p.last().say(CHANGED);
-  assert.equal(p.changes, 1, 'late');
-  p.visible = false;
-  await p.sync();
-  p.visible = true;
-  await p.sync();
-  p.last().lose();
-  await p.advance(1000);
-  p.last().onopen();
-  p.last().say(CHANGED);
-  assert.equal(p.changes, 2, 'second try');
+  assert.equal(p.changes, 1, 'the greeting counts: something may have changed before it');
 });
 
 test('hiding the page stops a dial that is due, under way or still looking for its address', async () => {

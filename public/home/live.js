@@ -20,9 +20,9 @@
   }
 
   // `sync()` dials or closes as `visible()` says: call it once the agent is known to have the route, and whenever that changes.
-  function start({ url, dial, onChange, visible, now = steady, setTimeout = g.setTimeout, clearTimeout = g.clearTimeout }) {
+  function start({ url, dial, onChange, visible, setTimeout = g.setTimeout, clearTimeout = g.clearTimeout }) {
     let turn = 0;  // a dial that was stopped finds a newer one here, and gives up
-    let ws = null, timer = null, step = 0, busy = false, away = false;
+    let ws = null, timer = null, step = 0, busy = false;
 
     function stop() {
       turn++; busy = false;
@@ -31,8 +31,7 @@
       ws = null;
     }
 
-    // Until `known` the agent's greeting says nothing new: the page has just asked by itself.
-    async function connect(known = 0) {
+    async function connect() {
       const mine = ++turn;
       let opened = false;
       busy = true;
@@ -40,7 +39,7 @@
       const lost = () => {
         if (mine !== turn) return;
         ws = null; busy = false;
-        timer = setTimeout(() => connect(), LADDER[step]);
+        timer = setTimeout(connect, LADDER[step]);
         step = Math.min(step + 1, LADDER.length - 1);
         if (opened) onChange();
       };
@@ -50,20 +49,14 @@
         ws = dial(to);
       } catch { return lost(); }
       ws.onopen = () => { opened = true; step = 0; };
-      ws.onmessage = e => {
-        if (JSON.parse(e.data).t !== 'changed') return;
-        const news = now() >= known;
-        known = 0;
-        if (news) onChange();
-      };
+      // The first one comes on opening, and counts: it stands for what changed since the page last asked.
+      ws.onmessage = e => { if (JSON.parse(e.data).t === 'changed') onChange(); };
       ws.onclose = lost;
     }
 
     function sync() {
-      if (!visible()) { away = true; stop(); return; }
-      if (busy) return;
-      connect(away ? now() + 2000 : 0);  // later than that, a change may have been missed
-      away = false;
+      if (!visible()) stop();
+      else if (!busy) connect();
     }
 
     return { sync, stop };
