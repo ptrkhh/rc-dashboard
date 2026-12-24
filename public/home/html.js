@@ -75,7 +75,7 @@
   function old(s, { opened, pick, now }, project, pinned) {
     const sid = esc(s.sid), open = opened.has(s.sid), id = name => ` id="h-${name}-${sid}"`;
     const all = s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`, match = s.matchLine && `↳ "${s.matchLine}"`;
-    const both = open && match, said = both ? all : match || all;  // unfolded, a match has the summary below it
+    const both = open && (s.summary || s.prompts.length) && match, said = both ? all : match || all;  // unfolded, a match has the summary below it
     const about = ['time', project && 'project', both && 'match', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
     const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}" aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), pinned, id('time'))}${part('h-line', project, id('project'))}${part('h-about brief', both, id('match'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
     if (!open) return `<div class="h-item">${button}</div>`;

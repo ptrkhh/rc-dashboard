@@ -1532,6 +1532,33 @@ test('for a second after a row has left, a finger or the mouse resumes nothing, 
   p.tap('data-resume="s3"');
   assert.deepEqual(begun(), ['s0', 's1', 's3']);
 });
+test('a refused session that is back under the finger is not resumed by a tap meant for its neighbour', async () => {
+  const p = await earlier({ past: pasts(4) }), give = p.held('/api/resume'), begun = () => posts(p).map(([, { sid }]) => sid);
+  for (const sid of sidsOf(4)) p.row(sid).click();
+  p.press('data-resume="s0"');
+  p.pass(5000);
+  await give(new Error('The disk is full'));
+  assert.equal(p.past()[0], 's0', 'back where the neighbour was');
+  p.pass(650); p.press('data-resume="s0"');
+  assert.deepEqual(begun(), ['s0']);
+  p.tap('data-resume="s1"');
+  assert.deepEqual(begun(), ['s0', 's1'], 'a key means what has the focus');
+  p.pass(1000); p.press('data-resume="s0"');
+  assert.deepEqual(begun(), ['s0', 's1', 's0']);
+});
+test('a Resume the agent never answers ends after 3 minutes: the row is back, or the session runs', async () => {
+  for (const runs of [false, true]) {
+    const p = await earlier({ past: pasts(3) });
+    p.held('/api/resume');
+    p.row('s1').click(); p.tap('data-resume="s1"');
+    if (runs) p.home.update(listOf([...usual().running, run('again', 'storefront', { sid: 's1' })]));
+    p.pass(179000); await p.settled();
+    assert.deepEqual([p.past(), toasts(p).length], [['s0', 's2'], 1]);
+    p.pass(1000); await p.settled();
+    assert.deepEqual([p.past(), toasts(p).at(-1)], [runs ? ['s0', 's2'] : sidsOf(3), 'The agent did not answer.']);
+    assert.equal(p.list.querySelectorAll('[data-chat="again"]').length, runs ? 1 : 0);
+  }
+});
 test('a held Enter is one Enter in the list too', () => {
   const p = open(), stopped = more => { let was = false; p.list.dispatch('keydown', { preventDefault() { was = true; }, ...more }); return was; };
   assert.deepEqual([{ key: 'Enter' }, { key: 'Enter', repeat: true }, { key: 'ArrowDown', repeat: true }].map(stopped), [false, true, false]);
@@ -1593,8 +1620,10 @@ test('a resumed session that never came to run is back after 30 s', async () => 
   p.reply('/api/resume', { name: 'again' });
   p.row('s0').click(); p.tap('data-resume="s0"'); await p.settled();
   assert.deepEqual(p.past(), ['s1']);
-  p.pass(30000);
+  p.row('s1').click(); p.pass(30000);
   assert.deepEqual(p.past(), ['s0', 's1']);
+  p.press('data-resume="s0"');
+  assert.equal(posts(p).length, 1, 'nor is it resumed by a tap meant for the other one');
 });
 test('the ⋯ of a past session: its items, in their order', async () => {
   const p = await earlier({ past: pasts(2), pins: ['s1'] });

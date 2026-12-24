@@ -479,7 +479,7 @@
   }
 
   // The row goes at once and the next one has the focus. Refused, it is back.
-  let went = -Infinity;  // when a row last left: its neighbour's Resume can stand under the finger now
+  let went = -Infinity;  // when a row last left or came back: another Resume can stand under the finger now
   async function leave(sid, how) {
     const i = pastRows().indexOf(row(sid));
     gone.add(sid);
@@ -488,7 +488,7 @@
     step(i)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
     try { await how(); } catch (err) {
       const unknown = /^unknown (opencode )?session|^no conversation has that id/i.test(err.message);
-      gone.delete(sid);
+      if (gone.delete(sid)) went = performance.now();
       changed(sid);  // the agent's next answer decides
       if (unknown) forget(sid);
       paint();
@@ -501,8 +501,10 @@
     const title = S.title(s);
     deps.toast(`Starting ${title}…`, null, 30000);
     leave(s.sid, async () => {
-      const { name } = await deps.api('/api/resume', deps.resumePayload(s));
-      setTimeout(() => { if (gone.delete(s.sid)) land(); }, 30000);  // it may have ended before a list had it
+      // The agent's own time limits add up to less than two minutes.
+      const late = new Promise((_, no) => setTimeout(() => no(new Error('The agent did not answer.')), 180000));
+      const { name } = await Promise.race([deps.api('/api/resume', deps.resumePayload(s)), late]);
+      setTimeout(() => { if (gone.delete(s.sid)) { went = performance.now(); land(); } }, 30000);  // it may have ended before a list had it
       started({ name, dir: s.dir || '', title, stay: true });
       deps.toast(`${title} is running`, { label: 'Open', run: () => {
         visit(name);

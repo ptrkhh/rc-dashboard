@@ -185,6 +185,11 @@ test('an unfolded match has its line, and the summary or the prompts below it', 
     assert.equal(ids.length, 3);
   }
 });
+test('an unfolded match without a summary or prompts is its line alone', () => {
+  const button = el(page(build([]), { opened: new Set(['s']), earlier: { pinned: [], sessions: [past('s', 90, { matchLine: 'the slow build', summary: null })], more: false } }), 'data-past="s"');
+  assert.equal(says(button), 's 1h ↳ "the slow build"');
+  assert.equal(button.match(/aria-describedby="([^"]*)"/)[1], 'h-time-s h-about-s');
+});
 test('an unfolded past session has its tool, branch, menus, Resume and ⋯ beside it', () => {
   const sessions = [past('s1', 90, { branch: 'fix/x', modelId: 'opus' }), past('s2', 91, { modelId: 'codex:gpt-6.1' }), past('ses_3', 92)];
   const html = page(build([]), { opened: new Set(['s1', 's2', 'ses_3']), earlier: { pinned: [], sessions, more: false } });
