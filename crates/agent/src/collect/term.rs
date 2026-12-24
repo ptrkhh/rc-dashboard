@@ -445,7 +445,11 @@ pub(crate) mod tests {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
+    /// Every test on a real tmux asks this first, so it also moves this process
+    /// onto a tmux server of its own: on the owner's, each fixture session is a
+    /// card in their dashboard.
     pub(crate) fn have_tmux() -> bool {
+        static PRIVATE_SERVER: std::sync::Once = std::sync::Once::new();
         #[allow(clippy::disallowed_types)] // test-only probe, no Runner in scope
         let ok = std::process::Command::new("tmux")
             .arg("-V")
@@ -453,8 +457,16 @@ pub(crate) mod tests {
             .is_ok();
         if !ok {
             eprintln!("tmux not installed; skipping");
+            return false;
         }
-        ok
+        PRIVATE_SERVER.call_once(|| {
+            std::env::remove_var("TMUX"); // it outranks TMUX_TMPDIR
+            std::env::set_var("TMUX_TMPDIR", tempdir("tmux")); // the Runner's tmux inherits it too
+            // Keeps the server up between tests, and ends it with this process even if that is killed.
+            let watch = format!("while kill -0 {}; do sleep 1; done; tmux kill-server", std::process::id());
+            assert!(tmux(&["new-session", "-d", "-s", "watch", &watch]).status.success());
+        });
+        true
     }
 
     fn tmux(args: &[&str]) -> std::process::Output {
@@ -584,6 +596,22 @@ pub(crate) mod tests {
             status_of(connect(b.addr, "name=cdash-x&cols=0&rows=24", None).await),
             400
         );
+    }
+
+    #[test]
+    fn fixture_sessions_stay_off_the_owners_tmux_server() {
+        // On it, each one is a card in the owner's dashboard while tests run.
+        if !have_tmux() {
+            return;
+        }
+        let s = Session::new("private");
+        #[allow(clippy::disallowed_types)] // test-only probe of the default server
+        let owners = std::process::Command::new("tmux")
+            .args(["-L", "default", "list-sessions", "-F", "#{session_name}"])
+            .env_remove("TMUX_TMPDIR")
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&owners.stdout).contains(&s.0));
     }
 
     #[test]

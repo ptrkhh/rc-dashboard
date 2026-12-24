@@ -181,6 +181,7 @@ pub async fn pane(runner: &Runner, name: &str) -> Option<Pane> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::collect::term::tests::have_tmux;
     use crate::host::log::LogBuffer;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -252,15 +253,6 @@ pub(crate) mod tests {
 
     fn real_runner() -> Runner {
         Runner::new(std::env::var("PATH").unwrap_or_default(), Arc::new(LogBuffer::new()))
-    }
-
-    fn have_tmux() -> bool {
-        #[allow(clippy::disallowed_types)] // test-only probe, no Runner in scope
-        let ok = std::process::Command::new("tmux").arg("-V").output().is_ok();
-        if !ok {
-            eprintln!("tmux not installed; skipping");
-        }
-        ok
     }
 
     fn tmux(args: &[&str]) -> std::process::Output {
