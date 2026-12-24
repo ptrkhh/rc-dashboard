@@ -4,16 +4,18 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 await import('../public/transport/backoff.js');
+await import('../public/home/live.js');
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const polling = source.slice(source.indexOf('let bk = cdashBackoff.initial();'), source.indexOf('/* ---------- Agent setup'));
+const openChat = source.slice(source.indexOf('function openChat('), source.indexOf("$('#chat-close').innerHTML"));
 const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.indexOf("$('#term-close').innerHTML"));
 
 function dashboard(session = {}, overrides = {}) {
   let now = 0, id = 0, calls = 0, error;
-  const timers = new Map(), rendered = [], nodes = {}, listeners = {};
+  const timers = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [];
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, chatFull: false, browserView: null, resLimit: 20, query: '', pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, resLimit: 20, query: '', pageMode: 'web',
     document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
@@ -27,11 +29,16 @@ function dashboard(session = {}, overrides = {}) {
     markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {}, leave: update => update(),
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    wsUrl: async q => `ws://dash.test${q}`,
+    dial: url => { const s = { url, close() { s.closed = true; } }; sockets.push(s); return s; },
     ...overrides,
   };
-  runInNewContext(`${polling}\n${closeTerm}`, context);
+  const clock = { now: () => now, setTimeout: context.setTimeout, clearTimeout: context.clearTimeout };
+  const { batch, start } = globalThis.cdashLive;
+  context.cdashLive = { batch: run => batch(run, clock), start: o => start({ ...o, ...clock }) };
+  runInNewContext(`${polling}\n${openChat}\n${closeTerm}`, context);
   return {
-    context, running, rendered, listeners, nodes, calls: () => calls,
+    context, running, rendered, listeners, nodes, sockets, timers, calls: () => calls,
     fail: () => { error = Error('offline'); },
     recover: () => { error = null; },
     poll: async () => { context.poll(); await new Promise(setImmediate); },
@@ -40,7 +47,7 @@ function dashboard(session = {}, overrides = {}) {
       while (timers.size) {
         const [key, timer] = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
         if (timer.at > end) break;
-        now = timer.at; timers.delete(key); await timer.fn();
+        now = timer.at; timers.delete(key); timer.fn(); await new Promise(setImmediate);
       }
       now = end;
     },
@@ -133,14 +140,17 @@ test('a poll that is never answered is given up, so the next one can run', async
   assert.equal(calls, 1);
 });
 
-test('polling pauses under a full-screen chat and continues beside a split one', async () => {
-  const run = dashboard();
-  run.context.chatFull = true;
-  await run.poll();
-  assert.equal(run.calls(), 0, 'full-screen chat pauses polling like the terminal');
-  const split = dashboard();
-  await split.poll();
-  assert.equal(split.calls(), 1);
+test('polling goes on under a chat, full-screen too', async () => {
+  let open = false;
+  const d = dashboard({ external: true }, {
+    cdashChat: { isOpen: () => open, open: () => { open = true; } },
+    history: { pushState() {} }, navigator: {}, store: {}, toast() {}, markChatCards() {}, remoteControl: false,
+  });
+  d.context.document.body = { classList: { add() {} } };
+  await d.poll();
+  d.context.openChat('cdash-new', 'New');
+  await d.advance(60000);
+  assert.equal(d.calls(), 2, 'the number beside its arrow needs it');
 });
 
 test('a stale search response is dropped', async () => {
@@ -154,4 +164,117 @@ test('a stale search response is dropped', async () => {
   assert.deepEqual(d.rendered.map(r => r.query), ['codec fallback']);
   d.context.query = ''; d.context.poll();
   assert.equal(urls.at(-1), '/api/sessions?resumable=20');
+});
+
+// Requests the test answers by hand.
+function slow() {
+  const asked = [];
+  const d = dashboard({}, { api: () => new Promise((answer, fail) => asked.push({ answer: n => answer({ running: [], n }), fail })) });
+  return Object.assign(d, { asked, shown: () => d.rendered.map(r => r.n), settle: () => new Promise(setImmediate) });
+}
+const refused = Object.assign(Error('forbidden'), { status: 403 });
+
+test('a refresh keeps the answer under way, then asks again, and leaves one timer', async () => {
+  const d = slow();
+  d.context.poll();
+  let done = false;
+  d.context.refresh().then(() => { done = true; });
+  await d.settle();
+  assert.equal(d.asked.length, 1);
+  d.asked[0].answer('slow');
+  await d.settle();
+  assert.deepEqual(d.shown(), ['slow']);
+  assert.deepEqual([d.asked.length, done], [2, false], 'the slow answer may be older than the change');
+  d.asked[1].answer('fresh');
+  await d.settle();
+  assert.deepEqual([d.shown(), done, d.timers.size], [['slow', 'fresh'], true, 1]);
+  await d.advance(59000);
+  d.context.refresh();
+  await d.settle();
+  await d.advance(5000);
+  assert.equal(d.asked.length, 3, 'the old timer does not ask beside it');
+  d.asked[2].answer('changed');
+  await d.settle();
+  await d.advance(59999);
+  assert.equal(d.asked.length, 3, 'the 60 seconds start anew');
+  await d.advance(1);
+  assert.equal(d.asked.length, 4);
+});
+
+test('a refresh never ends a halt', async () => {
+  const d = slow();
+  d.context.poll();
+  d.context.refresh();
+  d.asked[0].fail(refused);
+  await d.settle();
+  assert.equal(d.asked.length, 1, 'halted while it waited');
+  await d.context.refresh();
+  assert.deepEqual([d.asked.length, d.timers.size], [1, 0]);
+  d.context.poll();
+  assert.equal(d.asked.length, 2, 'the user does');
+});
+
+test('a user action overtakes a refresh, whose request nobody waits for', async () => {
+  const d = slow();
+  let done = 0;
+  const refresh = () => { d.context.refresh().then(() => { done++; }); return d.settle(); };
+  await refresh();
+  d.context.poll();
+  await d.settle();
+  assert.equal(done, 1, 'a request that died with the network would hold up the next change');
+  d.asked[1].answer('after the action');
+  await d.settle();
+  d.asked[0].answer('before it');
+  await d.settle();
+  assert.deepEqual([d.shown(), d.timers.size], [['after the action'], 1]);
+  // The same while it still waits for its turn.
+  d.context.poll();
+  await refresh();
+  d.context.poll();
+  await d.settle();
+  assert.deepEqual([done, d.asked.length], [2, 4]);
+});
+
+test('a change under Terminal is not lost', async () => {
+  const d = dashboard({ external: true });
+  await d.poll();
+  d.context.term = { ro: { disconnect() {} }, xterm: { dispose() {} } };
+  await d.context.refresh();
+  assert.equal(d.calls(), 1);
+  d.context.closeTerm();
+  await new Promise(setImmediate);
+  assert.deepEqual([d.calls(), d.timers.size], [2, 1]);
+});
+
+test('an agent that sends projects is listened to, an older one is not', async () => {
+  const old = dashboard({ external: true });
+  await old.poll();
+  old.listeners.visibilitychange();
+  await old.advance(60000);
+  assert.equal(old.sockets.length, 0);
+
+  let calls = 0;
+  const d = dashboard({}, { api: async () => { calls++; return { running: [], projects: [] }; } });
+  const page = hidden => { d.context.document.hidden = hidden; d.listeners.visibilitychange(); return new Promise(setImmediate); };
+  const say = () => d.sockets.at(-1).onmessage({ data: '{"t":"changed"}' });
+  await d.poll();
+  assert.deepEqual(d.sockets.map(s => s.url), ['ws://dash.test/api/live']);
+  await d.advance(5000);
+  d.sockets[0].onopen();
+  say();
+  await d.advance(150);
+  assert.equal(calls, 2);
+  await page(true);
+  assert.ok(d.sockets[0].closed);
+  await d.advance(120000);
+  assert.equal(calls, 2, 'a hidden page asks nothing');
+  await page(false);
+  assert.equal(d.sockets.length, 2);
+  d.sockets[1].onopen();
+  say(); // the agent's greeting
+  await d.advance(5000);
+  assert.equal(calls, 3, 'coming back is one request');
+  say();
+  await d.advance(1000);
+  assert.equal(calls, 4);
 });

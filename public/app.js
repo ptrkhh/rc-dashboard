@@ -1530,17 +1530,15 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- Chat: the session's conversation, through the agent only ----------
-   Full screen on narrow windows (polling pauses, as under Terminal); beside the
-   dashboard's narrow column on wide ones (polling continues). */
-const wide = matchMedia('(min-width: 900px)');
+   Full screen on narrow windows, beside the dashboard's narrow column on wide
+   ones. Polling goes on under both. */
 // Wide chat starts under the header (style.css), whose height varies.
 new ResizeObserver(() => document.body.style.setProperty('--topbar-h', $('.topbar').offsetHeight + 'px'))
   .observe($('.topbar'), { box: 'border-box' }); // the header's padding changes when chat opens
-let chatFull = false;
 let chatOpenName = null; // the session whose chat overlay is open; its running card is highlighted
 
 // render() repaints the grid on every poll, so the highlight rides along there;
-// opening and closing apply it immediately, as polling pauses full-screen.
+// opening and closing apply it immediately.
 // A rename lands on the next poll; overlays already open take the new headline too.
 function retitleOverlays() {
   const title = name => { const r = lastRunning.find(r => r.name === name); return r && (r.displayName || r.dir.split('/').pop()); };
@@ -1570,7 +1568,6 @@ function openChat(name, title) {
     limits: () => ({ claude: lastStats?.claudeUsage || [], codex: lastStats?.codexUsage || [] }),
   });
   document.body.classList.add('chat-open');
-  chatFull = !wide.matches;
   // Switching cards replaces the entry, so back always leaves chat in one step.
   history[already ? 'replaceState' : 'pushState']({ chat: name }, '');
   // Opening the chat answers the notification: clear it, ignoring failures.
@@ -1582,7 +1579,6 @@ function openChat(name, title) {
 
 function closeChat() {
   if (!cdashChat.isOpen()) return;
-  chatFull = false;
   chatOpenName = null;
   leave(() => {
     if (chatOpenName) return; // another session's chat replaced this one meanwhile
@@ -1590,17 +1586,12 @@ function closeChat() {
     document.body.classList.remove('chat-open');
     markChatCards();
   });
-  poll(); // the poll paused while a full-screen chat was open
+  poll(); // an older agent does not tell of what the chat changed
 }
 
 $('#chat-close').innerHTML = ICONS.x;
 $('#chat-close').addEventListener('click', () => history.back()); // popstate closes it
 addEventListener('popstate', () => { if (!history.state?.chat) closeChat(); });
-wide.addEventListener('change', () => {
-  if (!cdashChat.isOpen()) return;
-  chatFull = !wide.matches;
-  if (!chatFull) poll();
-});
 
 /* Remote access: the dialog lives in remote.js and talks through api(). In the app a computer's page reaches it through the Servers button. */
 cdashRemote.api = api;
@@ -1913,17 +1904,20 @@ let bk = cdashBackoff.initial();
 let timer = null;
 let gen = 0; // stale-tick guard: a superseded tick's result is dropped
 let polled = false; // has any tick actually run to completion?
+let ticking = null; // the newest tick, done or not
+let overtake = () => {}; // ends a refresh's wait: poll()'s own request replaces it
+let live = null; // the agent's word that something changed; an older agent has none
 
 function arm(delay = cdashBackoff.delay(bk)) {
   clearTimeout(timer);
-  timer = setTimeout(tick, delay);
+  timer = setTimeout(() => ticking = tick(), delay);
 }
 
 // A request left over from before a sleep may never be answered, and the next poll waits for this one.
 const pollSignal = () => AbortSignal.timeout?.(30000);
 
 async function tick() {
-  if (term || browserView || chatFull) return; // closing a full-screen overlay restarts polling
+  if (term || browserView) return; // closing the overlay restarts polling
   const g = gen;
   // Skip background polls, but never the first one. An Android WebView is
   // hidden until its activity resumes, and `visibilitychange` can fire before
@@ -1936,6 +1930,7 @@ async function tick() {
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     render(data);
     flushOpen();
+    if (data.projects && !live) listen();
     $('#health').className = 'dot ok';
     // The title is the label's tooltip where the phone width hides the label.
     $('#health-label').textContent = $('.health').title = 'Connected';
@@ -1973,10 +1968,29 @@ function poll() {
   clearTimeout(timer);
   gen++;
   bk = cdashBackoff.initial();
-  return tick(); // awaited where a button waits for the repaint
+  overtake();
+  return ticking = tick(); // awaited where a button waits for the repaint
 }
 addEventListener('online', poll);
 
+// The agent says something changed. Unlike poll(), this drops no answer and ends no halt.
+async function refresh() {
+  const g = gen, overtaken = new Promise(done => { overtake = done; });
+  await Promise.race([ticking, overtaken]); // that answer may be older than the change
+  if (g !== gen || bk.halted) return;
+  clearTimeout(timer);
+  ticking = tick();
+  return Promise.race([ticking, overtaken]);
+}
+
+function listen() {
+  live = cdashLive.start({ url: () => wsUrl('/api/live'), dial, onChange: cdashLive.batch(refresh), visible: () => !document.hidden });
+  live.sync();
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) poll();
+  live?.sync();
+});
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
    These builds carry their own UI, so — unlike the PWA, which the agent itself
@@ -2222,7 +2236,6 @@ $('#setup-copy').onclick = async () => {
 $('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
 
 poll();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.
 // Delegated like the clicks: render() replaces the cards every poll.
