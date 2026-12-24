@@ -129,6 +129,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
   if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
   Object.assign(deps, {
+    // As app.js: the search is asked for again with room for `most`, and what went wrong comes back.
+    findMore: async most => { calls.push(['findMore', most]); const reply = await replies.findMore?.shift(); if (reply instanceof Error) return reply; if (reply) home.update(reply); },
     resumePayload: s => ({ sid: s.sid, model: s.modelId }),
     pickHtml: s => `<div class="pick-dd"><button class="cb-trigger">${s.modelId}</button><ul class="cb-menu" hidden></ul></div>`,
   });
@@ -148,6 +150,11 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
   home.start({ ...deps, api, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
   return {
     home, $, doc, list, calls, history, intervals, agent, asked,
+    // What the field of the search says, letter by letter or at once.
+    type: text => { $('#search').value = text; $('#search').dispatch('input'); },
+    said: () => list.querySelector('[role="status"]').text,
+    // The results: each project with its sessions.
+    groups: () => list.querySelector('.h-hits').children.filter(e => e.tag === 'section').map(e => [e.querySelector('.h-project').text, ...e.querySelectorAll('.h-item').map(i => i.children[0].dataset.key.split(':')[1])]),
     // The next answers to a request. Without a value it is held back, and answered by what this gives.
     reply: (path, ...answers) => { (replies[path] ||= []).push(...answers); },
     held: path => { let give; (replies[path] ||= []).push(new Promise(done => { give = done; })); return async answer => { give(answer); await new Promise(setImmediate); }; },
@@ -181,6 +188,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
 }
 const ALL = { tab: null, chat: null }, at = (project, chat = null) => ({ tab: project && `/proj/${project}`, chat });
 const usual = () => listOf([run('checkout'), run('guest'), run('limits', 'api-gateway')]);
+// The answer to a search for `asked`, as app.js hands it on.
+const found = (asked, running, more) => listOf(running, { query: asked, asked, limit: 20, ...more });
 
 test('the page is empty before the first answer, and starts on All with nothing open', () => {
   const p = open();
@@ -552,9 +561,10 @@ test('the search field takes the place of the tabs, and Back or its button ends 
   p.$('#find-open').click();
   assert.deepEqual([shown(), p.doc.activeElement, p.depth()], [[true, false], p.$('#search'), 2]);
   p.pass(200);
-  const answer = listOf([run('checkout'), run('limits', 'api-gateway', { matched: true })], { query: 'limit', pinned: [{ sid: 'p', dir: '/proj/infra', ts: min(99), prompts: [] }] });
-  p.home.update(answer);
+  p.type('limit');
+  p.home.update(found('limit', [run('checkout'), run('limits', 'api-gateway', { matched: true })], { pinned: [{ sid: 'p', dir: '/proj/infra', ts: min(99), prompts: [] }], resumable: [{ sid: 'i', dir: '/proj/infra', ts: min(99), prompts: [], matched: true }] }));
   assert.ok(p.find('data-chat="limits"') && !p.find('data-chat="checkout"') && !p.find('data-past="p"'));
+  assert.ok(p.find('data-past="i"') && !p.list.querySelector('.h-path'), 'of every project, whatever tab was open');
   assert.doesNotMatch(p.list.text, /Nothing needs you/);
   p.tap('data-chat="limits"');
   await p.back();
@@ -571,7 +581,8 @@ test('a project opened from the results ends the search', async () => {
   const p = open();
   p.home.update(usual());
   p.$('#find-open').click();
-  p.home.update(listOf([run('limits', 'api-gateway', { matched: true })], { query: 'limit' }));
+  p.type('limit');
+  p.home.update(found('limit', [run('limits', 'api-gateway', { matched: true })]));
   p.tap('data-project="/proj/api-gateway"');
   assert.deepEqual([p.where(), p.depth(), p.$('#find').hidden, p.calls.at(-1)], [at('api-gateway'), 1, true, ['endSearch']]);
 });
@@ -579,9 +590,10 @@ test('a search without a match says so, and so does an agent that cannot search'
   const p = open();
   p.home.update(usual());
   p.$('#find-open').click();
-  p.home.update(listOf([run('checkout')], { query: 'nothing' }));
-  assert.equal(p.list.text, 'No matches');
-  p.home.update({ ...usual(), unsearched: true });
+  p.type('nothing');
+  p.home.update(found('nothing', [run('checkout')]));
+  assert.equal(p.list.text, 'No matches', 'once');
+  p.home.update({ ...usual(), asked: 'nothing' });
   assert.match(p.list.text, /^This agent can't search yet\. Update it to search\./);
   assert.ok(p.find('data-chat="checkout"'));
 });
@@ -745,9 +757,10 @@ test('an agent that does not say the name gets its project opened', () => {
   assert.deepEqual([p.where(), startingOf(p), p.timers.size], [at('infra'), [], 0]);
 });
 test('a session started from a search ends it, and is no result of one', () => {
-  const p = open(), results = () => listOf([run('limits', 'api-gateway', { matched: true }), run('checkout')], { query: 'limit' });
+  const p = open(), results = () => found('limit', [run('limits', 'api-gateway', { matched: true }), run('checkout')]);
   p.home.update(usual());
   p.$('#find-open').click();
+  p.type('limit');
   p.home.update(results());
   p.home.started({ name: 'old', dir: '/proj/infra', stay: true });
   p.home.update(results());
@@ -923,9 +936,10 @@ test('a move that goes nowhere, as Safari sends after the page changed, holds no
   assert.deepEqual(tabsOf(p), NEWS_ORDER);
 });
 test('the answer to a search does not wait for the mouse, but for a finger', () => {
-  const p = open(), answer = (query, name) => listOf([run(name, 'storefront', { matched: true })], { query });
+  const p = open(), answer = (query, name) => found(query, [run(name, 'storefront', { matched: true })]);
   p.home.update(usual());
   p.$('#find-open').click();
+  p.type('gu');
   mouse(p.list, 'pointermove');
   p.home.update(answer('gu', 'guest'));
   assert.deepEqual(rowsOf(p), ['guest'], 'at once: a mouse that moves on would hold it for ever');
@@ -933,6 +947,7 @@ test('the answer to a search does not wait for the mouse, but for a finger', () 
   p.home.update(answer('gu', 'other'));
   p.pass(4900);
   assert.deepEqual(rowsOf(p), ['guest'], 'the same search again is news like any other');
+  p.type('ch');
   finger(p.list, 'touchstart');
   p.home.update(answer('ch', 'checkout'));
   p.pass(9000);
@@ -1141,7 +1156,8 @@ test('a search leaves the places of the tabs alone', () => {
   const p = open();
   p.home.update(used(PROJECTS));
   p.$('#find-open').click();
-  p.home.update({ ...used(['infra', 'storefront'], { infra: { matched: true } }), query: 'inf' });
+  p.type('inf');
+  p.home.update({ ...used(['infra', 'storefront'], { infra: { matched: true } }), query: 'inf', asked: 'inf' });
   assert.deepEqual(headsOf(p), ['infra']);
   mouse(p.list, 'pointermove');
   p.$('#search-clear').click();
@@ -1191,7 +1207,8 @@ test('the open tab goes to the middle when it is opened, and not again', async (
   p.home.update(used(PROJECTS));
   assert.deepEqual(p.$('.tabs-wrap').scrolled, [[395, 'instant']], 'opened before the first answer');
   p.$('#find-open').click();
-  p.home.update({ ...used(['api-gateway'], { 'api-gateway': { matched: true } }), query: 'api' });
+  p.type('api');
+  p.home.update({ ...used(['api-gateway'], { 'api-gateway': { matched: true } }), query: 'api', asked: 'api' });
   p.tap('data-project="/proj/api-gateway"');
   assert.equal(p.$('.tabs-wrap').scrolled.length, 2, 'opened from a search');
   p.$('#find-open').click();
@@ -1403,7 +1420,8 @@ test('found sessions unfold and resume from the answer of the search, without a 
   const p = await earlier({ past: pasts(3) });
   p.$('#find-open').click();
   assert.equal(p.past().length, 3, 'until something is typed');
-  p.home.update(listOf(usual().running, { query: 'x', resumable: [past('hit', 900, 'docs-site', { matchLine: 'x here' })], pinned: [past('p', 99)] })); await p.settled();
+  p.type('x');
+  p.home.update(found('x', usual().running, { resumable: [past('hit', 900, 'docs-site', { matchLine: 'x here' })], pinned: [past('p', 99)] })); await p.settled();
   assert.deepEqual(p.past(), ['hit']);
   p.row('hit').click();
   assert.equal(isOpen(p, 'hit'), true);
@@ -1602,10 +1620,10 @@ test('a session the agent called unknown is back when the next answer has it, al
   }
 });
 test('nor does a search or an older agent keep a session away that the next answer has', async () => {
-  const hits = listOf([], { query: 'a', resumable: pasts(3) }), older = { ...usual(), projects: undefined, resumable: pasts(3) };
+  const hits = found('a', [], { resumable: pasts(3) }), older = { ...usual(), projects: undefined, resumable: pasts(3) };
   for (const data of [hits, older]) {
     const p = open(), again = () => p.home.update(structuredClone(data));
-    if (data === hits) { p.home.update(usual()); p.$('#find-open').click(); }
+    if (data === hits) { p.home.update(usual()); p.$('#find-open').click(); p.type('a'); }
     again(); await p.settled();
     p.row('s1').click(); p.menu('s1');
     p.reply('/api/delete', new Error('No conversation has that ID'));
@@ -1752,4 +1770,204 @@ test('a new name shows on a later page too, also when that page was just being a
   await give({ pinned: [], sessions: pasts(60).slice(20, 40), more: true });
   assert.match(p.row('s26').text, /A newer name/);
   assert.deepEqual([p.past(), p.asked.length], [sidsOf(60), 9]);
+});
+
+/* ---------- Search ---------- */
+const hits = (...sessions) => ({ resumable: sessions.map(s => ({ ...s, matched: true })) });
+async function searched(text, answer, options) {
+  const p = await earlier(options);
+  p.$('#find-open').click();
+  p.type(text);
+  p.home.update(answer);
+  return p;
+}
+const shown = p => Boolean(p.find('data-chat="guest"'));  // of the usual list, and never a result here
+
+test('one line says "Searching…" from the first letter until the answer is there, then how many match', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.$('#find-open').click();
+  assert.deepEqual([p.said(), p.past().length, shown(p)], ['', 3, true], 'nothing typed yet');
+  p.type('c');
+  assert.deepEqual([p.said(), p.past().length, shown(p)], ['Searching…', 3, true], 'over the usual list');
+  p.home.update(usual());
+  assert.equal(p.said(), 'Searching…', 'an answer from before says nothing about it');
+  p.home.update(found('c', [run('checkout', 'storefront', { matched: true }), run('guest')], hits(past('s1', 101), past('g', 102, 'infra'))));
+  assert.deepEqual([p.said(), p.groups(), shown(p), more(p)], ['3 matches', [['storefront', 'checkout', 's1'], ['infra', 'g']], false, null]);
+  p.type('co');
+  assert.deepEqual([p.said(), p.groups().length], ['Searching…', 2], 'the last results stay under it');
+  p.home.update(found('c', [], hits(past('s1', 101))));
+  assert.deepEqual([p.said(), p.groups()], ['Searching…', [['storefront', 's1']]], 'the pause in typing is not over: still not the answer');
+  p.home.update(found('co', [], hits(past('s2', 101))));
+  assert.deepEqual([p.said(), p.groups()], ['1 match', [['storefront', 's2']]]);
+  p.type(' co ');
+  assert.equal(p.said(), '1 match', 'the same words');
+  p.type('cox');
+  p.home.update(found('cox', usual().running));
+  assert.equal(p.list.text, 'No matches', 'once');
+  p.type('');
+  assert.deepEqual([p.said(), p.groups(), p.past().length, shown(p)], ['', [], 3, true], 'emptied, the usual list is back at once');
+  p.type('cox');
+  assert.equal(p.said(), 'No matches', 'nothing else was asked for meanwhile');
+  p.$('#search').value = '';
+  p.$('#search-clear').click(); await p.settled();
+  assert.deepEqual([p.said(), p.past().length, shown(p)], ['', 3, true]);
+});
+test('the line is written once per change, so that a screen reader says it once', async () => {
+  const answer = () => found('c', [], hits(past('s1', 101))), p = await searched('c', answer()), line = p.list.querySelector('[role="status"]'), writes = line.writes;
+  p.home.update(answer()); p.home.update(); p.pass(60000); p.home.update(answer());
+  assert.equal(line.writes, writes);
+  p.type('co'); p.type('cod'); p.type('code');
+  assert.deepEqual([line.writes, p.said()], [writes + 1, 'Searching…']);
+  assert.equal(p.list.querySelector('[role="status"]'), line, 'a new element would say nothing');
+});
+test('the count says + when Show more is offered, and at the ceiling of the agent there is none', async () => {
+  const p = await searched('t', found('t', [], hits(...pasts(20)))), at = (n, limit, running = []) => { p.home.update(found('t', running, { ...hits(...pasts(n)), limit })); return [p.said(), Boolean(more(p))]; };
+  assert.deepEqual([p.said(), more(p).text], ['20+ matches', 'Show more']);
+  assert.deepEqual(at(19, 20), ['19 matches', false]);
+  assert.deepEqual(at(20, 20, [run('a', 'infra', { matched: true })]), ['21+ matches', true]);
+  assert.deepEqual(at(40, 40), ['40+ matches', true]);
+  assert.deepEqual(at(37, 40), ['37 matches', false]);
+  assert.deepEqual(at(99, 100), ['99 matches', false]);
+  assert.deepEqual(at(100, 100), ['The first 100 matches. Type more to find fewer.', false]);
+  p.type('ti');
+  p.home.update(found('ti', [], hits(...pasts(20)))); p.type('tit');
+  assert.deepEqual([p.said(), more(p)], ['Searching…', null], 'more of what? The next answer is another one');
+});
+test('Show more asks for 20 more on a tap alone, keeps the place, and the first new row has the focus', async () => {
+  const all = Array.from({ length: 70 }, (_, i) => past(`s${i}`, 100 + i, i % 2 ? 'infra' : 'storefront')), asks = p => p.calls.filter(([what]) => what === 'findMore').map(([, most]) => most);
+  const p = await searched('t', found('t', [], hits(...all.slice(0, 20))), { past: pasts(50) });
+  await p.near();
+  assert.deepEqual([asks(p), p.asked.length, p.watched()], [[], 1, false], 'not by coming near');
+  p.list.scrollTop = 700;
+  p.reply('findMore', { ...found('t', [], hits(...all.slice(0, 40))), limit: 40 });
+  p.list.dispatch('wheel');
+  more(p).focus(); more(p).click(); await p.settled();
+  assert.deepEqual([asks(p), p.said(), p.past().length, p.list.scrollTop], [[40], '40+ matches', 40, 700], 'and it does not wait for the mouse');
+  assert.equal(p.doc.activeElement.dataset.past, 's20', 'in the first project, though the button stands below the last one');
+  p.reply('findMore', new Error('Failed to fetch'));
+  more(p).focus(); more(p).click(); await p.settled();
+  assert.deepEqual([asks(p), toasts(p), p.past().length, p.said()], [[40, 60], ['Failed to fetch'], 40, '40+ matches']);
+  assert.equal(p.doc.activeElement, more(p), 'the button stays');
+  more(p).click(); await p.settled();
+  assert.equal(p.doc.activeElement, more(p), 'asked for already, by a tap before');
+  p.reply('findMore', { ...found('t', [], hits(...all.slice(0, 40))), limit: 60 });
+  more(p).click(); await p.settled();
+  assert.deepEqual([p.said(), p.doc.activeElement.dataset.past], ['40 matches', 's39'], 'there were no more: the button has gone, and the last row has the focus');
+});
+test('more of a search the user has left moves nothing', async () => {
+  const p = await searched('t', found('t', [], hits(...pasts(20)))), give = p.held('findMore');
+  more(p).click();
+  p.type('ti'); p.$('#search').focus();
+  await give({ ...found('t', [], hits(...pasts(40))), limit: 40 });
+  assert.deepEqual([p.said(), p.doc.activeElement], ['Searching…', p.$('#search')]);
+});
+test('a new search starts at the top, and an update of the same one moves nothing', async () => {
+  const p = await searched('a', found('a', [], hits(...pasts(9))), { past: pasts(3) }), top = () => p.list.scrollTop;
+  p.row('s1').click();
+  p.list.scrollTop = 500;
+  p.home.update(found('a', [run('new', 'infra', { matched: true })], hits(...pasts(9))));
+  assert.deepEqual([top(), isOpen(p, 's1')], [500, true]);
+  p.type('a ');
+  assert.equal(top(), 500, 'only a space');
+  p.type('ab');
+  assert.equal(top(), 0, 'where the line is');
+  p.list.scrollTop = 300;
+  p.home.update(found('ab', [], hits(...pasts(4))));
+  assert.deepEqual([top(), isOpen(p, 's1')], [0, true]);
+  p.list.scrollTop = 200;
+  p.$('#search-clear').click(); await p.settled();
+  p.$('#search').value = '';
+  p.$('#find-open').click();
+  assert.deepEqual([top(), p.said()], [0, ''], 'nor is the next one opened where the last one ended');
+});
+test('an update waits while the menu of a found session is open', async () => {
+  const p = await searched('a', found('a', [], hits(...pasts(3))));
+  p.row('s1').click(); p.menu('s1');
+  p.home.update(found('a', [], hits(...pasts(4))));
+  assert.deepEqual([p.said(), p.past().length], ['3 matches', 3]);
+  p.$('#popup').hidden = true; await p.settled();
+  assert.deepEqual([p.said(), p.past().length, isOpen(p, 's1')], ['4 matches', 4, true]);
+  p.home.update(found('a', [], hits(...pasts(20))));
+  const give = p.held('findMore');
+  more(p).click(); p.menu('s1');
+  await give({ ...found('a', [], hits(...pasts(40))), limit: 40 });
+  assert.equal(p.past().length, 20, 'what Show more brings waits too');
+  p.$('#popup').hidden = true; await p.settled();
+  assert.equal(p.past().length, 40);
+});
+test('what is done to a found session shows at once, in the count and the groups too, and the search is asked again', async () => {
+  const p = await searched('a', found('a', [], { ...hits(past('s1', 101), past('i', 102, 'infra'), past('s2', 103)), pinned: [past('q', 9)] })), polls = () => p.calls.filter(([what]) => what === 'poll').length;
+  for (const sid of ['s1', 'i', 's2']) p.row(sid).click();
+  p.menu('s2'); await p.choose('Pin');
+  assert.deepEqual([p.groups(), p.row('s2').text.includes('Yesterday'), polls()], [[['storefront', 's2', 's1'], ['infra', 'i']], false, 1], 'first in its project');
+  p.menu('s2'); await p.choose('Unpin');
+  assert.deepEqual([p.groups(), toasts(p), polls()], [[['storefront', 's1', 's2'], ['infra', 'i']], [], 2]);
+  p.menu('i'); await p.choose('Hide');
+  assert.deepEqual([p.groups(), p.said(), p.doc.activeElement.dataset.past, polls()], [[['storefront', 's1', 's2']], '2 matches', 's2', 3], 'a project without a match goes');
+  p.menu('s1'); await p.choose('Rename');
+  assert.deepEqual([p.calls.at(-1)[0], p.calls.at(-1)[1].sid], ['openRename', 's1']);
+  p.home.changed('s1');
+  assert.equal(polls(), 4);
+  p.menu('s1'); await p.choose('Delete forever');
+  assert.deepEqual([p.groups(), p.said()], [[['storefront', 's2']], '1 match']);
+  p.reply('/api/resume', { name: 'again' });
+  p.pass(1000); p.press('data-resume="s2"'); await p.settled();
+  assert.deepEqual([p.said(), p.doc.activeElement, polls()], ['No matches', p.$('#search-clear'), 6], 'no row is left for the focus, and the tabs are out of sight');
+  p.home.update(found('a', [run('again', 'storefront', { sid: 's2', matched: true }), run('checkout')]));
+  assert.deepEqual([p.groups(), p.said()], [[['storefront', 'again']], '1 match']);
+  p.tap('data-chat="again"');
+  assert.deepEqual(p.where(), at(null, 'again'));
+  assert.deepEqual(p.asked, [''], 'no pages of Earlier meanwhile');
+});
+test('a found session is pinned at once, also in the answer that still waits for the mouse; unpinned it can belong further down', async () => {
+  const old = past('old', 9000), answer = () => found('a', [], { ...hits(...pasts(20)), pinned: [{ ...old, matched: true }] }), p = await searched('a', answer()), first = () => p.past().slice(0, 2);
+  p.row('s5').click(); p.row('old').click();
+  p.list.dispatch('wheel');
+  p.home.update(answer());
+  p.menu('s5'); await p.choose('Pin');
+  assert.deepEqual(first(), ['s5', 'old']);
+  p.pass(6000);
+  assert.deepEqual(first(), ['s5', 'old'], 'the update has landed');
+  p.menu('old'); await p.choose('Unpin');
+  assert.deepEqual([first(), p.row('old'), toasts(p)], [['s5', 's0'], null, ['Title old is unpinned']]);
+});
+test('found projects have the names of the tabs, and their browser', async () => {
+  const running = more => [run('a', 'x', { dir: '/proj/work/api', browser: true, ...more })], projects = ['/proj/work/api', '/proj/old/api'].map(dir => ({ dir, ts: min(9) }));
+  const p = await searched('a', { ...found('a', running({ matched: true })), projects });
+  assert.deepEqual(p.groups(), [['work/api', 'a']]);
+  p.tap('data-web="a"');
+  assert.deepEqual(p.calls.at(-1), ['openBrowser', 'a', 'work/api']);
+  // An older agent lists no projects: its tabs have their names from its usual lists.
+  const older = { projects: undefined, pinned: undefined, resumable: [past('s', 9, 'old/api')] }, q = open();
+  q.home.update(listOf(running(), older));
+  q.$('#find-open').click(); q.type('a');
+  q.home.update(found('a', running({ matched: true, since: undefined, uptimeSec: 540 }), { ...older, resumable: [] }));
+  assert.deepEqual([q.groups(), q.said()], [[['work/api', 'a']], '1 match']);
+  q.pass(60000); q.home.update();
+  assert.match(q.list.text, / 10m/, 'and only says how long a session ran');
+});
+test('an agent that cannot search says so once, and its usual list stays usable', async () => {
+  const older = more => listOf(usual().running, { projects: undefined, resumable: pasts(3), ...more }), p = open(), sentence = "This agent can't search yet. Update it to search.";
+  p.home.update(older());
+  p.tab('storefront'); p.pass(200);
+  p.$('#find-open').click(); p.type('c');
+  mouse(p.list, 'pointermove');
+  p.home.update(older({ asked: 'c' }));
+  assert.deepEqual([p.said(), p.past().length, shown(p)], [sentence, 3, true]);
+  assert.equal(p.list.text.split('yet').length, 2, 'once');
+  p.row('s1').click(); p.reply('/api/resume', { name: 'again' }); p.tap('data-resume="s1"'); await p.settled();
+  assert.deepEqual([p.past(), p.said()], [['s0', 's2'], sentence]);
+  p.type('');
+  assert.deepEqual([p.said(), shown(p)], ['', true]);
+});
+test('a search that is faster than the first list works, and leaves a list behind', async () => {
+  const p = open({ past: pasts(3) });
+  p.$('#find-open').click(); p.type('c');
+  p.home.update(found('c', [run('checkout', 'storefront', { matched: true }), run('guest')]));
+  assert.deepEqual([p.said(), p.groups()], ['1 match', [['storefront', 'checkout']]]);
+  p.tap('data-chat="checkout"');
+  assert.deepEqual(p.where(), at(null, 'checkout'));
+  await p.back();
+  p.type('');
+  assert.deepEqual([p.said(), shown(p)], ['', true]);
 });

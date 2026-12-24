@@ -109,6 +109,16 @@
     };
   }
 
+  // What a search found, by project: those with a running match in the order of All, then by their newest past match.
+  function found(data, now) {
+    const past = [...(data.pinned || []).filter(s => s.matched).map(s => ({ ...s, pinned: true })), ...data.resumable];
+    // Named as the tabs are, so by every project there is, with a match or not.
+    const { live, quiet } = build({ ...data, projects: [...(data.projects || []), ...past] }, now);
+    const groups = [...live, ...quiet].map(({ dir, name, web, rows = [] }) => ({ dir, name, web, rows: rows.filter(r => r.matched), past: past.filter(s => (s.dir || '') === dir) }));
+    const newest = p => Math.max(...p.past.map(s => ms(s.ts)));
+    return [...groups.filter(p => p.rows.length), ...groups.filter(p => !p.rows.length && p.past.length).sort((a, b) => newest(b) - newest(a))];
+  }
+
   // `held` is the open project, `frozen` while a pointer is on the list.
   function order(prev, projects, { held, frozen } = {}) {
     const dirs = projects.map(p => p.dir);
@@ -155,5 +165,5 @@
     return { pinned: (data.pinned || []).filter(here), sessions: data.resumable.filter(here), more: false };
   }
 
-  g.cdashSessions = { build, title, tool, names, ago, when, branch, needLine, order, edges, mergeEarlier, pin, earlierOf };
+  g.cdashSessions = { build, found, title, tool, names, ago, when, branch, needLine, order, edges, mergeEarlier, pin, earlierOf };
 })(typeof globalThis === 'undefined' ? this : globalThis);

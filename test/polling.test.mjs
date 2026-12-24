@@ -15,7 +15,7 @@ function dashboard(session = {}, overrides = {}) {
   const timers = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [];
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, paged: false, query: '', pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web',
     document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
@@ -282,6 +282,14 @@ test('an agent with pages of past sessions is not asked for them in the list, bu
   d.context.query = 'x'; await d.poll();
   d.context.query = ''; await d.poll();
   assert.deepEqual(urls, ['?resumable=20', '?resumable=0', '?resumable=20&q=x', '?resumable=0']);
+});
+
+test('a search asks for as many as Show more made it, and whoever asked hears what went wrong', async () => {
+  const urls = [], d = dashboard({}, { api: async url => { urls.push(url.split('?')[1]); if (urls.length > 1) throw Error('offline'); return { running: [], query: 'x' }; } });
+  Object.assign(d.context, { paged: true, query: 'x', findLimit: 40 });
+  assert.equal(await d.context.poll(), undefined);
+  assert.equal((await d.context.poll()).message, 'offline');
+  assert.deepEqual(urls, ['resumable=40&q=x', 'resumable=40&q=x']);
 });
 
 // Requests the test answers by hand.

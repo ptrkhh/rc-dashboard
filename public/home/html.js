@@ -61,6 +61,8 @@
     return item(r, 'h-row', r.title, part('h-line', r.state === 'starting' ? 'Starting…' : full && r.lastMessage) + part('h-branch', branch + still), view);
   }
   const asks = r => part('h-ask', S.needLine(r.needText || ''));
+  // On its project's tab a session shows all it has.
+  const full = (r, view) => r.state === 'needs' ? item(r, 'h-card', r.title, asks(r), view) : row(r, view, true);
   // On All a card goes by its project, and names the session only when the text does not tell which one it is.
   function card(r, view, short) {
     const dir = r.dir || '', { needs } = view.model;
@@ -87,6 +89,8 @@
     return [...pinned.map(s => old(s, view, project(s), true)), ...sessions.map(s => old(s, view, project(s)))];
   }
 
+  const head = p => `<div class="h-head"><h2 class="h-project"><button type="button" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}"><span>${esc(p.name)}</span>${ICON.chev}</button></h2>${web(p)}</div>`;
+
   // `model` is null until the first answer, and then there is nothing to show.
   function all(model, view) {
     if (!model) return '';
@@ -95,14 +99,14 @@
     const cards = (view.moreNeeds ? needs : needs.slice(0, 6)).map(r => card(r, view, needs.length > 4)).join('');
     const projects = sorted(model.live, view.order).map(p => {
       const rows = p.rows.filter(r => r.state !== 'needs');
-      return rows.length ? `<section><div class="h-head"><h2 class="h-project"><button type="button" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}"><span>${esc(p.name)}</span>${ICON.chev}</button></h2>${web(p)}</div>${rows.map(r => row(r, view)).join('')}</section>` : '';
+      return rows.length ? `<section>${head(p)}${rows.map(r => row(r, view)).join('')}</section>` : '';
     }).join('');
     const rest = (view.allQuiet ? quiet : quiet.slice(0, 3)).map(p => `<button type="button" class="h-quiet" data-project="${esc(p.dir)}" data-key="project:${esc(p.dir)}">${part('h-title', p.name)}${time(S.when(p.at, view.now))}</button>`).join('');
     const older = view.earlier && (view.earlier.more || view.earlier.pinned.length || view.earlier.sessions.length);
-    if (!model.rows.length && !quiet.length && !older) return `<p class="h-none">${model.results ? 'No matches' : 'No sessions yet. Press +, choose a folder and launch one.'}</p>`;
+    if (!model.rows.length && !quiet.length && !older) return '<p class="h-none">No sessions yet. Press +, choose a folder and launch one.</p>';
     return (needs.length
       ? `<h2 class="h-label you">Needs you</h2><div class="h-cols${needs.length > 4 ? ' short' : ''}">${cards}</div>${needs.length > 6 ? more('needs', view.moreNeeds ? 'Show fewer' : `${needs.length - 6} more`) : ''}`
-      : model.old || model.results ? '' : '<p class="h-none">Nothing needs you.</p>')  // an older agent does not say who waits
+      : model.old ? '' : '<p class="h-none">Nothing needs you.</p>')  // an older agent does not say who waits
       + (projects && `<div class="h-cols">${projects}</div>`)
       + (rest && `<div class="h-cols h-rest">${rest}${quiet.length > 3 ? more('quiet', view.allQuiet ? 'Show fewer' : 'All projects') : ''}</div>`);
   }
@@ -112,7 +116,13 @@
   function project(model, dir, view) {
     if (!model) return '';
     view = { ...view, model };
-    return (find(model, dir).rows || []).map(r => r.state === 'needs' ? item(r, 'h-card', r.title, asks(r), view) : row(r, view, true)).join('');
+    return (find(model, dir).rows || []).map(r => full(r, view)).join('');
+  }
+
+  // What S.found() made. One string for each project and for "Show more", as in past().
+  function results(groups, view) {
+    const made = groups.map(p => `<section class="h-cols">${head(p)}${p.rows.map(r => full(r, view)).join('')}${p.past.map(s => old(s, view, '', s.pinned)).join('')}</section>`);
+    return view.more ? [...made, more('past', 'Show more')] : made;
   }
 
   function tabs(model, { tab, order }) {
@@ -125,5 +135,5 @@
         `<span>${esc(p.name)}</span>${p.rows?.some(r => r.state === 'needs') ? ' <span class="h-dot" role="img" aria-label="Needs you"></span>' : ''}`)).join('');
   }
 
-  g.cdashHtml = { esc, mark, all, tabs, top, project, past, more, ICON };
+  g.cdashHtml = { esc, mark, all, tabs, top, project, past, results, more, ICON };
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -8,14 +8,14 @@ const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 // Only function declarations may sit in these ranges, so they run without the page.
 const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
 const nodes = {};
-let pollCount = 0, painted = [];
+let pollCount = 0, painted = [], failure;
 const context = {
   $: selector => nodes[selector] ||= { innerHTML: '' },
   esc: s => s,
-  poll: () => { pollCount++; },
+  poll: async () => { pollCount++; return failure; },
   cdashHome: { update: d => painted.push(d) },
   retitleOverlays() {}, paintRemoteControl() {},
-  query: '',
+  query: '', findLimit: 20,
 };
 runInNewContext(`${cut('function setQuery(', '// Not on the page for now')}\n${cut('function render(d) {', '// Dropdowns of past sessions')}`, context);
 
@@ -23,14 +23,23 @@ const polls = () => pollCount;
 const render = d => context.render({ running: [], pinned: [], resumable: [], ...d });
 const res = (sid, dir = '/p') => ({ sid, dir, ts: 1, prompts: [] });
 
-beforeEach(() => { painted = []; pollCount = 0; context.query = ''; });
+beforeEach(() => { painted = []; pollCount = 0; failure = undefined; context.query = ''; context.findLimit = 20; });
 
 test('an answer without the query is marked: an old agent sends its usual lists', () => {
   render({});
   context.query = 'codec';
   render({});
   render({ query: 'codec' });
-  assert.deepEqual(painted.map(d => Boolean(d.unsearched)), [false, true, false]);
+  assert.deepEqual(painted.map(d => Boolean(d.asked && !d.query)), [false, true, false]);
+});
+
+test('an answer to a search says what was asked for, and how many', () => {
+  const said = () => { const { asked, limit } = painted.at(-1); return [asked, limit]; };
+  render({});
+  assert.deepEqual(said(), [undefined, undefined]);
+  context.query = 'codec'; context.findLimit = 40;
+  render({ query: 'cod' });
+  assert.deepEqual(said(), ['codec', 40], 'also when the agent cut it');
 });
 
 test('folder suggestions ignore search results', () => {
@@ -47,9 +56,10 @@ test('the projects are the folder suggestions, last used first; an older agent h
   assert.deepEqual(values(), ['/b', '/a']);
 });
 
-test('a new query polls once', () => {
+test('a new query starts from the first page and polls once', () => {
+  context.findLimit = 60;
   context.setQuery('  codec ');
-  assert.equal(context.query, 'codec'); assert.equal(polls(), 1);
+  assert.equal(context.query, 'codec'); assert.equal(context.findLimit, 20); assert.equal(polls(), 1);
   context.setQuery('codec');
   assert.equal(polls(), 1);
 });
@@ -73,4 +83,19 @@ test('the box waits for a pause in typing, the end of a search does not', () => 
   assert.equal(box.value, '');
   assert.deepEqual(queries, ['codec', ''], 'the pending keystroke never fires after the end');
   assert.equal(timers.at(-1), null);
+});
+
+test('Show more asks for a longer list once, and one that failed is as long as before', async () => {
+  context.query = 'codec';
+  assert.equal(await context.findMore(40), undefined);
+  assert.deepEqual([context.findLimit, polls()], [40, 1]);
+  await context.findMore(40);
+  assert.equal(polls(), 1, 'it is on its way');
+  failure = new Error('offline');
+  assert.equal(await context.findMore(60), failure);
+  assert.deepEqual([context.findLimit, polls()], [40, 2], 'nothing asks for it by itself');
+  const late = context.findMore(60);
+  context.setQuery('other');
+  await late;
+  assert.deepEqual([context.query, context.findLimit], ['other', 20]);
 });

@@ -4,7 +4,7 @@
   const S = g.cdashSessions, H = g.cdashHtml, $ = s => document.querySelector(s);
   // The open tab (a folder, or null for All), the session whose chat is open, and whether the search field is.
   const here = { tab: null, chat: null, find: false };
-  let deps, usual = null, found = null;     // the last answers, each { data, at, model }: the list, and a search's
+  let deps, usual = null, found = null;     // the last answers, each { data, at, model }: the list, and a search's, which is `full` when more may match
   let onScreen = null;                      // the one that is painted: a newer one may wait
   let running = new Set();
   const listed = new Set();                 // every session a list has had
@@ -13,7 +13,7 @@
   let before = null;                        // where this one was when the chat was opened
 
   /* ---------- Painting ---------- */
-  const FRAME = '<div class="h-top"></div><div class="h-body"><section class="h-now"></section><section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="h-past"></div><div class="h-next"></div></section></div>';
+  const FRAME = '<p class="h-said" role="status"></p><div class="h-hits h-cols"></div><div class="h-top"></div><div class="h-body"><section class="h-now"></section><section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="h-past"></div><div class="h-next"></div></section></div>';
   const painted = new WeakMap();
   // The focus stays with what has the same key.
   function change(el, how) {
@@ -58,26 +58,30 @@
   let tabOrder = [];  // folders; the projects on All stand in the same order
   // What the user does shows at once, in what is on screen already. News comes with land().
   function paint() {
-    if (!onScreen || onScreen.model.results && !here.find) onScreen = usual;
+    const text = sought();
+    if (!onScreen || onScreen.data.query && !text) onScreen = usual;
     if (!onScreen) return;
-    const { data, model } = onScreen, { results } = model, unsearched = here.find && data.unsearched;
-    const tab = results || unsearched ? null : here.tab, list = $('#home');
+    const { data, model, at, full } = onScreen, results = Boolean(data.query), answered = data.asked === text;
+    const tab = results ? null : here.tab, list = $('#home');
     // The open project has a tab, and so a place, also when nothing runs there any more.
     const tabbed = here.tab === null || model.live.some(p => p.dir === here.tab) ? model.live : [...model.live, { dir: here.tab }];
     const order = S.order(tabOrder, tabbed, { held: here.tab, frozen: moving() });
     const old = model.old || results ? S.earlierOf(data, tab) : pages.get(tab)?.shown || NONE, stays = s => !gone.has(s.sid) && !live.has(s.sid);
     earlier = { pinned: old.pinned.filter(stays), sessions: old.sessions.filter(stays), more: old.more };
-    const view = { chat: here.chat, opened, pick: deps.pickHtml, order, moreNeeds, allQuiet, earlier, now: Date.now() };
+    const groups = results ? S.found({ ...data, pinned: earlier.pinned, resumable: earlier.sessions }, at) : [];
+    const more = full && answered && data.limit < 100;  // the agent gives no more than that
+    const view = { model, more, chat: here.chat, opened, pick: deps.pickHtml, order, moreNeeds, allQuiet, earlier, now: Date.now() };
     if (!results) { tabOrder = order; paintTabs(model); }
     if (!list.children.length) list.innerHTML = FRAME;
-    const [top, body, now, past, next, whole] = ['.h-top', '.h-body', '.h-now', '.h-past', '.h-next', '.h-earlier'].map(part => list.querySelector(part));
+    const [said, hits, top, body, now, past, next, whole] = ['.h-said', '.h-hits', '.h-top', '.h-body', '.h-now', '.h-past', '.h-next', '.h-earlier'].map(part => list.querySelector(part));
     still(list, () => {
       body.className = tab === null ? 'h-body' : 'h-body h-cols fit';
       past.className = tab === null ? 'h-past h-cols' : 'h-past';
+      put(said, !text ? '' : !answered ? 'Searching…' : results ? counted(groups, full, more) : 'This agent can\'t search yet. Update it to search.');
+      fill(hits, H.results(groups, view));
       put(top, tab === null ? '' : H.top(model, tab));
-      put(now, (unsearched ? '<p class="h-none">This agent can\'t search yet. Update it to search.</p>' : '')
-        + (tab === null ? H.all(model, view) : H.project(model, tab, view)));
-      const rows = H.past(model, view, tab === null), none = !rows.length && !earlier.more;
+      put(now, results ? '' : tab === null ? H.all(model, view) : H.project(model, tab, view));
+      const rows = results ? [] : H.past(model, view, tab === null), none = !rows.length && !earlier.more;
       fill(past, rows);
       put(next, earlier.more ? H.more('past', 'Show more') : '');
       if (whole.hidden !== none) whole.hidden = none;
@@ -88,10 +92,34 @@
     for (const a of list.getAnimations({ subtree: true })) if (a.animationName === 'h-turn') a.startTime = 0;
   }
 
+  /* ---------- Search ----------
+     The field says what is looked for. Until its answer is there the last list stays, under "Searching…". */
+  const sought = () => here.find ? $('#search').value.trim() : '';
+  const newest = () => sought() && found || usual;
+  function counted(groups, full, more) {
+    const n = groups.reduce((sum, p) => sum + p.rows.length + p.past.length, 0);
+    return !n ? 'No matches' : full && !more ? 'The first 100 matches. Type more to find fewer.' : more ? `${n}+ matches` : n === 1 ? '1 match' : `${n} matches`;
+  }
+  function typed() {
+    if (sought() !== (onScreen?.data.asked || '')) $('#home').scrollTop = 0;
+    if (found?.data.asked === sought()) onScreen = found;  // typed again, and answered already
+    paint();
+  }
+  // The agent has no pages of a search: the whole list comes again, longer, and new rows stand in every project.
+  async function further() {
+    const { limit } = found.data, had = new Set(pastRows().map(e => e.dataset.past));
+    const err = await deps.findMore(limit + PAGE);
+    if (err) return deps.toast(err.message);
+    if (!(found?.data.limit > limit) || choosing()) return;
+    onScreen = found;
+    paint();
+    if (lost() || document.activeElement.dataset.more) refocus(pastRows().find(e => !had.has(e.dataset.past)) || pastRows().at(-1));
+  }
+
   // Without `data` the user changed something: it paints again what it has, at once.
   function update(data) {
     if (!data) return paint();
-    const now = Date.now(), hits = list => (list || []).filter(s => s.matched);
+    const now = Date.now();
     running = new Set(data.running.map(s => s.name));
     live = new Set(data.running.map(s => s.sid));
     for (const sid of live) { gone.delete(sid); opened.delete(sid); }
@@ -104,10 +132,12 @@
     found = null;
     if (!data.query) usual = made(data, now);
     else {
-      data = { ...data, running: hits(data.running), pinned: hits(data.pinned), projects: [] };
-      found = { data, at: now, model: { ...S.build(data, now), results: true } };
+      usual ||= made({ ...data, query: '', asked: '' }, now);
+      const projects = data.projects || [...(usual.data.pinned || []), ...usual.data.resumable];  // of an older agent the tabs have only these
+      data = { ...data, projects };
+      found = { data, at: now, model: S.build(data, now), full: data.resumable.length >= data.limit };
     }
-    if (!onScreen || now - onScreen.at > 90000 || (data.query || '') !== (onScreen.data.query || '')) wanted = true;
+    if (!onScreen || now - onScreen.at > 90000 || data.asked !== onScreen.data.asked) wanted = true;
     news = true;
     land();
     load({ update: true });
@@ -136,7 +166,7 @@
       }, 30000);
       if (usual) usual = made(usual.data, usual.at);
     }
-    onScreen = here.find && found || usual;
+    onScreen = newest();
     paint();
     if (!stay) go({ tab: known?.dir || dir, find: false });
   }
@@ -169,7 +199,9 @@
     clearTimeout(timer);
     const left = end() - performance.now();
     if (moving()) { if (left > 0) timer = setTimeout(land, left); return; }
-    onScreen = here.find && found || usual;
+    const next = newest();
+    if (sought() && next?.data.asked !== onScreen?.data.asked) $('#home').scrollTop = 0;
+    onScreen = next;
     for (const p of pages.values()) if (p.list) p.shown = p.list;
     repaint();
     wanted = false;
@@ -348,19 +380,20 @@
     $('.app').classList.add('no-ring');
     e?.focus({ preventScroll: true });
   }
+  const above = () => here.find ? $('#search-clear') : openTab();  // where the focus goes when the list has no place for it
   let closing = null;  // the chat that is sliding out
 
   const page = at => at.find || at.tab;  // which list is on screen
   function show(was) {
     const list = $('#home'), top = list.scrollTop, turned = page(here) !== page(was);
-    if (turned) { places.set(page(was), top); before = null; }
+    if (turned) { if (!was.find) places.set(was.tab, top); before = null; }
     else if (here.chat && !was.chat) before = top;
     if (here.chat) $('.app').classList.add('open');  // chatClosed() takes it away
     if (was.find && !here.find) { found = null; deps.endSearch(); }
     $('.tabs-wrap').hidden = here.find;
     $('#find').hidden = !here.find;
     paint();
-    if (turned) list.scrollTop = places.get(page(here)) ?? 0;
+    if (turned) list.scrollTop = here.find ? 0 : places.get(here.tab) ?? 0;
     if (here.find && !was.find) $('#search').focus();
     else if (was.find && !here.find && here.tab === was.tab) refocus($('#find-open'));
     else if (turned && lost()) refocus(openTab());
@@ -377,7 +410,7 @@
     if (before !== null) $('#home').scrollTop = before;
     before = null;
     if (!lost() && !$('#chat').contains(document.activeElement)) return;
-    refocus([...$('#home').querySelectorAll('[data-chat]')].find(e => e.dataset.chat === closing) || openTab());
+    refocus([...$('#home').querySelectorAll('[data-chat]')].find(e => e.dataset.chat === closing) || above());
   }
 
   // Not under what lies on top: closing that comes back here.
@@ -401,7 +434,7 @@
      `update` those where a summary is missing. One request at a time, and after a failed page only a `tap` asks for it. */
   async function load({ more, tap, update } = {}) {
     const tab = here.tab, p = pages.get(tab) || { shown: NONE, sought: new Set(), at: 0 }, had = p.list;
-    if (!usual || usual.model.old || here.find && found || document.hidden || p.busy || !had && p.failed && !tap) return;
+    if (!usual || usual.model.old || sought() && found || document.hidden || p.busy || !had && p.failed && !tap) return;
     pages.set(tab, p);
     const ids = usual.data.running.filter(s => s.sid && (tab === null || (s.dir || '') === tab)).map(s => s.sid).sort();
     const anew = !had || p.stale || String(ids) !== String(p.ids), late = update && Date.now() - p.at >= 30000;
@@ -461,7 +494,7 @@
   // The focus goes to what stands where the `i`th past session was.
   function step(i) {
     const all = pastRows(), next = all[Math.min(i, all.length - 1)];
-    refocus(next || openTab());
+    refocus(next || above());
     return next;
   }
   // Paints when the focus may be on a past session that leaves with it.
@@ -473,7 +506,7 @@
 
   // Out of every list, until an answer has it again.
   function forget(sid) {
-    const lists = [onScreen.data, usual.data];
+    const lists = [onScreen, usual, found].map(at => at?.data);
     for (const p of pages.values()) lists.push(p.list, p.shown);
     for (const list of lists) for (const part of ['pinned', 'sessions', 'resumable']) if (list?.[part]) list[part] = list[part].filter(s => s.sid !== sid);
   }
@@ -516,6 +549,10 @@
   async function pin(s, pinned) {
     try { await deps.api('/api/pin', { sid: s.sid, pinned }); } catch (err) { return deps.toast(err.message); }
     for (const p of pages.values()) if (p.list) p.list = p.shown = S.pin(p.list, s.sid, pinned);
+    for (const at of new Set([onScreen, found])) if (at?.data.query) {
+      const list = S.pin({ ...S.earlierOf(at.data, null), more: at.full }, s.sid, pinned);
+      Object.assign(at.data, { pinned: list.pinned, resumable: list.sessions });
+    }
     repaint();
     if (!pinned && !row(s.sid)) deps.toast(`${S.title(s)} is unpinned`);  // older than what is loaded
     changed();
@@ -552,7 +589,7 @@
     else if (past !== undefined) unfold(past);
     else if (at.dataset.resume !== undefined) { if (!e.detail || e.timeStamp - went >= 1000) resume(session(at.dataset.resume)); }  // a key has no `detail`
     else if (at.dataset.menu !== undefined) menu(at);
-    else if (more === 'past') load({ more: true, tap: true });
+    else if (more === 'past') onScreen.data.query ? further() : load({ more: true, tap: true });
     else if (web !== undefined) deps.openBrowser(web, onScreen.model.live.find(p => p.web === web).name);
     else if (project !== undefined) go({ tab: project, find: false });
     else if (at.dataset.all !== undefined) go({ tab: null });
@@ -593,6 +630,7 @@
     $('#new-fab').addEventListener('click', e => { if (e.detail > 1) return; $('#new-fab').focus(); deps.openNew(here.tab); });  // Safari gives a clicked button no focus, and the dialog returns it
     $('#find-open').addEventListener('click', () => go({ find: !here.find }));
     $('#search-clear').addEventListener('click', () => go({ find: false }));
+    $('#search').addEventListener('input', typed);
     $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') go({ find: false }); });
     setInterval(land, 30000);  // the times
   }

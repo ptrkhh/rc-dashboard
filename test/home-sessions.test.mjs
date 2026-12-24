@@ -241,6 +241,33 @@ test('pinned, a session stands with the pins; unpinned, where its time puts it, 
   assert.deepEqual(lists(S.pin({ ...old, more: false }, 'q', false)), [['p'], [...all, 'q']]);
   assert.equal(S.pin(old, 'elsewhere', true), old);
 });
+// What the agent answers to a search: all that runs and is pinned, and of the rest what matches.
+const found = data => S.found({ projects: [], pinned: [], resumable: [], ...data }, NOW);
+const hit = { matched: true }, at = (project, more) => ({ dir: `/w/${project}`, ...more });
+test('what a search found stands by project: those with a running match in the order of All, then by the newest past match', () => {
+  const groups = found({
+    running: [run('new', at('infra', { since: min(1) })), run('b', at('storefront', { since: min(5) })), run('a', at('storefront', { since: min(50), ...hit })),
+      run('c', at('api', { since: min(9), ...hit })), run('w', at('api', { since: min(99), state: 'needs', ...hit }))],
+    pinned: [past('p', 9000, at('storefront', hit)), past('q', 10, at('docs')), past('r', 50, at('old', hit))],
+    resumable: [past('s1', 90, at('infra', hit)), past('s2', 100, at('docs', hit)), past('s3', 200, at('storefront', hit)), past('s4', 300, at('infra', hit)), past('s5', 400, { dir: null, ...hit })],
+  });
+  assert.deepEqual(groups.map(g => [g.name, of(g.rows, 'name'), of(g.past, 'sid')]), [
+    ['storefront', ['a'], ['p', 's3']], ['api', ['w', 'c'], []],
+    ['old', [], ['r']], ['infra', [], ['s1', 's4']], ['docs', [], ['s2']], ['Other', [], ['s5']],
+  ], 'pinned ones first, and none that does not match');
+  assert.deepEqual(groups[0].past.map(s => Boolean(s.pinned)), [true, false]);
+  assert.deepEqual([groups[1].dir, groups[1].rows[1].opens, groups.at(-1).dir], ['/w/api', 'chat', '']);
+  assert.deepEqual(found({ running: [run('a')], pinned: [past('q', 10)] }), []);
+});
+test('a found project has the name of its tab, and its browser', () => {
+  const data = { running: [run('a', { dir: '/w/work/api', browser: true })], resumable: [past('s', 90, { dir: '/w/old/api', ...hit })] };
+  const projects = ['/w/work/api', '/w/old/api'].map(dir => ({ dir, ts: min(9) }));
+  assert.deepEqual(of(found({ ...data, projects }), 'name'), ['old/api'], 'the other one has no match');
+  assert.deepEqual(of(found({ ...data, projects: undefined, pinned: undefined }), 'name'), ['old/api'], 'an older agent lists no projects');
+  assert.deepEqual(of(found({ running: [], resumable: ['/w/work/api', '/w/old/api'].map((dir, i) => past(`s${i}`, i, { dir, ...hit })) }), 'name'), ['work/api', 'old/api'], 'nor does it list these two');
+  data.running[0].matched = true;
+  assert.deepEqual(found({ ...data, projects }).map(g => [g.name, g.web]), [['work/api', 'a'], ['old/api', undefined]]);
+});
 test('the page loads the rules before app.js', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8'), at = f => html.indexOf(`<script src="${f}"></script>`);
   assert.ok(at('home/sessions.js') > 0 && at('home/sessions.js') < at('app.js'));

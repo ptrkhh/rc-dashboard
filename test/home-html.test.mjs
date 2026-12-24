@@ -15,6 +15,10 @@ const older = (model, v, named) => H.past(model, v, named).join('') + (v.earlier
 const all = (model, more) => H.all(model, view(more)) + older(model, view(more), true);
 const page = (model, more, dir = '/w/storefront') => (model ? H.top(model, dir) : '') + H.project(model, dir, view(more)) + older(model, view(more), false);
 const tabs = (model, tab = null, order = []) => H.tabs(model, { tab, order });
+const results = (data, more) => {
+  const all = { pinned: [], resumable: [], projects: [], remoteControl: true, running: [], ...data };
+  return H.results(globalThis.cdashSessions.found(all, NOW), view({ model: globalThis.cdashSessions.build(all, NOW), more: false, ...more }));
+};
 
 const count = (html, part) => html.split(part).length - 1;
 // The button or link with this attribute, and what it says: a mark or an icon by its label, in square brackets.
@@ -203,6 +207,26 @@ test('an unfolded past session has its tool, branch, menus, Resume and ⋯ besid
   const folded = page(build([]), { earlier: { pinned: [], sessions, more: false } });
   assert.doesNotMatch(folded, /Resume|menus|data-menu|fix\/x/);
 });
+test('results: each project under its heading, running ones as on its tab, then past ones, and Show more last', () => {
+  const hit = { matched: true }, infra = { dir: '/w/infra' };
+  const data = {
+    running: [ask('n', 4, hit), run('a', { git: { branch: 'fix/x' }, lastMessage: 'Reading the code.', browser: true, ...hit }), run('b')],
+    pinned: [past('p', 9000, hit)], resumable: [past('s', 90, { matchLine: 'the slow build', ...hit }), past('i', 95, { ...infra, ...hit })],
+  };
+  const m = build(data.running), [first, second, last, ...none] = results(data, { more: true, chat: 'a' });
+  assert.deepEqual(none, []);
+  order(first, 'data-project="/w/storefront"', 'data-chat="n"', 'data-chat="a"', 'data-past="p"', 'data-past="s"');
+  assert.match(all(m), new RegExp(first.match(/<div class="h-head">.*?<\/div>/s)[0].replace(/[/\\.?*+()[\]]/g, '\\$&')), 'the heading is that of All');
+  assert.match(first, /data-web="a"/);
+  for (const name of ['n', 'a']) assert.equal(el(first, `data-chat="${name}"`), el(page(m, { chat: 'a' }), `data-chat="${name}"`), 'as on its tab');
+  assert.ok(!first.includes('data-chat="b"'));
+  assert.equal(says(el(first, 'data-past="p"')), 'p [Pinned] Fri About p.', 'the heading says which project');
+  assert.equal(says(el(first, 'data-past="s"')), 's 1h ↳ "the slow build"');
+  assert.equal(says(second), 'infra storefront · i 1h About i.');
+  assert.equal(says(last), 'Show more');
+  assert.equal(results(data).length, 2);
+  assert.deepEqual(results({ running: [run('b')] }), []);
+});
 test('tabs: All with the number that wait, then the projects in their order', () => {
   const m = build([ask('a', 1), ask('b', 2), run('c', { dir: '/w/infra' })], { projects: [{ dir: '/w/docs-site', ts: min(9000) }] });
   const at = (html, attr) => { const t = el(html, attr); return [/role="tab"/.test(t), /aria-selected="true"/.test(t), / tabindex="0"/.test(t)]; };
@@ -261,7 +285,8 @@ test('a session that starts is a row like any other, but a tap does nothing', ()
 test('keys and ids are unique, and a session has the same key everywhere', () => {
   const m = build([run('a', { browser: true }), ask('n', 1), run('d', { dir: '/w/infra' }), ...['o1', 'o2'].map(sid => run('storefront', { sid, external: true, chat: false })), ...Array.from({ length: 6 }, (_, i) => ask('m' + i, i, { dir: '/w/infra' }))], { projects: Array.from({ length: 4 }, (_, i) => ({ dir: '/w/q' + i, ts: min(9000) })) });
   const more = { opened: new Set(['s', 'p']), earlier: { pinned: [past('p', 1)], sessions: [past('s', 2), past('a', 3)], more: true } };
-  const parts = [all(m, more), page(m, more), tabs(m)];
+  const matched = [run('a', { browser: true }), ask('n', 1), run('d', { dir: '/w/infra' })].map(r => ({ ...r, matched: true }));
+  const parts = [all(m, more), page(m, more), tabs(m), results({ running: matched, resumable: [past('s', 2), past('i', 3, { dir: '/w/infra' })] }, { ...more, more: true }).join('')];
   for (const html of parts) {
     const ids = [...html.matchAll(/ id="([^"]*)"/g)].map(x => x[1]);
     assert.deepEqual([new Set(keys(html)).size, new Set(ids).size], [keys(html).length, ids.length]);
@@ -278,7 +303,8 @@ test('nothing from the agent becomes markup', () => {
   const opened = new Set([old.sid]);
   for (const running of [[row()], [row({ state: 'needs', need: 'plan', needText: evil })], [row({ state: evil })], []]) {
     const m = build(running, { projects: [{ dir, ts: min(9) }] });
-    for (const html of [all(m, { chat: name, opened, earlier }), page(m, { chat: name, opened, earlier }, dir), tabs(m, dir)]) {
+    const hits = { running: running.map(r => ({ ...r, matched: true })), resumable: [...earlier.sessions, old], projects: [{ dir, ts: min(9) }] };
+    for (const html of [all(m, { chat: name, opened, earlier }), page(m, { chat: name, opened, earlier }, dir), tabs(m, dir), results(hits, { opened, more: true }).join('')]) {
       assert.doesNotMatch(html, /<img/);
       assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;&quot;/);
       assert.doesNotMatch(html.replace(/<[a-z][a-z0-9]*(?: [a-z-]+(?:="[^"<>]*")?)*\/?>|<\/[a-z0-9]+>/gi, ''), /[<>]/, 'every tag is whole');

@@ -89,7 +89,8 @@ html.touch .no-ring :focus-visible { outline: none; }
 .h-label { padding: 16px 12px 7px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
 .h-label.you { padding-top: 8px; color: var(--you); }
 .fit .h-label { padding-top: 22px; }
-.h-none { padding: 10px 12px 2px; font-size: 14px; color: var(--text-muted); }
+:is(.h-none, .h-said) { padding: 10px 12px 2px; font-size: 14px; color: var(--text-muted); }
+.h-said:empty { padding: 0; }  /* not hidden, or a screen reader may miss its first words */
 
 /* A row and a card share one grid, so marks, titles and times line up. */
 .h-item { position: relative; }
@@ -151,15 +152,20 @@ html.touch .no-ring :focus-visible { outline: none; }
 .h-path { flex: 1; min-width: 0; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
 #home .h-top .h-web { margin: -4px 0; padding: 0 12px; font-weight: 560; }
 
+/* What a search found. A project with one match is a column wide, and the next stands beside it; with more it takes the whole width, in the same columns. */
+.h-hits > :is(section:has(.h-item + .h-item), .h-more) { grid-column: 1 / -1; }
+.h-hits .h-head + .h-item { grid-column-start: 1; }  /* the heading has a line of its own, and its browser stays near its name */
+#home .h-hits > .h-more { justify-self: start; }
+
 /* ---------- Earlier ---------- */
 #home .h-row.past { padding-bottom: 10px; }
-.h-earlier .h-item { margin-bottom: 6px; border-radius: var(--r-md); }
+.h-item:has(> .past) { margin-bottom: 6px; border-radius: var(--r-md); }
 .h-row.past .h-line { font-size: 13px; }
 .h-about { margin-top: 3px; line-height: 1.5; -webkit-line-clamp: 4; }
 .h-about.brief { -webkit-line-clamp: 2; }
 .h-next:not(:empty) { padding-bottom: 6px; }
 /* Unfolded: raised, with all of its text and what can be done with it. */
-.h-earlier .h-item.open { margin-bottom: 12px; background: var(--surface); }
+.h-item.open { margin-bottom: 12px; background: var(--surface); }
 .h-item.open .h-title { white-space: normal; overflow-wrap: anywhere; }
 .h-item.open .h-about { display: block; }
 .h-open { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 10px; padding: 2px 12px 14px 41px; }

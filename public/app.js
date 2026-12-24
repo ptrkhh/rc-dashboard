@@ -25,6 +25,7 @@ const picks = {}; // explicit model/effort choices for past sessions by sid, kep
 const picking = new Map(); // the past sessions whose pickers are on the page, by sid
 let paged = false; // the agent has /api/past, so the list need not bring past sessions
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
+let findLimit = 20; // how many past sessions a search asks for; "Show more" raises it, and it matches the server's first page
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const { esc } = cdashHtml;
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
@@ -451,12 +452,21 @@ function pickHtml(s) {
     </div>`;
 }
 
-// Setting the query starts a fresh search; the answer repaints the lists.
+// Setting the query starts a fresh search from the first page; the answer repaints the lists.
 function setQuery(value) {
   value = value.trim();
   if (value === query) return;
-  query = value;
+  query = value; findLimit = 20;
   poll();
+}
+// "Show more" of a search. Gives the error when there was one, and then the next poll asks for no more than before.
+async function findMore(most) {
+  if (most === findLimit) return; // on its way
+  const mine = query;
+  findLimit = most;
+  const err = await poll();
+  if (err && query === mine) findLimit = most - 20;
+  return err;
 }
 
 // Not on the page for now: the panel under the title takes them.
@@ -494,8 +504,8 @@ function render(d) {
   listed = true;
   paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
   retitleOverlays();
-  // An agent too old to know q answers with the usual lists.
-  cdashHome.update(query && !d.query ? { ...d, unsearched: true } : d);
+  // An agent too old to know q answers with the usual lists: `asked`, but without `query`.
+  cdashHome.update(query ? { ...d, asked: query, limit: findLimit } : d);
 
   // Folder suggestions: the projects. An older agent has none, and its search results are only a part of the history.
   if (!d.query) {
@@ -1743,9 +1753,9 @@ async function tick() {
   // the listener below is attached — which left the app arming forever on
   // "Connecting…", with no request ever sent.
   if (document.hidden && polled) { arm(); return; }
-  let outcome, waitingForLink = false;
+  let outcome, failure, waitingForLink = false;
   try {
-    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : 20}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
+    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     render(data);
     if (!data.query) paged = Boolean(data.projects);
@@ -1764,6 +1774,7 @@ async function tick() {
     // Only transport errors and 401/403 reach here as distinct things;
     // everything non-auth backs off. A halt is cleared only by poll(),
     // which is user-initiated.
+    failure = err;
     outcome = cdashBackoff.outcomeFor(err.status);
     $('#health').className = 'dot bad';
     $('#health-label').textContent = $('.health').title = 'Disconnected';
@@ -1781,6 +1792,7 @@ async function tick() {
   polled = true;
   bk = cdashBackoff.next(bk, outcome);
   if (!bk.halted) arm(waitingForLink ? 2000 : cdashBackoff.delay(bk));
+  return failure;
 }
 
 // Any user-initiated action (launch, kill, resume, purge) calls poll():
@@ -2063,7 +2075,7 @@ const over = () => term || browserView || $('dialog[open]'); // whether anything
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.
