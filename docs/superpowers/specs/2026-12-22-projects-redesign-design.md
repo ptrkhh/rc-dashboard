@@ -9,7 +9,10 @@
   and the open project on the right.)
 - Every session has a shortcut to "Open in Claude", for people who use the
   dashboard only as the front page of Claude Remote Control.
-- The streamed browser belongs to the folder, so its button is on the project.
+- The streamed browser belongs to the folder, so its button is on the project,
+  and in the chat's bar.
+- All past sessions, whatever their project, can be scrolled through in one
+  list.
 - The tabs are the projects, on the phone and on desktop, where they run along
   the top of the whole window. "All" scrolls with the others.
 - New things move to the left and what is left alone drifts to the right, plus
@@ -72,8 +75,9 @@ items on screen". Today's page is one stream sorted by last activity:
 ## Anti-goals
 
 - Something the user is ignoring in front of something that just happened.
-- Sessions of different projects mixed in one list. The only exception is
-  "Needs you", which spans projects on purpose.
+- Sessions of different projects mixed in one list. The only exceptions are
+  "Needs you" and, at the foot of All, Earlier: both span projects on purpose,
+  and each row names its project.
 - A tab or row that slides away under the finger.
 - Orange used for anything that is not waiting for the user.
 - A feature of today's page that is silently gone (see "Where everything
@@ -245,6 +249,9 @@ user is looking at its chat goes straight to Seen.
    here; it has its tab.
 3. **Quiet projects**: the three used last, then "All projects", which
    expands the list in place.
+4. **Earlier**: the past sessions of all projects, newest first with pinned
+   ones on top. The second line is the project. It stands below everything
+   else, so it is in nobody's way **(my call on the place)**.
 
 **Open in Claude.** At the right end of every row and card whose session has a
 claude.ai link stands a small arrow icon. A tap opens the link and leaves the
@@ -282,8 +289,13 @@ a running session in the folder, and several folders can share one browser.
 
 **A project's tab**: its folder path; its running sessions,
 those that need the user first, then newest; then **Earlier**, its past
-sessions, newest first with pinned ones on top, and "Show more". Rows here
+sessions, newest first with pinned ones on top. Running sessions here
 have a second line.
+
+**Earlier goes on while the user scrolls**, on All and in a project's tab: the
+next 20 are fetched before the end is reached, down to the oldest session. A
+"Show more" button at the end does the same for keyboards, and again after a
+failed attempt.
 
 **New session** is a round-cornered 52 px button with a plus, on every tab.
 
@@ -316,8 +328,8 @@ other sessions wait, their number stands beside the arrow.
   second version of them. The tabs choose what it shows: All, or one project
   with its Earlier. New session sits in its lower right corner, and search
   opens in place of the tabs.
-- **With nothing open it fills the window.** "Needs you", the projects and the
-  quiet projects each run in columns of at least 340 px, left to right in
+- **With nothing open it fills the window.** "Needs you", the projects, the
+  quiet ones and Earlier each run in columns of at least 340 px, left to right in
   their usual order. A project's tab has its running sessions and Earlier side
   by side **(my call on the columns)**.
 - **Opening a chat or a past session** puts it on the right and the main screen
@@ -327,6 +339,8 @@ other sessions wait, their number stands beside the arrow.
 - **An × at the right end of the chat's bar closes it**, as does Back. The main
   screen fills the window again, at the place it was scrolled to.
 - Another tab changes only the main screen: the chat stays open.
+- Changes and Browser have their names beside the icons. In a chat narrower
+  than 640 px they are icons only, so the title keeps its room **(my call)**.
 - Beside an open chat the rows have no Claude icon: titles need the room, and
   the chat's ⋯ menu has the same entry **(my call)**.
 - **The title line and the tabs share one line across the whole window**; on
@@ -360,9 +374,9 @@ Nothing on today's page is dropped.
 | Rename, Kill | chat's ⋯ menu; for sessions without a chat, a ⋯ in the Terminal's bar. Kill is called "End session", is also below the last reply, and keeps its "Sure?" |
 | Hold the title to copy the session ID | stays, on the chat's title; also "Copy session ID" in ⋯ |
 | Branch, changes, tool, model, effort, uptime | tool, model and effort in the chat's sub-line; branch and its counts on the project page's rows, left out for the default branch with no changes; uptime in ⋯ **(my call)** |
-| Pinned section | pinned ones first under Earlier in their project |
+| Pinned section | pinned ones first under Earlier, on All and in their project |
 | Pin, Rename, hide, delete forever (past) | the past session's ⋯ menu, each with today's confirmation |
-| Resumable section | Earlier, per project |
+| Resumable section | Earlier, on All for every project and in each project's tab |
 | Search box | a magnifier in the title line; the field opens in place of the tabs. Covers everything; results are grouped by project |
 | Server tabs (app) | the panel under the title |
 | CPU, RAM, disk, battery | the panel under the title |
@@ -554,8 +568,8 @@ One folder is one project, so a session is started in the real folder, also
 when a symlink or a trailing slash was typed. Sessions started before that
 keep the path they have.
 
-**Past sessions of one project.** The page can ask for one folder's past
-sessions, pinned first, in pages. The same rules as today decide what counts
+**Past sessions.** The page can ask for the past sessions of one folder, or of
+all, pinned first, in pages. The same rules as today decide what counts
 as a past session.
 
 **Changes arrive at once.** While a page is on screen it holds a live

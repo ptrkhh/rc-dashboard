@@ -4,7 +4,7 @@
 
 **Goal:** Replace the dashboard's one long page with one main screen for every size: what needs you, your projects and their tabs. A chat opens over it on the phone and beside it from 720 px.
 
-**Architecture:** The page stays plain classic scripts without a build step. The new screen lives in `public/home/`: rules without a page (`sessions.js`), markup as strings (`html.js`), state and painting (`home.js`), and three small parts (`live.js`, `popup.js`, `panel.js`). `app.js` keeps models, Terminal, Browser, chat opening, the poll loop and the dialogs, and hands the new files what they need, as it does for `servers.js` and `remote.js` today. The agent already sends everything (step 1); three leftovers are fixed there first.
+**Architecture:** The page stays plain classic scripts without a build step. The new screen lives in `public/home/`: rules without a page (`sessions.js`), markup as strings (`html.js`), state and painting (`home.js`), and three small parts (`live.js`, `popup.js`, `panel.js`). `app.js` keeps models, Terminal, Browser, chat opening, the poll loop and the dialogs, and hands the new files what they need, as it does for `servers.js` and `remote.js` today. The agent already sends everything (step 1); four small things are fixed there first.
 
 **Tech Stack:** Vanilla JS and CSS, `node --test`, Rust (axum, tokio), Playwright for the real-browser check.
 
@@ -65,10 +65,11 @@
 ### Task 1: Agent leftovers
 
 **Files:**
-- Modify: `crates/agent/src/collect/spawn.rs` (`resume_session`), `collect/ctx.rs`, `collect/cache.rs`, `parse/transcript.rs`, `chat/claude.rs` (the `ALIVE_EVERY` block)
+- Modify: `crates/agent/src/collect/spawn.rs` (`resume_session`), `collect/ctx.rs`, `collect/cache.rs`, `parse/transcript.rs`, `chat/claude.rs` (the `ALIVE_EVERY` block), `collect/past.rs`, `http/routes.rs` (`get_past`)
 
 **Interfaces:**
 - Produces: `POST /api/resume` for a session that already runs answers `{"name": <the running one>}` and starts nothing. For one running outside the dashboard: 400, "This session is open in another terminal."
+- Produces: `GET /api/past` without `dir` answers for all folders, in the same shape; `dir=` (empty) stays "without a folder".
 - Produces: `parse::transcript::parse_transcript_lines(impl BufRead) -> Transcript`; `parse_transcript(&str)` calls it.
 
 - [ ] **Step 1: Failing tests**
@@ -94,12 +95,15 @@ async fn a_session_open_in_another_terminal_is_not_resumed() { /* an external Cl
 
 In `parse/transcript.rs`: `a_line_that_is_no_text_is_skipped_and_the_rest_counts`: bytes `reply\n\xff\xfe\nreply\nreply\n` give `assistant_count == 3`. In `collect/cache.rs`: the same file through `TranscriptCache::get` is `Some`. In `chat/claude.rs`: `a_session_whose_process_lives_is_not_asked_about_every_two_seconds`: with the test's own pid as the pane's, the tmux stub's log has no `has-session` after 5 s of paused time; the existing dead-pane test keeps passing.
 
-- [ ] **Step 2:** `cargo test --locked -p cdash-agent --lib resum transcript claude` fails on the new tests.
+In `collect/past.rs`: `all_past_sessions_come_in_pages_to_the_oldest`: 45 sessions over three folders with 200 ghosts (history without a conversation) between them come in pages of 20, 20 and 5, pins of every folder first and only on the first page, each session once, `more` false only on the last; and `a_page_leaves_the_summaries_queue_alone`: asking for a page does not replace what `fill_in` was given by the last list. In `http/routes.rs`, `past_needs_a_folder_and_a_number` becomes `past_takes_a_folder_or_none_and_a_number`.
+
+- [ ] **Step 2:** `cargo test --locked -p cdash-agent --lib` fails on the new tests and only on them.
 - [ ] **Step 3: One resume at a time.** Add `resumed: tokio::sync::Mutex<HashMap<String, (Instant, String)>>` to `Ctx`, held for all of `resume_session`. In order: an entry younger than 30 s whose tmux session still exists answers its name; then `collect_sessions(ctx, 0, None)` and a running row with this `sid` answers its name (or the 400 when `external`); then today's code, which stores the new name. This covers Claude, Codex and OpenCode.
 - [ ] **Step 4: Line by line.** `parse_transcript_lines` reads with `read_until(b'\n')` and `serde_json::from_slice`; `TranscriptCache::get` calls it on a `BufReader` in `spawn_blocking`, like `enough_replies`.
 - [ ] **Step 5: Ask the process first.** In the `ALIVE_EVERY` block: while `rustix::process::test_kill_process(pid)` succeeds, run `has-session` only every 30 s; else as today.
-- [ ] **Step 6:** Full Rust tests and clippy pass. Measure in a dev agent with 15 stub sessions: tmux calls per minute before and after, in the report.
-- [ ] **Step 7:** Commit `fix(agent): resuming a running session opens it, and big transcripts are read line by line`.
+- [ ] **Step 6: Pages over all folders.** `page(ctx, dir: Option<&str>, before)`. `Want` gains `page: bool`, set by `page` only: it takes the place of `dir.is_none()` in the two checks in `past_sessions`, so a page is scanned to its end (no budget of three per entry) and does not call `fill_in`.
+- [ ] **Step 7:** Full Rust tests and clippy pass. Measure in a dev agent with 15 stub sessions: tmux calls per minute before and after, in the report.
+- [ ] **Step 8:** Commit `fix(agent): resuming a running session opens it, and big transcripts are read line by line`.
 
 ---
 
@@ -140,7 +144,7 @@ The landing page's demo draws itself with the dashboard's stylesheet and copies 
   - `branch(git) -> string`; `needLine(text) -> string`
   - `order(prev, projects, { held, frozen }) -> [dir]`
   - `edges(dots, view) -> { left, right }`, each `null` or `{ count, dir }`, with `dots: [{ dir, count, left, right }]` and `view: { left, right }`
-  - `mergeEarlier(old, page, runningSids) -> { pinned, sessions, more }`; `earlierOf(data, dir) -> { pinned, sessions, more: false }` for an older agent
+  - `mergeEarlier(old, page, runningSids) -> { pinned, sessions, more }`; `earlierOf(data, dir) -> { pinned, sessions, more: false }` for an older agent, with `dir: null` for all folders
 
 - [ ] **Step 1: Failing tests**
 
@@ -234,7 +238,7 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
 **Interfaces:**
 - Consumes: Task 3's model.
 - Produces `cdashHtml = { esc, mark, all, tabs, project, results, ICON }`. `chat` and `past` say what is open, `tab` is a dir or `null` for All:
-  - `all(model, { chat, order, moreNeeds, allQuiet, now })`
+  - `all(model, { chat, past, order, moreNeeds, allQuiet, earlier, now })`
   - `tabs(model, { tab, order })`
   - `project(model, dir, { chat, past, earlier, starting, now })`
 - What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude`, `data-web` (session name), `data-past` (sid), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
@@ -248,7 +252,7 @@ Also: two sessions of one project with `browser: true` give one `web`; `build` p
   - All: every project with a session that does not wait, each with those sessions; one whose sessions all wait is not repeated. The open session's row has `aria-current`.
   - Open in Claude: on every row and card with `rcLink`; faint and without a link ("Waiting for link…") while neither `rcLink` nor `rcUnavailable` is set; none for terminals, with `rcUnavailable`, or with Remote Control off.
   - Browser: a globe beside the project's name, "Browser" beside its path, once per project and only with `web`.
-  - Quiet: three, then "All projects".
+  - Quiet: three, then "All projects". Below them Earlier, as in a project's tab, each row with its project's name as the second line.
   - Tabs: All first, with the number of waiting sessions; `role="tab"`, `aria-selected`, one `tabindex="0"`; a quiet project has a tab only while it is open.
   - Project page: path; rows with second lines, "still running in background" and the branch; "Starting…" on top; "Earlier" with pins first and "Show more" when there is more; no "Earlier" heading when there is none.
   - `<img src=x onerror=alert(1)>` as title, folder, branch, message and need text stays text everywhere.
@@ -358,9 +362,9 @@ Below 720 px `#side` covers the screen like a chat.
 - Consumes: `GET /api/past?dir=&before=` → `{ pinned, sessions, more }`; `cdashPopup`.
 - `deps` gains `dropdown` (`buildDropdown`), `pickState`, `resumePayload`, `picks`, `openRename({ sid, tool, dir, name })`, `copy`.
 
-- [ ] **Step 1: Failing tests:** opening a project asks for its first page once; "Show more" asks with the last session's raw `ts`; the first page is asked again when the project's running sessions change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; the past page of a session that now runs closes, and an action the agent refuses as "unknown session" says so and closes it too.
+- [ ] **Step 1: Failing tests:** opening a project's tab, or All (without `dir`), asks for its first page once; "Show more" asks with the last session's raw `ts`, by a tap or when it comes within 600 px of the visible part (one `IntersectionObserver` on `#home`), never twice for one page; it goes when `more` is false; after a failed request it stays and only a tap asks again; All and each project keep their own pages; the first page is asked again when the running sessions of that tab change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; the past page of a session that now runs closes, and an action the agent refuses as "unknown session" says so and closes it too.
   Moved from `frontend-guards.test.mjs`: the payloads of Resume for Claude, Codex and OpenCode, saved variants, and the prompts shown when there is no summary.
-- [ ] **Step 2: Browser check:** the page shows title, tool, model, branch, time, summary, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). It opens in `#side`: over the main screen on the phone, beside it from 720 px. Back closes it, with the main screen where it was. Resume closes it and shows "Starting…" in the project's tab. An open Model menu survives a refresh.
+- [ ] **Step 2: Browser check:** scrolling All to its end lists all 65 past sessions of the sample once each, newest first, at 390 and 1280 px; an update during it moves nothing on screen. The past session's page shows title, tool, model, branch, time, summary, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). It opens in `#side`: over the main screen on the phone, beside it from 720 px. Back closes it, with the main screen where it was. Resume closes it and shows "Starting…" in the project's tab. An open Model menu survives a refresh.
 - [ ] **Step 3:** Write it. The past page is painted when it opens and after its own actions, not by the poll. Hiding or deleting closes it. Deleting a pinned one unpins it first, as today.
 - [ ] **Step 4:** Remove the hold-to-delete code (`data-forever`) and its tests; holding the title to copy stays.
 - [ ] **Step 5:** Pass. Commit `feat(ui): past sessions live in their project`.
@@ -435,7 +439,7 @@ assert.equal(settle({ open: true, share: .95, speed: -4 }), false);
 
   Also: "End session" stands below the last reply only when the row is Finished or Seen and the feed is not busy; its second step is "End it?", with background work "End it, and what still runs?"; ending closes the chat with "Ended. You can resume it from Earlier."; a refused end says why and stays; an open ⋯ menu closes when its session ends elsewhere.
   The question: the last paragraph of the last reply that holds `needText` (both without Markdown marks and extra spaces) gets the class `chat-asks`; if none does, the last one with a question mark; it goes when the user sends.
-- [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while the project has one), Terminal, ⋯; "Changes" is in ⋯. From 720 px: `#chat-close` is an × at the right end instead of the arrow, "Changes" has its label. ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Rename, Copy session ID, End session. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
+- [ ] **Step 2: Browser checks:** the bar has project, status, model and effort on its second line. Phone: back arrow with the number of other waiting sessions, Browser (while the project has one; `openBrowser` with this session), Terminal, ⋯; "Changes" is in ⋯. From 720 px: `#chat-close` is an × at the right end instead of the arrow, "Changes" and "Browser" have their labels, but not in a chat narrower than 640 px (container query). ⋯: how long it runs, Open in Claude (which also posts `/api/opened`; "Waiting for link…" and "Claude link unavailable" as disabled lines, nothing while Remote Control is off), Rename, Copy session ID, End session. Holding the title still copies the ID. A session without a chat has the same ⋯ in the Terminal's bar. While a card is open the message field is gone, and the card takes at most 60 % of the height and scrolls. Waiting without a card shows an orange card with Open Terminal. At 320 px the bar fits.
 - [ ] **Step 3:** Write it. The Terminal's ⋯ and End session use `cdashPopup`.
 - [ ] **Step 4:** Pass. Commit `feat(ui): chat says where the session stands and can end it`.
 
