@@ -29,7 +29,7 @@
 - Every field and route an older page uses stays in the agent. The new page works with an older agent.
 - Files in `public/` must be listed in `crates/agent/src/http/serve.rs` (fixed asset list) and loaded in `index.html` before `app.js`.
 - The repository is public: no real project names, numbers, addresses or emails. Sample names: `/proj`, storefront, api-gateway, mobile-app, docs-site, infra.
-- Never touch the running `cdash-agent`; every tmux command in a manual test names its socket with `-S`.
+- Never touch the running `cdash-agent`; every tmux command in a manual test names its socket with `-S`. Implementers start no agent and no tmux server: runs against a dev agent are the controller's.
 - Checks for each task: `npm test`, and for Rust `cargo test --locked --all` and `cargo clippy --all-targets --locked -p cdash-agent -- -D warnings -D clippy::disallowed_types`.
 - `npm test` sometimes leaves tests out and still succeeds. Run each test file you changed on its own as well, and compare the number of tests.
 - Tests of removed markup go. Tests of behaviour that moved are moved with it, not deleted; name each one in the report.
@@ -106,7 +106,7 @@ Pins, in `collect/sessions.rs`: `a_running_session_can_be_pinned_and_stays_so_wh
 - [ ] **Step 5: Ask the process first.** In the `ALIVE_EVERY` block: while `rustix::process::test_kill_process(pid)` succeeds, run `has-session` only every 30 s; else as today.
 - [ ] **Step 6: Pages over all folders.** `page(ctx, dir: Option<&str>, before)`. `Want` gains `page: bool`, set by `page` only: it takes the place of `dir.is_none()` in the two checks in `past_sessions`, so a page is scanned to its end (no budget of three per entry) and does not call `fill_in`. In `collect/summaries.rs` a finished job that came from `state.queue` calls `ctx.changed()`.
 - [ ] **Step 7: Pins on running sessions.** `Session` gains `pinned: bool` (skipped when false), set in `collect_sessions` for all providers in one place, from the same `read_pins`. `past_sessions` lets a pinned conversation through with any number of replies (`REPLIES_MIN`), and gives its `PastRef` `transcript: None`, which `projects.rs` lists without counting replies. `set_pin` calls `ctx.changed()` after saving.
-- [ ] **Step 8:** Full Rust tests and clippy pass. Measure in a dev agent with 15 stub sessions: tmux calls per minute before and after, in the report.
+- [ ] **Step 8:** Full Rust tests and clippy pass. (The controller measures tmux calls per minute with 15 stub sessions in Task 14.)
 - [ ] **Step 9:** Commit `fix(agent): resuming a running session opens it, big transcripts are read line by line, and running sessions can be pinned`.
 
 ---
@@ -141,7 +141,7 @@ The landing page's demo draws itself with the dashboard's stylesheet and copies 
 
 **Interfaces:**
 - Produces `globalThis.cdashSessions = { build, title, names, ago, when, branch, needLine, order, edges, mergeEarlier, earlierOf }`:
-  - `build(data, now) -> { old, rows, needs, live, quiet }`. `old`: the agent sends no `projects`. `needs`: rows, newest first. `live`: `[{ dir, name, at, rows, web }]`, newest first, `web` the name of a session with `browser: true` or `null`, rows with those that need the user first, then pinned, then newest. `quiet`: `[{ dir, name, at }]`.
+  - `build(data, now) -> { old, rc, rows, needs, live, quiet }`. `rc`: `data.remoteControl`. `old`: the agent sends no `projects`. `needs`: rows, newest first. `live`: `[{ dir, name, at, rows, web }]`, newest first, `web` the name of a session with `browser: true` or `null`, rows with those that need the user first, then pinned, then newest. `quiet`: `[{ dir, name, at }]`.
   - A row is the agent's session plus `title`, `state` (`needs|working|finished|seen|terminal`), `since` and `opens` (`chat|term|claude`).
   - `title(session) -> string`; `names(dirs) -> Map(dir -> name)`
   - `ago(ms, now) -> 'now' | '4m' | '3h' | '2d'`; `when(ts, now) -> '4m' | 'Yesterday' | 'Wed' | '14 Dec'` (`ts` in seconds or ms)
@@ -201,7 +201,7 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 
 **Files:**
 - Create: `public/home/live.js`, `test/home-live.test.mjs`
-- Modify: `public/app.js` (poll loop), `test/polling.test.mjs`
+- Modify: `public/app.js` (poll loop), `public/index.html`, `serve.rs`, `test/polling.test.mjs`
 
 **Interfaces:**
 - Produces `cdashLive.batch(run, { wait: 150, gap: 1000, now, setTimeout }) -> soon()`: many calls, one `run`; the next `run` starts at least `gap` after the last one started, and never while one is under way (`run` returns a promise).
@@ -211,9 +211,8 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 - [ ] **Step 1: Failing tests** with fake timers: 30 calls within 1.5 s give at most 3 runs and the last call is followed by a run; a call during a run gives exactly one more; hiding the page closes the socket and showing it dials at once; no dial before `sync()` has been told that the agent sends `projects`; a lost socket asks once. In `polling.test.mjs`: a refresh during a slow request does not drop that request's answer; the full-screen chat no longer pauses the poll (the number beside its arrow needs it), Terminal and Browser still do.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Write `live.js`; in `app.js` start it after the first answer that has `projects`, with `wsUrl('/api/live')` and `dial`. Remove `chatFull` from `tick`.
-- [ ] **Step 4:** Ask for less: `/api/sessions?resumable=0` once an answer had `projects`, else 20 as today.
-- [ ] **Step 5:** Tests pass. Against a dev agent, changing a stub session's status shows in the page's `/api/sessions` request within 2 s; the time measured goes in the report.
-- [ ] **Step 6:** Commit `feat(ui): the page hears of changes at once`.
+- [ ] **Step 4:** Tests pass. (The controller measures the time from a change to the page's request in Task 14.)
+- [ ] **Step 5:** Commit `feat(ui): the page hears of changes at once`.
 
 ---
 
@@ -242,9 +241,9 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 **Interfaces:**
 - Consumes: Task 3's model.
 - Produces `cdashHtml = { esc, mark, all, tabs, project, results, ICON }`. `chat` is the open chat, `opened` a Set with the sids of unfolded past sessions, `tab` is a dir or `null` for All:
-  - `all(model, { chat, opened, order, moreNeeds, allQuiet, earlier, now })`
+  - `all(model, { chat, opened, order, moreNeeds, allQuiet, earlier, pick, now })`; `earlier` is `{ pinned, sessions, more }` or `null`, `pick(session)` gives the markup of its Model and Effort (or Variant) menus (`app.js`'s `pickHtml`)
   - `tabs(model, { tab, order })`
-  - `project(model, dir, { chat, opened, earlier, starting, now })`
+  - `project(model, dir, { chat, opened, earlier, starting, pick, now })`
 - What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude`, `data-web` (session name), `data-past` (sid, folds and unfolds), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
 - A row or card and its shortcut are neighbours in a `.h-item`, never one inside the other: `<button data-chat=…>` and `<a data-claude=… href target="_blank" rel="noopener" aria-label="Open <title> in Claude" title="Open in Claude">`.
 
@@ -275,7 +274,7 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 
 **Interfaces:**
 - Consumes: Tasks 3 to 6.
-- Produces `cdashHome = { start(deps), update(data), go(where), where(), chatClosed() }`. `where` is `{ tab, chat }`: `tab` a dir or `null` for All, `chat` a session name. `go` changes only the parts it is given, so another tab leaves the chat open, and a chat leaves the tab as it is.
+- Produces `cdashHome = { start(deps), update(data?), go(where), where(), chatClosed() }`. `where` is `{ tab, chat }`: `tab` a dir or `null` for All, `chat` a session name. `go` changes only the parts it is given, so another tab leaves the chat open, and a chat leaves the tab as it is.
 - `deps` from `app.js`: `{ api, toast, openChat, closeChat, openTerm, openBrowser, poll }`. Later tasks add to it.
 - Produces for later tasks: `#home` (All, a project or search results), `#tabs`, `#find`, `#new-fab`.
 
@@ -292,7 +291,6 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
   <dialog id="servers">…</dialog>
   <main id="home"></main>
   <button id="new-fab" …></button>
-  <section id="side" hidden></section>
 </div>
 ```
 
@@ -316,12 +314,12 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 ```
 
 - [ ] **Step 1: The browser check.** `scripts/check-dashboard.mjs`, built like `check-landing.mjs` (same `PLAYWRIGHT` and `CHROME` settings, everything answered from files, done within a minute, pages side by side). It answers `/api/sessions`, `/api/past` and the live socket from sample data: a usual day, 14 running, none running, ten questions left for days, an older agent. First checks: at 320, 390, 719, 720, 1024 and 1440 px in both themes nothing scrolls sideways and nothing sticks out; a long project name is cut, not wrapped; no errors in the console; a session row opens its chat and Back returns to the same tab and scroll position; at 1280 px All has three columns, one column beside a chat, and three again after the ×; the Claude icon is a 44 px target that opens the link and no chat. They fail.
-- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back or `#chat-close` closes it; `.app` has `open` exactly while a chat is open; opening scrolls its row into view, closing returns to the scroll position from before unless the tab changed; another tab leaves the chat open; a chat whose session is gone closes; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`; a tap on `data-claude` posts `/api/opened` and opens no chat; `data-web` calls `openBrowser` with the project's name as title.
+- [ ] **Step 2: Failing tests** in `test/home.test.mjs` with a small fake document: painting the same data twice sets no `innerHTML`; a changed paint keeps focus by `data-key` and the scroll position; a project opened from All pushes one history entry and project to project replaces it, so Back returns to All; a chat pushes one, another chat beside it replaces that, and Back or `#chat-close` closes it; `.app` has `open` exactly while a chat is open; opening scrolls its row into view, closing returns to the scroll position from before unless the tab changed; another tab leaves the chat open; a chat whose session was in an earlier list and is gone from this one closes with the toast "This session has ended.", and one that was never listed yet stays open; a session started elsewhere opens its claude.ai link, and without one shows today's toast about `/remote-control`; a tap on `data-claude` posts `/api/opened` and opens no chat; `data-web` calls `openBrowser` with the project's name as title.
 - [ ] **Step 3: Page.** The markup above; `#launcher` moves unchanged into `<dialog id="new">` (Task 9 finishes it); `#logs` moves into `<dialog id="logs-dialog">`, opened by a new last row "Logs" in the ⋯ menu.
 - [ ] **Step 4: `home.js`.** One `where`, one `paint()`. After each paint every working mark's animation gets `startTime = 0`, so they turn in step and a repaint does not restart them. The page starts on All with nothing open. While a link is still being made, the poll keeps today's 2 s (`waitingForLink`). A repaint every 30 s keeps the times right.
-- [ ] **Step 5: `app.js`.** `render(d)` keeps `lastRunning`, `lastStats`, `paintRemoteControl`, `retitleOverlays` and calls `cdashHome.update(d)`. Remove `statTile`, `gitBadge`, `runningCard`, `resumableCard`, `renderResumable`, `markChatCards`, the body click delegation, the `.pick-dd` code, `--topbar-h` and `chatFull`. `wide`, which chat still asks for, is 720 px. A tapped notification goes through `cdashHome.go({ chat })`.
+- [ ] **Step 5: `app.js`.** `render(d)` keeps `lastRunning`, `lastStats`, `paintRemoteControl`, `retitleOverlays` and calls `cdashHome.update(d)`. Remove `gitBadge`, `runningCard`, `resumableCard`, `renderResumable`, `markChatCards`, the card actions in the body click delegation, `--topbar-h` and `chatFull`. What a later task takes over stays, with its tests, even if nothing calls it meanwhile: `pickState`, `resumePayload`, `pickHtml` and the `.pick-dd` code (Task 10), the stats tiles as a function of their own (Task 12), the session settings and rename dialogs (Tasks 10 and 13). Until Task 10, Earlier shows `earlierOf(data, tab)` and its rows do nothing yet. `wide`, which chat still asks for, is 720 px. A tapped notification goes through `cdashHome.go({ chat })`.
 - [ ] **Step 6: Styles.** `home.css` from the mockup's values, class names with the prefix `h-`. Remove the old sections from `style.css` (command bar, stats, search, sections, cards) after a search that nothing else uses them. While `#servers` is open in the flow, everything under the header is hidden, as today.
-- [ ] **Step 7:** Move the tests of behaviour that moved. `npm test` and the browser check pass. Look at the screenshots of all six widths next to the mockup and fix what differs.
+- [ ] **Step 7:** Move the tests of behaviour that moved. A test whose behaviour comes back in a later task (unfolded summaries, pin, hide, delete, Resume leaving the list) is taken out and named in the report under "owed to Task N". `npm test` and the browser check pass. Look at the screenshots of all six widths next to the mockup and fix what differs.
 - [ ] **Step 8:** Commit `feat(ui): the main screen is your projects`.
 
 ---
@@ -364,14 +362,15 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 
 **Interfaces:**
 - Consumes: `GET /api/past?dir=&before=` → `{ pinned, sessions, more }`; `cdashPopup`.
-- `deps` gains `dropdown` (`buildDropdown`), `pickState`, `resumePayload`, `picks`, `openRename({ sid, tool, dir, name })`, `copy`.
+- `deps` gains `pickHtml`, `resumePayload`, `openRename({ sid, tool, dir, name })`, `copy`. The menus keep today's `.pick-dd` code in `app.js`; where it called `renderResumable()` it calls `cdashHome.update()` without data, which paints again.
+- `/api/sessions` is asked with `resumable=0` once an answer had `projects`, else with 20 as today.
 
 - [ ] **Step 1: Failing tests:** opening a project's tab, or All (without `dir`), asks for its first page once; "Show more" asks with the last session's raw `ts`, by a tap or when it comes within 600 px of the visible part (one `IntersectionObserver` on `#home`), never twice for one page; it goes when `more` is false; after a failed request it stays and only a tap asks again; All and each project keep their own pages; the first page is asked again when the running sessions of that tab change and after pin, rename, hide, delete and resume; an older agent (no `projects`) gets `earlierOf` and no request; an answer for a project the user has left is dropped; an unfolded session that now runs leaves the list without an error, and one the agent refuses as "unknown session" says so and leaves it too.
-  Unfolding: a tap unfolds and another folds, with no history entry and no change to an open chat; several can be unfolded; they stay so, with the focus, through a repaint, another page and a change of tab (one set of sids in `home.js`). While a Model, Effort or Variant menu is open or has the focus, `#home` is not repainted by an update, which lands afterwards (today's rule, `app.js:659`). A loaded page with a row that has no summary is asked again on an update, at most every 30 s; a page without such a row is not.
-  Moved from `frontend-guards.test.mjs`: the summary tests (lines 236, 535 and 577), the payloads of Resume for Claude, Codex and OpenCode, saved variants, and the prompts shown when there is no summary.
+  Unfolding: a tap unfolds and another folds, with no history entry and no change to an open chat; several can be unfolded; they stay so, with the focus, through a repaint, another page and a change of tab (one set of sids in `home.js`). While a Model, Effort or Variant menu is open or has the focus, `#home` is not repainted by an update, which lands afterwards (the rule `render` had for `renderResumable`). A loaded page with a row that has no summary is asked again on an update, at most every 30 s; a page without such a row is not.
+  Moved from `frontend-guards.test.mjs`: the summary tests ("resumable summary uses …", "polling preserves expanded summaries …", "pinned summaries retain …", "summary expansion follows …"), the payloads of Resume for Claude, Codex and OpenCode, saved variants, and the prompts shown when there is no summary.
 - [ ] **Step 2: Browser check:** scrolling All to its end lists all 65 past sessions of the sample once each, newest first, at 390 and 1280 px; an update during it moves nothing on screen; a summary of 700 characters shows four lines, all of it after a tap, and four again after another, with the scroll position unchanged unless the row did not fit, and never under the plus button. Unfolded it has tool, branch, Model and Effort (or Variant), Resume and ⋯ with Pin or Unpin, Rename, Copy session ID, Hide ("Sure?") and Delete forever ("Delete forever?"). Resume leaves the list where it is: the row goes, the session stands in its project as "Starting…", and a toast says "<title> is running" with Open, which opens its chat. After Hide or Delete forever the focus is on the next row. An open Model menu survives a refresh.
 - [ ] **Step 3:** Write it. After a tap on a row `scrollIntoView({ block: 'nearest' })`, with a `scroll-margin` for the plus button. Deleting a pinned one unpins it first, as today.
-- [ ] **Step 4:** Remove the hold-to-delete code (`data-forever`) and its tests; holding the title to copy stays.
+- [ ] **Step 4:** Remove what is left of the hold-to-delete code (`data-forever`) and its tests; holding the title to copy stays.
 - [ ] **Step 5:** Pass. Commit `feat(ui): past sessions live in their project`.
 
 ---
@@ -458,7 +457,7 @@ assert.equal(settle({ open: true, share: .95, speed: -4 }), false);
 - [ ] **Step 1: Failing tests:** before the first answer the top line says "Connecting…", then "Disconnected" if it fails; after a list has been shown it says "Updated 3m ago" and the working marks stand still; when the agent answers again both go. A script error still reaches the top line through `#health-label`. Each new "Needs you" is announced once in a polite live region ("storefront needs you: …"), nothing on the first list, nothing again after a repaint or a reconnect.
 - [ ] **Step 2: Browser checks:** an older agent's answer renders with Working and Seen, no "Needs you", and Earlier from its list; keyboard only: from the title through the tabs into a chat, answer, back; focus survives 20 updates; ten questions left for days fold to six; the app's bundled mode with an unreachable agent still shows the setup dialog.
 - [ ] **Step 3:** Write it, then remove what nothing uses any more: styles, icons and helpers in `app.js` and `style.css` (search each name in `public/`, `test/`, `scripts/`).
-- [ ] **Step 4: All of it.** `npm test`, the full Rust tests, clippy, `check-landing.mjs` and `check-dashboard.mjs`, run side by side. Then against a real dev agent with stub tools: launch, a question, an answer, finish, end, resume, two devices at once. Time from a card to its row in "Needs you": at most 2 s, five times.
+- [ ] **Step 4: All of it.** (From "Then against" on it is the controller's.) `npm test`, the full Rust tests, clippy, `check-landing.mjs` and `check-dashboard.mjs`, run side by side. Then against a real dev agent with stub tools: launch, a question, an answer, finish, end, resume, two devices at once. Time from a card to its row in "Needs you": at most 2 s, five times. tmux calls per minute with 15 sessions, before and after Task 1.
 - [ ] **Step 5:** Commit `feat(ui): the main screen says when it is out of date`.
 
 ---
