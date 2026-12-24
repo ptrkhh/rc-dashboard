@@ -202,6 +202,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/servers.js"),
         ),
+        "home/sessions.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/sessions.js"),
+        ),
         "transport/backoff.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/transport/backoff.js"),
@@ -544,6 +548,18 @@ pub(crate) mod tests {
         let b = serve(cfg_for(tempdir("bound"))).await.unwrap();
         assert_ne!(b.addr.port(), 0, "port 0 must resolve to a real port");
         assert!(b.addr.ip().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn every_script_the_page_loads_is_served() {
+        let b = serve(cfg_for(tempdir("scripts"))).await.unwrap();
+        let page = reqwest_get(&format!("http://{}/", b.addr)).await;
+        let scripts: Vec<_> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        assert!(scripts.contains(&"home/sessions.js") && scripts.contains(&"app.js"), "{scripts:?}");
+        for path in scripts {
+            let (status, _) = http_get(&format!("http://{}/{path}", b.addr)).await;
+            assert_eq!(status, 200, "{path}");
+        }
     }
 
     #[tokio::test]
