@@ -240,10 +240,11 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 
 **Interfaces:**
 - Consumes: Task 3's model.
-- Produces `cdashHtml = { esc, mark, all, tabs, project, results, ICON }`. `chat` is the open chat, `opened` a Set with the sids of unfolded past sessions, `tab` is a dir or `null` for All:
+- Produces `cdashHtml = { esc, mark, all, tabs, project, ICON }` (Task 11 adds `results`). `chat` is the open chat, `opened` a Set with the sids of unfolded past sessions, `tab` is a dir or `null` for All:
   - `all(model, { chat, opened, order, moreNeeds, allQuiet, earlier, pick, now })`; `earlier` is `{ pinned, sessions, more }` or `null`, `pick(session)` gives the markup of its Model and Effort (or Variant) menus (`app.js`'s `pickHtml`)
   - `tabs(model, { tab, order })`
-  - `project(model, dir, { chat, opened, earlier, starting, pick, now })`
+  - `project(model, dir, { chat, opened, earlier, pick, now })`
+  - A row with `state: 'starting'` (Task 9 puts it into the model) is drawn like any other, on All and in its project: its title, "Starting…" as the second line, the arc as mark, the faint Claude icon. A tap on it does nothing.
 - What a tap means is in one attribute: `data-chat`, `data-term`, `data-claude`, `data-web` (session name), `data-past` (sid, folds and unfolds), `data-project` (dir, `""` is Other), `data-all`, `data-new`, `data-more="needs|quiet|past"`, `data-edge`. Every button also has a `data-key` that is unique in its container.
 - A row or card and its shortcut are neighbours in a `.h-item`, never one inside the other: `<button data-chat=…>` and `<a data-claude=… href target="_blank" rel="noopener" aria-label="Open <title> in Claude" title="Open in Claude">`.
 
@@ -259,7 +260,7 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
   - Quiet: three, then "All projects". Below them Earlier, as in a project's tab, each row with its project's name as the second line.
   - A past session: `<button data-past aria-expanded>` with the title, the time, on All the project, and the summary, cut to four lines by CSS until it is unfolded; named by its title and described by its summary (`aria-labelledby`, `aria-describedby`). Without a summary "↳ " and the prompts joined by " · ", or "No conversation preview available", in two lines. In search results the matched line stands there instead. Unfolded, a neighbour follows with the tool, branch, Model and Effort (or Variant), Resume and ⋯; a folded one has none of that in its markup.
   - Tabs: All first, with the number of waiting sessions; `role="tab"`, `aria-selected`, one `tabindex="0"`; a quiet project has a tab only while it is open.
-  - Project page: path; rows with second lines, "still running in background" and the branch; "Starting…" on top; "Earlier" with pins first and "Show more" when there is more; no "Earlier" heading when there is none.
+  - Project page: path; rows with second lines, "still running in background" and the branch; "Earlier" with pins first and "Show more" when there is more; no "Earlier" heading when there is none.
   - `<img src=x onerror=alert(1)>` as title, folder, branch, message and need text stays text everywhere.
 - [ ] **Step 2–4:** Fail, write, pass. The marks' and icons' paths are in the mockup's `I`.
 - [ ] **Step 5:** Commit `feat(ui): rows, cards and tabs of the new main screen`.
@@ -347,6 +348,7 @@ Also: two sessions of one project with `browser: true` give one `web`; a pinned 
 
 **Interfaces:**
 - Produces: `cdashHome.started({ name, dir, title, stay })`, and `openNew(dir)` in `deps`.
+- A started session is a row of the model: until the agent reports it, `home.js` puts `{ name, dir, displayName: title, state: 'starting', since }` into `data.running` before `build`, in place of the bare row of that name if there is one. `sessions.js` ranks `starting` with those that need the user, so as the newest it stands on top.
 
 - [ ] **Step 1: Failing tests:** `started` opens the project's tab (not with `stay`, which Resume uses in Task 10) and shows "Starting…" on top of the project's page until the running list has that name with a `displayName` or `sid`, at most 30 s; when the agent reports the session under another folder (a symlink was typed), the tab moves to that project; launching does not open the chat; a refused launch keeps the dialog open with what was typed.
 - [ ] **Step 2: Browser check:** the plus opens the dialog with the open project's folder, and empty from All; focus stays inside and returns to the plus; the folder picker opens above it and fills the field; at 320 px it fits.
