@@ -84,7 +84,7 @@ To reach a host from outside your network, [link it to the relay](#open-it-from-
 
 ### On your own device
 
-1. Install **tmux** and at least one agent CLI (Claude Code, Codex or OpenCode), and sign in to it.
+1. Install **tmux** and at least one agent CLI (Claude Code, Codex or OpenCode), and sign in to it. On Android, the setup command in step 3 can install them for you.
 2. [Download RC Dashboard](https://github.com/ptrkhh/rc-dashboard/releases/latest) for Windows, macOS, Linux or Android.
    The Windows and macOS apps are not code-signed, so the first launch shows a warning:
    - **Windows** says *Windows protected your PC*: choose **More info**, then **Run anyway**.
@@ -222,7 +222,7 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 
 **Windows.** The app connects to the agent in WSL 2 over localhost. Start the Linux distro, install tmux and your coding CLI there, then paste the setup command shown by the app. Choose the x64 or ARM64 build that matches the Windows machine; WSL uses the host architecture.
 
-**Android.** The app connects to an agent in F-Droid Termux; the Play Store Termux build cannot run the agent from its private app directory. Install tmux and your coding CLI in Termux, then paste the setup command shown by RC Dashboard. It installs or updates the agent and adds a shell guard, so opening Termux starts it. It also points the agent at Termux's CA certificate bundle without overriding a custom `SSL_CERT_FILE`; paste the command again to apply this to an existing installation. Keep the app visible beside Termux (split-screen) while you paste: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen. If the paste says it could not reach the app, reopen the setup dialog, copy the new command, and paste it with the app still on screen.
+**Android.** The app connects to an agent in F-Droid Termux; the Play Store Termux build cannot run the agent from its private app directory. Paste the setup command shown by RC Dashboard into Termux. It installs or updates the agent and adds a shell guard, so opening Termux starts it. To install coding tools as well, tick Claude Code, Codex or OpenCode above the command before you copy it. That also installs tmux, git and Node.js if they are missing, leaves tools you already have alone, and ends by listing how to sign in to each one. Codex and OpenCode are Termux packages. Claude Code comes from the community installer [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux), which downloads it from Anthropic. If Termux cannot locate a package, its mirror is out of date: run `termux-change-repo` and pick another one. It also points the agent at Termux's CA certificate bundle without overriding a custom `SSL_CERT_FILE`; paste the command again to apply this to an existing installation. Keep the app visible beside Termux (split-screen) while you paste: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen. If the paste says it could not reach the app, reopen the setup dialog, copy the new command, and paste it with the app still on screen.
 
 **Android security.** Android apps share loopback access, and the local agent can control coding sessions. Use it on a phone where you trust the installed apps.
 

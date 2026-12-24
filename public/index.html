@@ -164,6 +164,13 @@
         <li><b>Installed already?</b> Just open <span class="shell-name">your shell</span> — it starts the agent for you.</li>
         <li><b><span class="shell-name">Your shell</span> already open?</b> Paste it again to reinstall.</li>
       </ul>
+      <fieldset id="setup-tools" class="setup-tools" hidden>
+        <legend>Install coding tools too? <span>Optional</span></legend>
+        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="claude"><span>Claude Code</span><span class="chat-card-desc">About 800 MB, via gtbuchanan’s installer.</span></label>
+        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="codex"><span>Codex</span><span class="chat-card-desc">About 370 MB, from Termux’s own packages.</span></label>
+        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="opencode"><span>OpenCode</span><span class="chat-card-desc">About 250 MB, from Termux’s own packages.</span></label>
+        <p class="setup-note">Also installs tmux, git and Node if they are missing. Tools you already have are left alone. You need Termux from F-Droid; the Play Store version can’t run the agent.</p>
+      </fieldset>
       <pre id="setup-script" class="setup-script" tabindex="0"></pre>
       <p class="setup-note">One paste is enough: it also teaches
         <span class="shell-name">your shell</span> to start the agent every time you open it.</p>

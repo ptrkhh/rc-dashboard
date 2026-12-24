@@ -730,6 +730,10 @@ body:has(#health.bad) #running:empty::before {
 .setup-cases b { font-weight: 600; }
 .setup-lede code { font-family: var(--font-mono); font-size: var(--fs-sm); }
 .setup-note { font-size: var(--fs-sm); color: var(--text-muted); margin: 12px 0 0; }
+.setup-tools { border: 0; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
+.setup-tools legend { padding: 0; margin-bottom: 8px; font-size: var(--fs-md); font-weight: 600; }
+.setup-tools legend span { font-weight: 400; color: var(--text-muted); }
+.setup-tools .setup-note { margin: 0; }
 #setup[data-mode="update"] .when-down,
 #setup:not([data-mode="update"]) .when-update { display: none; }
 .rename-input { padding-right: 12px; font-family: var(--font-ui); font-size: var(--fs-base); }

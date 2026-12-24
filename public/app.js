@@ -1998,7 +1998,7 @@ const SHELL = { android: 'Termux', windows: 'WSL' };
 /// path: Termux ships no pkill unless procps is installed, and matching on a bare
 /// name would also take out an editor or `tail` that merely has cdash-agent.log
 /// open. The subshell keeps the loop variable out of the user's own shell.
-const setupScript = (fetch, port, kind) => `${fetch}${fetchFailureHint(kind)} &&
+const setupScript = (fetch, port, kind, tools = []) => `${tools.length ? 'cdash_failed=\n' : ''}${fetch}${fetchFailureHint(kind)} &&
 chmod +x "$HOME/cdash-agent.new" &&
 mv -f "$HOME/cdash-agent.new" "$HOME/cdash-agent" &&
 ( for p in /proc/[0-9]*; do
@@ -2006,7 +2006,7 @@ mv -f "$HOME/cdash-agent.new" "$HOME/cdash-agent" &&
       "$HOME/cdash-agent "*) kill "\${p#/proc/}" ;;
     esac
   done; sleep 1 ) ||
-rm -f "$HOME/cdash-agent.new"
+${tools.length ? '{ rm -f "$HOME/cdash-agent.new"; cdash_failed=1; }' : 'rm -f "$HOME/cdash-agent.new"'}
 grep -q cdash-agent "$HOME/.bashrc" 2>/dev/null || cat >> "$HOME/.bashrc" <<'CDASH'
 
 # claude-dashboard: start the agent whenever this shell opens, unless it is up
@@ -2016,7 +2016,45 @@ fi
 CDASH
 ${kind === 'copy' ? '' : `# Patch existing guards too, so re-pasting repairs Termux certificate lookup.
 sed -i --follow-symlinks 's|^  nohup "$HOME/cdash-agent" |  SSL_CERT_FILE="\${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" nohup "$HOME/cdash-agent" |' "$HOME/.bashrc" &&
-`}. "$HOME/.bashrc"`;
+`}. "$HOME/.bashrc"${tools.length ? toolsScript(tools) : ''}`;
+
+/// Termux only: the coding tools ticked in the dialog, and what they need to run
+/// here. Codex and OpenCode are Termux packages. Claude Code is not open source,
+/// so Termux cannot carry it; this installer fetches it from Anthropic.
+const NEEDS = [
+  { cmd: 'tmux', check: 'tmux -V', install: 'pkg install -y tmux' },
+  { cmd: 'git', install: 'pkg install -y git' },
+  { cmd: 'node', install: 'pkg install -y nodejs' },
+];
+const TOOLS = [
+  { cmd: 'claude', signIn: 'claude auth login', install: 'curl -fsSL https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh | bash' },
+  { cmd: 'codex', signIn: 'codex login', install: 'pkg install -y codex' },
+  { cmd: 'opencode', signIn: 'opencode auth login', install: 'pkg install -y opencode' },
+];
+
+/// Whatever is already there is left alone: it may be running, or hand-made.
+/// Success is the tool starting, not the installer's exit status, which is 0
+/// when the curl in `curl | bash` fails. Runs last, and only once the agent is
+/// in place: minutes of package output would hide why the agent is missing.
+/// The subshell keeps its variables out of the user's own shell.
+const toolsScript = tools => `
+if [ -n "$cdash_failed" ]; then
+  echo "No coding tools were installed, because the agent was not. Tick them again when you copy the new command."
+else (
+  ready= failed=
+${[...NEEDS, ...TOOLS.filter(t => tools.includes(t.cmd))].map(({ cmd, check = `${cmd} --version`, install, signIn }) => `
+  command -v ${cmd} >/dev/null 2>&1 || ${install}
+  if ${check} >/dev/null; then ${signIn ? `ready="$ready
+  ${cmd}: sign in with: ${signIn}"` : ':'}; else failed="$failed
+  ${cmd}: try again with: ${install}"; fi`).join('\n')}
+
+  [ -z "$ready" ] || echo "
+Ready to use:$ready"
+  [ -z "$failed" ] || echo "
+Not working (the error is above):$failed
+If Termux was unable to locate a package, run termux-change-repo and pick another mirror first.
+If a program could not be linked, run pkg upgrade first."
+) fi`;
 
 /// `curl` out of the app's own loopback server, or `cp` from the Windows
 /// filesystem that WSL already mounts. The source is quoted — a Windows path
@@ -2040,6 +2078,14 @@ const fetchFailureHint = kind => kind === 'copy' ? '' : ` ||
 /// for whoever reads it later.
 const keepAwakeLine = kind => kind === 'copy' ? '' : '\n  termux-wake-lock 2>/dev/null';
 
+let handoff = null; // the last agent_handoff answer: ticking a tool rewrites the command without asking again
+function showSetupScript() {
+  if (!handoff) return;
+  const { kind, source, port } = handoff;
+  const tools = [...document.querySelectorAll('[name="setup-tool"]:checked')].map(box => box.value);
+  $('#setup-script').textContent = setupScript(fetchLine(kind, source), port, kind, tools);
+}
+
 /// `mode` is 'down' (no agent answering) or 'update' (one answers, but not the
 /// one this app carries); `status` is the update dialog's first line.
 async function showSetup(mode = 'down', status = '') {
@@ -2053,15 +2099,16 @@ async function showSetup(mode = 'down', status = '') {
     el.textContent = SHELL[host] || 'your shell';
   });
   try {
-    const { kind, source, port } = await invoke('agent_handoff');
-    $('#setup-addr').textContent = `localhost:${port}`;
-    $('#setup-script').textContent =
-      setupScript(fetchLine(kind, source), port, kind);
+    handoff = await invoke('agent_handoff');
+    $('#setup-addr').textContent = `localhost:${handoff.port}`;
+    showSetupScript();
   } catch (e) {
+    handoff = null;
     // No bundled agent (a build without CDASH_AGENT_BIN): say so rather than
     // showing a command that fetches nothing.
     $('#setup-script').textContent = String(e?.message ?? e);
   }
+  $('#setup-tools').hidden = handoff?.kind !== 'curl'; // these are Termux packages
   if (!dlg.open) dlg.showModal();
 }
 
@@ -2127,6 +2174,7 @@ function markConnected() {
 
 $('#setup-close').innerHTML = ICONS.x;
 $('#setup-close').onclick = () => { setupDismissed = true; $('#setup').close(); };
+$('#setup-tools').onchange = showSetupScript;
 $('#setup-retry').onclick = () => { $('#setup').close(); poll(); };
 $('#setup').addEventListener('close', syncUpdateDot);
 $('#setup-copy').onclick = async () => {
