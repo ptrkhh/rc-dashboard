@@ -73,9 +73,7 @@
   --ok: #6d8a4f;
   --ok-text: var(--work);
   --ok-weak: #eaefe0;
-  --warn: #bd8b2f;
   --warn-text: #7a560e;
-  --warn-weak: #f5ecd7;
   --danger: #a81f3d;
   --danger-weak: #f7e1e5;
   --info: #5a86b3;
@@ -122,9 +120,7 @@
   --ok: #94b06f;
   --ok-text: var(--work);
   --ok-weak: #2b3320;
-  --warn: #d1a44a;
   --warn-text: #d1a44a;
-  --warn-weak: #38301c;
   --danger: #f58a9c;
   --danger-weak: #3a2127;
   --info: #82abd6;
@@ -223,7 +219,6 @@ button, input, select, textarea { font: inherit; }
 .btn-lg { min-height: var(--h-lg); padding: 0 20px; font-size: var(--fs-base); }
 /* Icon only: as wide as it is tall. */
 .btn-icon, .icon-btn, .action.ghost, .action.danger { padding: 0; min-width: var(--h-md); }
-.btn-icon.btn-sm { min-width: var(--h-sm); }
 .btn-icon.btn-lg { min-width: var(--h-lg); }
 .icon-btn svg, .btn-icon svg { width: 18px; height: 18px; }
 /* Text-only actions inside a row of chat: Copy, Retry, Remove. */

@@ -437,7 +437,7 @@
       }
       return n;
     }
-    if (r.kind === 'day') return el('div', 'chat-note chat-day', new Date(r.ts).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }));
+    if (r.kind === 'day') return el('div', 'chat-note', new Date(r.ts).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }));
     if (r.kind === 'staged') {
       const n = el('div', 'chat-note chat-staged');
       const undo = el('button', '', 'Undo');
@@ -810,7 +810,7 @@
       sec.append(labelled(el('h3', 'chat-call-name'), cdashChatStore.toolLabel(call.name, input, call.done)));
       const d = cdashChatStore.editDiff(call);
       if (d) sec.append(editLines(d));
-      else sec.append(el('pre', 'chat-call-input', shown));
+      else sec.append(el('pre', '', shown));
       if (call.done) sec.append(el('pre', 'chat-call-result' + (call.error ? ' error' : ''), call.result || '(no output)'));
       else sec.append(el('p', 'chat-call-wait', 'Running…'));
       body.append(sec);
