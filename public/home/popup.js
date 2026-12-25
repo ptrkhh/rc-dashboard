@@ -102,15 +102,18 @@
      a dialog or however else, the presses at that place go nowhere for a moment. Everywhere else they count at once.
      Not `touchstart`: nothing is pressed by it, and a swipe may begin there. */
   const ON_TOP = 'dialog[open], #panel.on, :is(.cb-menu, .chat-menu, #popup, #popup-veil, #chat, #term, #browser):not([hidden])';
-  let first = null, second = false;  // the last click that counted, and whether this press is one more at its place
+  let first = null;  // the last click that counted
+  const again = new Map();  // the pointers that came down once more at the place of a click: which click
   const closed = el => el && !(el.matches(ON_TOP) && shown(el));  // the first for one that still fades out, the second for one in something closed
-  for (const type of ['pointerdown', 'mousedown', 'click', 'auxclick']) g.addEventListener(type, e => {
-    const { clientX: x, clientY: y, timeStamp: time } = e;
-    if (type === 'pointerdown') second = first && time - first.time < TWICE && Math.hypot(x - first.x, y - first.y) <= REACH;
+  for (const type of ['pointerdown', 'pointercancel', 'mousedown', 'click', 'auxclick']) g.addEventListener(type, e => {
+    const { pointerId: id, clientX: x, clientY: y, timeStamp: time } = e, near = c => c && Math.hypot(x - c.x, y - c.y) <= REACH;
+    if (type === 'pointercancel') return void again.delete(id);  // a swipe: no click will come
+    if (type === 'pointerdown') { if (near(first) && time - first.time < TWICE) again.set(id, first); else again.delete(id); }
     if (type === 'click' && !e.detail) return;  // by a key or a script
-    if (second && closed(first.on)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    const whose = id ?? [...again.keys()].find(k => near(again.get(k))), last = again.get(whose);  // a mousedown does not say, nor does Safari's click
+    if (near(last) && closed(last.on)) { e.preventDefault(); e.stopImmediatePropagation(); }
     else if (type === 'click') first = { on: e.target.closest(ON_TOP), x, y, time };
-    if (type === 'click') second = false;  // a screen reader's click has no press before it
+    if (type === 'click') again.delete(whose);  // a screen reader's click has no press before it
   }, true);
 
   function key(e) {

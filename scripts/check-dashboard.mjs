@@ -146,18 +146,23 @@ function socket(ws, page) {
   const { pathname } = new URL(ws.url()), send = frame => ws.send(JSON.stringify(frame));
   if (pathname === '/api/live') { page.live.push(send); send({ t: 'changed' }); }
   if (pathname !== '/api/chat') return;
+  const name = new URL(ws.url()).searchParams.get('name');
+  page.chats[name] = send;
+  ws.onMessage(d => page.sent.push(JSON.parse(d)));
   send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
   LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
   send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
-  send({ t: 'state', held: [], asks: [], hooks: true, working: true, settings: { model: 'claude-opus', effort: 'high' } });
+  send(state(page.states[name]));
 }
+const state = more => ({ t: 'state', held: [], asks: [], hooks: true, working: true, settings: { model: 'claude-opus', effort: 'high' }, ...more });
 
-/* A page of its own context. `page.data` is what the agent answers; `says()` has it say that something changed. */
+/* A page of its own context. `page.data` is what the agent answers; `says()` has it say that something changed.
+   `states` is how a session's chat begins, `chats` sends it a frame, and `sent` is what the chats have sent. */
 async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', data = DAYS.usual, calm = false } = {}) {
   const phone = width < 700;
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [] });
+  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [] });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
@@ -1589,16 +1594,13 @@ async function twoTaps(ms) {
   const quiet = async (what, beside = true) => {
     await Promise.all([wide, phone].map(page => page.waitForTimeout(200)));
     const open = await wide.locator('#chat').isVisible(), dialogs = await wide.locator('dialog[open]').count();
-    const did = [wide.sent.some(d => d.includes('stop')) && 'stopped', wide.posts.length + phone.posts.length && 'posted', tabs && 'opened a tab', open !== beside && `${open ? 'opened' : 'closed'} the chat`, await phone.locator('#chat').isVisible() && 'opened a chat', dialogs && 'a dialog is open'].filter(Boolean);
+    const did = [wide.sent.some(f => f.t === 'stop') && 'stopped', wide.posts.length + phone.posts.length && 'posted', tabs && 'opened a tab', open !== beside && `${open ? 'opened' : 'closed'} the chat`, await phone.locator('#chat').isVisible() && 'opened a chat', dialogs && 'a dialog is open'].filter(Boolean);
     if (did.length) went.push(`${what}: ${did.join(', ')}`);
     wide.sent = []; wide.posts = []; phone.posts = []; tabs = 0;
     if (!open) { await row(wide, 'storefront-checkout-v2').click(); await wide.locator('#chat').waitFor(); }
   };
   let tabs = 0;
   for (const page of [wide, phone]) page.context().on('page', () => tabs++);
-  wide.sent = [];
-  await wide.exposeFunction('sent', d => wide.sent.push(d));
-  await wide.evaluate(() => { const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { window.sent(String(d)); return send?.call(this, d); }; });
   const link = await middle(wide.locator('#home .h-item a[data-claude]').nth(4));
   await row(wide, 'storefront-checkout-v2').click();
   await wide.locator('#chat-go', { hasText: 'Stop' }).waitFor();
@@ -1661,6 +1663,37 @@ async function twoTaps(ms) {
   const left = await phone.evaluate(([x, y]) => [document.querySelector('#picker').open, document.querySelector('#new').open, document.querySelector('#dir').value, document.elementFromPoint(x, y).id].join(), launch);
   if (left !== 'false,true,/proj/storefront,launch') went.push(`after the folder picker: ${left}`);
   assert.deepEqual(went, [], 'what the second tap did');
+}
+
+/* Stop stands where Send was as soon as the message goes. */
+async function sendTwice() {
+  const name = 'storefront-guest-login', idle = { working: false };
+  await Promise.all([390, 1280].map(async width => {
+    const page = await open(width), go = page.locator('#chat-go'), input = page.locator('#chat-input');
+    const did = () => page.sent.map(f => f.t).filter(t => t === 'send' || t === 'stop').join(' ');
+    const tap = async () => { const b = await go.boundingBox(), at = [b.x + b.width / 2, b.y + b.height / 2]; await (width < 720 ? page.touchscreen.tap(...at) : page.mouse.click(...at)); };
+    page.states[name] = idle;
+    await row(page, name).click();
+    await page.locator('#chat-log [data-row]').first().waitFor();
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
+    const say = async () => { page.sent = []; page.chats[name](state(idle)); await page.clock.runFor(1000); await input.fill('Go on'); await tap(); await until(did, 'send', 'the message goes'); assert.equal(await go.innerText(), 'Stop'); };
+    await say();
+    await page.clock.runFor(350);
+    await tap();
+    await page.clock.runFor(200);
+    assert.equal(did(), 'send', 'the second tap of two');
+    await page.clock.runFor(100);
+    await tap();
+    await until(did, 'send stop', 'a tap that is meant');
+    for (const [how, stop] of [['Enter', () => input.press('Enter')], ['a script', () => go.evaluate(b => b.click())], ['Enter on it', () => go.press('Enter')]]) {
+      if (how === 'Enter' && width < 720) continue;  // a new line there
+      await say();
+      await stop();
+      await until(did, 'send stop', `${how} stops at once`);
+    }
+    assert.deepEqual(page.errors, []);
+  }));
 }
 
 /* Only that place waits, and only for a moment: elsewhere the next tap counts at once, also while the panel's veil fades. */
@@ -1777,6 +1810,7 @@ const checks = [
   ['the panel with the keyboard, the ⋯ menu and beside a chat', panelKeys],
   ['a phone turned with the panel open beside a chat', turned],
   ...[80, 250, 450].map(ms => [`a second tap after ${ms} ms presses nothing below`, () => twoTaps(ms)]),
+  ['a double tap on Send does not stop the session', sendTwice],
   ['a tap elsewhere counts at once', elsewhere],
   ...[320, 390, 720, 1280].map(width => [`the title line has room for all in it at ${width} px`, () => titleLine(width)]),
 ];

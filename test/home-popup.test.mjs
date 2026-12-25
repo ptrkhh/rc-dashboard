@@ -174,19 +174,20 @@ test('a held key does its thing once: no reopening, and Escape goes no further',
 });
 
 // A press as a browser reports it, on something in `layer`. Returns which of its events the page got.
+const all = ['pointerdown', 'mousedown', 'click'];
 let clock = 0;
-function tap(layer, { x = 30, y = 40, detail = 1, during = () => {} } = {}) {
+// `id` is the pointer's: a mousedown never has one, and Safari's click has none either.
+function tap(layer, { x = 30, y = 40, detail = 1, id = 1, safari = false, types = all, during = () => {} } = {}) {
   const got = [];
-  for (const type of ['pointerdown', 'mousedown', 'click']) {
+  for (const type of types) {
     let through = true, prevented = false;
-    listeners[type]({ type, detail: type === 'pointerdown' ? 0 : detail, clientX: x, clientY: y, timeStamp: clock, target: { closest: () => layer }, preventDefault() { prevented = true; }, stopImmediatePropagation() { through = false; } });
+    listeners[type]({ type, detail: type === 'pointerdown' ? 0 : detail, pointerId: type === 'mousedown' || type === 'click' && safari ? undefined : id, clientX: x, clientY: y, timeStamp: clock, target: { closest: () => layer }, preventDefault() { prevented = true; }, stopImmediatePropagation() { through = false; } });
     assert.equal(prevented, !through, 'what is stopped does nothing by itself either: no link, no focus');
     if (through) got.push(type);
     if (type === 'pointerdown') during();
   }
   return got;
 }
-const all = ['pointerdown', 'mousedown', 'click'];
 test('the second tap of two reaches nothing where the first one has closed what lay on top', () => {
   const layer = () => { const el = new El('div'); el.on = true; el.matches = () => el.on; return el; };
   const after = (ms, how, shut = l => { l.hidden = true; }) => { clock += 10000; const l = layer(); assert.deepEqual(tap(l), all, 'the first one counts'); shut(l); clock += ms; return tap(null, how); };
@@ -216,6 +217,25 @@ test('a held second press, a third tap, and one that comes while the first is st
   assert.deepEqual(tap(null, { during: () => { l.hidden = true; } }), ['pointerdown'], 'gone between press and click');
   clock += 10000; tap(null); clock += 80;
   assert.deepEqual(tap(null), all, 'on the page itself two taps are two');
+});
+test('a second press stops its own click there, and no other', () => {
+  const l = new El('div'), down = ['pointerdown'], up = ['mousedown', 'click'], far = { x: 300, y: 400 };
+  l.matches = () => true;
+  const closing = how => { l.hidden = false; clock += 10000; tap(l, how); l.hidden = true; clock += 80; };
+  for (const safari of [false, true]) {
+    closing({ id: 5, safari });
+    assert.deepEqual(tap(null, { id: 6, types: down }), [], 'a finger stays down on the spot');
+    assert.deepEqual(tap(null, { id: 1, safari, ...far }), all, 'the mouse clicks far away');
+    assert.deepEqual(tap(null, { id: 6, safari, types: up }), [], 'the finger goes up');
+    closing({ id: 7, safari });
+    tap(null, { id: 8, types: down });
+    assert.deepEqual(tap(null, { id: 8, safari, types: ['click'], ...far }), ['click'], 'a click elsewhere is no second one');
+    closing({ id: 9, safari });
+    tap(null, { id: 10, types: down });
+    listeners.pointercancel({ type: 'pointercancel', pointerId: 10 });
+    clock += 5000;
+    assert.deepEqual(tap(null, { id: 0, safari, types: ['click'] }), ['click'], 'a swipe from the spot ends without a click: the next one, by a screen reader, counts');
+  }
 });
 test('a press on the veil keeps the focus, a middle click on a link runs', () => {
   let runs = 0, kept = false;

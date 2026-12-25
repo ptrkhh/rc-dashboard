@@ -6,6 +6,7 @@
   const $ = s => document.querySelector(s);
   const RETRY = [1000, 2000, 5000, 10000];
   const NEAR = 80; // px from the bottom that still counts as following
+  const TWICE = 600; // ms in which a second tap on Send may come down on Stop
   let c = null;    // the open chat
   let wired = false;
 
@@ -102,6 +103,8 @@
       if (e.target.closest('[data-open-term]') && c) c.opts.openTerm(c.opts.name, c.opts.title);
     });
     const input = $('#chat-input');
+    // `detail` is 0 for a click by a key or a script.
+    $('#chat-go').addEventListener('click', e => { if (e.detail && c && Date.now() - c.stopSince < TWICE) e.preventDefault(); });
     $('#chat-form').addEventListener('submit', e => {
       e.preventDefault();
       if (!c) return;
@@ -156,6 +159,7 @@
       attempt: 0, retryTimer: 0, done: false, follow: true, paging: false, paged: false,
       link: 'Connecting…', since: 0, clock: 0,
       acted: null, opened: new Set(), todoOpen: false, todoSig: null, hint: '',  // row with its action line, open Thinking rows
+      stopSince: 0,  // when Stop took the place of Send
       rewinding: null,  // the button whose rewind or undo awaits its `rewound`
     };
     $('#chat-title').textContent = bare(opts.title || opts.name);
@@ -631,6 +635,7 @@
     go.textContent = stop ? 'Stop'
       : u.items.some(i => i.state === 'uploading' || i.state === 'queued') ? 'Uploading…'
       : u.items.some(i => i.error) ? 'Remove failed files' : 'Send';
+    if (stop !== go.classList.contains('stop')) c.stopSince = stop ? Date.now() : 0;
     go.classList.toggle('stop', stop);
     cdashAttach.renderChips(u);
   }
