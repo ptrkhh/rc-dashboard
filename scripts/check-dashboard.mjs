@@ -741,7 +741,7 @@ async function twice() {
     await tab(p, 'storefront').click();
     const { x, y } = await p.locator('#new-fab').boundingBox();
     await press(p);
-    await p.evaluate(() => { window.taps = []; addEventListener('click', () => window.taps.push(performance.now()), { capture: true }); });
+    await p.evaluate(() => { window.taps = []; addEventListener('touchend', () => window.taps.push(performance.now()), { capture: true }); });  // the page gets no click of the second
     await p.waitForTimeout(600);  // time is what these two are about
     await touch(cdp, x + 20, y + 26);
     await p.waitForTimeout(220);
@@ -1571,30 +1571,35 @@ async function twoTaps(ms) {
   const wide = await open(1280, { data: { ...DAYS.usual, stats: FULL } }), phone = await open(390, { data: { ...DAYS.usual, stats: { ...stats, claudeUsage: [] } } }), went = [];
   await wide.clock.install(); await phone.clock.install();
   const middle = async l => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
-  // By the page's own clock, so that a busy machine does not make them slower. What fades has gone by the second one.
+  // By the page's own clock, so that a busy machine does not make them slower. What fades has gone by the second one, unless that comes at once.
   const twice = async (page, [x, y]) => {
     await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
     for (const clickCount of [1, 2]) {
       if (page === phone) await page.touchscreen.tap(x, y); else { await page.mouse.move(x, y); await page.mouse.down({ clickCount }); await page.mouse.up({ clickCount }); }
-      if (clickCount === 1) { await still2(page); await page.clock.runFor(ms); }
+      if (clickCount > 1) break;
+      if (page === phone || ms > 80) await still2(page);
+      // The last picture of a Terminal, browser or chat slides away over the page, and takes the taps until then.
+      // Chromium counts a finger's taps by real time: later than 300 ms the second one says 1, as it may on iOS.
+      if (page === phone) { await page.waitForTimeout(400); await until(() => page.evaluate(([x, y]) => document.elementFromPoint(x, y) === document.documentElement, [x, y]), false, 'it slides away'); }
+      await page.clock.runFor(ms);
     }
     await page.clock.resume();
   };
-  const gone = page => page.locator('#popup-veil').waitFor({ state: 'hidden' });
-  // What a tap that went through has done since the last time, and all as it was again.
-  const quiet = async what => {
-    await Promise.all([gone(wide), gone(phone)]);
+  // What a tap that went through has done since the last time, and all as it was again. `beside`: whether the wide window still has its chat.
+  const quiet = async (what, beside = true) => {
+    await Promise.all([wide, phone].map(page => page.waitForTimeout(200)));
     const open = await wide.locator('#chat').isVisible(), dialogs = await wide.locator('dialog[open]').count();
-    const did = [wide.sent.some(d => d.includes('stop')) && 'stopped', wide.posts.length + phone.posts.length && 'posted', tabs && 'opened a tab', !open && 'closed the chat', await phone.locator('#chat').isVisible() && 'opened a chat', dialogs && 'a dialog is open'].filter(Boolean);
+    const did = [wide.sent.some(d => d.includes('stop')) && 'stopped', wide.posts.length + phone.posts.length && 'posted', tabs && 'opened a tab', open !== beside && `${open ? 'opened' : 'closed'} the chat`, await phone.locator('#chat').isVisible() && 'opened a chat', dialogs && 'a dialog is open'].filter(Boolean);
     if (did.length) went.push(`${what}: ${did.join(', ')}`);
     wide.sent = []; wide.posts = []; phone.posts = []; tabs = 0;
     if (!open) { await row(wide, 'storefront-checkout-v2').click(); await wide.locator('#chat').waitFor(); }
   };
   let tabs = 0;
-  phone.context().on('page', () => tabs++);
+  for (const page of [wide, phone]) page.context().on('page', () => tabs++);
   wide.sent = [];
   await wide.exposeFunction('sent', d => wide.sent.push(d));
   await wide.evaluate(() => { const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { window.sent(String(d)); return send?.call(this, d); }; });
+  const link = await middle(wide.locator('#home .h-item a[data-claude]').nth(4));
   await row(wide, 'storefront-checkout-v2').click();
   await wide.locator('#chat-go', { hasText: 'Stop' }).waitFor();
   const stop = await middle(wide.locator('#chat-go')), arrow = await middle(phone.locator('#home .h-item a[data-claude]').nth(4)), shut = await middle(wide.locator('#chat-close'));
@@ -1623,7 +1628,62 @@ async function twoTaps(ms) {
   }
   await wide.evaluate(() => window.cdashAttach.view('/icon.svg')); await wide.locator('#chat-viewer[open]').waitFor();
   await twice(wide, stop); await quiet('an image over Stop');
+
+  // The buttons that close: what they are on is moved until they lie over the arrow of a row.
+  const uncovers = async (page, button, at, beside) => {
+    const on = page.locator('dialog, #chat, #term, #browser').filter({ has: page.locator(button) });
+    await page.locator(button).waitFor(); await still2(page);
+    const [x, y] = await middle(page.locator(button));
+    await on.evaluate((e, by) => { e.style.translate = by; }, `${at[0] - x}px ${at[1] - y}px`);
+    await page.locator('#home').evaluate(e => { e.scrollTop = 0; });  // as it was when `at` was taken
+    await twice(page, at);
+    const under = await page.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return e.closest('a[data-claude]') ? '' : e.outerHTML.slice(0, 80); }, at);
+    if (under) went.push(`${button} uncovers no arrow but ${under}`);
+    await on.evaluate(e => { e.style.translate = ''; });
+    await quiet(`${button} over an arrow, ${page === phone ? 'phone' : 'wide'}`, beside);
+  };
+  await uncovers(wide, '#chat-close', link, false);
+  const opens = [
+    ['#logs-close', async () => { await phone.locator('#more').tap(); await phone.locator('#logs-open').tap(); }],
+    ['#new-cancel', () => phone.locator('#new-fab').tap()],
+    ['#rename-cancel', () => phone.evaluate(() => document.querySelector('#rename').showModal())],
+    ['#term-close', () => phone.locator('#home [data-term]').first().tap()],
+    ['#browser-close', () => phone.locator('#home [data-web]').first().tap()],
+    ['#chat-close', () => row(phone, 'storefront-checkout-v2').tap()],
+  ];
+  for (const [button, open] of opens) { await open(); await uncovers(phone, button, arrow); }
+
+  // The folder picker lies over New session, and beside it is Launch.
+  await phone.locator('#new-fab').tap(); await phone.locator('#dir').fill('/proj/storefront'); await still2(phone);
+  const launch = await middle(phone.locator('#launch'));
+  await phone.locator('#browse').tap(); await phone.locator('#picker[open]').waitFor(); await still2(phone);
+  await twice(phone, launch); await quiet('the folder picker over Launch');
+  const left = await phone.evaluate(([x, y]) => [document.querySelector('#picker').open, document.querySelector('#new').open, document.querySelector('#dir').value, document.elementFromPoint(x, y).id].join(), launch);
+  if (left !== 'false,true,/proj/storefront,launch') went.push(`after the folder picker: ${left}`);
   assert.deepEqual(went, [], 'what the second tap did');
+}
+
+/* Only that place waits, and only for a moment: elsewhere the next tap counts at once, also while the panel's veil fades. */
+async function elsewhere() {
+  const page = await open(390, { data: { ...DAYS.usual, stats: { ...stats, claudeUsage: [] } } }), chat = page.locator('#chat'), logs = page.locator('#logs-dialog');
+  const { x, y, height } = await row(page, 'storefront-checkout-v2').boundingBox(), tap = () => page.touchscreen.tap(x + 90, y + height / 2);
+  const opens = async what => { await tap(); await until(() => chat.isVisible(), true, what); await page.goBack(); await until(() => chat.isVisible(), false, 'Back'); };
+  const showLogs = async () => { await page.locator('#more').tap(); await page.locator('#logs-open').tap(); await logs.waitFor(); await still2(page); };
+  await app(page, 2);
+  await page.locator('#server').tap(); await still2(page);
+  await page.touchscreen.tap(60, 830);
+  // The fade is held as it is 60 ms later, however slow the machine is.
+  const fade = await page.evaluateHandle(() => document.querySelector('#panel-veil').getAnimations().map(a => { a.pause(); a.currentTime = 60; return a; }));
+  assert.ok(await fade.evaluate(all => all.length) && !await isOpen(page), 'the veil fades');
+  await opens('a row beside the tap that closed the panel');
+  await fade.evaluate(all => { for (const a of all) a.play(); });
+  await showLogs();
+  await page.locator('#logs-close').tap(); await opens('a row, right after the × of the logs');
+  await showLogs();
+  await logs.evaluate((e, to) => { e.style.translate = `0 ${to - e.getBoundingClientRect().top}px`; }, y + height + 60);
+  await tap(); await until(() => logs.isVisible(), false, 'beside the logs');
+  await page.waitForTimeout(650);
+  await opens('the same place, later');
 }
 
 /* The phone is turned with the panel open beside a chat, which then covers all: the panel goes, and its step too. */
@@ -1717,6 +1777,7 @@ const checks = [
   ['the panel with the keyboard, the ⋯ menu and beside a chat', panelKeys],
   ['a phone turned with the panel open beside a chat', turned],
   ...[80, 250, 450].map(ms => [`a second tap after ${ms} ms presses nothing below`, () => twoTaps(ms)]),
+  ['a tap elsewhere counts at once', elsewhere],
   ...[320, 390, 720, 1280].map(width => [`the title line has room for all in it at ${width} px`, () => titleLine(width)]),
 ];
 const passed = await Promise.all(checks.map(async ([name, check]) => {

@@ -787,7 +787,7 @@ function launcher() {
     addEventListener: (_, f) => listeners.push(f), clearTimeout() {}, setTimeout() {}, closeOtherMenus() {},
     modelDD: { value: 'opus' }, effortDD: { value: 'high' }, refreshModels: (_, dir) => { calls.push(['models', dir ?? $('#dir').value]); },
     api: (path, body) => new Promise((yes, no) => { asked.push({ path, body: { ...body }, yes, no: text => no(new Error(text)) }); }),
-    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashPopup: { shield: () => calls.push('shield') }, cdashHome: { started: s => calls.push(['started', { ...s }]) },
+    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashHome: { started: s => calls.push(['started', { ...s }]) },
   };
   runInNewContext(`${source.slice(source.indexOf('/* ---------- Dialogs that'), source.indexOf('/* ---------- Rename dialog'))}\nthis.openNew = openNew; this.typed = typed;`, context);
   const dir = $('#dir');
@@ -818,18 +818,12 @@ test('New session opens with the folder it is given, and forgets what was typed 
   p.back();
   assert.equal(p.$('#new').open, false, 'Back closes it');
 });
-test('a tap beside a dialog closes that one, and the second tap of two not the one under it', () => {
-  const p = launcher(), beside = (dlg, timeStamp, detail = 1) => { p.$(dlg).fire('pointerdown'); p.$(dlg).fire('click', { timeStamp, detail }); }, open = () => [p.$('#logs-dialog').open, p.$('#new').open];
+test('a tap beside a dialog closes it, unless it is the second of the two that opened it or a selection that ends out there', () => {
+  const p = launcher(), dlg = p.$('#new'), click = (detail, from = dlg) => { dlg.fire('pointerdown', { target: from }); dlg.fire('click', { detail }); return dlg.open; };
   p.open('/proj/storefront');
-  beside('#new', 100, 2);
-  assert.equal(p.$('#new').open, true, 'nor the second one of the two that opened it');
-  p.$('#logs-open').onclick();
-  beside('#logs-dialog', 1000);
-  assert.deepEqual([open(), p.calls.filter(c => c === 'shield').length], [[false, true], 1]);
-  beside('#new', 1500);
-  assert.deepEqual(open(), [false, true]);
-  beside('#new', 1700);
-  assert.deepEqual([open(), p.calls.filter(c => c === 'shield').length], [[false, false], 2]);
+  assert.equal(click(2), true);
+  assert.equal(click(1, p.$('#dir')), true);
+  assert.equal(click(1), false);
 });
 test('the second tap of two starts nothing and opens nothing; Enter counts at once', async () => {
   const p = launcher();

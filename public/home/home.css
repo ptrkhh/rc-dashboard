@@ -84,9 +84,9 @@
 #title, .topbar-actions, #panel-veil, .p-grab { touch-action: none; }
 #panel-veil {
   position: fixed; inset: var(--line) 0 0; z-index: 1; background: rgba(10, 9, 8, 0.5); opacity: 0; visibility: hidden;
-  transition: opacity 240ms, visibility 0s 240ms;
+  pointer-events: none; transition: opacity 240ms, visibility 0s 240ms;  /* while it fades, a tap is for what is under it */
 }
-#panel:is(.on, .drag) > #panel-veil { visibility: visible; transition-delay: 0s; }
+#panel:is(.on, .drag) > #panel-veil { visibility: visible; pointer-events: auto; transition-delay: 0s; }
 #panel.on > #panel-veil { opacity: 1; }
 #panel.drag > #panel-veil { transition: none; }
 #panel:is(.on, .drag)::before { content: ""; position: absolute; inset: 0 0 auto; z-index: -1; height: var(--line); background: var(--surface); }

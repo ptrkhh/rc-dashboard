@@ -90,7 +90,7 @@
   function turn(on, from = halt()) {
     const at = document.activeElement, had = !at || at === document.body || panel.contains(at);
     panel.classList.toggle('on', on);
-    fold.inert = !on;  // and not the veil: that still takes taps while it fades
+    fold.inert = !on;
     name.setAttribute('aria-expanded', String(on));
     slide(from);
     edge();
@@ -121,7 +121,6 @@
     else turn(false);  // the link is followed; going back would stop that
   });
   for (const e of [veil, $('.p-grab')]) e.addEventListener('click', () => close());
-  panel.addEventListener('click', e => { if (!isOpen()) g.cdashPopup.shield(e); });
   document.addEventListener('click', e => { if (isOpen() && !e.composedPath().some(n => n === fold || n === name)) close(); });
   // What gets the focus may be opening: its step is there a moment later.
   document.addEventListener('focusin', () => setTimeout(() => {

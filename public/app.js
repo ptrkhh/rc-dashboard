@@ -1461,15 +1461,11 @@ window.cdashOpenChat = noteOpen;
 }
 
 /* ---------- Dialogs that a tap beside them closes ---------- */
-let besideAt = -Infinity; // the last such tap: the second of two does not close the dialog under that one too
 function closeBeside(dlg) {
   let down; // where the press began: text selected past the edge of a field also ends in a click out there
   dlg.addEventListener('pointerdown', e => { down = e.target; });
   dlg.addEventListener('click', e => {
-    if (e.target !== dlg || down !== dlg || e.detail > 1 || e.timeStamp - besideAt < 600) return; // nor the second click of the two that opened it
-    besideAt = e.timeStamp;
-    dlg.close();
-    cdashPopup.shield(e);
+    if (e.target === dlg && down === dlg && e.detail < 2) dlg.close(); // nor the second click of the two that opened it
   });
 }
 

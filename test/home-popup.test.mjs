@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 
 // Just enough DOM for the menu: a tree, attributes, focus, and a box for what has to be placed.
 let active = null, watch = null;
-const TAP = { clientX: 30, clientY: 40 };
 class El {
   constructor(tag) { Object.assign(this, { tagName: tag.toUpperCase(), children: [], attrs: {}, hidden: false, rect: { left: 0, top: 0, right: 0, bottom: 0 }, offsetWidth: 0, offsetHeight: 0, isConnected: true, textContent: '' }); }
   set innerHTML(_) { throw new Error('labels go in as text'); }
@@ -19,7 +18,7 @@ class El {
   getBoundingClientRect() { return this.rect; }
   getClientRects() { return this.isConnected && !this.hidden ? [this.rect] : []; }
   focus() { if (active !== this) { const old = active; active = this; old?.onblur?.(); } }
-  click() { this.onclick?.(TAP); ids.popup.onclick?.(TAP); }
+  click() { this.onclick?.(); ids.popup.onclick?.(); }
 }
 const ids = { popup: new El('div'), 'popup-veil': new El('div'), 'popup-say': new El('div') };
 ids.popup.hidden = ids['popup-veil'].hidden = true;
@@ -96,7 +95,7 @@ test('arrows, Home and End move over the items but not the note or the line', ()
 
 test('Escape, the veil, Tab and a second tap on the anchor close it, and focus goes back', () => {
   const a = anchor();
-  for (const shut of [() => assert.ok(press('Escape').stopped, 'Escape goes no further'), () => veil.onclick(TAP), () => assert.ok(!press('Tab').prevented), () => open(a, [{ label: 'x' }])]) {
+  for (const shut of [() => assert.ok(press('Escape').stopped, 'Escape goes no further'), () => veil.onclick(), () => assert.ok(!press('Tab').prevented), () => open(a, [{ label: 'x' }])]) {
     open(a, [{ label: 'x' }]);
     assert.equal(menu.hidden, false);
     assert.equal(veil.hidden, false, 'the veil takes the touch outside');
@@ -104,7 +103,6 @@ test('Escape, the veil, Tab and a second tap on the anchor close it, and focus g
     assert.equal(a.attrs['aria-haspopup'], 'menu');
     shut();
     assert.equal(menu.hidden, true);
-    advance(600);
     assert.equal(veil.hidden, true);
     assert.equal(a.attrs['aria-expanded'], 'false');
     assert.equal(active, a);
@@ -175,24 +173,49 @@ test('a held key does its thing once: no reopening, and Escape goes no further',
   }
 });
 
-test('where a tap has closed the menu the veil takes the second one, for a moment and nowhere else', () => {
-  const spot = 'circle(48px at 30px 40px)', a = anchor(), shown = () => !veil.hidden && veil.style.clipPath;
-  open(a, [{ label: 'x' }]);
-  assert.equal(shown(), '', 'under the open menu it is everywhere');
-  veil.onclick(TAP);
-  assert.equal(shown(), spot);
-  advance(500); veil.onclick(TAP);
-  assert.equal(menu.hidden, true);
-  advance(100);
-  assert.equal(shown(), false);
-  open(a, [{ label: 'x' }]); rows()[0].click();
-  assert.equal(shown(), spot, 'or one of its rows');
-  open(a, [{ label: 'x' }]);
-  assert.equal(shown(), '', 'opened again it is whole');
-  advance(600);
-  assert.equal(shown(), '', 'and stays');
-  press('Escape');
-  assert.equal(veil.hidden, true, 'a key presses nothing');
+// A press as a browser reports it, on something in `layer`. Returns which of its events the page got.
+let clock = 0;
+function tap(layer, { x = 30, y = 40, detail = 1, during = () => {} } = {}) {
+  const got = [];
+  for (const type of ['pointerdown', 'mousedown', 'click']) {
+    let through = true, prevented = false;
+    listeners[type]({ type, detail: type === 'pointerdown' ? 0 : detail, clientX: x, clientY: y, timeStamp: clock, target: { closest: () => layer }, preventDefault() { prevented = true; }, stopImmediatePropagation() { through = false; } });
+    assert.equal(prevented, !through, 'what is stopped does nothing by itself either: no link, no focus');
+    if (through) got.push(type);
+    if (type === 'pointerdown') during();
+  }
+  return got;
+}
+const all = ['pointerdown', 'mousedown', 'click'];
+test('the second tap of two reaches nothing where the first one has closed what lay on top', () => {
+  const layer = () => { const el = new El('div'); el.on = true; el.matches = () => el.on; return el; };
+  const after = (ms, how, shut = l => { l.hidden = true; }) => { clock += 10000; const l = layer(); assert.deepEqual(tap(l), all, 'the first one counts'); shut(l); clock += ms; return tap(null, how); };
+  assert.deepEqual(after(80), []);
+  assert.deepEqual(after(599), []);
+  assert.deepEqual(after(450, { x: 58, y: 78 }), [], 'a finger does not come down twice on the same spot');
+  assert.deepEqual(after(450, {}, l => { l.isConnected = false; }), []);
+  assert.deepEqual(after(450, {}, l => { l.on = false; }), [], 'the panel is there and not open');
+  assert.deepEqual(after(600), all, 'later it is meant');
+  assert.deepEqual(after(80, { x: 79 }), all, 'and elsewhere at once');
+  assert.deepEqual(after(80, {}, () => {}), all, 'or when all is still there');
+  assert.ok(after(80, { detail: 0 }).includes('click'), 'a click by a key or by a script always counts');
+});
+test('a held second press, a third tap, and one that comes while the first is still closing', () => {
+  const l = new El('div');
+  l.matches = () => true;
+  clock += 10000; tap(l); l.hidden = true;
+  clock += 500;
+  assert.deepEqual(tap(null, { during: () => { clock += 300; } }), [], 'it is the press that counts, not the release');
+  l.hidden = false;
+  clock += 10000; tap(l); l.hidden = true;
+  clock += 250; assert.deepEqual(tap(null), []);
+  clock += 250; assert.deepEqual(tap(null), [], 'the third');
+  clock += 250; assert.deepEqual(tap(null), all, 'the time runs from the first');
+  l.hidden = false;
+  clock += 10000; tap(l); clock += 80;
+  assert.deepEqual(tap(null, { during: () => { l.hidden = true; } }), ['pointerdown'], 'gone between press and click');
+  clock += 10000; tap(null); clock += 80;
+  assert.deepEqual(tap(null), all, 'on the page itself two taps are two');
 });
 test('a press on the veil keeps the focus, a middle click on a link runs', () => {
   let runs = 0, kept = false;

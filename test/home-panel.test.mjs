@@ -75,7 +75,7 @@ function open({ calm = false, state = { tab: null, chat: null, find: false } } =
   let over = null;  // what lies on the name
   Object.assign(doc, { querySelector: $, body, elementFromPoint: () => over ?? $('#server') });
   Object.defineProperty(doc, 'activeElement', { get: () => active && doc.contains(active) ? active : body });
-  const entries = [state], went = [], shields = [], win = {}, seen = [], timers = [];
+  const entries = [state], went = [], win = {}, seen = [], timers = [];
   const history = { get state() { return entries.at(-1); }, pushState(s) { entries.push(s); } };
   const back = () => { entries.pop(); for (const f of win.popstate) f(); };
   const context = {
@@ -83,16 +83,16 @@ function open({ calm = false, state = { tab: null, chat: null, find: false } } =
     addEventListener: (type, f) => (win[type] ||= []).push(f), MutationObserver: class { constructor(f) { seen.push(f); } observe() {} },
     Date: class extends Date { static now() { return now; } },
     // As home.js: goes back to where nothing lies on top, once.
-    cdashHome: { go: to => { went.push({ ...to }); } }, cdashPopup: { shield: e => shields.push(e.type) },
+    cdashHome: { go: to => { went.push({ ...to }); } },
   };
   for (const file of ['home/sessions.js', 'home/html.js', 'home/panel.js']) runInNewContext(read(file), context);
   const panel = $('#panel'), meters = () => $('#panel-usage').querySelectorAll('.p-meter');
   let finger;
   const touch = (type, on, y, more) => on.fire(type, { touches: type === 'touchend' ? [] : [{ clientY: y }], ...more });
   return {
-    P: context.cdashPanel, $, doc, panel, back, entries, went, win, meters, shields,
+    P: context.cdashPanel, $, doc, panel, back, entries, went, win, meters,
     turn: covered => { over = covered ? $('#chat') : null; for (const f of win.resize) f(); },
-    isOpen: () => { assert.equal($('#server').getAttribute('aria-expanded'), String(panel.classList.contains('on'))); assert.equal($('.p-fold').inert, !panel.classList.contains('on')); assert.equal(panel.inert, false, 'the veil still takes taps'); return panel.classList.contains('on'); },
+    isOpen: () => { assert.equal($('#server').getAttribute('aria-expanded'), String(panel.classList.contains('on'))); assert.equal($('.p-fold').inert, !panel.classList.contains('on')); return panel.classList.contains('on'); },
     name: () => $('#title').text.trim(), focused: () => doc.activeElement,
     slides: () => slides.splice(0), pass: ms => { now += ms; }, timers: () => { for (const f of timers.splice(0)) f(); },
     dialog: (open, modal) => { const d = $('#servers'); if (open) d.attrs.open = ''; else delete d.attrs.open; d.modal = modal; for (const f of seen) f(); },
@@ -242,17 +242,6 @@ test('Back, Escape, the veil and the current server close it, and the name has t
   }
   const p = filled();
   assert.equal(p.doc.fire('keydown', { key: 'Escape' }).prevented, false, 'closed, Escape is not its business');
-});
-test('a tap that closes it keeps the place from the second one; a key and Back need not', () => {
-  const link = (p, i) => p.$('#panel-servers').querySelectorAll('a')[i];
-  for (const [on, times] of [[p => p.$('#panel-veil'), 1], [p => p.$('.p-grab'), 1], [p => link(p, 0), 1], [p => link(p, 1), 1], [p => p.meters()[0], 0], [p => p.$('#more'), 0]]) {
-    const p = filled();
-    p.P.open(); on(p).fire('click');
-    assert.equal(p.shields.length, times);
-  }
-  const p = filled();
-  p.P.open(); p.doc.fire('keydown', { key: 'Escape' }); p.back(); p.P.open(); p.back();
-  assert.equal(p.shields.length, 0);
 });
 test('another server is followed as a link, and the panel is closed when the page comes back to it', () => {
   const p = filled();

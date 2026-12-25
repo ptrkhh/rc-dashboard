@@ -1,6 +1,6 @@
-/* The small ⋯ menu, and the two taps before anything ends. Same IIFE shape as chat/store.js. */
+/* The small ⋯ menu, the two taps before anything ends, and the second tap of two that was not meant. Same IIFE shape as chat/store.js. */
 (function (g) {
-  const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4, TWICE = 600, REACH = 48;  // a slow double tap is 500 ms, and its second finger is down for a moment
+  const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4, TWICE = 600, REACH = 48;  // a slow double tap is 500 ms, and a finger comes down a little beside
   const doc = g.document;
   const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil'), say = doc.getElementById('popup-say');
   let at = null, watch = null, y = 0;  // the anchor of the open menu, and the height it was placed at
@@ -81,7 +81,6 @@
     anchor.setAttribute('aria-haspopup', 'menu');
     anchor.setAttribute('aria-expanded', 'true');
     menu.hidden = veil.hidden = false;
-    veil.style.clipPath = '';
     menu.scrollTop = 0;
     place();
     (menu.querySelectorAll('[role=menuitem]')[0] || menu).focus({ preventScroll: true });
@@ -99,16 +98,20 @@
     if (anchor.isConnected) anchor.focus({ preventScroll: true });
   }
 
-  /* After a tap that closed something: the second tap of two must not press what that uncovered. Where it was the veil
-     takes the taps a little longer, unseen; everywhere else they count at once. */
-  let timer;
-  function shield({ clientX, clientY }) {
-    if (at) return;
-    veil.style.clipPath = `circle(${REACH}px at ${clientX}px ${clientY}px)`;
-    veil.hidden = false;
-    g.clearTimeout(timer);
-    timer = g.setTimeout(() => { veil.hidden = !at; }, TWICE);
-  }
+  /* The second tap of two must not press what the first one uncovered. Once a click has closed what it was on, by a ×, beside
+     a dialog or however else, the presses at that place go nowhere for a moment. Everywhere else they count at once.
+     Not `touchstart`: nothing is pressed by it, and a swipe may begin there. */
+  const ON_TOP = 'dialog[open], #panel.on, :is(.cb-menu, .chat-menu, #popup, #popup-veil, #chat, #term, #browser):not([hidden])';
+  let first = null, second = false;  // the last click that counted, and whether this press is one more at its place
+  const closed = el => el && !(el.matches(ON_TOP) && shown(el));  // the first for one that still fades out, the second for one in something closed
+  for (const type of ['pointerdown', 'mousedown', 'click', 'auxclick']) g.addEventListener(type, e => {
+    const { clientX: x, clientY: y, timeStamp: time } = e;
+    if (type === 'pointerdown') second = first && time - first.time < TWICE && Math.hypot(x - first.x, y - first.y) <= REACH;
+    if (type === 'click' && !e.detail) return;  // by a key or a script
+    if (second && closed(first.on)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    else if (type === 'click') first = { on: e.target.closest(ON_TOP), x, y, time };
+    if (type === 'click') second = false;  // a screen reader's click has no press before it
+  }, true);
 
   function key(e) {
     if (e.repeat && (e.key === held || at && (e.key === 'Enter' || e.key === ' '))) { e.preventDefault(); e.stopPropagation(); return; }
@@ -124,8 +127,8 @@
     if (e.key === 'Escape') close(); else rows[to]?.focus();
   }
 
-  menu.onclick = e => { if (at) place(); else shield(e); };  // the second step's words change the size
-  veil.onclick = e => { if (at) { close(); shield(e); } };  // on click, not on press: the finger's click must not reach what is under it
+  menu.onclick = place;  // the second step's words change the size
+  veil.onclick = close;  // on click, not on press: the finger's click must not reach what is under it
   veil.onmousedown = e => e.preventDefault();  // a middle or right press would drop the focus to the body
   doc.addEventListener('keydown', key, true);
   // a phone's keyboard folds as the menu takes the focus, and that resizes the window
@@ -133,5 +136,5 @@
   // A taller window shortens what can scroll, so a folding keyboard scrolls too: only a moved anchor counts.
   doc.addEventListener('scroll', e => { if (at && e.target.contains(at) && Math.abs(at.getBoundingClientRect().top - y) >= 1) close(); }, true);
 
-  g.cdashPopup = { open, close, sure, shield };
+  g.cdashPopup = { open, close, sure };
 })(typeof globalThis === 'undefined' ? this : globalThis);
