@@ -161,7 +161,7 @@ function socket(ws, page) {
   if (pathname === '/api/term') page.terms[name] = ws;
   if (pathname !== '/api/chat') return;
   page.chats[name] = send;
-  ws.onMessage(d => page.sent.push(JSON.parse(d)));
+  ws.onMessage(d => typeof d === 'string' && page.sent.push(JSON.parse(d)));  // the rest is an upload
   send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
   LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
   send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
@@ -1963,13 +1963,38 @@ async function reaches() {
   await page.locator('.chat-code-copy').nth(1).waitFor();
   await page.locator('#chat-log [data-row]').first().click();
   await page.locator('.chat-actions button').first().waitFor(); await still2(page);
-  const small = await page.evaluate(() => [...document.querySelectorAll('.chat-actions button, .chat-code-copy, .chat-held-item button')].map(b => {
-    const { left, right, top, bottom } = b.getBoundingClientRect(), x = (left + right) / 2, y = (top + bottom) / 2, hit = (x, y) => document.elementFromPoint(x, y) === b;
-    const far = (dx, dy) => { let n = 0; while (n < 60 && hit(x + dx * (n + 0.5), y + dy * (n + 0.5))) n += 0.5; return n; };
-    return { what: b.textContent, wide: far(1, 0) + far(-1, 0), high: far(0, 1) + far(0, -1), whole: hit(left + 1, y) && hit(right - 1, y) && hit(x, top + 1) && hit(x, bottom - 1), looks: bottom - top };
-  }));
-  assert.deepEqual(small.map(b => b.what), ['Copy', 'Rewind to here', 'Copy', 'Copy', 'Send now', 'Edit', 'Remove', 'Send now', 'Edit', 'Remove']);
-  for (const b of small) assert.ok(b.wide >= 43 && b.high >= 43 && b.whole && b.looks < 30, JSON.stringify(b));
+  const reach = async (which, names) => {
+    const small = await page.evaluate(which => [...document.querySelectorAll(which)].map(b => {
+      b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const { left, right, top, bottom } = b.getBoundingClientRect(), x = (left + right) / 2, y = (top + bottom) / 2, hit = (x, y) => document.elementFromPoint(x, y) === b;
+      const far = (dx, dy) => { let n = 0; while (n < 60 && hit(x + dx * (n + 0.5), y + dy * (n + 0.5))) n += 0.5; return n; };
+      return { what: b.getAttribute('aria-label') || b.textContent, wide: far(1, 0) + far(-1, 0), high: far(0, 1) + far(0, -1), whole: hit(left + 1, y) && hit(right - 1, y) && hit(x, top + 1) && hit(x, bottom - 1), looks: bottom - top };
+    }), which);
+    assert.deepEqual(small.map(b => b.what), names);
+    for (const b of small) assert.ok(b.wide >= 43 && b.high >= 43 && b.whole && b.looks < 30, JSON.stringify(b));
+  };
+  await reach('.chat-actions button, .chat-code-copy, .chat-held-item button', ['Copy', 'Rewind to here', 'Copy', 'Copy', 'Send now', 'Edit', 'Remove', 'Send now', 'Edit', 'Remove']);
+
+  // Below messages that were not sent, on attachments, and after a rewind.
+  page.chats[GUEST]({ t: 'ev', seq: 4, ev: { type: 'cdash', subtype: 'staged', messages: 2, ts: min(4) } });
+  for (const [text, status] of [['Yes', 'unconfirmed'], ['And then?', 'returned']]) {
+    await page.locator('#chat-input').fill(text);
+    await page.locator('#chat-form').evaluate(form => form.requestSubmit());
+    await until(() => page.sent.some(f => f.text === text), true, 'sent');
+    page.chats[GUEST]({ t: 'ack', cid: page.sent.find(f => f.text === text).cid, status });
+    await page.locator('#chat-log', { hasText: status === 'returned' ? 'Not sent' : 'Not confirmed' }).waitFor();
+  }
+  const file = (name, mimeType) => ({ name, mimeType, buffer: Buffer.from(name) }), upload = () => page.sent.findLast(f => f.t === 'upload');
+  await page.locator('#chat-file').setInputFiles([file('a.txt', 'text/plain'), file('b.txt', 'text/plain')]);
+  for (const name of ['a.txt', 'b.txt']) {
+    await until(() => upload()?.name, name, 'its turn');
+    page.chats[GUEST]({ t: 'uploaded', ref: upload().ref, error: 'No room' });
+  }
+  await page.locator('.chat-att-retry').nth(1).waitFor(); await still2(page);
+  await reach('.chat-meta button, .chat-staged button, .chat-att button', ['Undo', 'Edit', 'Send again', 'Dismiss', 'Edit', 'Dismiss', 'Retry', 'Remove a.txt', 'Retry', 'Remove b.txt']);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'small-buttons.png') });
+  assert.deepEqual(await page.evaluate(sticking), []);
+  assert.deepEqual(await page.locator('.chat-atts').evaluate(e => e.scrollHeight - e.clientHeight), 0, 'the strip of attachments scrolls sideways only');
 }
 
 /* ⋯ of a chat and of a Terminal: the way in, and the end. */

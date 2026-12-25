@@ -189,3 +189,17 @@ test('a superseded poll cannot replace the catalog or clear a newer pending requ
   ui.pending[1].resolve(catalog); await current;
   assert.equal(ui.model.current.textContent, 'Claude Sonnet 5.5');
 });
+
+test('a list of models that cannot be read is told of once, and again only after one was', async () => {
+  const ui = launcher('/a');
+  const at = async (dir, answer) => {
+    ui.directory.value = dir;
+    const loading = ui.context.refresh(++ui.context.gen);
+    ui.pending.at(-1)[answer ? 'resolve' : 'reject'](answer || new Error('Codex metadata --models: exit 1'));
+    await loading;
+    return ui.notices.length;
+  };
+  assert.deepEqual([await at('/a'), await at('/b'), await at('/a')], [1, 1, 1]);
+  assert.deepEqual([await at('/b', catalog), await at('/c'), await at('/d')], [1, 2, 2]);
+  assert.deepEqual([...new Set(ui.notices)], ['Could not load the list of models.']);
+});

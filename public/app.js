@@ -239,6 +239,7 @@ function updateEfforts() {
   effortDD.setItems(choices, again ? lastChoice.effort : isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed || again);
 }
 let modelsGeneration = -1;
+let modelsFailed = false; // told of once, until a list has come again
 async function refreshModels(g, dir = $('#dir').value.trim()) {
   if (g !== gen || (dir && !dir.startsWith('/'))) return;
   if (modelsGeneration !== g) {
@@ -275,12 +276,12 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
     try {
       const models = await api(`/api/models${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`);
       if (g !== gen || modelCatalogs.get(key) !== entry) return;
-      entry.models = models; entry.at = Date.now(); apply(models);
-    } catch (err) {
+      entry.models = models; entry.at = Date.now(); modelsFailed = false; apply(models);
+    } catch {
       if (g === gen && modelCatalogs.get(key) === entry) {
         entry.at = Date.now();
         if (entry.models) apply(entry.models);
-        else if (active()) toast(`Model discovery failed: ${err.message}`);
+        else if (active() && !modelsFailed) { modelsFailed = true; toast('Could not load the list of models.'); }
       }
     } finally {
       if (modelCatalogs.get(key) === entry) entry.loading = null;

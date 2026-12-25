@@ -779,9 +779,9 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 
 /* 26 px high to look at, 44 px for a finger. */
 @media (pointer: coarse) {
-  :is(.chat-actions, .chat-held-item) button { position: relative; min-width: 44px; }
+  :is(.chat-meta, .chat-actions, .chat-staged, .chat-held-item, .chat-att) button { position: relative; min-width: 44px; }
   .chat-code-copy { min-width: 44px; }
-  :is(.chat-actions button, .chat-held-item button, .chat-code-copy)::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
+  :is(:is(.chat-meta, .chat-actions, .chat-staged, .chat-held-item, .chat-att) button, .chat-code-copy)::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
 }
 
 .chat-thinking { align-self: stretch; display: flex; flex-direction: column; gap: 6px; }
@@ -910,7 +910,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
    history and the full-screen viewer. */
 .chat-attach { flex: none; }
 .chat-attach svg { width: 18px; height: 18px; }
-.chat-atts { display: flex; gap: 8px; overflow-x: auto; padding: 8px var(--foot-pad) 0; }
+.chat-atts { display: flex; gap: 8px; overflow-x: auto; margin-bottom: -4px; padding: 8px var(--foot-pad) 4px; }  /* it cuts off what a button reaches below */
 .chat-att {
   flex: none; display: flex; align-items: center; gap: 6px; max-width: 16rem;
   padding: 4px 4px 4px 8px; font-size: var(--fs-sm); color: var(--text-muted);
