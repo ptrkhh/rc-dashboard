@@ -1279,6 +1279,23 @@ test('a rename writes to the store it was opened for, and the lists are told; a 
   assert.equal(nodes['#rename'].open, false);
 });
 
+test('a slow answer to a rename closes no dialog that was opened meanwhile, and names its own session', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf("const renameDlg = $('#rename');"), src.indexOf('/* ---------- Folder picker'));
+  const nodes = {}, changed = [], answers = [];
+  const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
+  const context = { $, ICONS: {}, closeBeside() {}, toast() {}, api: () => new Promise(done => answers.push(done)), cdashHome: { changed: (...of) => changed.push(of) } };
+  runInNewContext(`${code}; this.open = openRename;`, context);
+  const rename = (sid, name) => { context.open({ sid, name: 'Old' }); nodes['#rename-name'].value = name; return nodes['#rename-form'].on.submit({ preventDefault() {} }); };
+  const first = rename('a', 'Name of a');
+  nodes['#rename-cancel'].onclick();
+  const second = rename('b', 'Name of b');
+  answers[0](); await first;
+  assert.deepEqual([changed, nodes['#rename'].open], [[['a', 'Name of a']], true]);
+  answers[1](); await second;
+  assert.deepEqual([changed[1], nodes['#rename'].open], [['b', 'Name of b'], false]);
+});
+
 test('the bars of an open chat and Terminal say what the newest list says', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('const headline ='), src.indexOf('// Called by home/home.js'));

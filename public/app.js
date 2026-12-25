@@ -351,6 +351,7 @@ function sessionLost() {
   toast('The server still refuses after signing in', { label: 'Sign in again', run: () => location.reload() });
 }
 
+const NO_ANSWER = 'The agent did not answer.';
 async function api(path, body, signal) {
   if (pageMode === 'bundled') {
     let res;
@@ -372,11 +373,11 @@ async function api(path, body, signal) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
-  const res = await fetch(path, { ...opts, signal });
+  const res = await fetch(path, { ...opts, signal }).catch(err => { throw err.name === 'TimeoutError' ? new Error(NO_ANSWER) : err; });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) sessionLost();
-    const err = new Error(data.error || res.statusText);
+    const err = new Error(data.error || res.statusText || NO_ANSWER);  // the relay's own page over HTTP/2 has neither
     err.status = res.status;
     err.data = data;
     throw err;
@@ -1569,8 +1570,12 @@ $('#rename-form').addEventListener('submit', async e => {
   if (!name || [...name].length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     toast('Name must be 1–120 characters, no control characters'); return;
   }
-  try { await api('/api/rename', { ...renaming, name }); renameDlg.close(); cdashHome.changed(renaming.sid, name); }
-  catch (err) { toast(err.message); }
+  const mine = renaming;
+  try {
+    await api('/api/rename', { ...mine, name });
+    if (renaming === mine) renameDlg.close();  // or another one was opened meanwhile
+    cdashHome.changed(mine.sid, name);
+  } catch (err) { toast(err.message); }
 });
 
 /* ---------- Folder picker ----------

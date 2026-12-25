@@ -8,7 +8,7 @@
   let ui = new Map();   // those of the open chat
   const stamps = new WeakMap(); let stamp = 0; // answered entries are compared by identity, never by text
   const idOf = e => e ? (stamps.get(e) || (stamps.set(e, ++stamp), stamp)) : 0;
-  let shown = null;     // signature of what the box currently holds
+  let drawn = new Map(); // ask id -> {node, sig}, what the box holds
 
   const pick = (picks, id) => picks[id] || { choices: [], text: '' };
   const complete = (ask, picks) => ask.questions.every(q => { const p = pick(picks, q.id); return p.choices.length > 0 || p.text.trim() !== ''; });
@@ -124,22 +124,27 @@
   function open(name) {
     if (!kept.has(name)) kept.set(name, new Map());
     ui = kept.get(name);
-    shown = null;
+    drawn = new Map();
     for (const u of ui.values()) u.sent = false;  // what became of an answer on its way nobody heard: a card that is still open can be answered again
   }
 
   function render(box, state, send) {
     const asks = state.asks || [];
     if (state.heard) for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
-    const sig = () => JSON.stringify(asks.map(a => [a.id, idOf(state.answered.get(a.id)), ui.get(a.id)?.sent || false]));
-    if (box.firstChild ? sig() === shown : !asks.length) return;
-    box.textContent = '';
-    const again = () => { shown = null; render(box, state, send); };
-    for (const a of asks) {
+    for (const [id, d] of drawn) if (!asks.some(a => a.id === id)) { d.node.remove(); drawn.delete(id); }
+    // Only a card that changed is drawn anew: another one may be typed in.
+    asks.forEach((a, i) => {
       if (!ui.has(a.id)) ui.set(a.id, { picks: {}, note: '', sent: false, stale: null });
-      box.append(card(a, ui.get(a.id), state.answered, send, again));
-    }
-    shown = sig();
+      const u = ui.get(a.id), sig = () => `${idOf(state.answered.get(a.id))} ${u.sent}`;
+      let d = drawn.get(a.id);
+      if (d?.sig !== sig()) {
+        d?.node.remove();
+        d = { node: card(a, u, state.answered, send, () => render(box, state, send)) };
+        d.sig = sig();  // card() takes back `sent` when the answer was refused
+        drawn.set(a.id, d);
+      }
+      if (box.children[i] !== d.node) box.insertBefore(d.node, box.children[i] ?? null);
+    });
   }
 
   g.cdashCards = { open, render, complete, frame, el };

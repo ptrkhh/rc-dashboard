@@ -63,7 +63,7 @@
     addEventListener('resize', () => { const at = document.activeElement; if (at?.closest('#chat-cards')) at.scrollIntoView({ block: 'nearest' }); });
     // `detail` is 0 for a click by a key or a script.
     $('#chat').addEventListener('click', e => {
-      if (!e.detail || ![...came].some(([el, at]) => el.contains(e.target) && Date.now() - at < TWICE)) return;
+      if (!e.detail || ![...came].some(([el, at]) => el.contains(e.target) && performance.now() - at < TWICE)) return;
       e.preventDefault();
       e.stopPropagation();
     }, true);
@@ -208,6 +208,7 @@
     cdashCards.open(opts.name);
     $('#chat-title').textContent = opts.name;
     $('#chat-project').textContent = '';
+    delete $('.chat-heading').dataset.copy;
     $('#chat-foot').hidden = false;
     $('#chat-more').hidden = true;  // closes the menu of the session before
     $('#chat-log').textContent = '';
@@ -680,7 +681,7 @@
     go.textContent = stop ? 'Stop'
       : u.items.some(i => i.state === 'uploading' || i.state === 'queued') ? 'Uploading…'
       : u.items.some(i => i.error) ? 'Remove failed files' : 'Send';
-    if (stop && !go.classList.contains('stop')) came.set(go, Date.now());
+    if (stop && !go.classList.contains('stop')) came.set(go, performance.now());
     go.classList.toggle('stop', stop);
     cdashAttach.renderChips(u);
   }
@@ -690,7 +691,7 @@
   // What came into reach a moment ago, and when: the second tap of two was meant for what was there before.
   const came = new Map();
   function show(node, on) {
-    if (on && node.hidden) came.set(node, Date.now());
+    if (on && node.hidden) came.set(node, performance.now());
     node.hidden = !on;
   }
 
@@ -728,7 +729,7 @@
   function renderEnd(log) {
     const x = c, { state: s, row: r, end } = x;
     if (log.lastChild !== end) log.append(end);
-    const on = !!r && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && replied(s);
+    const on = !!r && s.heard && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && replied(s);
     const confirm = r?.background ? 'End it, and what still runs?' : 'End it?';
     if (x.endAs !== confirm) g.cdashPopup.sure(end, { label: 'End session', confirm, run: () => x.opts.end() });
     x.endAs = confirm;
@@ -752,7 +753,7 @@
     const s = c.state, box = $('#chat-cards'), foot = $('#chat-foot'), had = c.cards, term = !s.ended && inTerminal(s, Date.now());
     cdashCards.render(box, s, sendFrame);
     c.cards = s.asks.map(a => a.id).join();
-    if (c.cards && c.cards !== had) came.set(box, Date.now());
+    if (c.cards && c.cards !== had) came.set(box, performance.now());
     write('#chat-wait-text', (s.waiting_for === 'permission prompt' ? 'It wants your permission. ' : '') + 'Answer in Terminal to continue.' + (s.hooks ? '' : ' Restart the session to answer from chat.'));
     show($('#chat-wait'), term);
     const away = foot.hidden;

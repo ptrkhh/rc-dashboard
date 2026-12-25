@@ -777,6 +777,13 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-code { position: relative; }
 .chat-code-copy { position: absolute; top: 4px; right: 4px; background: var(--surface-2); box-shadow: -8px 0 8px var(--surface-2); }
 
+/* 26 px high to look at, 44 px for a finger. */
+@media (pointer: coarse) {
+  :is(.chat-actions, .chat-held-item) button { position: relative; min-width: 44px; }
+  .chat-code-copy { min-width: 44px; }
+  :is(.chat-actions button, .chat-held-item button, .chat-code-copy)::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
+}
+
 .chat-thinking { align-self: stretch; display: flex; flex-direction: column; gap: 6px; }
 .chat-thinking-btn { font-style: italic; }
 .chat-thinking-body { color: var(--text-muted); padding-left: 12px; border-left: 2px solid var(--border); }

@@ -125,7 +125,7 @@
   function update(data) {
     if (!data) return paint();
     const now = Date.now();
-    data.running = data.running.map(s => pinning.has(s.sid) ? { ...s, pinned: pinning.get(s.sid) } : s);
+    data.running = data.running.map(s => ({ ...s, ...pinning.get(s.sid) }));
     running = new Set(data.running.map(s => s.name));
     live = new Set(data.running.map(s => s.sid));
     for (const sid of live) { gone.delete(sid); opened.delete(sid); }
@@ -557,7 +557,7 @@
   }
 
   async function pin(s, pinned) {
-    try { await deps.api('/api/pin', { sid: s.sid, pinned }); } catch (err) { return deps.toast(err.message); }
+    try { await deps.api('/api/pin', { sid: s.sid, pinned }, limit()); } catch (err) { return deps.toast(err.message); }
     for (const p of pages.values()) if (p.list) p.list = p.shown = S.pin(p.list, s.sid, pinned);
     for (const at of new Set([onScreen, found])) if (at?.data.query) {
       const list = S.pin({ ...S.earlierOf(at.data, null), more: at.full }, s.sid, pinned);
@@ -572,7 +572,7 @@
     const s = session(button.dataset.sid), { sid } = s, pinned = earlier.pinned.includes(s);
     const drop = path => () => leave(sid, async () => {
       await deps.api(path, { sid });
-      if (pinned) await deps.api('/api/pin', { sid, pinned: false }).catch(() => {});  // the pin of what is gone shows nowhere
+      if (pinned) await deps.api('/api/pin', { sid, pinned: false }, limit()).catch(() => {});  // the pin of what is gone shows nowhere
     });
     g.cdashPopup.open(button, [
       { label: pinned ? 'Unpin' : 'Pin', run: () => pin(s, !pinned) },
@@ -597,7 +597,8 @@
   /* ---------- Sessions that run ----------
      The ⋯ in the bar of their chat, or of the Terminal for those without one. */
   const ending = new Set();   // names, until the agent has answered
-  const pinning = new Map();  // sid -> whether it is to be pinned, until the agent has answered
+  const pinning = new Map();  // sid -> { pinned }, what the last tap wants, until the agent has answered it
+  const limit = () => g.AbortSignal?.timeout?.(30000);
 
   // For those bars: the session as the newest list has it, its project's name, and how many other sessions wait.
   function about(name) {
@@ -617,32 +618,31 @@
   }
 
   async function pinRunning({ sid }, pinned) {
-    const set = pinned => edit(s => s.sid === sid, s => [{ ...s, pinned }]);
-    pinning.set(sid, pinned);
+    const set = pinned => edit(s => s.sid === sid, s => [{ ...s, pinned }]), mine = { pinned };
+    const last = () => pinning.get(sid) === mine && pinning.delete(sid);  // not when it was tapped again meanwhile
+    pinning.set(sid, mine);
     set(pinned);
-    try { await deps.api('/api/pin', { sid, pinned }); } catch (err) {
-      pinning.delete(sid);
-      set(!pinned);
-      return deps.toast(err.message);
+    try { await deps.api('/api/pin', { sid, pinned }, limit()); last(); } catch (err) {
+      if (last()) set(!pinned);
+      deps.toast(err.message);
     }
-    pinning.delete(sid);
     changed();
   }
 
   // The one way to end a session: from below its last reply, or from ⋯.
   async function endSession(name) {
     if (ending.has(name)) return;
-    const row = about(name)?.row, wait = () => g.AbortSignal?.timeout?.(30000);
+    const row = about(name)?.row;
     ending.add(name);
     deps.toast('Ending…', null, 60000);
-    let refused = '';
-    try { await deps.api('/api/kill', { name }, wait()); } catch (err) {
+    let refused = null;
+    try { await deps.api('/api/kill', { name }, limit()); } catch (err) {
       // The agent does not say when it is gone already, here or by another device: its list does.
-      const still = await deps.api('/api/sessions?resumable=0', undefined, wait()).then(d => d.running.some(s => s.name === name), () => true);
-      if (still) refused = err.message.replace(/^tmux kill-session: /, '');
+      const still = await deps.api('/api/sessions?resumable=0', undefined, limit()).then(d => d.running.some(s => s.name === name)).catch(() => true);
+      if (still) refused = err;
     }
     ending.delete(name);
-    if (refused) return deps.toast(`Could not end it: ${refused}`);
+    if (refused) return deps.toast(`Could not end it: ${refused.message.replace(/^tmux kill-session: /, '').replace(/^The agent/, 'the agent') || 'the agent did not answer.'}`);
     const back = row?.sid && row.provider !== 'terminal' && (row.pinned || !deps.tooShort(name));  // only its open chat knows
     running.delete(name); starting.delete(name); live.delete(row?.sid);
     edit(s => s.name === name, () => []);

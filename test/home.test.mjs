@@ -92,7 +92,7 @@ function fakeDocument() {
 // after what home.js adds when it loads and before what start() adds.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
 function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
-  const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, agent = { past, pins };
+  const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, limits = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
   let at = entries.length - 1;
@@ -118,7 +118,7 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
     // As popup.js: the menu closes, its button has the focus again, and then the item does what it says.
     cdashPopup: { open: (button, items) => { button.focus(); $('#popup').hidden = false; menu = { button, items }; } },
     setTimeout: (f, ms) => { const id = Symbol(); timers.set(id, [now + ms, f]); return id; }, clearTimeout: id => timers.delete(id),
-    setInterval: (f, ms) => intervals.push([f, ms]),
+    setInterval: (f, ms) => intervals.push([f, ms]), AbortSignal: { timeout: ms => ms },
     Date: class extends Date { static now() { return now; } },
   };
   for (const file of ['home/sessions.js', 'home/html.js', 'home/home.js']) runInNewContext(read(file), context);
@@ -141,7 +141,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
     const own = agent.past.filter(x => !q.has('dir') || (x.dir || '') === q.get('dir')), rest = own.filter(x => !pinned(x) && x.ts < before).sort((a, b) => b.ts - a.ts);
     return { pinned: before === Infinity ? own.filter(pinned).sort((a, b) => b.ts - a.ts) : [], sessions: rest.slice(0, 20), more: rest.length > 20 };
   };
-  const api = async (path, body) => {
+  const api = async (path, body, limit) => {
+    limits[path] = limit;
     const isPage = path.startsWith('/api/past'), next = replies[isPage ? '/api/past' : path];
     if (isPage) asked.push(path.slice('/api/past'.length)); else calls.push(['api', path, { ...body }]);
     const reply = await (next?.length ? next.shift() : isPage ? pageOf(path) : undefined);
@@ -150,7 +151,7 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
   };
   home.start({ ...deps, api, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
   return {
-    home, $, doc, list, calls, history, intervals, agent, asked,
+    home, $, doc, list, calls, history, intervals, agent, asked, limits,
     // What the field of the search says, letter by letter or at once.
     type: text => { $('#search').value = text; $('#search').dispatch('input'); },
     said: () => list.querySelector('[role="status"]').text,
@@ -2079,6 +2080,25 @@ test('Pin of a running session: its pin and its place change at once, and go bac
   assert.deepEqual([rows(), p.calls.at(-1)], [['guest pinned', 'checkout'], ['poll']]);
   assert.equal(p.running('guest').some(i => i.label === 'Unpin'), true);
 });
+test('Pin, then Unpin before the first answer: it stays unpinned, and neither waits for ever', async () => {
+  const p = open(), pinned = () => p.home.about('guest').row.pinned ?? false, list = pinned => listOf([run('checkout'), run('guest', 'storefront', { pinned })]);
+  p.home.update(list(false));
+  const first = p.held('/api/pin'), second = p.held('/api/pin');
+  p.running('guest'); await p.choose('Pin');
+  p.running('guest'); await p.choose('Unpin');
+  assert.equal(pinned(), false);
+  await first({}); p.home.update(list(true));
+  assert.equal(pinned(), false, 'the second one is still on its way');
+  await second({}); p.home.update(list(false));
+  assert.deepEqual([pinned(), p.limits['/api/pin']], [false, 30000]);
+  const third = p.held('/api/pin'), fourth = p.held('/api/pin');
+  p.running('guest'); await p.choose('Pin');
+  p.running('guest'); await p.choose('Unpin');
+  await third(new Error('The agent did not answer.'));
+  assert.deepEqual([pinned(), toasts(p).at(-1)], [false, 'The agent did not answer.']);
+  await fourth(new Error('Could not save pinned conversations'));
+  assert.equal(p.calls.at(-1)[0], 'poll', 'what holds after a refusal the agent has to say');
+});
 test('a pinned session that is resumed has its pin while it starts', async () => {
   const p = await earlier({ past: pasts(2), pins: ['s1'] });
   p.reply('/api/resume', { name: 'again' });
@@ -2130,10 +2150,13 @@ test('a refused end says why, and the chat and the row stay', async () => {
   const p = open();
   p.home.update(usual());
   p.tap('data-chat="checkout"');
-  for (const rest of [usual(), new Error('Failed to fetch')]) {
-    p.reply('/api/kill', new Error('tmux kill-session: exit 1')); p.reply('/api/sessions?resumable=0', rest);
-    await endIt(p, 'checkout');
-    assert.deepEqual([p.where(), Boolean(cardOf(p, 'checkout')), toasts(p).at(-1)], [at(null, 'checkout'), true, 'Could not end it: exit 1']);
+  // Without a text of its own: the relay has no agent behind it, and HTTP/2 no words for that.
+  for (const [error, why] of [['tmux kill-session: exit 1', 'exit 1'], ['', 'the agent did not answer.'], ['The agent did not answer.', 'the agent did not answer.']]) {
+    for (const rest of [usual(), new Error('Failed to fetch'), new Error(''), {}]) {
+      p.reply('/api/kill', new Error(error)); p.reply('/api/sessions?resumable=0', rest);
+      await endIt(p, 'checkout');
+      assert.deepEqual([p.where(), Boolean(cardOf(p, 'checkout')), toasts(p).at(-1)], [at(null, 'checkout'), true, `Could not end it: ${why}`]);
+    }
   }
   await endIt(p, 'checkout');
   assert.deepEqual([p.where(), toasts(p).at(-1)], [ALL, EARLIER], 'it can be tried again');

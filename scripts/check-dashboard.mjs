@@ -165,7 +165,7 @@ function socket(ws, page) {
   send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
   LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
   send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
-  send(state({ ...stands(page.data.running.find(r => r.name === name)), ...page.states[name] }));
+  if (page.states[name] !== null) send(state({ ...stands(page.data.running.find(r => r.name === name)), ...page.states[name] }));
 }
 // What a session's chat waits for, by its row.
 const CARD = { id: 'q1', kind: 'question', tool: 'claude', questions: [{ id: 'a', header: 'Drafts', question: 'Where should drafts be stored while the phone is offline?', multi: false, other: true, options: [{ label: 'In a database', description: 'Fast to search. Needs a one-time import.' }, { label: 'As files', description: 'Nothing to move. Slower as they pile up.' }] }] };
@@ -174,7 +174,7 @@ const stands = r => ({ working: ['working', undefined].includes(r?.state), ...(r
 const state = more => ({ t: 'state', held: [], asks: [], hooks: true, working: true, settings: { model: 'claude-opus', effort: 'high' }, ...more });
 
 /* A page of its own context. `page.data` is what the agent answers; `says()` has it say that something changed.
-   `states` is how a session's chat begins, `chats` sends it a frame, `sent` is what the chats have sent, and `terms` are the sockets of the Terminals. */
+   `states` is how a session's chat begins (null: it says nothing yet), `chats` sends it a frame, `sent` is what the chats have sent, and `terms` are the sockets of the Terminals. */
 async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', data = DAYS.usual, calm = false } = {}) {
   const phone = width < 700;
   browsers.push(browsers.shift());
@@ -1496,15 +1496,16 @@ async function pulls() {
 /* By the name, with a mouse, a finger or a key, and the ways out. */
 async function panelOpens(width, height) {
   const page = await open(width, { height, data: { ...DAYS.usual, stats: FULL } }), name = page.locator('#server'), hit = l => (width < 700 ? l.tap() : l.click());
+  const tapName = async () => { await page.waitForTimeout(550); await hit(name); };  // the second tap of two does nothing
   const closed = async how => { await until(() => isOpen(page), false, how); await still2(page); assert.equal((await box(page, '.p-fold')).high, 0, how); await until(() => focus(page), 'server', `${how}: the name has the focus`); await until(() => page.evaluate(() => 'panel' in history.state), false, `${how}: no step is left`); };
   assert.match(await page.locator('#title').innerText(), /^\s*RC Dashboard\s*$/);
   await app(page, 6);
   assert.match(await page.locator('#title').innerText(), /^\s*Desktop\s*$/);
   assert.equal(await page.getByRole('button', { name: 'Desktop, servers and usage' }).count(), 1);
   assert.equal(await page.getByRole('link', { name: 'Laptop' }).count(), 0, 'closed, nothing in it is read out');
-  const ways = [['Back', () => page.goBack()], ['Escape', () => page.keyboard.press('Escape')], ['a tap outside', () => (width < 700 ? page.touchscreen.tap(width / 2, height - 6) : page.mouse.click(width - 40, height - 40))], ['the current server', () => hit(page.locator('#panel-servers [aria-current]'))], ['the name', () => hit(name)]];
+  const ways = [['Back', () => page.goBack()], ['Escape', () => page.keyboard.press('Escape')], ['a tap outside', () => (width < 700 ? page.touchscreen.tap(width / 2, height - 6) : page.mouse.click(width - 40, height - 40))], ['the current server', () => hit(page.locator('#panel-servers [aria-current]'))], ['the name', tapName]];
   for (const [i, [how, leave]] of ways.entries()) {
-    if (i % 2) { await name.focus(); await page.keyboard.press('Enter'); } else await hit(name);
+    if (i % 2) { await name.focus(); await page.keyboard.press('Enter'); } else await tapName();
     await until(() => isOpen(page), true, 'open');
     await still2(page);
     await leave();
@@ -1515,7 +1516,7 @@ async function panelOpens(width, height) {
     await until(() => page.evaluate(() => 'panel' in history.state), false, 'Forward leaves its step');
     assert.equal(await isOpen(page), false, 'and opens nothing');
   }
-  await hit(name); await still2(page);
+  await tapName(); await until(() => isOpen(page), true, 'open again'); await still2(page);
   const { left, top, right, bottom, high } = await box(page, '.p-fold'), title = await box(page, '#server');
   if (width < 720) assert.deepEqual([left, top, right], [0, 54, width], 'as wide as the phone, under the title line');
   else assert.ok(right - left === 344 && top >= title.bottom - 1 && Math.abs(left - title.left) < 60, `a box below the name: ${left}, ${top}, ${right}`);
@@ -1532,8 +1533,9 @@ async function panelOpens(width, height) {
   await inner.evaluate(e => { e.scrollTop = 40; });
   await page.locator('#panel-servers a').nth(1).focus();
   const at = await inner.evaluate(e => e.scrollTop);
-  await page.evaluate(d => window.cdashPanel.stats(d), { ...FULL, cpuPct: 97 });
-  assert.match(await page.locator('#panel-usage').innerText(), /97%/);
+  page.data = { ...page.data, stats: { ...FULL, cpuPct: 97 } };  // also for a poll that comes in between
+  await page.evaluate(d => window.cdashPanel.stats(d), page.data.stats);
+  await until(async () => (await page.locator('#panel-usage').innerText()).includes('97%'), true, 'the new number');
   assert.deepEqual([await inner.evaluate(e => e.scrollTop), await page.evaluate(() => document.activeElement.textContent.trim()), (await box(page, '.p-fold')).high], [at, 'Laptop', high], 'in place');
   await inner.evaluate(e => { e.scrollTop = e.scrollHeight; });
   if (width < 720) await until(fades, false, 'none at the end');
@@ -1806,7 +1808,7 @@ async function chatBar(width, height) {
   assert.ok(title.width >= 80, `the title has ${title.width} px`);
   assert.match(await page.locator('.chat-sub').evaluate(e => e.innerText.replace(/\s+/g, ' ')), /^storefront.*Working, 12m/);
   assert.equal(await page.locator('#chat-state').evaluate(e => e.scrollWidth <= e.clientWidth), true, 'where it stands is not cut');
-  if (labels) assert.match(await page.locator('#chat-chip').innerText(), /Opus · High/);
+  if (labels) await until(async () => (await page.locator('#chat-chip').innerText()).includes('Opus · High'), true, 'model and effort');
   assert.equal(await page.locator('#chat-running').evaluate(e => e.scrollWidth <= e.clientWidth), true);
   assert.deepEqual(await page.evaluate(sticking), []);
 
@@ -1855,7 +1857,11 @@ async function chatStatus() {
   await inChat(older, GUEST);
   assert.equal(await older.locator('#chat-state').innerText(), '');
   await until(() => older.locator('.chat-end').innerText(), 'End session', 'an older agent can end one too');
+  older.states[CHECKOUT] = null;
   await inChat(older, CHECKOUT);
+  await older.waitForTimeout(150);
+  assert.equal(await older.locator('.chat-end').isVisible(), false, 'no End session before the feed has said that it rests');
+  older.chats[CHECKOUT](state({}));
   await until(() => older.locator('#chat-state').innerText(), 'Working', 'without a time');
   assert.deepEqual([...page.errors, ...older.errors], []);
 }
@@ -1934,6 +1940,36 @@ async function endBelow(width) {
     await until(() => says(page), said, name);
     await shut(page, name);
   }
+}
+
+/* A relay without the agent answers with a page and, over HTTP/2, without a word: nothing has ended then. */
+async function endFails(what) {
+  const page = await open(390), end = page.locator('.chat-end');
+  await inChat(page, GUEST);
+  await end.waitFor();
+  await page.evaluate(what => { const send = window.fetch; window.fetch = (url, how) => String(url).includes(what) ? Promise.resolve(new Response('<h1>Not connected</h1>', { status: 503 })) : send(url, how); }, what);
+  await page.waitForTimeout(650);
+  await end.click(); await page.waitForTimeout(650); await end.click();
+  await until(() => says(page), 'Could not end it: the agent did not answer.', 'why not');
+  assert.deepEqual([await page.locator('#chat').isVisible(), await row(page, GUEST).count(), await end.isVisible()], [true, 1, true]);
+}
+
+/* What a finger reaches of the small buttons, and that none reaches into the next. Their looks stay. */
+async function reaches() {
+  const page = await open(390), files = [{ name: 'a.png', size: 1000 }];
+  page.states[GUEST] = { held: [{ id: 'h1', text: 'Then the tests' }, { id: 'h2', text: 'And the notes', files }] };
+  await inChat(page, GUEST);
+  page.chats[GUEST]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(5), message: { id: 'm3', content: [{ type: 'text', text: 'Run this:\n\n```\nnpm test\n```\n\nand this:\n\n```\nnpm start\n```' }] } } });
+  await page.locator('.chat-code-copy').nth(1).waitFor();
+  await page.locator('#chat-log [data-row]').first().click();
+  await page.locator('.chat-actions button').first().waitFor(); await still2(page);
+  const small = await page.evaluate(() => [...document.querySelectorAll('.chat-actions button, .chat-code-copy, .chat-held-item button')].map(b => {
+    const { left, right, top, bottom } = b.getBoundingClientRect(), x = (left + right) / 2, y = (top + bottom) / 2, hit = (x, y) => document.elementFromPoint(x, y) === b;
+    const far = (dx, dy) => { let n = 0; while (n < 60 && hit(x + dx * (n + 0.5), y + dy * (n + 0.5))) n += 0.5; return n; };
+    return { what: b.textContent, wide: far(1, 0) + far(-1, 0), high: far(0, 1) + far(0, -1), whole: hit(left + 1, y) && hit(right - 1, y) && hit(x, top + 1) && hit(x, bottom - 1), looks: bottom - top };
+  }));
+  assert.deepEqual(small.map(b => b.what), ['Copy', 'Rewind to here', 'Copy', 'Copy', 'Send now', 'Edit', 'Remove', 'Send now', 'Edit', 'Remove']);
+  for (const b of small) assert.ok(b.wide >= 43 && b.high >= 43 && b.whole && b.looks < 30, JSON.stringify(b));
 }
 
 /* ⋯ of a chat and of a Terminal: the way in, and the end. */
@@ -2023,10 +2059,20 @@ async function cards(width, height) {
   const focus = () => page.evaluate(() => document.activeElement.id);
   if (width > 700) await until(focus, 'chat-cards', 'who typed goes on in the card');
   await page.waitForTimeout(650);
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() - 3600e3; });  // the clock is set back an hour, and the guard against second taps does not wait for it
   const color = () => option.evaluate(e => { const s = getComputedStyle(e); return [s.backgroundColor, s.boxShadow.replace(/^rgb\(.*?\) /, '')]; }), [plain] = await color();
   await option.click(); await page.mouse.move(1, 1);
   await until(async () => (await color()).join(), `${plain},0px 0px 0px 2px inset`, 'a ring, no fill');
-  await other.fill('On a memory card');
+  await other.fill('On a memory');
+  // Another card comes while this one is typed in, and goes again.
+  await other.focus();
+  send({ waiting: true, asks: [CARD, PLAN] });
+  await until(() => card.locator('.chat-card').count(), 2, 'two cards');
+  await page.keyboard.type(' ca');
+  send({ waiting: true, asks: [CARD] });
+  await until(() => card.locator('.chat-card').count(), 1, 'one again');
+  await page.keyboard.type('rd');
+  assert.equal(await other.inputValue(), 'On a memory card');
   page.states[GUEST] = { waiting: true, asks: [CARD] };
   await inChat(page, DRAFTS); await inChat(page, GUEST);
   await until(() => other.inputValue(), 'On a memory card', 'typed before another chat');
@@ -2085,6 +2131,10 @@ async function holds() {
     await page.mouse.up();
     assert.equal(await page.locator('#chat-settings').isVisible(), false);
   }
+  // A session that no list has yet has no ID, and not that of the chat before it.
+  await page.evaluate(() => window.cdashHome.go({ chat: 'not-listed' }));
+  await until(() => page.locator('#chat-title').innerText(), 'not-listed', 'its chat');
+  assert.equal(await page.locator('.chat-heading').getAttribute('data-copy'), null);
 }
 
 const checks = [
@@ -2092,6 +2142,8 @@ const checks = [
   ['the chat says where its session stands', chatStatus],
   ['the question in a reply stands out', chatAsks],
   ...[390, 1280].map(width => [`End session under the last reply at ${width} px`, () => endBelow(width)]),
+  ...[['/api/', 'no agent'], ['/api/kill', 'only this one']].map(([what, how]) => [`a failed end is no end: ${how}`, () => endFails(what)]),
+  ['the small buttons of a chat for a finger', reaches],
   ['the ⋯ of a chat and of a Terminal', runningMenus],
   ...[[390, 844], [844, 390], [1280, 900]].map(([w, h]) => [`a card in the place of the message field at ${w} px`, () => cards(w, h)]),
   ["holding the chat's title copies the ID", holds],
