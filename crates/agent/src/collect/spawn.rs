@@ -439,7 +439,7 @@ pub async fn kill_session(ctx: &Arc<Ctx>, name: &str) -> Result<(), Refused> {
     ctx.meta_delete(name);
     ctx.forget_running();
     ctx.changed();
-    ctx.host.log.push(format!("kill {name}"));
+    ctx.host.log.push(format!("end {name}"));
     Ok(())
 }
 

@@ -184,7 +184,7 @@ impl Ctx {
     /// A resume brings the session back. Failing to save that must not fail the resume.
     pub fn unpurge(&self, sid: &str) {
         if let Err(e) = self.set_purged(sid, false) {
-            self.host.log.push(format!("Could not save that {sid} is no longer purged: {e}"));
+            self.host.log.push(format!("Could not save that {sid} is listed again: {e}"));
         }
     }
 
