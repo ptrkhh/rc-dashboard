@@ -903,6 +903,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_in_a_conversation_that_is_only_a_guess_needs_nobody() {
+        let d = tempdir("state-guess");
+        card(&d, r#","status":"idle""#, "Merge it?").await;
+        std::fs::write(d.join("sessions/4242.json"), r#"{"cwd":"/proj","status":"idle"}"#).unwrap(); // it reports no id
+        let path = fake_tmux(&d, "cdash-b|4242|1785050000||/proj");
+        let r = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((&r["sid"], &r["state"]), (&"s-9".into(), &"seen".into()));
+    }
+
+    #[tokio::test]
     async fn a_new_session_shows_no_message_and_no_work_of_its_neighbour() {
         let d = tempdir("row-neighbour");
         card(&d, "", "Merge it?").await; // the neighbour, s-9, which wrote just now

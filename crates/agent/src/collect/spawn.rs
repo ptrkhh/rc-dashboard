@@ -474,7 +474,7 @@ pub async fn kill_session(ctx: &Arc<Ctx>, name: &str) -> Result<(), Refused> {
     // reporting a kill that did not happen removes the card from the UI while
     // the session keeps running. Node's route threw here; ours swallowed.
     ctx.runner
-        .run_checked("tmux", &["kill-session", "-t", name], "tmux kill-session")
+        .run_checked("tmux", &["kill-session", "-t", &format!("={name}")], "tmux kill-session")
         .await
         .map_err(Refused::Failed)?;
     ctx.ending(parse_tmux_panes(&panes).iter().map(|p| p.pid));
@@ -1207,6 +1207,15 @@ mod tests {
         ctx.meta_set("cdash-gone-1200-abc", Meta::default());
         kill_session(&ctx, "cdash-gone-1200-abc").await.unwrap();
         assert!(!ctx.meta_has("cdash-gone-1200-abc"));
+    }
+
+    #[tokio::test]
+    async fn ending_goes_by_the_exact_name_and_tells_the_pages() {
+        let d = tempdir("kill-exact");
+        let ctx = ctx_with_tmux(d.clone(), 0).await;
+        kill_session(&ctx, "cdash-a").await.unwrap();
+        assert!(tmux_log(&d).lines().any(|l| l == "kill-session -t =cdash-a"), "not cdash-a-2 when cdash-a is gone");
+        assert_eq!(*ctx.changes.borrow(), 1);
     }
 
     #[tokio::test]
