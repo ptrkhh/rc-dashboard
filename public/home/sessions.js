@@ -31,6 +31,13 @@
     return min < 1 ? 'now' : min < 60 ? min + 'm' : min < 1440 ? Math.floor(min / 60) + 'h' : Math.floor(min / 1440) + 'd';
   }
 
+  // "2h 10m"
+  function lasted(time) {
+    const min = Math.max(1, Math.floor(time / 60000)), h = Math.floor(min / 60), d = Math.floor(h / 24);
+    const two = (n, big, rest, small) => `${n}${big}` + (rest ? ` ${rest}${small}` : '');
+    return d ? two(d, 'd', h % 24, 'h') : h ? two(h, 'h', min % 60, 'm') : `${min}m`;
+  }
+
   // Made once: with hundreds of past sessions one for each time would take most of a repaint.
   const format = options => new Intl.DateTimeFormat('en-GB', options);
   const WEEKDAY = format({ weekday: 'short' }), DAY = format({ day: 'numeric', month: 'short' }), DATE = format({ day: 'numeric', month: 'short', year: 'numeric' });
@@ -165,5 +172,5 @@
     return { pinned: (data.pinned || []).filter(here), sessions: data.resumable.filter(here), more: false };
   }
 
-  g.cdashSessions = { build, found, title, tool, names, ago, when, branch, needLine, order, edges, mergeEarlier, pin, earlierOf };
+  g.cdashSessions = { build, found, title, tool, names, ago, lasted, when, branch, needLine, order, edges, mergeEarlier, pin, earlierOf };
 })(typeof globalThis === 'undefined' ? this : globalThis);

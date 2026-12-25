@@ -11,6 +11,7 @@
     rev: 0,              // bumped by whatever rows() reads; rows() is reused while it holds still
     forgetHeld: false,   // after a reset, the next state frame says which held ones survived
     asks: [], settings: {}, hooks: true, waiting_for: null,
+    heard: false,        // a state frame has come: until then nobody knows whether a card is open
     menu: null,          // {commands, models, efforts, agents} once the menu frame arrived
     answered: new Map(), // ask id -> {ok, error}; forgotten once the ask leaves `asks`
     setReply: null,      // {ok, error} of the last settings change
@@ -84,7 +85,7 @@
       case 'state':
         Object.assign(s, { usage: f.usage ?? null, tasks: f.tasks ?? [], stateTodo: f.todo ?? null });
         Object.assign(s, { working: !!f.working, waiting: !!f.waiting, ended: !!f.ended, unreadable: !!f.unreadable, held: f.held || [] });
-        Object.assign(s, { asks: f.asks ?? [], settings: f.settings ?? {}, hooks: f.hooks !== false, waiting_for: f.waiting_for ?? null });
+        Object.assign(s, { asks: f.asks ?? [], settings: f.settings ?? {}, hooks: f.hooks !== false, waiting_for: f.waiting_for ?? null, heard: true });
         for (const id of s.answered.keys()) if (!s.asks.some(a => a.id === id)) s.answered.delete(id);
         {
           // Held rows the agent no longer lists: the session ended, the agent lost its queue, or they left it elsewhere.
@@ -137,14 +138,14 @@
     return s;
   }
 
-  // The Terminal banner waits 500 ms for a card, unless none can come.
+  // "Answer in Terminal" waits 500 ms for a card, unless none can come.
   const needsTerminal = (s, waitedMs) => s.waiting && s.asks.length === 0 && (s.waiting_for === 'dialog open' || !s.hooks || waitedMs >= 500);
 
   function chipText(s) {
-    const { model, effort, variant, plan, agent } = s.settings || {};
-    const label = !model ? '' : s.tool === 'claude' ? model.replace(/^claude-/, '').split('-')[0].replace(/^./, c => c.toUpperCase())
+    const { model, effort, variant, plan, agent } = s.settings || {}, big = t => t.replace(/^./, c => c.toUpperCase());
+    const label = !model ? '' : s.tool === 'claude' ? big(model.replace(/^claude-/, '').split('-')[0])
       : s.tool === 'opencode' ? model.split('/').pop() : model;
-    return [label, effort ?? variant, plan === true && 'Plan', s.tool === 'opencode' && agent && agent !== 'build' && agent].filter(Boolean).join(' · ');
+    return [label, effort ? big(effort) : variant, plan === true && 'Plan', s.tool === 'opencode' && agent && agent !== 'build' && agent].filter(Boolean).join(' · ');
   }
 
   const base = p => String(p || '').split('/').filter(Boolean).pop() || '';

@@ -385,7 +385,7 @@ async function api(path, body, signal) {
 }
 
 let listed = false; // a session list has arrived (render sets it; `polled` also counts failures)
-let lastRunning = []; // the last poll's running sessions, for the chat header's Claude link
+let lastRunning = []; // the last poll's running sessions, for a tapped notification
 let lastStats = null; // the last poll's stats, for the chat's usage sheet
 // A session resumes only with its own provider's models: a Claude transcript and
 // a Codex thread cannot stand in for each other. Everything shown is concrete
@@ -466,7 +466,6 @@ function render(d) {
   for (const s of d.running) delete picks[s.sid]; // resumed with them, or elsewhere without
   listed = true;
   paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
-  retitleOverlays();
   // An agent too old to know q answers with the usual lists: `asked`, but without `query`.
   cdashHome.update(query ? { ...d, asked: query, limit: findLimit } : d);
 
@@ -654,7 +653,7 @@ async function termConnect() {
     // A refused upgrade says nothing but 1006, and polling pauses under an overlay: ask over fetch, which 401s into a reload.
     if (!opened) api('/api/hostinfo').catch(() => {});
     t.ws = null;
-    if (e.code === 4000) return termStatus('Session ended', false);
+    if (e.code === 4000) { t.ended = true; paintBars(); return termStatus('Session ended', false); }
     if (e.code === 4001) return termStatus('Disconnected', true);
     termStatus(e.reason || (opened ? 'Disconnected' : 'Couldn’t connect'), true);
     // The agent's own refusal, which has a reason, is tried again only when the page is next shown.
@@ -721,6 +720,7 @@ function openTerm(name, title) {
   term.unwatch = cdashChat.watchFocus(on => {
     if (term?.ws?.readyState === WebSocket.OPEN) term.ws.send(JSON.stringify({ t: 'focus', on }));
   });
+  paintBars();
   termConnect();
   xterm.focus();
 }
@@ -737,6 +737,7 @@ function closeTerm() {
   poll(); // the poll paused while the overlay was open
 }
 
+$('#term-more').onclick = () => { if (term) cdashHome.menu($('#term-more'), term.name); };
 $('#term-close').innerHTML = ICONS.x;
 $('#term-close').addEventListener('click', () => history.back()); // popstate closes it
 addEventListener('popstate', closeTerm);
@@ -1295,28 +1296,31 @@ document.addEventListener('visibilitychange', () => {
    Polling goes on under both. */
 let chatOpenName = null; // the session whose chat overlay is open; its row is highlighted
 
-// The headline of a running session, for the bars of what is opened from it.
-const headline = name => { const r = lastRunning.find(r => r.name === name); return r && (r.displayName || r.dir?.split('/').pop()); };
-// A rename lands on the next poll; overlays already open take the new headline too.
-function retitleOverlays() {
-  const chat = chatOpenName && headline(chatOpenName);
-  if (chat) cdashChat.retitle(chat);
-  const t = term && headline(term.name);
-  if (t) $('#term-title').textContent = t;
+const headline = name => { const r = cdashHome.about(name)?.row; return r && (r.displayName || r.title); };
+// The bars of what is open say what the newest list says. Called by home/home.js after every update and every change made here.
+function paintBars() {
+  if (chatOpenName) { const at = cdashHome.about(chatOpenName); cdashChat.row(at?.row ?? null, at ?? {}); }
+  if (!term) return;
+  const r = cdashHome.about(term.name)?.row;
+  if (r) $('#term-title').textContent = headline(term.name);
+  $('#term-more').hidden = r?.opens !== 'term' || !!term.ended;  // one with a chat has its menu there
 }
 
 // Called by home/home.js, which keeps the history and the layout.
 function openChat(name) {
   chatOpenName = name;
   cdashChat.open({
-    name, title: headline(name) || name, wsUrl, toast,
-    rcLink: remoteControl && lastRunning.find(r => r.name === name)?.rcLink || null,
-    openTerm: (n, t) => openTerm(n, t),
+    name, wsUrl, toast,
+    openTerm: () => openTerm(name, headline(name) || name),
+    openBrowser: () => openBrowser(name, cdashHome.about(name)?.project),
+    menu: (button, more) => cdashHome.menu(button, name, more),
+    end: () => cdashHome.end(name),
     store,
     copy: text => copyText(text, 'Text'),
     api,
     limits: () => ({ claude: lastStats?.claudeUsage || [], codex: lastStats?.codexUsage || [] }),
   });
+  paintBars();
   // Opening the chat answers the notification: clear it, ignoring failures.
   if (pageMode !== 'web') { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
   else if ('serviceWorker' in navigator) navigator.serviceWorker.ready
@@ -1333,8 +1337,6 @@ function closeChat() {
   });
   poll(); // an older agent does not tell of what the chat changed
 }
-
-$('#chat-close').innerHTML = ICONS.x;
 
 /* Remote access: the dialog lives in remote.js and talks through api(). In the app a computer's page reaches it through the Servers button. */
 cdashRemote.api = api;
@@ -1567,7 +1569,7 @@ $('#rename-form').addEventListener('submit', async e => {
   if (!name || [...name].length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     toast('Name must be 1–120 characters, no control characters'); return;
   }
-  try { await api('/api/rename', { ...renaming, name }); renameDlg.close(); cdashHome.changed(renaming.sid); }
+  try { await api('/api/rename', { ...renaming, name }); renameDlg.close(); cdashHome.changed(renaming.sid, name); }
   catch (err) { toast(err.message); }
 });
 
@@ -1764,7 +1766,7 @@ async function tick() {
   if (!bk.halted) arm(waitingForLink ? 2000 : cdashBackoff.delay(bk));
 }
 
-// Any user-initiated action (launch, kill, resume, purge) calls poll():
+// Any user-initiated action (launch, end, resume, hide) calls poll():
 // reset the ladder and try immediately.
 function poll() {
   clearTimeout(timer);
@@ -2044,16 +2046,19 @@ const over = () => term || browserView || $('dialog[open], #panel.on'); // wheth
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.
-let holdTimer;
+let holdTimer, heldLong = false;
 document.body.addEventListener('pointerdown', e => {
   clearTimeout(holdTimer);
+  heldLong = false;
   const t = e.button === 0 && e.target.closest('[data-copy]');
-  if (t) holdTimer = setTimeout(() => copyText(t.dataset.copy), 500);
+  if (t) holdTimer = setTimeout(() => { heldLong = true; copyText(t.dataset.copy); }, 500);
 });
+// On a phone the settings of the session open there too: with a tap, not at the end of a hold.
+document.body.addEventListener('click', e => { if (heldLong && e.detail) e.stopPropagation(); heldLong = false; }, true);
 // A scroll ends in pointercancel, so scrolling past a title never copies.
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => clearTimeout(holdTimer));
 // Touch browsers open a menu or select the word on a long press.

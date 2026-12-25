@@ -92,6 +92,7 @@
     if (earlier.more && !pages.get(tab).failed) coming.observe(next.children[0]);  // anew, or it says nothing when the button is still near
     // One start for all: they turn in step, and go on where they were after a repaint.
     for (const a of list.getAnimations({ subtree: true })) if (a.animationName === 'h-turn') a.startTime = 0;
+    deps.told();
   }
 
   /* ---------- Search ----------
@@ -124,6 +125,7 @@
   function update(data) {
     if (!data) return paint();
     const now = Date.now();
+    data.running = data.running.map(s => pinning.has(s.sid) ? { ...s, pinned: pinning.get(s.sid) } : s);
     running = new Set(data.running.map(s => s.name));
     live = new Set(data.running.map(s => s.sid));
     for (const sid of live) { gone.delete(sid); opened.delete(sid); }
@@ -139,10 +141,11 @@
       usual ||= made({ ...data, query: '', asked: '' }, now);
       const projects = data.projects || [...(usual.data.pinned || []), ...usual.data.resumable];  // of an older agent the tabs have only these
       data = { ...data, projects };
-      found = { data, at: now, model: S.build(data, now), full: data.resumable.length >= data.limit };
+      found = { ...made(data, now), full: data.resumable.length >= data.limit };
     }
     if (!onScreen || now - onScreen.at > 90000 || data.asked !== onScreen.data.asked) wanted = true;
     news = true;
+    deps.told();
     land();
     load({ update: true });
   }
@@ -152,17 +155,18 @@
   let moved = null;            // a link was typed, and the agent says which folder it is: { from, to }
   const reported = s => s.displayName || s.sid || s.provider === 'terminal';  // a plain terminal never has a name or an ID
 
+  // What starts here is no result of a search.
   function made(data, at) {
-    const running = [...starting.values(), ...data.running.filter(s => !starting.has(s.name))];
+    const running = data.query ? data.running : [...starting.values(), ...data.running.filter(s => !starting.has(s.name))];
     return { data, at, model: S.build({ ...data, running }, at) };
   }
 
   // Launch and Resume call this with the agent's answer. An older agent may not say the name.
-  function started({ name, dir, title, stay }) {
+  function started({ name, dir, title, pinned, stay }) {
     const known = usual?.data.running.find(s => s.name === name && reported(s));  // the update can be faster than the answer
     if (name && !known) {
       const newest = usual?.model.rows[0]?.since ?? 0;  // this device's clock may be behind the agent's
-      starting.set(name, { name, dir, displayName: title, state: 'starting', since: Math.max(Date.now(), newest), stay });
+      starting.set(name, { name, dir, displayName: title, pinned, state: 'starting', since: Math.max(Date.now(), newest), stay });
       setTimeout(() => {
         if (!starting.delete(name) || !usual) return;
         usual = made(usual.data, usual.at);
@@ -419,7 +423,7 @@
 
   // Not under what lies on top: closing that comes back here.
   function endChat() {
-    if (!listed.has(here.chat) || running.has(here.chat) || covered() || deps.unsaved()) return;
+    if (!listed.has(here.chat) || running.has(here.chat) || ending.has(here.chat) || covered() || deps.unsaved()) return;
     go({ chat: null });
     deps.toast('This session has ended.');
   }
@@ -480,7 +484,9 @@
   const session = sid => [...earlier.pinned, ...earlier.sessions].find(s => s.sid === sid);
 
   // Something was changed here, so every list is out of date. With a `sid` that session is looked for, also on a later page.
-  function changed(sid) {
+  // One that runs has its new name at once.
+  function changed(sid, name) {
+    if (name) edit(s => s.sid === sid, s => [{ ...s, displayName: name }]);
     for (const p of pages.values()) {
       p.stale = true;
       if (p.list?.sessions.some(s => s.sid === sid)) p.sought.add(sid);
@@ -536,13 +542,13 @@
 
   const GIVE_UP = 180000;  // the agent's own time limits for a Resume add up to less than two minutes
   function resume(s) {
-    const title = S.title(s);
+    const title = S.title(s), pinned = earlier.pinned.includes(s);
     deps.toast(`Starting ${title}…`, null, GIVE_UP);
     leave(s.sid, async () => {
       const late = new Promise((_, no) => setTimeout(() => no(new Error('The agent did not answer.')), GIVE_UP));
       const { name } = await Promise.race([deps.api('/api/resume', deps.resumePayload(s)), late]);
       setTimeout(() => { if (gone.delete(s.sid)) { went = performance.now(); land(); } }, 30000);  // it may have ended before a list had it
-      started({ name, dir: s.dir || '', title, stay: true });
+      started({ name, dir: s.dir || '', title, pinned, stay: true });
       deps.toast(`${title} is running`, { label: 'Open', run: () => {
         visit(name);
         if (here.chat === name) refocus($($('html').classList.contains('touch') ? '#chat-close' : '#chat-input'));  // the field brings up a phone's keyboard
@@ -570,7 +576,7 @@
     });
     g.cdashPopup.open(button, [
       { label: pinned ? 'Unpin' : 'Pin', run: () => pin(s, !pinned) },
-      { label: 'Rename', run: () => deps.openRename({ sid, tool: S.tool(s), dir: s.dir || '', name: s.displayName || '' }) },
+      { label: 'Rename', run: () => rename(s, S.tool(s)) },
       { label: 'Copy session ID', run: () => deps.copy(sid) },
       '-',
       { label: 'Hide', confirm: 'Sure?', run: drop('/api/purge') },
@@ -578,7 +584,96 @@
     ]);
   }
 
+  // The dialog gives the focus back, but not to a row that was painted anew meanwhile.
+  let from;
+  function rename(s, tool) {
+    from = document.activeElement?.closest('[data-key]')?.dataset.key;
+    deps.openRename({ sid: s.sid, tool, dir: s.dir || '', name: s.displayName || '' });
+  }
+  function renameClosed() {
+    if (lost()) refocus([...$('#home').querySelectorAll('[data-key]')].find(e => e.dataset.key === from) || above());
+  }
+
+  /* ---------- Sessions that run ----------
+     The ⋯ in the bar of their chat, or of the Terminal for those without one. */
+  const ending = new Set();   // names, until the agent has answered
+  const pinning = new Map();  // sid -> whether it is to be pinned, until the agent has answered
+
+  // For those bars: the session as the newest list has it, its project's name, and how many other sessions wait.
+  function about(name) {
+    const at = found || usual, r = at?.model.rows.find(r => r.name === name);
+    if (!r) return null;
+    const { state } = at.data.running.find(s => s.name === name) ?? r;  // an older agent sends none
+    return { row: { ...r, state }, project: at.model.live.find(p => p.dir === (r.dir || '')).name, others: at.model.needs.filter(n => n.name !== name).length, rc: at.model.rc, began: r.uptimeSec && at.at - r.uptimeSec * 1000 };
+  }
+
+  // Changes sessions in every list at once: `how` gives what stands there instead, or nothing.
+  function edit(which, how) {
+    for (const at of new Set([onScreen, usual, found])) if (at) {
+      at.data.running = at.data.running.flatMap(s => which(s) ? how(s) : [s]);
+      Object.assign(at, made(at.data, at.at));
+    }
+    paint();
+  }
+
+  async function pinRunning({ sid }, pinned) {
+    const set = pinned => edit(s => s.sid === sid, s => [{ ...s, pinned }]);
+    pinning.set(sid, pinned);
+    set(pinned);
+    try { await deps.api('/api/pin', { sid, pinned }); } catch (err) {
+      pinning.delete(sid);
+      set(!pinned);
+      return deps.toast(err.message);
+    }
+    pinning.delete(sid);
+    changed();
+  }
+
+  // The one way to end a session: from below its last reply, or from ⋯.
+  async function endSession(name) {
+    if (ending.has(name)) return;
+    const row = about(name)?.row, wait = () => g.AbortSignal?.timeout?.(30000);
+    ending.add(name);
+    deps.toast('Ending…', null, 60000);
+    let refused = '';
+    try { await deps.api('/api/kill', { name }, wait()); } catch (err) {
+      // The agent does not say when it is gone already, here or by another device: its list does.
+      const still = await deps.api('/api/sessions?resumable=0', undefined, wait()).then(d => d.running.some(s => s.name === name), () => true);
+      if (still) refused = err.message.replace(/^tmux kill-session: /, '');
+    }
+    ending.delete(name);
+    if (refused) return deps.toast(`Could not end it: ${refused}`);
+    const back = row?.sid && row.provider !== 'terminal' && (row.pinned || !deps.tooShort(name));  // only its open chat knows
+    running.delete(name); starting.delete(name); live.delete(row?.sid);
+    edit(s => s.name === name, () => []);
+    if (here.chat === name) go({ chat: null });
+    else if (history.state?.term === name) go({});  // the Terminal lies on top, and gives way
+    deps.toast(back ? 'Ended. You can resume it from Earlier.' : 'Ended.');
+    changed();
+  }
+
+  // `more` is what the bar has no room for.
+  function runningMenu(button, name, more = []) {
+    const at = about(name);
+    if (!at) return;
+    const { row, rc, began } = at, { sid, rcLink } = row;
+    const claude = !rc || row.provider === 'terminal' ? []
+      : rcLink ? [{ label: 'Open in Claude', href: rcLink, run: () => inClaude(name) }]
+      : [{ label: row.rcUnavailable ? 'Claude link unavailable' : 'Waiting for link…', off: true }];
+    const own = !sid ? [] : [
+      { label: row.pinned ? 'Unpin' : 'Pin', run: () => pinRunning(row, !row.pinned) },
+      { label: 'Rename', run: () => rename(row, row.provider || 'claude') },
+      { label: 'Copy session ID', run: () => deps.copy(sid) },
+    ];
+    const above = [...more, ...claude, ...own];
+    g.cdashPopup.open(button, [
+      ...(began ? [{ note: `Running for ${S.lasted(Date.now() - began)}` }] : []), ...above, ...(began || above.length ? ['-'] : []),
+      { label: 'End session', confirm: row.background ? 'End it, and what still runs?' : 'End it?', danger: true, run: () => endSession(name) },
+    ]);
+  }
+
   /* ---------- Taps ---------- */
+  const inClaude = name => deps.api('/api/opened', { name }).catch(() => {});  // the browser follows the link
   function visit(name) {
     const r = [...onScreen.model.rows, ...usual.model.rows].find(r => r.name === name);
     if (r?.opens === 'term' && r.state !== 'starting') deps.openTerm(name, r.displayName || r.title);
@@ -600,7 +695,7 @@
     else if (more === 'needs') { moreNeeds = !moreNeeds; paint(); }
     else if (more === 'quiet') { allQuiet = !allQuiet; paint(); }
     else if (claude !== undefined) {
-      if (at.matches('a')) return deps.api('/api/opened', { name: claude }).catch(() => {});  // the browser follows the link
+      if (at.matches('a')) return inClaude(claude);
       const link = at.parentElement.querySelector('a[data-claude]');
       if (link) link.click();
       else deps.toast('No Claude link. Run /remote-control in the original terminal.');
@@ -631,6 +726,7 @@
     addEventListener('keydown', () => $('.app').classList.remove('no-ring'), { capture: true });
     for (const type of ['blur', 'visibilitychange']) addEventListener(type, letGo);
     $('#chat-close').addEventListener('click', () => go({ chat: null }));
+    $('#rename').addEventListener('close', renameClosed);
     $('#new-fab').addEventListener('click', e => { if (e.detail > 1) return; $('#new-fab').focus(); deps.openNew(here.tab); });  // Safari gives a clicked button no focus, and the dialog returns it
     $('#find-open').addEventListener('click', () => go({ find: !here.find }));
     $('#search-clear').addEventListener('click', () => go({ find: false }));
@@ -639,5 +735,5 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, changed, started, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed };
+  g.cdashHome = { start, update, changed, started, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, about, end: endSession, menu: runningMenu };
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -46,10 +46,10 @@
   flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 13px;
   font-weight: 560; color: var(--text-muted); background: none; border: 0; border-radius: var(--r-md); cursor: pointer;
 }
-#tabs button > span:first-child { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tabs button > span:first-child:not(.h-count) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tabs [aria-selected="true"] { font-weight: 600; background: var(--text); color: var(--bg); }
-#tabs .h-count {
-  max-width: none; display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
+.h-count {
+  display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
   font-size: 12px; font-weight: 650; background: var(--you-fill); color: var(--you-on);
 }
 /* A pointer at either end of the tabs. A dot counts as hidden behind its box, which reaches halfway into the fade. */
@@ -310,9 +310,21 @@ html.touch .no-ring :focus-visible { outline: none; }
   #edges { --under: var(--surface-2); }
   #find { max-width: 640px; }
   #search-clear { top: 0; right: 0; }
-  .chat { left: var(--left); top: var(--head); height: auto; padding-left: 0; }
-  .chat .chat-bar { min-height: 56px; padding: 8px 14px 8px 28px; }
+  .chat { --safe-l: 0px; --chat-pad: max(28px, calc((100% - var(--chat-measure)) / 2)); --foot-pad: var(--chat-pad); left: var(--left); top: var(--head); height: auto; }
+  .chat .chat-bar { padding: 12px calc(14px + var(--safe-r)) 10px 28px; border-bottom: 0; }
+  .chat .chat-title { font-size: 18px; }
+  .chat .chat-form { margin-bottom: 18px; }
+  .chat .chat-cards { margin-bottom: 18px; }
+  .chat-back { display: none; }
+  .chat-x { display: contents; }
   #chat-close { order: 1; }
+  /* A phone on its side with its keyboard: the chat has all of the height, and spends little of it. */
+  @media (max-height: 260px) {
+    .chat { top: 0; z-index: 46; }
+    .chat .chat-bar { padding-block: 2px; }
+    .chat .chat-log { padding-block: 0; }
+    .chat :is(.chat-form, .chat-cards) { margin-block: 4px 6px; }
+  }
 }
 
 /* Room for two columns: Earlier starts level with the first running session. */

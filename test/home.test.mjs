@@ -91,7 +91,7 @@ function fakeDocument() {
 // `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
 // after what home.js adds when it loads and before what start() adds.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
-function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false, past = [], pins = [] } = {}) {
+function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
@@ -125,7 +125,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
   const home = context.cdashHome, list = $('#home');
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
   const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch', 'openRename', 'copy'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
-  Object.assign(deps, { unsaved, over });
+  // `told` is when the bars of the chat and the Terminal are painted, `brief` which session has too few replies for Earlier, as its chat knows while it is open.
+  Object.assign(deps, { unsaved, over, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name });
   if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
   Object.assign(deps, {
@@ -164,6 +165,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
     past: () => list.querySelectorAll('[data-past]').map(e => e.dataset.past),
     row: sid => list.querySelector(`[data-past="${sid}"]`),
     menu: sid => { list.querySelector(`[data-sid="${sid}"]`).click(); return menu.items; },
+    // The ⋯ in the bar of a chat or a Terminal.
+    running: (name, more) => { home.menu($('#chat-more'), name, more); return menu.items; },
     choose: async label => { $('#popup').hidden = true; menu.button.focus(); menu.items.find(i => i.label === label).run(); await new Promise(setImmediate); },
     slides: f => { slide = f; },
     // Time goes by, and the timers that are due run.
@@ -2002,4 +2005,177 @@ test('a search that is faster than the first list works, and leaves a list behin
   await p.back();
   p.type('');
   assert.deepEqual([p.said(), shown(p)], ['', true]);
+});
+
+/* ---------- Sessions that run: the ⋯ of the chat and the Terminal ---------- */
+const labels = items => Array.from(items, i => i.note ?? i.label ?? i);
+const cardOf = (p, name) => p.find(`data-chat="${name}"`), titleOf = (p, name) => cardOf(p, name)?.querySelector('.h-title').text;
+test('the ⋯ of a running session has what the session has, in this order', () => {
+  const p = open(), of = (more, extra) => { p.home.update(listOf([run('checkout', 'storefront', more)], extra)); return labels(p.running('checkout')); };
+  const all = ['Open in Claude', 'Pin', 'Rename', 'Copy session ID', '-', 'End session'];
+  assert.deepEqual(of({ uptimeSec: 7800 }), ['Running for 2h 10m', ...all]);
+  assert.deepEqual(of({ pinned: true }), all.with(1, 'Unpin'));
+  assert.deepEqual(of({ rcLink: null }), all.with(0, 'Waiting for link…'));
+  assert.deepEqual(of({ rcLink: null, rcUnavailable: true }), all.with(0, 'Claude link unavailable'));
+  assert.deepEqual(of({}, { remoteControl: false }), all.slice(1), 'while Remote Control is off nobody needs the link');
+  assert.deepEqual(of({ sid: null }), ['Open in Claude', '-', 'End session'], 'nothing to pin, rename or copy yet');
+  assert.deepEqual(of({ sid: null, provider: 'terminal', chat: false, uptimeSec: 90 }), ['Running for 1m', '-', 'End session']);
+  assert.deepEqual(labels(p.running('checkout', [{ label: '2 running' }, { label: 'Changes' }])), ['Running for 1m', '2 running', 'Changes', '-', 'End session'], 'what the bar has no room for');
+});
+test('Open in Claude is a link that the agent hears of, and a line without a link cannot be chosen', async () => {
+  const p = open();
+  p.home.update(listOf([run('checkout'), run('guest', 'storefront', { rcLink: null })]));
+  assert.equal(p.running('checkout')[0].href, 'https://claude.ai/code/checkout');
+  await p.choose('Open in Claude');
+  assert.deepEqual(posts(p), [['/api/opened', { name: 'checkout' }]]);
+  assert.deepEqual({ ...p.running('guest')[0] }, { label: 'Waiting for link…', off: true });
+});
+test('Copy session ID and Rename of a running session: its own ID, and the name store of its tool', async () => {
+  const p = open();
+  p.home.update(listOf([run('checkout'), run('guest', 'storefront', { provider: 'codex' })]));
+  for (const [name, tool] of [['checkout', 'claude'], ['guest', 'codex']]) {
+    p.running(name); await p.choose('Copy session ID');
+    assert.deepEqual(p.calls.at(-1), ['copy', `sid-${name}`]);
+    p.running(name); await p.choose('Rename');
+    assert.deepEqual({ ...p.calls.at(-1)[1] }, { sid: `sid-${name}`, tool, dir: '/proj/storefront', name: `[Claude] storefront · ${name}` });
+  }
+});
+test('a new name is on the row and in the bar at once', () => {
+  let p, bar;
+  p = open({ told: () => { bar = p?.home.about('checkout')?.row.title; } });
+  p.home.update(usual());
+  p.list.dispatch('wheel');
+  p.home.changed('sid-checkout', 'Pay later');
+  assert.deepEqual([titleOf(p, 'checkout').trim(), bar], ['Pay later', 'Pay later']);
+});
+test('after Rename the focus is back on its ⋯, also when the row was painted anew meanwhile', async () => {
+  const p = await earlier({ past: pasts(3) });
+  p.row('s1').click(); p.menu('s1'); await p.choose('Rename');
+  const was = p.doc.activeElement;
+  p.agent.past = p.agent.past.map(s => ({ ...s, summary: 'Another summary.' }));
+  p.doc.activeElement = p.$('#rename-name');
+  p.home.changed(); await p.settled();
+  assert.equal(was.isConnected, false);
+  p.doc.activeElement = p.doc.body;  // a browser gives the focus to nothing when its element has gone
+  p.$('#rename').dispatch('close');
+  assert.equal(p.doc.activeElement.dataset.key, 'menu:s1');
+  p.$('#chat-more').focus(); p.$('#rename').dispatch('close');
+  assert.equal(p.doc.activeElement, p.$('#chat-more'), 'what has the focus keeps it');
+});
+
+test('Pin of a running session: its pin and its place change at once, and go back when it is refused', async () => {
+  const p = open(), rows = () => p.list.querySelector('.h-now').querySelectorAll('[data-chat]').map(e => e.dataset.chat + (e.querySelector('.h-pin') ? ' pinned' : ''));
+  p.home.update(listOf([run('checkout'), run('guest', 'storefront', { since: min(20) })]));
+  p.list.dispatch('wheel');
+  p.running('guest');
+  const give = p.held('/api/pin'), chosen = p.choose('Pin');
+  assert.deepEqual(rows(), ['guest pinned', 'checkout']);
+  assert.deepEqual(posts(p), [['/api/pin', { sid: 'sid-guest', pinned: true }]]);
+  p.pass(6000); p.home.update(listOf([run('checkout'), run('guest', 'storefront', { since: min(20) })]));
+  assert.deepEqual(rows(), ['guest pinned', 'checkout'], 'nor does an answer from before it change that');
+  await give(new Error('Could not save pinned conversations')); await chosen;
+  assert.deepEqual([rows(), toasts(p)], [['checkout', 'guest'], ['Could not save pinned conversations']]);
+  p.running('guest'); await p.choose('Pin');
+  assert.deepEqual([rows(), p.calls.at(-1)], [['guest pinned', 'checkout'], ['poll']]);
+  assert.equal(p.running('guest').some(i => i.label === 'Unpin'), true);
+});
+test('a pinned session that is resumed has its pin while it starts', async () => {
+  const p = await earlier({ past: pasts(2), pins: ['s1'] });
+  p.reply('/api/resume', { name: 'again' });
+  p.row('s1').click(); p.tap('data-resume="s1"'); await p.settled();
+  assert.ok(p.find('aria-disabled="true"').querySelector('.h-pin'));
+});
+
+const EARLIER = 'Ended. You can resume it from Earlier.';
+const endIt = async (p, name) => { const item = p.running(name).at(-1); assert.deepEqual([item.label, item.danger], ['End session', true]); await p.choose('End session'); };
+test('the second step of End session says when more than the session ends', () => {
+  const p = open();
+  p.home.update(listOf([run('checkout'), run('guest', 'storefront', { background: true })]));
+  assert.deepEqual(['checkout', 'guest'].map(name => p.running(name).at(-1).confirm), ['End it?', 'End it, and what still runs?']);
+});
+test('End session: the chat closes, the row is gone at once, and Earlier is asked for', async () => {
+  const p = await earlier({ past: pasts(1) });
+  p.tap('data-chat="checkout"');
+  p.list.dispatch('wheel');
+  const asked = p.asked.length;
+  p.agent.past = [past('sid-checkout', 0), ...pasts(1)];
+  await endIt(p, 'checkout');
+  assert.deepEqual(posts(p), [['/api/kill', { name: 'checkout' }]]);
+  assert.deepEqual([p.where(), cardOf(p, 'checkout'), toasts(p).at(-1)], [ALL, null, EARLIER]);
+  assert.ok(p.calls.some(([what]) => what === 'poll') && p.asked.length > asked);
+  p.home.update(listOf(usual().running.slice(1))); await p.settled();
+  p.pass(6000);
+  assert.deepEqual([p.past(), toasts(p).at(-1)], [['sid-checkout', 's0'], EARLIER], 'the list has nothing to add');
+});
+test('End session tapped twice is one request, and an update that is faster than the answer says nothing', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  const give = p.held('/api/kill');
+  await endIt(p, 'checkout'); p.home.end('checkout');
+  p.home.update(listOf(usual().running.slice(1))); await p.settled();
+  assert.deepEqual([posts(p).length, p.where()], [1, at(null, 'checkout')]);
+  await give();
+  assert.deepEqual([p.where(), toasts(p)], [ALL, ['Ending…', EARLIER]]);
+});
+test('a session that is gone already has ended, whatever the agent answers', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.reply('/api/kill', new Error('tmux kill-session: exit 1')); p.reply('/api/sessions?resumable=0', listOf(usual().running.slice(1)));
+  await endIt(p, 'checkout');
+  assert.deepEqual([p.where(), cardOf(p, 'checkout'), toasts(p).at(-1)], [ALL, null, EARLIER]);
+});
+test('a refused end says why, and the chat and the row stay', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  for (const rest of [usual(), new Error('Failed to fetch')]) {
+    p.reply('/api/kill', new Error('tmux kill-session: exit 1')); p.reply('/api/sessions?resumable=0', rest);
+    await endIt(p, 'checkout');
+    assert.deepEqual([p.where(), Boolean(cardOf(p, 'checkout')), toasts(p).at(-1)], [at(null, 'checkout'), true, 'Could not end it: exit 1']);
+  }
+  await endIt(p, 'checkout');
+  assert.deepEqual([p.where(), toasts(p).at(-1)], [ALL, EARLIER], 'it can be tried again');
+});
+test('it speaks of Earlier only when the session can be resumed from there', async () => {
+  const said = async (more, options) => { const p = open(options); p.home.update(listOf([run('checkout', 'storefront', more)])); if (options) p.home.go({ chat: 'checkout' }); await endIt(p, 'checkout'); return toasts(p).at(-1); };
+  assert.equal(await said({ provider: 'terminal', sid: null, chat: false }), 'Ended.');
+  assert.equal(await said({ sid: null }), 'Ended.');
+  assert.equal(await said({}, { brief: 'checkout' }), 'Ended.', 'too short to be listed');
+  assert.equal(await said({ pinned: true }, { brief: 'checkout' }), EARLIER, 'a pin lists it all the same');
+});
+test('ending from the Terminal closes the Terminal and leaves the chat of another session open', async () => {
+  let term = null;
+  const p = open({ popstate: () => { term = null; } });
+  p.home.update(usual());
+  p.tap('data-chat="limits"');
+  term = 'checkout'; p.history.pushState({ ...p.history.state, term }, '');
+  await endIt(p, 'checkout');
+  assert.deepEqual([term, p.where(), p.depth(), toasts(p).at(-1)], [null, at(null, 'limits'), 1, EARLIER]);
+});
+test('ending a session leaves the chat alone that was opened meanwhile', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  const give = p.held('/api/kill');
+  await endIt(p, 'checkout');
+  p.tap('data-chat="limits"');
+  await give();
+  assert.deepEqual([p.where(), cardOf(p, 'checkout')], [at(null, 'limits'), null]);
+});
+test('what the bars say of a session: its row, the name of its project, and how many others wait', () => {
+  let times = 0;
+  const p = open({ told: () => { times++; } });
+  assert.equal(p.home.about('checkout'), null, 'before the first answer');
+  p.home.update(listOf([run('checkout', 'storefront', { state: 'needs' }), run('guest', 'storefront', { state: 'needs' }), run('limits', 'api-gateway'), run('old', 'infra', { state: undefined, working: false })]));
+  const { row, project, others } = p.home.about('checkout');
+  assert.deepEqual([row.title, row.opens, project, others], ['checkout', 'chat', 'storefront', 1]);
+  assert.equal(p.home.about('limits').others, 2);
+  assert.equal(p.home.about('old').row.state, undefined, 'an older agent does not say it');
+  assert.equal(p.home.about('gone'), null);
+  p.list.dispatch('wheel');
+  const before = times;
+  p.home.update(usual());
+  assert.ok(times > before, 'the bars do not wait for the mouse as the list does');
 });

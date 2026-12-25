@@ -89,7 +89,8 @@ const many = (names = MANY, waits = WAIT) => day(names.flatMap((name, i) => [
 
 /* ---------- The page, answered from here ---------- */
 const limit = setTimeout(() => { console.log('FAIL took over a minute'); process.exit(1); }, 58_000);
-const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
+// One browser is too slow for all pages at once.
+const browsers = await Promise.all([1, 2, 3].map(() => chromium.launch({ executablePath: process.env.CHROME || undefined })));
 
 // As the agent: all that runs or is pinned, marked where it matches, and of the rest only what matches, up to `limit`.
 function searched(page, query, limit) {
@@ -110,7 +111,18 @@ async function answer(route, page) {
     const begins = ['/api/launch', '/api/resume'].includes(url.pathname);
     if (begins) await new Promise(r => setTimeout(r, page.slow));
     if (page.refusal && url.pathname !== '/api/pin') return json({ error: page.refusal }, 400);
-    if (url.pathname === '/api/pin') page.pins = [...page.pins.filter(sid => sid !== body.sid), ...(body.pinned ? [body.sid] : [])];
+    if (url.pathname === '/api/pin') {
+      page.pins = [...page.pins.filter(sid => sid !== body.sid), ...(body.pinned ? [body.sid] : [])];
+      page.data = { ...page.data, running: page.data.running.map(s => s.sid === body.sid ? { ...s, pinned: body.pinned } : s) };
+    }
+    if (url.pathname === '/api/rename') page.data = { ...page.data, running: page.data.running.map(s => s.sid === body.sid ? { ...s, displayName: body.name } : s) };
+    if (url.pathname === '/api/kill') {
+      const { running } = page.data, ended = running.find(s => s.name === body.name);
+      if (!ended) return json({ error: 'tmux kill-session: unknown session' }, 400);
+      page.data = { ...page.data, running: running.filter(s => s !== ended) };
+      if (ended.sid) page.past = [{ ...PAST[0], sid: ended.sid, displayName: ended.displayName, dir: ended.dir, ts: NOW }, ...page.past];
+      if (ended.pinned) page.pins = [...page.pins, ended.sid];
+    }
     if (['/api/purge', '/api/delete'].includes(url.pathname)) page.past = page.past.filter(s => s.sid !== body.sid);
     return json(begins ? { name: 'new-session' } : { ok: true });
   }
@@ -145,24 +157,30 @@ const LOG = [
 function socket(ws, page) {
   const { pathname } = new URL(ws.url()), send = frame => ws.send(JSON.stringify(frame));
   if (pathname === '/api/live') { page.live.push(send); send({ t: 'changed' }); }
-  if (pathname !== '/api/chat') return;
   const name = new URL(ws.url()).searchParams.get('name');
+  if (pathname === '/api/term') page.terms[name] = ws;
+  if (pathname !== '/api/chat') return;
   page.chats[name] = send;
   ws.onMessage(d => page.sent.push(JSON.parse(d)));
   send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
   LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
   send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
-  send(state(page.states[name]));
+  send(state({ ...stands(page.data.running.find(r => r.name === name)), ...page.states[name] }));
 }
+// What a session's chat waits for, by its row.
+const CARD = { id: 'q1', kind: 'question', tool: 'claude', questions: [{ id: 'a', header: 'Drafts', question: 'Where should drafts be stored while the phone is offline?', multi: false, other: true, options: [{ label: 'In a database', description: 'Fast to search. Needs a one-time import.' }, { label: 'As files', description: 'Nothing to move. Slower as they pile up.' }] }] };
+const PLAN = { id: 'p1', kind: 'plan', tool: 'claude', plan: '## Refresh tokens\n\n1. Keep the old key for a week\n2. Tell every customer\n\nNothing changes for who has a new key already.' };
+const stands = r => ({ working: ['working', undefined].includes(r?.state), ...(r?.need === 'question' && { waiting: true, asks: [CARD] }), ...(r?.need === 'plan' && { waiting: true, asks: [PLAN] }), ...(r?.need === 'terminal' && { waiting: true, waiting_for: 'permission prompt' }) });
 const state = more => ({ t: 'state', held: [], asks: [], hooks: true, working: true, settings: { model: 'claude-opus', effort: 'high' }, ...more });
 
 /* A page of its own context. `page.data` is what the agent answers; `says()` has it say that something changed.
-   `states` is how a session's chat begins, `chats` sends it a frame, and `sent` is what the chats have sent. */
+   `states` is how a session's chat begins, `chats` sends it a frame, `sent` is what the chats have sent, and `terms` are the sockets of the Terminals. */
 async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', data = DAYS.usual, calm = false } = {}) {
   const phone = width < 700;
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
+  browsers.push(browsers.shift());
+  const context = await browsers[0].newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [] });
+  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {} });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
@@ -368,22 +386,22 @@ async function covered() {
   };
   const tapped = page => page.evaluate(name => window.cdashOpenChat(name), missing);
   const opened = async (page, over) => {
-    await until(() => at(page), 'api-gateway · Missing binaries', `the chat, with nothing of ${over} over it`);
+    await until(() => at(page), 'Missing binaries', `the chat, with nothing of ${over} over it`);
     await page.evaluate(() => history.back());
     await until(() => at(page), 'no chat', `${over}: one Back closes it`);
     assert.equal(await page.evaluate(() => history.state.chat), null);
     assert.deepEqual(page.errors.filter(e => !/404|'dimensions'/.test(e)), []);  // xterm looks for its size once more after a Terminal closed as soon as it was open
   };
-  await Promise.all([['#chat-term', '#term'], ['#home [data-web]', '#browser'], ['#chat-chip', '#chat-settings']].map(async ([opener, over]) => {
+  await Promise.all([['#chat-term', '#term'], ['#home [data-web]', '#browser'], ['.chat-sub', '#chat-settings']].map(async ([opener, over]) => {
     const page = await start(opener, over);
     await tapped(page);
     await opened(page, over);
   }).concat((async () => {
-    const page = await start('#chat-chip', '#chat-settings');
+    const page = await start('.chat-sub', '#chat-settings');
     await page.locator('#chat-set-plan').check();
     await tapped(page);
     await page.evaluate(() => history.back());
-    await until(() => at(page), 'storefront · Checkout v2 #chat-settings #chat-discard', 'Back asks first');
+    await until(() => at(page), 'Checkout v2 #chat-settings #chat-discard', 'Back asks first');
     await page.locator('#chat-discard-keep').click();
     assert.equal(await page.locator('#chat-set-plan').isChecked(), true, 'the edit is still there');
     await page.locator('#chat-settings-close').click();
@@ -396,7 +414,7 @@ async function covered() {
     await page.locator('#chat-go').click();
     await field.fill('Why two?');
     await tapped(page);
-    assert.deepEqual([await at(page), await field.inputValue()], ['storefront · Checkout v2', 'Why two?'], 'a typed question stays');
+    assert.deepEqual([await at(page), await field.inputValue()], ['Checkout v2', 'Why two?'], 'a typed question stays');
     await page.locator('#chat-sheet-close').click();
     await opened(page, 'the side sheet');
   })()));
@@ -427,7 +445,7 @@ async function sideways() {
   assert.deepEqual(await x('#home .h-cols'), [47, 844 - 47], 'the list alone touches both');
   await row(page, 'storefront-checkout-v2').click();
   await page.locator('#chat').waitFor();
-  assert.deepEqual([await x('#home .h-row'), await x('#new-fab'), await x('.chat-bar')], [[47, 351 - 14], [351 - 16 - 52, 351 - 16], [351, 844 - 47]]);
+  assert.deepEqual([await x('#home .h-row'), await x('#new-fab'), await x('.chat-bar')], [[47, 351 - 14], [351 - 16 - 52, 351 - 16], [351, 844]]);
 }
 
 /* Without the icon the row is the way to claude.ai. */
@@ -1756,7 +1774,327 @@ async function titleLine(width) {
   }
 }
 
+/* ---------- The chat's bar, its cards and the end of a session ---------- */
+const CHECKOUT = 'storefront-checkout-v2', DRAFTS = 'mobile-app-offline-drafts', BINARIES = 'api-gateway-missing-binaries', GUEST = 'storefront-guest-login';
+const says = page => page.locator('#toast').innerText();
+const inChat = async (page, name) => {
+  await page.evaluate(name => window.cdashOpenChat(name), name);
+  await until(() => page.locator('#chat-title').innerText(), page.data.running.find(r => r.name === name).displayName.split(' · ')[1], 'the title');
+  await page.locator('#chat-log [data-row]').first().waitFor();
+};
+const bar = page => page.locator('.chat-bar button').evaluateAll(all => all.filter(b => b.checkVisibility() && b.id !== 'chat-chip').map(b => {
+  const r = b.getBoundingClientRect(), { left, width } = b.closest('#chat').getBoundingClientRect();
+  return { id: b.id.slice(5), text: b.innerText.trim(), name: b.getAttribute('aria-label') || b.textContent.trim(), title: b.title, l: r.left, r: r.right, big: r.width >= 44 && r.height >= 44, inside: r.left >= left && r.right <= left + width };
+}).sort((a, b) => a.l - b.l));
+const menuOf = async (page, button = '#chat-more') => { await page.locator(button).click(); await page.locator('#popup').waitFor(); return page.locator('#popup > *').evaluateAll(all => all.map(e => `${e.textContent}${e.ariaDisabled === 'true' || e.disabled ? ' (off)' : ''}`).filter(Boolean)); };
+const popupOpen = page => page.locator('#popup').isVisible();
+const TASKS = [{ id: 'b1', name: 'npm run dev' }, { id: 'b2', name: 'a long test' }];
+
+async function chatBar(width, height) {
+  const phone = width < 720, page = await open(width, { height });
+  page.states[CHECKOUT] = { tasks: TASKS };
+  await inChat(page, CHECKOUT); await still2(page);
+  const on = await bar(page), labels = !phone && width > 1100, wide = await page.locator('#chat').evaluate(e => e.clientWidth);
+  assert.deepEqual(on.map(b => b.id), phone ? ['close', 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'changes', 'browser', 'term', 'more', 'close']);
+  for (const b of on) {
+    assert.ok(b.big && b.inside, JSON.stringify(b));
+    if (['changes', 'browser', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
+  }
+  for (const [i, b] of on.slice(1).entries()) assert.ok(b.l >= on[i].r, `${b.id} lies on ${on[i].id}`);
+  assert.equal(await page.getByRole('button', { name: phone ? /^Back 3 others need you$/ : /^Close chat$/ }).evaluate(b => b.id), 'chat-close');
+  const title = await page.locator('#chat-title').boundingBox();
+  assert.ok(title.width >= 80, `the title has ${title.width} px`);
+  assert.match(await page.locator('.chat-sub').evaluate(e => e.innerText.replace(/\s+/g, ' ')), /^storefront.*Working, 12m/);
+  assert.equal(await page.locator('#chat-state').evaluate(e => e.scrollWidth <= e.clientWidth), true, 'where it stands is not cut');
+  if (labels) assert.match(await page.locator('#chat-chip').innerText(), /Opus · High/);
+  assert.equal(await page.locator('#chat-running').evaluate(e => e.scrollWidth <= e.clientWidth), true);
+  assert.deepEqual(await page.evaluate(sticking), []);
+
+  const items = await menuOf(page);
+  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
+  await page.keyboard.press('ArrowDown');
+  assert.notEqual(await page.evaluate(() => document.activeElement.textContent), 'Running for 12m', 'a line that cannot be chosen');
+  await page.keyboard.press('Escape');
+  if (phone) {
+    await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: '2 running' }).click();
+    await until(() => page.locator('#chat-sheet').isVisible(), true, 'what runs');
+    await page.locator('#chat-sheet-close').click();
+  }
+  // The second line is where the settings are, as high as a finger, and the bar stays as low as it is.
+  const tall = await page.locator('.chat-bar').evaluate(e => e.offsetHeight);
+  assert.ok(tall <= (phone ? 54 : 68), `the bar is ${tall} px high`);
+  const sub = await page.locator('.chat-sub').boundingBox();
+  if (phone) assert.ok(await page.locator('#chat-chip').evaluate(e => parseFloat(getComputedStyle(e, '::after').height)) >= 44);
+  await page.waitForTimeout(650);
+  await page.mouse.click(sub.x + 20, sub.y + sub.height / 2);
+  await page.locator('#chat-settings').waitFor();
+  assert.deepEqual(page.errors, []);
+}
+
+/* What the bar says follows the list; what it cannot know it leaves out. */
+async function chatStatus() {
+  const page = await open(1280), status = () => page.locator('#chat-state').innerText(), change = more => news(page, { ...page.data, running: page.data.running.map(r => r.name === BINARIES ? { ...r, ...more } : r) });
+  await inChat(page, BINARIES);
+  await until(status, 'Finished 5h ago', 'finished');
+  await change({ displayName: '[Claude] api-gateway · Release files', background: true });
+  await until(() => page.locator('#chat-title').innerText(), 'Release files', 'a new name');
+  await until(status, 'Finished 5h ago, still running in background', 'background work');
+  await change({ state: 'needs', need: 'error', since: min(9) });
+  await until(status, 'Stopped with an error, 9m ago', 'a failed turn');
+  const orange = await page.locator('#chat-state').evaluate(e => getComputedStyle(e).color);
+  assert.equal(await page.locator('.chat-end').isVisible(), false, 'no End session under it');
+  page.chats[BINARIES](state({ working: true }));
+  await until(status, 'Working', 'the feed knows first');
+  assert.notEqual(await page.locator('#chat-state').evaluate(e => getComputedStyle(e).color), orange);
+  page.chats[BINARIES](state({ working: false, ended: true }));
+  await until(status, 'Ended', 'ended');
+  assert.equal(await page.locator('#chat-more').isVisible(), false);
+
+  const older = await open(1280, { data: DAYS.old });
+  older.states[GUEST] = { working: false };
+  await inChat(older, GUEST);
+  assert.equal(await older.locator('#chat-state').innerText(), '');
+  await until(() => older.locator('.chat-end').innerText(), 'End session', 'an older agent can end one too');
+  await inChat(older, CHECKOUT);
+  await until(() => older.locator('#chat-state').innerText(), 'Working', 'without a time');
+  assert.deepEqual([...page.errors, ...older.errors], []);
+}
+
+/* The question of the last reply, as text: what the agent writes there is no markup. */
+async function chatAsks() {
+  const page = await open(390), name = 'storefront-release-notes', asked = () => page.locator('.chat-asks').allInnerTexts().then(all => all.join('|'));
+  await inChat(page, name);
+  const reply = (seq, text) => page.chats[name]({ t: 'ev', seq, ev: { type: 'assistant', ts: min(5), message: { id: `m${seq}`, content: [{ type: 'text', text }] } } });
+  reply(3, 'Is it done? Nearly.\n\nTests pass and the **notes** are ready.  Should I `tag` the release now, or wait until the payment change is in and tag both together?\n\nBoth are easy.');
+  await until(asked, 'Tests pass and the notes are ready. Should I tag the release now, or wait until the payment change is in and tag both together?', 'the paragraph of the row');
+  reply(4, 'Which one is it? <img src=x onerror=alert(1)>\n\nI can wait.');
+  await until(asked, 'Which one is it? <img src=x onerror=alert(1)>', 'or the last question');
+  assert.equal(await page.locator('#chat-log img').count(), 0);
+  assert.equal(await page.locator('#chat-input').getAttribute('placeholder'), 'Reply…');
+  await page.locator('#chat-input').fill('Now, please');
+  await page.locator('#chat-go').click();
+  await until(asked, '', 'answered');
+  assert.deepEqual(page.errors, []);
+}
+
+/* End session under the last reply: two steps, a refusal, one request, and where it is found again. */
+async function endBelow(width) {
+  const page = await open(width), end = page.locator('.chat-end'), log = page.locator('#chat-log');
+  const kills = () => page.posts.filter(([path]) => path === '/api/kill').length;
+  await inChat(page, 'api-gateway-slow-queries');
+  await until(() => end.innerText(), 'End session', 'it stands there');
+  assert.ok(await end.evaluate(e => e.offsetHeight >= 44 && e.parentElement.id === 'chat-log' && !e.nextElementSibling));
+  await page.waitForTimeout(650);
+  await end.click();
+  assert.equal(await end.innerText(), 'End it, and what still runs?');
+  await inChat(page, GUEST);
+  await until(() => end.innerText(), 'End session', 'in another chat the first step is gone');
+  await page.locator('#chat-input').fill('Not sent yet');
+  await page.waitForTimeout(650);
+  await end.click();
+  assert.equal(await end.innerText(), 'End it?');
+  await page.waitForTimeout(650);  // a second tap at once confirms nothing
+  page.refusal = 'tmux kill-session: exit 1';
+  await end.click();
+  await until(() => says(page), 'Could not end it: exit 1', 'why not');
+  assert.deepEqual([await page.locator('#chat').isVisible(), await row(page, GUEST).count(), await page.locator('#chat-input').inputValue(), await end.isVisible()], [true, 1, 'Not sent yet', true]);
+  page.refusal = '';
+  await until(() => end.innerText(), 'End session', 'from the start');
+  const before = kills();
+  await end.click(); await page.waitForTimeout(650);
+  await end.dblclick();
+  await shut(page, 'ended');
+  await until(() => says(page), 'Ended. You can resume it from Earlier.', 'the way back');
+  assert.deepEqual([kills() - before, await row(page, GUEST).count()], [1, 0]);
+  const first = page.locator('#home .h-earlier [data-past]').first();
+  await until(() => first.innerText().then(t => t.includes('Guest login')), true, 'pinned, it stands first in Earlier');
+  assert.equal(await item(page, 0).locator('.h-pin, [aria-label*="inned"]').count() > 0, true, 'with its pin');
+  assert.deepEqual(page.errors.filter(e => !/400/.test(e)), []);
+
+  // It comes and goes without moving what is read.
+  await inChat(page, BINARIES);
+  for (let i = 0; i < 12; i++) page.chats[BINARIES]({ t: 'ev', seq: 3 + i, ev: { type: 'assistant', ts: min(4), message: { id: `n${i}`, content: [{ type: 'text', text: i < 11 ? STORY : 'The last one.' }] } } });
+  await log.getByText('The last one.').waitFor();
+  await until(() => log.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight < 2), true, 'at the end');
+  await log.evaluate(e => { e.scrollTop = 300; });
+  await page.locator('#chat-jump').waitFor();
+  const at = () => log.evaluate(e => Math.round(e.firstElementChild.getBoundingClientRect().top)), was = await at();
+  page.chats[BINARIES](state({ working: true }));
+  await until(() => end.isVisible(), false, 'it works again');
+  assert.equal(await at(), was);
+  page.chats[BINARIES](state({ working: false }));
+  await until(() => end.evaluate(e => !e.hidden), true, 'and rests');
+  assert.equal(await at(), was);
+
+  // Earlier has a conversation of Claude's from its third reply on.
+  for (const [name, said] of [[BINARIES, 'Ended. You can resume it from Earlier.'], ['api-gateway-slow-queries', 'Ended.']]) {
+    if (name !== BINARIES) await inChat(page, name);
+    await end.waitFor(); await until(() => says(page), '', 'the last words are gone');  // on a phone they lie on the button
+    await end.click(); await page.waitForTimeout(650); await end.click();
+    await until(() => says(page), said, name);
+    await shut(page, name);
+  }
+}
+
+/* ⋯ of a chat and of a Terminal: the way in, and the end. */
+async function runningMenus() {
+  const page = await open(1280), item = text => page.locator('#popup').getByText(text, { exact: true });
+  await inChat(page, BINARIES);
+  await menuOf(page);
+  assert.deepEqual(await item('Open in Claude').evaluate(a => [a.tagName, a.href, a.target, a.role]), ['A', 'https://claude.ai/code/missing-binaries', '_blank', 'menuitem']);
+  const [other] = await Promise.all([page.context().waitForEvent('page'), item('Open in Claude').click()]);
+  await other.close();
+  assert.deepEqual(page.posts.at(-1), ['/api/opened', { name: BINARIES }]);
+
+  const order = () => page.locator('#home [data-chat^="api-gateway"]').evaluateAll(all => all.map(e => e.dataset.chat).join());
+  const plain = await order();
+  await menuOf(page); await item('Pin').click();
+  assert.notEqual(await order(), plain, 'its place changes at once');
+  await until(() => page.posts.at(-1)?.join(), ['/api/pin', { sid: 'sid-api-gateway-missing-binaries', pinned: true }].join(), 'the agent is told');
+  assert.equal((await menuOf(page)).includes('Unpin'), true, 'pinned');
+  await page.keyboard.press('Escape');
+
+  // A name the agent refuses stays in its dialog.
+  page.refusal = 'This session has no prompt yet.';
+  await menuOf(page); await item('Rename').click();
+  await page.locator('#rename-name').fill('Files of the release');
+  await page.locator('#rename-name').press('Enter');
+  await until(() => says(page), page.refusal, 'why not');
+  assert.equal(await page.locator('#rename-name').inputValue(), 'Files of the release');
+  page.refusal = '';
+  await page.locator('#rename-name').press('Enter');
+  await until(() => page.locator('#chat-title').innerText(), 'Files of the release', 'the bar has it at once');
+  assert.deepEqual([await row(page, BINARIES).innerText().then(t => t.includes('Files of the release')), await page.evaluate(() => document.activeElement.id)], [true, 'chat-more']);
+
+  // The end that comes from elsewhere closes the menu: by the list, by the feed, by the Terminal.
+  const without = name => ({ ...page.data, running: page.data.running.filter(r => r.name !== name) });
+  await menuOf(page);
+  await page.mouse.move(700, 500);
+  await news(page, without(BINARIES));
+  await until(() => popupOpen(page), false, 'the list says so');
+  await shut(page, 'it ended');
+  await inChat(page, GUEST);
+  await menuOf(page);
+  page.chats[GUEST](state({ working: false, ended: true }));
+  await until(() => popupOpen(page), false, 'the feed says so');
+
+  // Another chat takes the place of this one, as from a notification: its bar has no menu of the session before.
+  await inChat(page, CHECKOUT);
+  await menuOf(page);
+  await inChat(page, DRAFTS);
+  await until(() => popupOpen(page), false, 'closed with its chat');
+
+  // A session without a chat.
+  const terminal = 'infra-terminal';
+  await page.locator(`#home [data-term="${terminal}"]`).click();
+  await page.locator('#term').waitFor();
+  assert.deepEqual(await menuOf(page, '#term-more'), ['Running for 3d', 'End session']);
+  const paint = () => page.locator('#popup').evaluate(e => { const s = getComputedStyle(e); return [s.backgroundColor, s.color].join(); }), over = await paint();
+  page.terms[terminal].close({ code: 4000 });
+  await until(() => popupOpen(page), false, 'the Terminal says so');
+  await page.goBack();
+  await until(() => page.locator('#term').isVisible(), false, 'Back');
+  await page.locator('#more').click();
+  assert.equal(over, await page.locator('#more-menu').evaluate(e => { const s = getComputedStyle(e); return [s.backgroundColor, s.color].join(); }), "the page's theme, also over the dark Terminal");
+  await page.keyboard.press('Escape');
+  await page.locator(`#home [data-term="${terminal}"]`).click();
+  await menuOf(page, '#term-more'); await item('End session').click(); await page.waitForTimeout(650); await item('End it?').click();
+  await until(() => page.locator('#term').isVisible(), false, 'the Terminal gives way');
+  await until(() => says(page), 'Ended.', 'a plain terminal cannot be resumed');
+
+  // One with a chat has its menu there, also while its Terminal is open.
+  await inChat(page, CHECKOUT);
+  await page.waitForTimeout(650);  // it stands near "End it?"
+  await page.locator('#chat-term').click();
+  await page.locator('#term').waitFor();
+  assert.equal(await page.locator('#term-more').isVisible(), false);
+}
+
+/* A card takes the place of the message field, and both keep what was typed. */
+async function cards(width, height) {
+  const page = await open(width, { height, data: { ...DAYS.usual, running: usual.map(r => r.name === GUEST ? { ...r, state: 'seen' } : r) } });
+  const card = page.locator('#chat-cards'), field = page.locator('#chat-input'), option = card.locator('.chat-card-opt').first(), other = card.locator('.chat-card-other'), submit = card.getByRole('button', { name: 'Submit' });
+  const send = more => page.chats[GUEST](state({ working: false, ...more }));
+  await inChat(page, GUEST);
+  await field.fill('Half a thought');
+  send({ waiting: true, asks: [CARD] });
+  await card.locator('.chat-card').waitFor();
+  assert.equal(await field.isVisible(), false);
+  const focus = () => page.evaluate(() => document.activeElement.id);
+  if (width > 700) await until(focus, 'chat-cards', 'who typed goes on in the card');
+  await page.waitForTimeout(650);
+  const color = () => option.evaluate(e => { const s = getComputedStyle(e); return [s.backgroundColor, s.boxShadow.replace(/^rgb\(.*?\) /, '')]; }), [plain] = await color();
+  await option.click(); await page.mouse.move(1, 1);
+  await until(async () => (await color()).join(), `${plain},0px 0px 0px 2px inset`, 'a ring, no fill');
+  await other.fill('On a memory card');
+  page.states[GUEST] = { waiting: true, asks: [CARD] };
+  await inChat(page, DRAFTS); await inChat(page, GUEST);
+  await until(() => other.inputValue(), 'On a memory card', 'typed before another chat');
+  assert.equal(await option.getAttribute('aria-pressed'), 'true');
+
+  // Half of a phone's screen is the keyboard: the field and the button stay in reach.
+  const reach = l => l.evaluate(e => { const r = e.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.top >= 0 && r.bottom <= innerHeight && (at === e || e.contains(at)); });
+  const high = () => page.evaluate(() => document.querySelector('#chat-cards').offsetHeight / document.querySelector('#chat').offsetHeight);
+  const long = { ...CARD, id: 'q2', questions: [{ ...CARD.questions[0], options: Array.from({ length: 9 }, (_, i) => ({ label: `Way ${i + 1}`, description: STORY.slice(0, 120) })) }] };
+  send({ waiting: true, asks: [long] });
+  await until(() => card.locator('.chat-card-opt').count(), 9, 'the long one');
+  assert.ok(await high() <= 0.6, `the card takes ${await high()}`);
+  assert.equal(await card.evaluate(e => e.scrollHeight > e.clientHeight), true, 'and scrolls');
+  await other.focus();
+  await page.setViewportSize({ width, height: Math.round(height * 0.52) });
+  await until(() => reach(other), true, 'the field above the keyboard');
+  await until(() => reach(submit), true, 'and the button that answers');
+  await page.setViewportSize({ width, height });
+
+  await other.fill('The first'); await page.waitForTimeout(650);
+  // The second tap of two on Submit reaches nothing that comes in its place.
+  const b = await submit.boundingBox(), tap = () => page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await tap();
+  await until(() => page.sent.some(f => f.t === 'answer'), true, 'answered');
+  page.sent = [];
+  send({});
+  await field.waitFor();
+  assert.equal(await field.inputValue(), 'Half a thought');
+  if (width > 700) await until(focus, 'chat-input', 'and then in the field');
+  await tap();
+  await page.waitForTimeout(100);
+  assert.deepEqual(page.sent.filter(f => f.t !== 'menu'), [], 'the second tap of two');
+  send({ waiting: true, asks: [CARD] });
+  await until(() => other.inputValue(), '', 'an answered card is forgotten');
+
+  // Without a card: the way to the Terminal, in orange.
+  send({ waiting: true, waiting_for: 'permission prompt' });
+  await page.locator('#chat-wait').waitFor();
+  assert.deepEqual([await field.isVisible(), await page.locator('#chat-state').innerText()], [false, 'Waiting in Terminal']);
+  await page.waitForTimeout(650);
+  await page.getByRole('button', { name: 'Open Terminal' }).click();
+  await page.locator('#term').waitFor();
+  assert.deepEqual(page.errors.filter(e => !/'dimensions'/.test(e)), []);
+}
+
+/* Held, the title gives the session's ID, and the tap at its end opens nothing. */
+async function holds() {
+  const page = await open(390);
+  await inChat(page, BINARIES);
+  await page.waitForTimeout(650);
+  for (const what of ['#chat-title', '.chat-sub']) {
+    const { x, y, height } = await page.locator(what).boundingBox();
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await page.mouse.move(x + 20, y + height / 2); await page.mouse.down();
+    await until(async () => (await says(page)).startsWith('Session ID'), true, 'copied');
+    await page.mouse.up();
+    assert.equal(await page.locator('#chat-settings').isVisible(), false);
+  }
+}
+
 const checks = [
+  ...[[320, 640], [390, 844], [720, 900], [844, 390], [1010, 700], [1280, 900]].map(([w, h]) => [`the chat's bar at ${w} × ${h} px`, () => chatBar(w, h)]),
+  ['the chat says where its session stands', chatStatus],
+  ['the question in a reply stands out', chatAsks],
+  ...[390, 1280].map(width => [`End session under the last reply at ${width} px`, () => endBelow(width)]),
+  ['the ⋯ of a chat and of a Terminal', runningMenus],
+  ...[[390, 844], [844, 390], [1280, 900]].map(([w, h]) => [`a card in the place of the message field at ${w} px`, () => cards(w, h)]),
+  ["holding the chat's title copies the ID", holds],
   ...[390, 1280].flatMap(width => [
     [`all 65 past sessions, once each, at ${width} px`, () => wholePast(width)],
     [`a past session unfolds where it stands at ${width} px`, () => unfolds(width)],
@@ -1819,5 +2157,5 @@ const passed = await Promise.all(checks.map(async ([name, check]) => {
   catch (e) { console.log(`FAIL ${name}: ${e.message.replace(/\s+/g, ' ').slice(0, 600)}`); return false; }
 }));
 clearTimeout(limit);
-await browser.close();
+await Promise.all(browsers.map(b => b.close()));
 process.exit(passed.every(Boolean) ? 0 : 1);

@@ -40,6 +40,9 @@ test('times', () => {
   assert.equal(S.when(min(4) / 1000, NOW), '4m', 'seconds, as older histories have them');
   assert.deepEqual([0, undefined, null].map(t => S.ago(t, NOW)), ['', '', ''], 'unknown');
 });
+test('how long something has run, in its two largest units', () => {
+  assert.deepEqual([0, 40 / 60, 12, 60, 130, 1439, 1440, 4 * 1440 + 190].map(m => S.lasted(m * 60000)), ['1m', '1m', '12m', '1h', '2h 10m', '23h 59m', '1d', '4d 3h']);
+});
 test('past sessions go by the calendar day', () => {
   const at = (...d) => new Date(...d).getTime(), when = (...d) => S.when(at(...d), NOW);
   assert.deepEqual([when(2026, 11, 24, 0, 1), when(2026, 11, 23, 23, 59), when(2026, 11, 23), when(2026, 11, 22, 23, 59)], ['11h', 'Yesterday', 'Yesterday', 'Tue']);

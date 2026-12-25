@@ -485,7 +485,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     WebSocket: FakeWS, Image: FakeImage, Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
-    cdashChat: { watchFocus: () => () => {}, focusNow: () => false },
+    cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {},
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
@@ -1260,38 +1260,42 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
   assert.match(readFileSync(new URL('../public/chat/menu.js', import.meta.url), 'utf8'), /name: 'btw'/);
 });
 
-test('a rename writes to the store it was opened for, and the lists are asked for again', async () => {
+test('a rename writes to the store it was opened for, and the lists are told; a refused one stays open', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf("const renameDlg = $('#rename');"), src.indexOf('/* ---------- Folder picker'));
   const nodes = {}, calls = [];
+  let refuse = true;
   const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
-  const context = { $, ICONS: {}, closeBeside() {}, toast: text => calls.push(text), api: async (path, body) => { calls.push([path, { ...body }]); }, cdashHome: { changed: sid => calls.push(['changed', sid]) } };
+  const context = { $, ICONS: {}, closeBeside() {}, toast: text => calls.push(text), api: async (path, body) => { if (refuse) throw Error('no prompt yet'); calls.push([path, { ...body }]); }, cdashHome: { changed: (...of) => calls.push(['changed', ...of]) } };
   runInNewContext(`${code}; this.open = openRename;`, context);
   context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
   assert.deepEqual([nodes['#rename-name'].value, nodes['#rename'].open], ['Old', true]);
   const submit = () => nodes['#rename-form'].on.submit({ preventDefault() {} });
   nodes['#rename-name'].value = '  '; await submit();
   nodes['#rename-name'].value = ' New '; await submit();
-  assert.deepEqual(calls, ['Name must be 1–120 characters, no control characters', ['/api/rename', { sid: 's', tool: 'codex', dir: '/p', name: 'New' }], ['changed', 's']]);
+  assert.deepEqual([calls.splice(1), nodes['#rename'].open, nodes['#rename-name'].value], [['no prompt yet'], true, ' New ']);
+  refuse = false; await submit();
+  assert.deepEqual(calls, ['Name must be 1–120 characters, no control characters', ['/api/rename', { sid: 's', tool: 'codex', dir: '/p', name: 'New' }], ['changed', 's', 'New']]);
   assert.equal(nodes['#rename'].open, false);
 });
 
-test('open overlays take a session\'s new name on the next poll', () => {
+test('the bars of an open chat and Terminal say what the newest list says', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('const headline ='), src.indexOf('// Called by home/home.js'));
-  const els = { '#term-title': { textContent: 'old' } };
-  let chat = 'old';
-  const context = {
-    $: id => els[id], cdashChat: { retitle: t => { chat = t; } },
-    lastRunning: [{ name: 'cdash-a', dir: '/p/proj', displayName: 'Renamed' }, { name: 'cdash-b', dir: '/p/bare' }],
-    chatOpenName: 'cdash-a', term: { name: 'cdash-b' },
-  };
-  runInNewContext(`${code}; retitleOverlays();`, context);
-  assert.equal(chat, 'Renamed');
-  assert.equal(els['#term-title'].textContent, 'bare', 'no custom name: the folder');
-  chat = 'kept';
-  runInNewContext(`${code}; retitleOverlays();`, { ...context, chatOpenName: 'gone', term: null });
-  assert.equal(chat, 'kept', 'an ended session leaves the open overlay alone');
+  const els = { '#term-title': { textContent: 'old' }, '#term-more': {} }, told = [];
+  const list = { a: { row: { displayName: 'Renamed', opens: 'chat' }, project: 'storefront', others: 2 }, sh: { row: { displayName: null, title: 'Terminal', opens: 'term' } } };
+  const paint = (chatOpenName, term) => runInNewContext(`${code}; paintBars();`, {
+    $: id => els[id], cdashChat: { row: (row, more) => told.push([row, more.project, more.others]) }, cdashHome: { about: name => list[name] || null }, chatOpenName, term,
+  });
+  const terminal = () => [els['#term-title'].textContent, els['#term-more'].hidden];
+  paint('a', { name: 'sh' });
+  assert.deepEqual([told, terminal()], [[[list.a.row, 'storefront', 2]], ['Terminal', false]], 'without a name of its own, what it is');
+  paint('a', { name: 'a' });
+  assert.deepEqual(terminal(), ['Renamed', true], 'one with a chat has its menu there');
+  paint(null, { name: 'sh', ended: true });
+  assert.equal(els['#term-more'].hidden, true);
+  paint('gone', { name: 'gone' });
+  assert.deepEqual([told.at(-1), terminal()], [[null, undefined, undefined], ['Terminal', true]], 'an ended session leaves the names alone');
 });
 
 test('hover looks apply only while the input is not a finger', () => {
@@ -1358,7 +1362,7 @@ test('the page follows the input in use: a finger is touch, a mouse is not', () 
 
 test('holding a title for half a second copies its session ID; a tap, a scroll or another button does not', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('let holdTimer;'), src.indexOf('// Registration lives here'));
+  const code = src.slice(src.indexOf('let holdTimer'), src.indexOf('// Registration lives here'));
   const on = {}, copied = [];
   let timer = null;
   const title = { dataset: { copy: 'sid-1' } };
@@ -1374,6 +1378,12 @@ test('holding a title for half a second copies its session ID; a tap, a scroll o
   assert.deepEqual(copied, [], 'nothing is copied before the hold is long enough');
   timer.fn();
   assert.deepEqual(copied, ['sid-1']);
+  let clicks = 0;
+  const click = () => on.click({ detail: 1, stopPropagation: () => clicks++ });
+  click();
+  assert.equal(clicks, 1, 'the click at its end opens nothing');
+  click();
+  assert.equal(clicks, 1, 'the next one does');
   for (const end of ['doc:pointerup', 'doc:pointercancel']) {
     on.pointerdown({ button: 0, target: target(true) });
     on[end]();

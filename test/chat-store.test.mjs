@@ -171,8 +171,8 @@ test('the Terminal banner waits 500 ms for a card, except where no card can come
   assert.equal(S.needsTerminal(w({ waiting: false }), 9999), false);
 });
 test('the header chip reads model, effort, Plan and a non-default agent', () => {
-  assert.equal(S.chipText({ tool: 'claude', settings: { model: 'claude-opus-5-5', effort: 'high', plan: true } }), 'Opus · high · Plan');
-  assert.equal(S.chipText({ tool: 'codex', settings: { model: 'gpt-5.4', effort: 'low', plan: false } }), 'gpt-5.4 · low');
+  assert.equal(S.chipText({ tool: 'claude', settings: { model: 'claude-opus-5-5', effort: 'high', plan: true } }), 'Opus · High · Plan');
+  assert.equal(S.chipText({ tool: 'codex', settings: { model: 'gpt-5.4', effort: 'low', plan: false } }), 'gpt-5.4 · Low');
   assert.equal(S.chipText({ tool: 'opencode', settings: { model: 'anthropic/claude-sonnet-5', variant: 'max', agent: 'plan' } }), 'claude-sonnet-5 · max · plan');
   assert.equal(S.chipText({ tool: 'opencode', settings: { model: 'a/b', variant: null, agent: 'build' } }), 'b');
   assert.equal(S.chipText({ tool: 'claude', settings: {} }), '');

@@ -8,7 +8,7 @@ await import('../public/home/live.js');
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const polling = source.slice(source.indexOf('let bk = cdashBackoff.initial();'), source.indexOf('/* ---------- Agent setup'));
 const search = source.slice(source.indexOf('function setQuery('), source.indexOf('function render(d) {'));
-const openChat = source.slice(source.indexOf('function openChat('), source.indexOf("$('#chat-close').innerHTML"));
+const openChat = source.slice(source.indexOf('function openChat('), source.indexOf('/* Remote access: the dialog lives'));
 const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.indexOf("$('#term-close').innerHTML"));
 
 function dashboard(session = {}, overrides = {}) {
@@ -31,7 +31,7 @@ function dashboard(session = {}, overrides = {}) {
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
     cdashChat: { isOpen: () => chat, open: () => { chat = true; }, close: () => { chat = false; } },
-    cdashHome: { chatClosed() {} }, headline: () => 'New', lastRunning: [], navigator: {}, store: {}, toast() {}, remoteControl: false,
+    cdashHome: { chatClosed() {} }, paintBars() {}, navigator: {}, store: {}, toast() {}, remoteControl: false,
     wsUrl: async q => `ws://dash.test${q}`,
     dial: url => { const s = { url, close() { s.closed = true; } }; sockets.push(s); return s; },
     ...overrides,

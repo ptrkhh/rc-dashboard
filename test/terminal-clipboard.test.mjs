@@ -23,7 +23,7 @@ function openTerminal() {
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     FitAddon: { FitAddon: class { fit() {} } },
     ResizeObserver: class { observe() {} },
-    history: { pushState() {} }, setCtrl() {}, termConnect() {}, cdashChat: { watchFocus: () => () => {} },
+    history: { pushState() {} }, setCtrl() {}, paintBars() {}, termConnect() {}, cdashChat: { watchFocus: () => () => {} },
   });
   const key = (key, modifiers = {}, selection = false) => {
     selected = selection;
