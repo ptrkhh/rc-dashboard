@@ -290,8 +290,10 @@ test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () 
     focus() { this.focused++; },
     addEventListener(type, fn) { if (type === 'click') this.onClick = fn; },
   };
-  const handlers = {};
-  const context = { $: el, document: { addEventListener: (type, fn) => (handlers[type] ||= []).push(fn) }, closeOtherMenus() {} };
+  const handlers = {}, steps = [{ tab: null }];
+  const listen = (type, fn) => (handlers[type] ||= []).push(fn), back = () => { steps.pop(); handlers.popstate.forEach(fn => fn()); };
+  const history = { get state() { return steps.at(-1); }, pushState(s) { steps.push(s); } };
+  const context = { $: el, document: { addEventListener: listen }, addEventListener: listen, history, closeOtherMenus() {}, setTimeout: fn => fn(), cdashHome: { tidy() { if (steps.at(-1).menu) back(); } } };
   runInNewContext(code, context);
   const more = el('#more'), menu = el('#more-menu');
   const click = e => handlers.click.forEach(fn => fn(e));
@@ -320,12 +322,18 @@ test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () 
   assert.equal(more.focused, 1, 'Escape returns focus to ⋯');
   escape();
   assert.equal(more.focused, 1, 'Escape while closed does nothing');
+  assert.equal(steps.length, 1, 'each way out took its step along');
+
+  more.onclick();
+  assert.equal(steps.at(-1).menu, true);
+  back();
+  assert.deepEqual([menu.hidden, more.focused, steps.length], [true, 2, 1], 'Back closes it, as Escape does');
 
   // A row that opens a dialog hides the menu, so focus must already be on ⋯ for showModal() to return to it.
   more.onclick();
   el('#server-switch').onClick();
   assert.equal(menu.hidden, true, 'a dialog row closes the menu');
-  assert.equal(more.focused, 2, 'and puts focus on ⋯');
+  assert.equal(more.focused, 3, 'and puts focus on ⋯');
 });
 
 test('the ⋯ update dot follows running vs bundled on the dialog\'s close and the Update row', async () => {
@@ -1262,11 +1270,11 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
 
 test('a rename writes to the store it was opened for, and the lists are told; a refused one stays open', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf("const renameDlg = $('#rename');"), src.indexOf('/* ---------- Folder picker'));
+  const code = src.slice(src.indexOf("const renameDlg = $('#rename')"), src.indexOf('/* ---------- Folder picker'));
   const nodes = {}, calls = [];
   let refuse = true;
   const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
-  const context = { $, ICONS: {}, closeBeside() {}, toast: text => calls.push(text), api: async (path, body) => { if (refuse) throw Error('no prompt yet'); calls.push([path, { ...body }]); }, cdashHome: { changed: (...of) => calls.push(['changed', ...of]) } };
+  const context = { $, ICONS: {}, stepped: dlg => () => dlg.showModal(), toast: text => calls.push(text), api: async (path, body) => { if (refuse) throw Error('no prompt yet'); calls.push([path, { ...body }]); }, cdashHome: { changed: (...of) => calls.push(['changed', ...of]) } };
   runInNewContext(`${code}; this.open = openRename;`, context);
   context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
   assert.deepEqual([nodes['#rename-name'].value, nodes['#rename'].open], ['Old', true]);
@@ -1281,10 +1289,10 @@ test('a rename writes to the store it was opened for, and the lists are told; a 
 
 test('a slow answer to a rename closes no dialog that was opened meanwhile, and names its own session', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf("const renameDlg = $('#rename');"), src.indexOf('/* ---------- Folder picker'));
+  const code = src.slice(src.indexOf("const renameDlg = $('#rename')"), src.indexOf('/* ---------- Folder picker'));
   const nodes = {}, changed = [], answers = [];
   const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
-  const context = { $, ICONS: {}, closeBeside() {}, toast() {}, api: () => new Promise(done => answers.push(done)), cdashHome: { changed: (...of) => changed.push(of) } };
+  const context = { $, ICONS: {}, stepped: dlg => () => dlg.showModal(), toast() {}, api: () => new Promise(done => answers.push(done)), cdashHome: { changed: (...of) => changed.push(of) } };
   runInNewContext(`${code}; this.open = openRename;`, context);
   const rename = (sid, name) => { context.open({ sid, name: 'Old' }); nodes['#rename-name'].value = name; return nodes['#rename-form'].on.submit({ preventDefault() {} }); };
   const first = rename('a', 'Name of a');

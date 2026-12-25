@@ -31,7 +31,7 @@ function launcher(dir = '') {
   }
   const model = dropdown(), effort = dropdown(), directory = { value: dir }, pending = [], notices = [];
   const document = { ...node(), querySelectorAll: () => [model.menu, effort.menu].filter(menu => !menu.hidden) };
-  const context = { gen: 1, document, cap: s => s[0].toUpperCase() + s.slice(1),
+  const context = { gen: 1, document, moreMenu: null, closeMore() {}, cap: s => s[0].toUpperCase() + s.slice(1),
     esc: s => s, effortLabel: String, $: selector => ({ '#model': model, '#effort': effort, '#dir': directory })[selector],
     api: path => new Promise((resolve, reject) => pending.push({ path, resolve, reject })), toast: text => notices.push(text) };
   const definitions = source.slice(source.indexOf('const MODELS ='), source.indexOf('const picks ='));

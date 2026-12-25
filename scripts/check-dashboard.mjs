@@ -140,6 +140,7 @@ async function answer(route, page) {
     const own = page.past.filter(s => (dir === null || s.dir === dir) && !page.data.running.some(r => r.sid === s.sid)).sort((a, b) => b.ts - a.ts), rest = own.filter(s => !pinned(s) && s.ts < before);
     return json({ pinned: before === Infinity ? own.filter(pinned) : [], sessions: rest.slice(0, 20), more: rest.length > 20 });
   }
+  if (url.pathname === '/api/remote') return json({ available: true, via_relay: false, address: null, status: { state: 'not_linked' } });
   if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
   if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: [] });
   if (url.pathname === '/api/browse') return json({ path: url.searchParams.get('path') || '/proj', entries: NAMES.map(name => ({ name, path: `/proj/${name}` })), truncated: false });
@@ -432,7 +433,18 @@ async function covered() {
     assert.deepEqual([await at(page), await field.inputValue()], ['Checkout v2', 'Why two?'], 'a typed question stays');
     await page.locator('#chat-sheet-close').click();
     await opened(page, 'the side sheet');
-  })()));
+  })(), ...[['Rename', '#chat-more', '#popup [role=menuitem]:has-text("Rename")', '#rename-name', '#rename-cancel'], ['Remote access', '#more', '#remote-toggle', '#remote-body input', '#remote-close']].map(async ([what, menu, item, field, close]) => {
+    const page = await open(390);
+    if (what === 'Rename') await row(page, 'storefront-checkout-v2').click();
+    await page.locator(menu).click();
+    await page.locator(item).click();
+    await page.locator(field).fill('Half typed');
+    await tapped(page);
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator(field).inputValue(), 'Half typed', `${what} stays`);
+    await page.locator(close).click();
+    await opened(page, what);
+  })));
 }
 
 async function reload() {
@@ -1032,6 +1044,48 @@ async function forward() {
     assert.equal(await step(), was);
     await page.goBack();
     await until(() => chosen(page), 'All\n3', `${what}: one Back`);
+  }));
+}
+
+/* Back closes what lies on top and nothing under it; so do its other ways out, and all of them leave the history as it was before. A notification takes it away first, and Forward does not bring it back. */
+async function onTop(width) {
+  const shell = 'infra-terminal', step = page => page.evaluate(() => `${navigation.currentEntry.index} ${JSON.stringify(history.state)}`);
+  const tops = page => page.evaluate(() => ['#more-menu', '#popup', '#term', '#rename', '#remote', '#chat-sheet'].filter(s => { const e = document.querySelector(s); return e && (e.open ?? !e.hidden); }).join(' '));
+  const item = (button, name) => async page => { await page.locator(button).click(); await page.locator('#popup [role=menuitem]', { hasText: name }).click(); };
+  const more = async page => page.locator('#more').click(), beside = page => page.mouse.click(width - 6, 700), escape = page => page.keyboard.press('Escape');
+  const chat = async page => { await tab(page, 'storefront').click(); await inChat(page, CHECKOUT); page.chats[CHECKOUT]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(12), message: { id: 'm3', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } } }); await page.locator('[data-tools]').waitFor(); };
+  const list = async page => tab(page, 'storefront').click(), all = async () => {}, past = async page => { await list(page); await page.locator('#home [data-past]').first().click(); await page.locator('#home [data-menu]').waitFor(); };
+  const terminal = async page => { await page.locator(`#home [data-term="${shell}"]`).first().click(); await until(() => page.locator('#term-more').isVisible(), true, 'its menu'); };
+  const x = id => page => page.locator(id).click();
+  await Promise.all([
+    ['the ⋯ menu on All', all, more, '#more-menu', [escape, more, beside]],
+    ['the ⋯ menu in a project', list, more, '#more-menu', [escape, beside]],
+    ['the ⋯ of a past session', past, x('#home [data-menu]'), '#popup', [escape, beside]],
+    ['the ⋯ of a chat', chat, x('#chat-more'), '#popup', [escape, beside]],
+    ['the ⋯ of a Terminal', terminal, x('#term-more'), '#popup #term', [escape, beside]],
+    ['Rename in a chat', chat, item('#chat-more', 'Rename'), '#rename', [escape, x('#rename-close'), x('#rename-cancel'), page => page.mouse.click(5, 5)]],
+    ['Rename of a past session', past, item('#home [data-menu]', 'Rename'), '#rename', [escape, x('#rename-close')]],
+    ['Remote access', list, async page => { await more(page); await x('#remote-toggle')(page); }, '#remote', [escape, x('#remote-close')]],
+    ['Changes', chat, async page => await page.locator('#chat-changes').isVisible() ? x('#chat-changes')(page) : item('#chat-more', 'Changes')(page), '#chat-sheet', [escape, x('#chat-sheet-close')]],
+    ['what a tool did', chat, x('[data-tools]'), '#chat-sheet', [escape, x('#chat-sheet-close')]],
+  ].map(async ([what, start, show, want, ways]) => {
+    const page = await open(width);
+    if (what === 'the ⋯ of a Terminal') await news(page, { ...DAYS.usual, running: DAYS.usual.running.map(s => s.name === shell ? { ...s, sid: 'sid-shell' } : s) });
+    await start(page);
+    const was = await step(page), under = await tops(page), opened = async () => { await show(page); await until(() => tops(page), want, `${what} is open`); };
+    const closed = async how => { await until(async () => `${await tops(page)} ${await step(page)}`, `${under} ${was}`, `${what}, closed by ${how}: ${under || 'nothing'} on top, and the same step`); };
+    await opened();
+    await page.goBack();
+    await closed('Back');
+    await page.goForward().catch(() => {});
+    await closed('Back, and then Forward');
+    for (const [i, way] of ways.entries()) { await opened(); await way(page); await closed(`its way ${i + 1}`); await page.waitForTimeout(500); }  // the second tap of two does nothing
+    await opened();
+    await page.evaluate(name => window.cdashOpenChat(name), GUEST);
+    await until(async () => `${await tops(page)}|${await page.locator('#chat').isVisible() ? await page.locator('#chat-title').innerText() : ''}`, '|Guest login', `a notification over ${what}`);
+    await page.goBack();
+    await shut(page, `${what}: one Back closes that chat`);
+    assert.deepEqual(page.errors.filter(e => !/404|'dimensions'/.test(e)), [], what);
   }));
 }
 
@@ -2812,6 +2866,7 @@ const checks = [
   ['a tapped notification over New session', newAndNotification],
   ['Enter launches at once, with the model chosen last', fastEnter],
   ['Forward leaves the step of what was closed', forward],
+  ...[390, 1280].map(width => [`Back closes only what is on top at ${width} px`, () => onTop(width)]),
   ['logs, servers', tools],
   ['the panel follows a finger on the title line', pulls],
   ...[[320, 480], [390, 844], [720, 900], [844, 390], [1280, 900]].map(([w, h]) => [`the panel opens by its name and closes at ${w} × ${h} px`, () => panelOpens(w, h)]),

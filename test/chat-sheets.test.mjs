@@ -66,7 +66,7 @@ function fakeDom() {
 }
 const chat = (state, opts = {}) => {
   const sent = [];
-  return { sent, c: { state: { tool: 'codex', usage: null, tasks: [], working: false, ...state }, send: f => (sent.push(f), true), opts: { name: 's', ...opts } } };
+  return { sent, c: { state: { tool: 'codex', usage: null, tasks: [], working: false, ...state }, send: f => (sent.push(f), true), opts: { name: 's', showSheet: () => document.querySelector('#chat-sheet').showModal(), ...opts } } };
 };
 
 test('a side answer appends its chunks in order, and closing it mid-answer cancels it', () => {

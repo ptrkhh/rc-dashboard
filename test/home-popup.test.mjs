@@ -23,9 +23,14 @@ class El {
 const ids = { popup: new El('div'), 'popup-veil': new El('div'), say: new El('div') };
 ids.popup.hidden = ids['popup-veil'].hidden = true;
 const listeners = {};
-let now = 0, timers = [];
+let now = 0, timers = [], tidied = 0;
+// The steps of the page: Back takes one away and says so.
+const steps = [{ tab: null }];
+const goBack = () => { steps.pop(); listeners.popstate(); };
 Object.assign(globalThis, {
   innerHeight: 800,
+  history: { get state() { return steps.at(-1); }, pushState(s) { steps.push(s); } },
+  cdashHome: { tidy() { tidied++; if (menu.hidden && Object.keys(steps.at(-1)).at(-1) === 'menu') goBack(); } },
   document: {
     get activeElement() { return active; }, body: new El('body'), documentElement: { clientWidth: 400 },
     getElementById: id => ids[id], createElement: tag => new El(tag),
@@ -33,7 +38,7 @@ Object.assign(globalThis, {
   },
   addEventListener: (type, fn) => { listeners[type] = fn; },
   MutationObserver: class { constructor(fn) { this.fn = fn; } observe(_, o) { watch = this; this.options = o; } disconnect() { if (watch === this) watch = null; } },
-  setTimeout: (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
+  setTimeout: (fn, ms = 0) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
   clearTimeout: t => { timers = timers.filter(x => x !== t); },
 });
 Date.now = () => now;
@@ -49,7 +54,29 @@ const press = (key, over = {}) => {
   listeners.keydown(e);
   return e;
 };
-test.beforeEach(() => { close(); active = null; timers = []; });
+test.beforeEach(() => { close(); advance(0); active = null; timers = []; });
+
+test('it has a step in the history: Back closes the menu, and what closes it otherwise takes the step along', () => {
+  const a = anchor();
+  let opened = 0;
+  open(a, [{ label: 'x' }]);
+  assert.deepEqual(steps, [{ tab: null }, { tab: null, menu: true }]);
+  goBack();
+  assert.deepEqual([menu.hidden, active === a, steps.length], [true, true, 1]);
+  advance(0);
+  assert.equal(steps.length, 1, 'and no other step goes');
+  open(a, [{ label: 'x' }]); open(anchor(), [{ label: 'y' }]); advance(0);
+  assert.deepEqual([menu.hidden, steps.length], [false, 2], 'the next menu takes the step over');
+  press('Escape'); advance(0);
+  assert.equal(steps.length, 1);
+  open(a, [{ label: 'Rename', run: () => { opened++; steps.push({ ...steps.at(-1), rename: true }); } }]);
+  const before = tidied;
+  rows()[0].click();
+  assert.deepEqual([opened, tidied], [1, before], 'the row does its thing at once, and only then the history is looked at');
+  advance(0);
+  assert.deepEqual([tidied, steps.length], [before + 1, 3]);
+  steps.length = 1;
+});
 
 test('a confirm item arms, waits 400 ms for the second tap, and runs once', () => {
   let runs = 0;

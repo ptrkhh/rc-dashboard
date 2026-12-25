@@ -90,8 +90,9 @@ function fakeDocument() {
 
 // `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
 // after what home.js adds when it loads and before what start() adds.
+// What a test puts on top is open (`onTop`) until it says that it has closed. After a reload nothing is.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
-function open({ entries = [null], unsaved = () => false, over = () => true, stale = () => false, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
+function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, limits = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
@@ -99,7 +100,7 @@ function open({ entries = [null], unsaved = () => false, over = () => true, stal
   const fire = (type, e = {}) => { for (const f of listeners[type] || []) f(e); };
   const history = {
     get state() { return entries[at]; },
-    pushState(s) { entries.splice(++at, Infinity, s); },
+    pushState(s) { entries.splice(++at, Infinity, s); onTop.add(Object.keys(s).at(-1)); },
     replaceState(s) { entries[at] = s; },
     go(by) { queueMicrotask(() => { at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); fire('popstate'); }); },
     back() { this.go(-1); },
@@ -151,7 +152,7 @@ function open({ entries = [null], unsaved = () => false, over = () => true, stal
   };
   home.start({ ...deps, api, closeChat: () => { calls.push(['closeChat']); slide(() => home.chatClosed()); } });
   return {
-    home, $, doc, list, calls, history, intervals, agent, asked, limits,
+    home, $, doc, list, calls, history, onTop, intervals, agent, asked, limits,
     // What the field of the search says, letter by letter or at once.
     type: text => { $('#search').value = text; $('#search').dispatch('input'); },
     said: () => list.querySelector('[role="status"]').text,
@@ -412,6 +413,48 @@ test('Forward onto the step of something that was closed leaves it at once', asy
     await p.back();
     assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${keys}: one Back`);
   }
+});
+test('what closed on top takes its own step along, and not that of a Terminal under it', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  for (const [kind, name] of [['term', 'checkout'], ['menu', true]]) p.history.pushState({ ...p.history.state, [kind]: name }, '');
+  p.home.tidy(); await p.settled();
+  assert.deepEqual([p.depth(), Object.keys(p.history.state).at(-1)], [3, 'menu'], 'open, it keeps its step');
+  p.onTop.delete('menu');
+  p.home.tidy(); p.home.tidy(); await p.settled();
+  assert.deepEqual([p.depth(), Object.keys(p.history.state).at(-1)], [2, 'term'], 'once, however often it is told');
+  // One whose step was left under another: Back takes both.
+  for (const kind of ['menu', 'rename']) p.history.pushState({ ...p.history.state, [kind]: true }, '');
+  p.onTop.delete('menu'); p.onTop.delete('rename');
+  await p.back(); await p.settled();
+  assert.deepEqual([p.depth(), p.where()], [2, at(null, 'checkout')]);
+  p.onTop.delete('term');
+  await p.back();
+  assert.deepEqual([p.depth(), p.where()], [1, at(null, 'checkout')]);
+});
+test('what is opened as a menu closes comes once, and one step goes', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tab('storefront');
+  p.history.pushState({ ...p.history.state, menu: true }, '');
+  p.onTop.delete('menu');
+  p.tap('data-chat="checkout"');  // the tap beside the menu lands on a row
+  p.home.tidy();
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth(), p.calls], [at('storefront', 'checkout'), 2, [['openChat', 'checkout']]]);
+});
+test('a session that ends under a menu closes its chat when the menu has gone', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.history.pushState({ ...p.history.state, menu: true }, '');
+  p.home.update(listOf([]));
+  assert.equal(p.where().chat, 'checkout');
+  p.onTop.delete('menu');
+  p.home.tidy();
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth(), p.calls.at(-1)], [ALL, 0, ['toast', 'This session has ended.']]);
 });
 test('a chat waits for everything on top to go, not only the last one', async () => {
   const p = open();
@@ -793,7 +836,7 @@ function launcher() {
     addEventListener: (_, f) => listeners.push(f), clearTimeout() {}, setTimeout() {}, closeOtherMenus() {},
     modelDD: { value: 'opus' }, effortDD: { value: 'high' }, refreshModels: (_, dir) => { calls.push(['models', dir ?? $('#dir').value]); },
     api: (path, body) => new Promise((yes, no) => { asked.push({ path, body: { ...body }, yes, no: text => no(new Error(text)) }); }),
-    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashHome: { started: s => calls.push(['started', { ...s }]) },
+    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashHome: { started: s => calls.push(['started', { ...s }]) }, cdashRemote: {},
   };
   runInNewContext(`${source.slice(source.indexOf('/* ---------- Dialogs that'), source.indexOf('/* ---------- Rename dialog'))}\nthis.openNew = openNew; this.typed = typed;`, context);
   const dir = $('#dir');

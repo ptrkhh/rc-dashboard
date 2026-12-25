@@ -142,6 +142,7 @@ const optionsHtml = (entries, value) => entries.map(i =>
    the past sessions' and the ⋯ menu's all do this to each other), and resets the
    trigger before it — a menu's previousElementSibling — of aria-expanded. */
 function closeOtherMenus(keep) {
+  if (keep !== moreMenu) closeMore();
   document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => {
     if (m !== keep) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); }
   });
@@ -548,10 +549,18 @@ document.addEventListener('keydown', e => {
    or Effort closes it, and it closes them. A row that opens a dialog closes
    it; a switch row leaves it open, so its new state shows. */
 const more = $('#more'), moreMenu = $('#more-menu');
-const closeMore = () => { moreMenu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
+function closeMore() {
+  if (moreMenu.hidden) return;
+  moreMenu.hidden = true;
+  more.setAttribute('aria-expanded', 'false');
+  setTimeout(() => cdashHome.tidy()); // later: the row may open a dialog, with a step on top of this one
+}
 more.onclick = () => {
-  if (!moreMenu.hidden) closeMore();
-  else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
+  if (!moreMenu.hidden) return closeMore();
+  closeOtherMenus(moreMenu);
+  moreMenu.hidden = false;
+  more.setAttribute('aria-expanded', 'true');
+  if (!history.state?.menu) history.pushState({ ...history.state, menu: true }, ''); // Back closes it, and nothing under it
 };
 // Focus goes back to ⋯ first, so the dialog's showModal() records it as where to return (the row is hidden by then).
 for (const sel of ['#server-switch', '#agent-update', '#remote-toggle', '#logs-open']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
@@ -560,7 +569,9 @@ document.addEventListener('click', e => {
   const path = e.composedPath();
   if (!moreMenu.hidden && !path.includes(more) && !path.includes(moreMenu)) closeMore();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) { closeMore(); more.focus(); } });
+const leaveMore = () => { if (!moreMenu.hidden) { closeMore(); more.focus(); } };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') leaveMore(); });
+addEventListener('popstate', () => { if (!history.state?.menu) leaveMore(); });
 
 // The search box waits for a pause in typing; closing it (home/home.js) does not wait.
 const searchBox = $('#search');
@@ -742,7 +753,7 @@ function closeTerm() {
 $('#term-more').onclick = () => { if (term) cdashHome.menu($('#term-more'), term.name); };
 $('#term-close').innerHTML = ICONS.x;
 $('#term-close').addEventListener('click', () => history.back()); // popstate closes it
-addEventListener('popstate', closeTerm);
+addEventListener('popstate', () => { if (!history.state?.term) closeTerm(); }); // not when only something on top of it has closed
 $('#term-reconnect').addEventListener('click', () => { if (term && !term.ws) termConnect(); });
 // Act on pointerdown and cancel it, so a tap neither moves focus nor closes
 // the phone keyboard; mousedown is cancelled too for browsers that still
@@ -1263,7 +1274,7 @@ $('#browser-close').innerHTML = ICONS.x;
 $('#browser-back').innerHTML = ICONS.back;
 $('#browser-reload').innerHTML = ICONS.refresh;
 $('#browser-close').addEventListener('click', () => history.back()); // popstate closes it
-addEventListener('popstate', closeBrowser);
+addEventListener('popstate', () => { if (!history.state?.browser) closeBrowser(); });
 $('#browser-back').addEventListener('click', () => browserSend({ nav: 'back' }, false));
 $('#browser-reload').addEventListener('click', () => browserSend({ nav: 'reload' }, false));
 $('#browser-reconnect').addEventListener('click', () => { if (browserView && !browserView.ws) browserConnect(); });
@@ -1312,7 +1323,7 @@ function paintBars() {
 function openChat(name) {
   chatOpenName = name;
   cdashChat.open({
-    name, wsUrl, toast,
+    name, wsUrl, toast, showSheet,
     openTerm: () => openTerm(name, headline(name) || name),
     openBrowser: () => openBrowser(name, cdashHome.about(name)?.project),
     menu: (button, more) => cdashHome.menu(button, name, more),
@@ -1473,16 +1484,19 @@ function closeBeside(dlg) {
   });
 }
 
-/* With a step in the history: Back closes them, as it does the Terminal, and not what is under them. Returns what opens the dialog. */
+/* Dialogs with a step in the history: Back closes them, as it does the Terminal, and not what is under them. Returns what opens the dialog. */
+const dialogs = { settings: $('#chat-settings'), viewer: $('#chat-viewer') }; // by the key of their step
 function stepped(dlg, key) {
-  closeBeside(dlg);
+  dialogs[key] = dlg;
   dlg.addEventListener('close', () => { if (history.state?.[key]) history.back(); });
   addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); });
   return () => { dlg.showModal(); history.pushState({ ...history.state, [key]: true }, ''); };
 }
 
 $('#logs-open').innerHTML = ICONS.lines;
-const showLogs = stepped($('#logs-dialog'), 'logs');
+for (const id of ['#logs-dialog', '#new', '#picker', '#rename']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
+const showSheet = stepped($('#chat-sheet'), 'sheet'), showLogs = stepped($('#logs-dialog'), 'logs');
+cdashRemote.show = stepped($('#remote'), 'remote');
 $('#logs-open').onclick = () => { showLogs(); poll(); };
 $('#logs-close').innerHTML = ICONS.x;
 $('#logs-close').onclick = () => $('#logs-dialog').close();
@@ -1555,16 +1569,15 @@ $('#launcher').addEventListener('submit', async e => {
 
 /* ---------- Rename dialog ----------
    window.prompt is unreliable in the Android webview, hence a <dialog>. */
-const renameDlg = $('#rename');
+const renameDlg = $('#rename'), showRename = stepped(renameDlg, 'rename');
 let renaming = null; // the session, with its tool: that says which name store a rename writes
 function openRename(session) {
   renaming = session;
   $('#rename-name').value = renaming.name;
-  renameDlg.showModal();
+  showRename();
 }
 $('#rename-close').innerHTML = ICONS.x;
 $('#rename-close').onclick = $('#rename-cancel').onclick = () => renameDlg.close();
-closeBeside(renameDlg);
 $('#rename-form').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#rename-name').value.trim();
@@ -2072,10 +2085,11 @@ $('#setup-copy').onclick = async () => {
   }
 };
 
-const over = () => term || browserView || $('dialog[open], #panel.on'); // whether anything lies on top
-// What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
-const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
-$('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
+// Whether that is open which has this key in the history.
+const over = key => ({ term, browser: browserView, menu: !moreMenu.hidden || !$('#popup').hidden, panel: $('#panel.on') })[key] ?? dialogs[key]?.open;
+// What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, a pairing code, a new name, and a folder typed for a new session.
+const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim())
+  || ($('#remote').open && !!$('#remote-body input')?.value.trim()) || (renameDlg.open && $('#rename-name').value.trim() !== renaming.name);
 cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 

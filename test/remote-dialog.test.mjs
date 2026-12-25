@@ -59,6 +59,7 @@ function page(routes) {
   const nodes = { '#remote': el('dialog'), '#remote-body': el('div'), '#remote-title': el('h2') };
   globalThis.document = { querySelector: s => nodes[s], createElement: el };
   const calls = [];
+  R.show = () => nodes['#remote'].showModal();
   R.api = async (path, body) => {
     calls.push(body === undefined ? [path] : [path, body]);
     const r = routes[path];

@@ -49,7 +49,7 @@
     $('#chat-sheet-title').textContent = title;
     const body = $('#chat-sheet-body');
     body.textContent = '';
-    if (!dlg.open) dlg.showModal();
+    if (!dlg.open) c.opts.showSheet();
     return body;
   }
 

@@ -84,6 +84,7 @@
     menu.scrollTop = 0;
     place();
     (menu.querySelectorAll('[role=menuitem]')[0] || menu).focus({ preventScroll: true });
+    if (!g.history.state?.menu) g.history.pushState({ ...g.history.state, menu: true }, '');  // Back closes it, and nothing under it
     watch = new g.MutationObserver(follow);
     watch.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   }
@@ -96,6 +97,7 @@
     menu.hidden = veil.hidden = true;  // the rows stay until the next open: a tapped link still has to be followed
     anchor.setAttribute('aria-expanded', 'false');
     if (anchor.isConnected) anchor.focus({ preventScroll: true });
+    g.setTimeout(() => g.cdashHome.tidy());  // later: the row may open something, with a step on top of this one
   }
 
   /* The second tap of two must not press what the first one uncovered. Once a click has closed what it was on, by a ×, beside
@@ -134,6 +136,7 @@
   veil.onclick = close;  // on click, not on press: the finger's click must not reach what is under it
   veil.onmousedown = e => e.preventDefault();  // a middle or right press would drop the focus to the body
   doc.addEventListener('keydown', key, true);
+  g.addEventListener('popstate', () => { if (!g.history.state?.menu) close(); });
   // a phone's keyboard folds as the menu takes the focus, and that resizes the window
   g.addEventListener('resize', () => { follow(); place(); });
   // A taller window shortens what can scroll, so a folding keyboard scrolls too: only a moved anchor counts.

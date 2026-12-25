@@ -358,11 +358,14 @@
   const steps = at => (at?.tab != null) + (at?.chat != null) + Boolean(at?.find);
   // The Terminal, the browser, a picture and some dialogs lie on top, each with an entry of its own.
   const covered = () => Object.keys(history.state || {}).some(k => !(k in here));
+  // The last of these steps is of something that has closed, and leads nowhere.
+  const dead = () => covered() && !deps.over(Object.keys(history.state).at(-1));
   let travelling = false;  // on the way back to an entry of ours: popstate says when it is there
   let held = null;         // what to open once nothing lies on top any more, and no typed text would be lost
 
   // Gives the history as many entries as parts are open, the last one saying all of them.
   function settle() {
+    if (covered() && !dead()) return;
     const by = steps(here) - steps(history.state) - covered();
     if (by < 0) { travelling = true; return history.go(by); }
     if (by > 1) history.pushState({ ...here, chat: null }, '');  // a project and a chat at once
@@ -388,15 +391,18 @@
   function arrived() {
     const back = travelling;
     travelling = false;
-    if (back && !held) return settle();
+    if (back && !held) { settle(); return endChat(); }
     const was = { ...here }, { tab = null, chat = null, find = false } = history.state || {};
     Object.assign(here, { tab, chat, find });
     show(was);
     if (held) go({});
-    else if (covered() && !deps.over()) settle();  // Forward opens nothing again: leave the step of what was closed
+    else if (dead()) settle();  // Forward opens nothing again
     endChat();
     follow();
   }
+
+  // For what lies on top and has closed by itself.
+  function tidy() { if (!travelling && dead()) settle(); }
 
   // The focused element went with a repaint or with what closed.
   const lost = () => [null, document.body].includes(document.activeElement);
@@ -765,5 +771,5 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, changed, started, go, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, about, end: endSession, menu: runningMenu };
+  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, about, end: endSession, menu: runningMenu };
 })(typeof globalThis === 'undefined' ? this : globalThis);

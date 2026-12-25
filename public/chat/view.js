@@ -487,7 +487,7 @@
     go.onclick = () => { if (!c.rewinding && sendFrame({ t: 'rewind', uuid: row.uuid, files: !!files?.checked })) { go.disabled = true; c.rewinding = go; } };
     bar.append(cancel, go);
     body.append(bar);
-    sheet.showModal();
+    c.opts.showSheet();
   }
 
   function grow() {
@@ -912,7 +912,7 @@
       else sec.append(el('p', 'chat-call-wait', 'Running…'));
       body.append(sec);
     }
-    $('#chat-sheet').showModal();
+    c.opts.showSheet();
   }
 
   // An edit as a diff: per file "path +A −D", then its lines as text.
