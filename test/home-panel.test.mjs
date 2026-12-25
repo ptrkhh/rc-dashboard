@@ -58,22 +58,24 @@ function open({ calm = false, state = { tab: null, chat: null, find: false } } =
     // Runs the listeners of the element and then of all it is in; there is no capture phase.
     fire(type, more = {}) {
       const path = []; for (let e = this; e; e = e.parent) path.push(e);
-      const e = { type, target: this, detail: 1, cancelable: true, timeStamp: now - NOW, prevented: false, stopped: false, composedPath: () => path, preventDefault() { e.prevented = true; }, stopPropagation() { e.stopped = true; }, ...more };
+      const e = { type, target: this, detail: 1, cancelable: true, timeStamp: now - NOW, prevented: false, stopped: false, composedPath: () => path, preventDefault() { assert.ok(e.cancelable, 'the browser logs an error for each that it does not let go'); e.prevented = true; }, stopPropagation() { e.stopped = true; }, ...more };
       for (const at of path) for (const f of at.on[type] || []) if (!e.stopped) f(e);
       return e;
     }
     focus() { active = this; doc.fire('focusin', { target: this }); }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
     // All of it, where nothing holds it at another height.
     get offsetHeight() { return this.style.height ? parseFloat(this.style.height) : $('#panel').classList.contains('on') || $('#panel').classList.contains('drag') ? FULL : 0; }
     getAnimations() { return []; }
     animate(frames, { duration }) { slides.push([...frames.map(f => parseFloat(f.height)), duration]); }
   }
   const doc = new El('html');
-  doc.insertAdjacentHTML('', `<body><div class="app">${header.replaceAll(/<!--[^]*?-->/g, '')}<dialog id="servers"></dialog><main id="home"></main></div></body>`);
+  doc.insertAdjacentHTML('', `<body><div class="app">${header.replaceAll(/<!--[^]*?-->/g, '')}<dialog id="servers"></dialog><main id="home"></main><section id="chat"><button id="chat-close"></button></section></div></body>`);
   const $ = s => doc.querySelectorAll(s)[0] ?? null, body = $('body');
-  Object.assign(doc, { querySelector: $, body });
+  let over = null;  // what lies on the name
+  Object.assign(doc, { querySelector: $, body, elementFromPoint: () => over ?? $('#server') });
   Object.defineProperty(doc, 'activeElement', { get: () => active && doc.contains(active) ? active : body });
-  const entries = [state], went = [], win = {}, seen = [], timers = [];
+  const entries = [state], went = [], shields = [], win = {}, seen = [], timers = [];
   const history = { get state() { return entries.at(-1); }, pushState(s) { entries.push(s); } };
   const back = () => { entries.pop(); for (const f of win.popstate) f(); };
   const context = {
@@ -81,15 +83,16 @@ function open({ calm = false, state = { tab: null, chat: null, find: false } } =
     addEventListener: (type, f) => (win[type] ||= []).push(f), MutationObserver: class { constructor(f) { seen.push(f); } observe() {} },
     Date: class extends Date { static now() { return now; } },
     // As home.js: goes back to where nothing lies on top, once.
-    cdashHome: { go: to => { went.push({ ...to }); } },
+    cdashHome: { go: to => { went.push({ ...to }); } }, cdashPopup: { shield: e => shields.push(e.type) },
   };
   for (const file of ['home/sessions.js', 'home/html.js', 'home/panel.js']) runInNewContext(read(file), context);
   const panel = $('#panel'), meters = () => $('#panel-usage').querySelectorAll('.p-meter');
   let finger;
   const touch = (type, on, y, more) => on.fire(type, { touches: type === 'touchend' ? [] : [{ clientY: y }], ...more });
   return {
-    P: context.cdashPanel, $, doc, panel, back, entries, went, win, meters,
-    isOpen: () => { assert.equal($('#server').getAttribute('aria-expanded'), String(panel.classList.contains('on'))); assert.equal(panel.inert, !panel.classList.contains('on')); return panel.classList.contains('on'); },
+    P: context.cdashPanel, $, doc, panel, back, entries, went, win, meters, shields,
+    turn: covered => { over = covered ? $('#chat') : null; for (const f of win.resize) f(); },
+    isOpen: () => { assert.equal($('#server').getAttribute('aria-expanded'), String(panel.classList.contains('on'))); assert.equal($('.p-fold').inert, !panel.classList.contains('on')); assert.equal(panel.inert, false, 'the veil still takes taps'); return panel.classList.contains('on'); },
     name: () => $('#title').text.trim(), focused: () => doc.activeElement,
     slides: () => slides.splice(0), pass: ms => { now += ms; }, timers: () => { for (const f of timers.splice(0)) f(); },
     dialog: (open, modal) => { const d = $('#servers'); if (open) d.attrs.open = ''; else delete d.attrs.open; d.modal = modal; for (const f of seen) f(); },
@@ -151,6 +154,11 @@ test('a reset is so far away, or on a day of this week, or on a date', () => {
   assert.deepEqual([DAY, 7 * DAY - MIN].map(reset), [day(DAY, { weekday: 'long' }), day(7 * DAY - MIN, { weekday: 'long' })]);
   assert.equal(reset(8 * DAY), day(8 * DAY, { month: 'short', day: 'numeric' }));
   assert.deepEqual([undefined, 0, -HOUR].map(reset), ['', '', ''], 'not known, or over');
+});
+test('100 % is only what has nothing left', () => {
+  const p = open(), pcts = (ramUsedKb, freeKb) => { p.P.stats({ ramUsedKb, ramTotalKb: 1000, disks: [{ mount: '/', freeKb, totalKb: 1000 }] }); return p.said()[0].slice(1).map(r => [r[1], r[3]]); };
+  assert.deepEqual(pcts(999, 1), [['99%', '99%'], ['99%', '99%']]);
+  assert.deepEqual(pcts(1000, 0), [['100%', '100%'], ['100%', '100%']]);
 });
 test('sizes read in the largest sensible unit', () => {
   const p = open(), GB = 1048576, free = g => { p.P.stats({ disks: [{ mount: '/', freeKb: g * GB, totalKb: 9999 * GB }] }); return p.said()[0][1][2]; }, n = x => x.toLocaleString();
@@ -235,6 +243,17 @@ test('Back, Escape, the veil and the current server close it, and the name has t
   const p = filled();
   assert.equal(p.doc.fire('keydown', { key: 'Escape' }).prevented, false, 'closed, Escape is not its business');
 });
+test('a tap that closes it keeps the place from the second one; a key and Back need not', () => {
+  const link = (p, i) => p.$('#panel-servers').querySelectorAll('a')[i];
+  for (const [on, times] of [[p => p.$('#panel-veil'), 1], [p => p.$('.p-grab'), 1], [p => link(p, 0), 1], [p => link(p, 1), 1], [p => p.meters()[0], 0], [p => p.$('#more'), 0]]) {
+    const p = filled();
+    p.P.open(); on(p).fire('click');
+    assert.equal(p.shields.length, times);
+  }
+  const p = filled();
+  p.P.open(); p.doc.fire('keydown', { key: 'Escape' }); p.back(); p.P.open(); p.back();
+  assert.equal(p.shields.length, 0);
+});
 test('another server is followed as a link, and the panel is closed when the page comes back to it', () => {
   const p = filled();
   p.P.open();
@@ -275,6 +294,16 @@ test('when nothing is left to show it closes', () => {
   assert.equal(p.isOpen(), false);
 });
 
+test('on a turned phone it closes when the chat lies over the title line, and the chat has the focus', () => {
+  const p = filled();
+  p.P.open(); p.turn(false);
+  assert.equal(p.isOpen(), true);
+  p.turn(true);
+  assert.deepEqual([p.isOpen(), p.went, p.focused() === p.$('#chat-close')], [false, [{}], true]);
+  p.turn(true);
+  assert.equal(p.went.length, 1);
+});
+
 /* ---------- Under a finger ---------- */
 test('from the title line it follows the finger, and opens past a quarter of the way', () => {
   const p = filled(), title = p.$('#title');
@@ -296,6 +325,46 @@ test('a flick opens it, and a finger that rested has no speed', () => {
   assert.equal(p.isOpen(), false);
   p.pull(title, 10, 30);
   assert.equal(p.isOpen(), true);
+});
+test('a pull takes the focus, so that nobody types behind the panel', () => {
+  const p = filled();
+  p.$('#search').focus();
+  p.pull(p.$('#title'), 6, 60, 110);
+  assert.deepEqual([p.isOpen(), p.focused() === p.$('#server')], [true, true]);
+});
+test('a finger whose end was lost is over when the next one comes', () => {
+  const p = filled(), title = p.$('#title');
+  p.touch('touchstart', title, 20); p.touch('touchmove', title, 26); p.touch('touchmove', title, 90);
+  p.touch('touchstart', p.$('.p-grab'), 300); p.touch('touchend', p.$('.p-grab'));
+  assert.deepEqual([p.isOpen(), p.height(), p.panel.classList.contains('drag')], [false, 0, false]);
+});
+test('moves that the browser no longer lets go are followed all the same', () => {
+  const p = filled(), title = p.$('#title');
+  p.touch('touchstart', title, 20);
+  for (const y of [26, 90, 200]) p.touch('touchmove', title, y, { cancelable: false });
+  assert.equal(p.height(), 174);
+  p.touch('touchend', title, 0, { cancelable: false });
+  assert.equal(p.isOpen(), true);
+});
+test('at its end a push up is taken from the browser at the first move, but not on a link', () => {
+  const p = filled(), meter = p.meters()[0], first = (on, by) => { p.touch('touchstart', on, 300); const { prevented } = p.touch('touchmove', on, 300 + by); p.touch('touchend', on); return prevented; };
+  p.P.open();
+  assert.deepEqual([first(meter, -2), first(meter, 2), first(p.$('#panel-servers').querySelectorAll('a')[1], -2)], [true, false, false]);
+  Object.assign(p.$('.p-in'), { scrollHeight: 500, clientHeight: 300 });
+  assert.equal(first(meter, -2), false, 'there is more to scroll');
+});
+test('the fade above the handle is there only while something is below', () => {
+  const p = filled(), fold = p.$('.p-fold'), inner = p.$('.p-in'), title = p.$('#title'), more = () => fold.classList.contains('more');
+  p.P.open();
+  assert.deepEqual([more(), fold.classList.contains('whole')], [false, true]);
+  Object.assign(inner, { scrollHeight: 500, clientHeight: 300 }); p.P.stats(stats());
+  assert.deepEqual([more(), fold.classList.contains('whole')], [true, false], 'an update made it longer');
+  inner.scrollTop = 200; inner.fire('scroll');
+  assert.equal(more(), false);
+  p.touch('touchstart', title, 300); p.touch('touchmove', title, 290); p.touch('touchmove', title, 250);
+  assert.equal(more(), true, 'pushed up, its end is behind the handle');
+  p.pass(200); p.touch('touchend', title);
+  assert.deepEqual([p.isOpen(), more()], [true, false]);
 });
 test('on a button of the title line it is a tap until the finger has moved 6 px down', () => {
   const p = filled(), button = p.$('#find-open');

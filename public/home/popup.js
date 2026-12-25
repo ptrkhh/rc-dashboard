@@ -1,6 +1,6 @@
 /* The small ⋯ menu, and the two taps before anything ends. Same IIFE shape as chat/store.js. */
 (function (g) {
-  const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4;
+  const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4, TWICE = 600, REACH = 48;  // a slow double tap is 500 ms, and its second finger is down for a moment
   const doc = g.document;
   const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil'), say = doc.getElementById('popup-say');
   let at = null, watch = null, y = 0;  // the anchor of the open menu, and the height it was placed at
@@ -81,6 +81,7 @@
     anchor.setAttribute('aria-haspopup', 'menu');
     anchor.setAttribute('aria-expanded', 'true');
     menu.hidden = veil.hidden = false;
+    veil.style.clipPath = '';
     menu.scrollTop = 0;
     place();
     (menu.querySelectorAll('[role=menuitem]')[0] || menu).focus({ preventScroll: true });
@@ -98,6 +99,17 @@
     if (anchor.isConnected) anchor.focus({ preventScroll: true });
   }
 
+  /* After a tap that closed something: the second tap of two must not press what that uncovered. Where it was the veil
+     takes the taps a little longer, unseen; everywhere else they count at once. */
+  let timer;
+  function shield({ clientX, clientY }) {
+    if (at) return;
+    veil.style.clipPath = `circle(${REACH}px at ${clientX}px ${clientY}px)`;
+    veil.hidden = false;
+    g.clearTimeout(timer);
+    timer = g.setTimeout(() => { veil.hidden = !at; }, TWICE);
+  }
+
   function key(e) {
     if (e.repeat && (e.key === held || at && (e.key === 'Enter' || e.key === ' '))) { e.preventDefault(); e.stopPropagation(); return; }
     if (!e.repeat) held = null;
@@ -112,8 +124,8 @@
     if (e.key === 'Escape') close(); else rows[to]?.focus();
   }
 
-  menu.onclick = place;  // the second step's words change the size
-  veil.onclick = () => close();  // on click, not on press: the finger's click must not reach what is under it
+  menu.onclick = e => { if (at) place(); else shield(e); };  // the second step's words change the size
+  veil.onclick = e => { if (at) { close(); shield(e); } };  // on click, not on press: the finger's click must not reach what is under it
   veil.onmousedown = e => e.preventDefault();  // a middle or right press would drop the focus to the body
   doc.addEventListener('keydown', key, true);
   // a phone's keyboard folds as the menu takes the focus, and that resizes the window
@@ -121,5 +133,5 @@
   // A taller window shortens what can scroll, so a folding keyboard scrolls too: only a moved anchor counts.
   doc.addEventListener('scroll', e => { if (at && e.target.contains(at) && Math.abs(at.getBoundingClientRect().top - y) >= 1) close(); }, true);
 
-  g.cdashPopup = { open, close, sure };
+  g.cdashPopup = { open, close, sure, shield };
 })(typeof globalThis === 'undefined' ? this : globalThis);

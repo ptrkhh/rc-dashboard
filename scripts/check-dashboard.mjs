@@ -1410,7 +1410,7 @@ async function drag(page, points, { go = true } = {}) {
   let timestamp = Date.now() / 1000;
   page.touches = (type, ...at) => cdp.send('Input.dispatchTouchEvent', { type, timestamp: timestamp += 0.016, touchPoints: at.map(([x, y], i) => ({ x, y, id: i + 1 })) });
   await page.touches('touchStart', points[0]);
-  for (const p of points.slice(1)) { await page.touches('touchMove', p); await page.evaluate(() => new Promise(requestAnimationFrame)); }
+  for (const p of points.slice(1)) await page.touches('touchMove', p);
   if (go) await page.touches('touchEnd');
 }
 const line = (x, from, to, step) => Array.from({ length: Math.floor(Math.abs(to - from) / step) + 1 }, (_, i) => [x, from + Math.sign(to - from) * step * i]);
@@ -1453,6 +1453,12 @@ async function pulls() {
   assert.equal(await isOpen(page), true, 'a tap on the name');
   await drag(page, line(195, TOP + full - 17, TOP + full - 17 - full * 0.6, 50)); await still2(page);
   assert.equal(await isOpen(page), false, 'by its handle');
+  // With the search open what is typed no longer goes there.
+  await found.tap(); await page.locator('#search').waitFor();
+  await drag(page, line(80, 28, 268, 40)); await still2(page);
+  assert.deepEqual([await isOpen(page), await focus(page)], [true, 'server'], 'a pull takes the focus from the search field');
+  await page.goBack(); await until(() => page.evaluate(() => 'panel' in history.state), false, 'closed'); await page.goBack();
+  await until(() => page.locator('#find').isVisible(), false, 'the search is closed'); await still2(page);
   // A second finger, and a turned phone.
   for (const [how, stop] of [['a second finger', () => page.touches('touchStart', [80, 88], [200, 400])], ['a turned phone', () => page.setViewportSize({ width: 844, height: 390 })], ['a cancelled touch', () => page.touches('touchCancel')]]) {
     await drag(page, line(80, 28, 88, 12), { go: false });
@@ -1497,6 +1503,9 @@ async function panelOpens(width, height) {
   // It scrolls to its end, and an update leaves it there.
   const inner = page.locator('.p-in'), [all, seen] = await inner.evaluate(e => [e.scrollHeight, e.clientHeight]);
   if (height < 700) assert.ok(all > seen, `all of it cannot fit into ${height} px`);
+  // The handle's fade says that there is more below, and only then.
+  const fades = () => page.evaluate(() => getComputedStyle(document.querySelector('.p-grab')).boxShadow !== 'none');
+  if (width < 720) assert.equal(await fades(), all > seen, 'a fade above the handle');
   await inner.evaluate(e => { e.scrollTop = 40; });
   await page.locator('#panel-servers a').nth(1).focus();
   const at = await inner.evaluate(e => e.scrollTop);
@@ -1504,8 +1513,13 @@ async function panelOpens(width, height) {
   assert.match(await page.locator('#panel-usage').innerText(), /97%/);
   assert.deepEqual([await inner.evaluate(e => e.scrollTop), await page.evaluate(() => document.activeElement.textContent.trim()), (await box(page, '.p-fold')).high], [at, 'Laptop', high], 'in place');
   await inner.evaluate(e => { e.scrollTop = e.scrollHeight; });
+  if (width < 720) await until(fades, false, 'none at the end');
   assert.ok(await page.locator('.p-meter').last().evaluate(e => { const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + 5, r.bottom - 4)); }), 'the last value can be scrolled into sight');
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `panel-${width}x${height}.png`) });
+  // Long labels stay whole, with the number on their first line.
+  await page.evaluate(d => window.cdashPanel.stats(d), { ...FULL, disks: [1, 2].map(n => ({ mount: `/mnt/backup-drive-${n}`, freeKb: 3e6, totalKb: 1e9 })), codexUsage: ['Session', 'Week'].map(short => ({ short: `Codex GPT-5.3-Codex-Spark ${short}`, long: short, pct: 95 })) });
+  const cut = await page.locator('.p-meter').evaluateAll(all => all.filter(e => { const [name, value] = e.children; return name.scrollWidth > name.clientWidth || Math.abs(name.getBoundingClientRect().top - value.getBoundingClientRect().top) > 1; }).map(e => e.textContent));
+  assert.deepEqual(cut, [], 'labels that are cut');
   // What opens from elsewhere closes it, and Back does not open it again.
   await page.evaluate(() => window.cdashOpenChat('storefront-checkout-v2'));
   await page.locator('#chat').waitFor();
@@ -1550,6 +1564,81 @@ async function panelKeys() {
   await page.locator('#panel-servers a').first().click();
   await until(() => page.evaluate(() => location.hash), '#local', 'the link is followed');
   assert.equal(await isOpen(page), false);
+}
+
+/* The second tap of two presses nothing that the first one uncovered. `ms` lie between them. */
+async function twoTaps(ms) {
+  const wide = await open(1280, { data: { ...DAYS.usual, stats: FULL } }), phone = await open(390, { data: { ...DAYS.usual, stats: { ...stats, claudeUsage: [] } } }), went = [];
+  await wide.clock.install(); await phone.clock.install();
+  const middle = async l => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  // By the page's own clock, so that a busy machine does not make them slower. What fades has gone by the second one.
+  const twice = async (page, [x, y]) => {
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
+    for (const clickCount of [1, 2]) {
+      if (page === phone) await page.touchscreen.tap(x, y); else { await page.mouse.move(x, y); await page.mouse.down({ clickCount }); await page.mouse.up({ clickCount }); }
+      if (clickCount === 1) { await still2(page); await page.clock.runFor(ms); }
+    }
+    await page.clock.resume();
+  };
+  const gone = page => page.locator('#popup-veil').waitFor({ state: 'hidden' });
+  // What a tap that went through has done since the last time, and all as it was again.
+  const quiet = async what => {
+    await Promise.all([gone(wide), gone(phone)]);
+    const open = await wide.locator('#chat').isVisible(), dialogs = await wide.locator('dialog[open]').count();
+    const did = [wide.sent.some(d => d.includes('stop')) && 'stopped', wide.posts.length + phone.posts.length && 'posted', tabs && 'opened a tab', !open && 'closed the chat', await phone.locator('#chat').isVisible() && 'opened a chat', dialogs && 'a dialog is open'].filter(Boolean);
+    if (did.length) went.push(`${what}: ${did.join(', ')}`);
+    wide.sent = []; wide.posts = []; phone.posts = []; tabs = 0;
+    if (!open) { await row(wide, 'storefront-checkout-v2').click(); await wide.locator('#chat').waitFor(); }
+  };
+  let tabs = 0;
+  phone.context().on('page', () => tabs++);
+  wide.sent = [];
+  await wide.exposeFunction('sent', d => wide.sent.push(d));
+  await wide.evaluate(() => { const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { window.sent(String(d)); return send?.call(this, d); }; });
+  await row(wide, 'storefront-checkout-v2').click();
+  await wide.locator('#chat-go', { hasText: 'Stop' }).waitFor();
+  const stop = await middle(wide.locator('#chat-go')), arrow = await middle(phone.locator('#home .h-item a[data-claude]').nth(4)), shut = await middle(wide.locator('#chat-close'));
+
+  await app(wide, 3); await app(phone, 2);
+  for (const [name, at] of [['Stop', stop], ['the ×', shut]]) { await wide.locator('#server').click(); await still2(wide); await twice(wide, at); await quiet(`the panel over ${name}`); }
+  await phone.locator('#server').tap(); await still2(phone);
+  assert.equal(await phone.evaluate(([x, y]) => document.elementFromPoint(x, y).id, arrow), 'panel-veil', 'the arrow is beside the panel');
+  await twice(phone, arrow); await quiet("the panel over a row's arrow");
+  await phone.emulateMedia({ reducedMotion: 'reduce' });
+  await phone.locator('#server').tap(); await twice(phone, arrow); await quiet('without motion');
+  await phone.emulateMedia({ reducedMotion: 'no-preference' });
+  await drag(phone, line(80, 28, 268, 40)); await still2(phone); await twice(phone, arrow); await quiet('after a pull');
+
+  // The ⋯ menus. One of a row that is unfolded, over its own Resume.
+  const menu = async page => { const old = item(page, 3); await old.locator('[data-past]').click(); await old.locator('.h-menu').click(); await page.locator('#popup').waitFor(); return old; };
+  await menu(wide); await twice(wide, stop); await quiet('the menu over Stop');
+  const old = await menu(phone), [x, y] = await middle(old.locator('.h-resume'));
+  await twice(phone, [x - 60, y]); await quiet('the menu over Resume');
+
+  // Beside a dialog.
+  for (const [what, button] of [['New session', '#new-fab'], ['the logs', '#logs-open']]) {
+    if (button === '#logs-open') await wide.locator('#more').click();
+    await wide.locator(button).click(); await wide.locator('dialog[open]').waitFor(); await still2(wide);
+    await twice(wide, stop); await quiet(`${what} over Stop`);
+  }
+  await wide.evaluate(() => window.cdashAttach.view('/icon.svg')); await wide.locator('#chat-viewer[open]').waitFor();
+  await twice(wide, stop); await quiet('an image over Stop');
+  assert.deepEqual(went, [], 'what the second tap did');
+}
+
+/* The phone is turned with the panel open beside a chat, which then covers all: the panel goes, and its step too. */
+async function turned() {
+  const page = await open(844, { height: 390, data: { ...DAYS.usual, stats: FULL } });
+  await app(page, 3);
+  await row(page, 'storefront-checkout-v2').click(); await page.locator('#chat').waitFor();
+  await page.locator('#server').click(); await still2(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await until(() => isOpen(page), false, 'under the chat it closes');
+  await until(() => page.evaluate(() => 'panel' in history.state), false, 'with its step');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest('#chat'))), true, 'the focus is in the chat');
+  await page.goBack();
+  await shut(page, 'the first Back');
 }
 
 /* What stands in the title line never lies on each other. */
@@ -1626,6 +1715,8 @@ const checks = [
   ['the panel follows a finger on the title line', pulls],
   ...[[320, 480], [390, 844], [720, 900], [844, 390], [1280, 900]].map(([w, h]) => [`the panel opens by its name and closes at ${w} × ${h} px`, () => panelOpens(w, h)]),
   ['the panel with the keyboard, the ⋯ menu and beside a chat', panelKeys],
+  ['a phone turned with the panel open beside a chat', turned],
+  ...[80, 250, 450].map(ms => [`a second tap after ${ms} ms presses nothing below`, () => twoTaps(ms)]),
   ...[320, 390, 720, 1280].map(width => [`the title line has room for all in it at ${width} px`, () => titleLine(width)]),
 ];
 const passed = await Promise.all(checks.map(async ([name, check]) => {

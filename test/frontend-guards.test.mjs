@@ -1265,7 +1265,7 @@ test('a rename writes to the store it was opened for, and the lists are asked fo
   const code = src.slice(src.indexOf("const renameDlg = $('#rename');"), src.indexOf('/* ---------- Folder picker'));
   const nodes = {}, calls = [];
   const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
-  const context = { $, ICONS: {}, toast: text => calls.push(text), api: async (path, body) => { calls.push([path, { ...body }]); }, cdashHome: { changed: sid => calls.push(['changed', sid]) } };
+  const context = { $, ICONS: {}, closeBeside() {}, toast: text => calls.push(text), api: async (path, body) => { calls.push([path, { ...body }]); }, cdashHome: { changed: sid => calls.push(['changed', sid]) } };
   runInNewContext(`${code}; this.open = openRename;`, context);
   context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
   assert.deepEqual([nodes['#rename-name'].value, nodes['#rename'].open], ['Old', true]);

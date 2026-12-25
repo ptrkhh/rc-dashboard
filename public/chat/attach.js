@@ -184,7 +184,7 @@
     // Every way out (Escape, a click, back) ends in one history entry less, so
     // Android back closes the image and not the chat.
     const d = $('#chat-viewer');
-    d.addEventListener('click', () => d.close());
+    d.addEventListener('click', e => { d.close(); g.cdashPopup.shield(e); });
     d.addEventListener('close', () => {
       $('#chat-viewer-img').removeAttribute('src');
       if (history.state?.viewer) history.back();

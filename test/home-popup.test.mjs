@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 // Just enough DOM for the menu: a tree, attributes, focus, and a box for what has to be placed.
 let active = null, watch = null;
+const TAP = { clientX: 30, clientY: 40 };
 class El {
   constructor(tag) { Object.assign(this, { tagName: tag.toUpperCase(), children: [], attrs: {}, hidden: false, rect: { left: 0, top: 0, right: 0, bottom: 0 }, offsetWidth: 0, offsetHeight: 0, isConnected: true, textContent: '' }); }
   set innerHTML(_) { throw new Error('labels go in as text'); }
@@ -18,7 +19,7 @@ class El {
   getBoundingClientRect() { return this.rect; }
   getClientRects() { return this.isConnected && !this.hidden ? [this.rect] : []; }
   focus() { if (active !== this) { const old = active; active = this; old?.onblur?.(); } }
-  click() { this.onclick?.(); ids.popup.onclick?.(); }
+  click() { this.onclick?.(TAP); ids.popup.onclick?.(TAP); }
 }
 const ids = { popup: new El('div'), 'popup-veil': new El('div'), 'popup-say': new El('div') };
 ids.popup.hidden = ids['popup-veil'].hidden = true;
@@ -95,7 +96,7 @@ test('arrows, Home and End move over the items but not the note or the line', ()
 
 test('Escape, the veil, Tab and a second tap on the anchor close it, and focus goes back', () => {
   const a = anchor();
-  for (const shut of [() => assert.ok(press('Escape').stopped, 'Escape goes no further'), () => veil.onclick(), () => assert.ok(!press('Tab').prevented), () => open(a, [{ label: 'x' }])]) {
+  for (const shut of [() => assert.ok(press('Escape').stopped, 'Escape goes no further'), () => veil.onclick(TAP), () => assert.ok(!press('Tab').prevented), () => open(a, [{ label: 'x' }])]) {
     open(a, [{ label: 'x' }]);
     assert.equal(menu.hidden, false);
     assert.equal(veil.hidden, false, 'the veil takes the touch outside');
@@ -103,6 +104,7 @@ test('Escape, the veil, Tab and a second tap on the anchor close it, and focus g
     assert.equal(a.attrs['aria-haspopup'], 'menu');
     shut();
     assert.equal(menu.hidden, true);
+    advance(600);
     assert.equal(veil.hidden, true);
     assert.equal(a.attrs['aria-expanded'], 'false');
     assert.equal(active, a);
@@ -173,6 +175,25 @@ test('a held key does its thing once: no reopening, and Escape goes no further',
   }
 });
 
+test('where a tap has closed the menu the veil takes the second one, for a moment and nowhere else', () => {
+  const spot = 'circle(48px at 30px 40px)', a = anchor(), shown = () => !veil.hidden && veil.style.clipPath;
+  open(a, [{ label: 'x' }]);
+  assert.equal(shown(), '', 'under the open menu it is everywhere');
+  veil.onclick(TAP);
+  assert.equal(shown(), spot);
+  advance(500); veil.onclick(TAP);
+  assert.equal(menu.hidden, true);
+  advance(100);
+  assert.equal(shown(), false);
+  open(a, [{ label: 'x' }]); rows()[0].click();
+  assert.equal(shown(), spot, 'or one of its rows');
+  open(a, [{ label: 'x' }]);
+  assert.equal(shown(), '', 'opened again it is whole');
+  advance(600);
+  assert.equal(shown(), '', 'and stays');
+  press('Escape');
+  assert.equal(veil.hidden, true, 'a key presses nothing');
+});
 test('a press on the veil keeps the focus, a middle click on a link runs', () => {
   let runs = 0, kept = false;
   open(anchor(), [{ label: 'l', href: 'https://example.test/s', run: () => runs++ }]);

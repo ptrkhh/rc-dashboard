@@ -1460,12 +1460,22 @@ window.cdashOpenChat = noteOpen;
   if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
 
-/* ---------- Dialogs with a step in the history ----------
-   Back closes them, as it does the Terminal, and not what is under them. Returns what opens the dialog. */
-function stepped(dlg, key) {
+/* ---------- Dialogs that a tap beside them closes ---------- */
+let besideAt = -Infinity; // the last such tap: the second of two does not close the dialog under that one too
+function closeBeside(dlg) {
   let down; // where the press began: text selected past the edge of a field also ends in a click out there
   dlg.addEventListener('pointerdown', e => { down = e.target; });
-  dlg.addEventListener('click', e => { if (e.target === dlg && down === dlg && e.detail < 2) dlg.close(); }); // backdrop, but not the second click of the two that opened it
+  dlg.addEventListener('click', e => {
+    if (e.target !== dlg || down !== dlg || e.detail > 1 || e.timeStamp - besideAt < 600) return; // nor the second click of the two that opened it
+    besideAt = e.timeStamp;
+    dlg.close();
+    cdashPopup.shield(e);
+  });
+}
+
+/* With a step in the history: Back closes them, as it does the Terminal, and not what is under them. Returns what opens the dialog. */
+function stepped(dlg, key) {
+  closeBeside(dlg);
   dlg.addEventListener('close', () => { if (history.state?.[key]) history.back(); });
   addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); });
   return () => { dlg.showModal(); history.pushState({ ...history.state, [key]: true }, ''); };
@@ -1554,7 +1564,7 @@ function openRename(session) {
 }
 $('#rename-close').innerHTML = ICONS.x;
 $('#rename-close').onclick = $('#rename-cancel').onclick = () => renameDlg.close();
-renameDlg.addEventListener('click', e => { if (e.target === renameDlg) renameDlg.close(); }); // backdrop
+closeBeside(renameDlg);
 $('#rename-form').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#rename-name').value.trim();

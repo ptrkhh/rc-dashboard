@@ -84,7 +84,7 @@
 #title, .topbar-actions, #panel-veil, .p-grab { touch-action: none; }
 #panel-veil {
   position: fixed; inset: var(--line) 0 0; z-index: 1; background: rgba(10, 9, 8, 0.5); opacity: 0; visibility: hidden;
-  transition: opacity 240ms, visibility 0s 240ms;  /* the second tap of two still lands on it */
+  transition: opacity 240ms, visibility 0s 240ms;
 }
 #panel:is(.on, .drag) > #panel-veil { visibility: visible; transition-delay: 0s; }
 #panel.on > #panel-veil { opacity: 1; }
@@ -93,10 +93,12 @@
 .p-fold { position: fixed; inset: var(--line) 0 auto; z-index: 1; overflow: hidden; background: var(--surface); border-radius: 0 0 26px 26px; }
 #panel:not(.on, .drag) > .p-fold { height: 0; visibility: hidden; }
 .p-in {
-  max-height: calc(100dvh - var(--line) - 60px); margin-bottom: 36px; overflow: hidden auto; overscroll-behavior: contain;
+  max-height: calc(100dvh - var(--line) - 60px); margin-bottom: 36px; overflow: hidden auto; overscroll-behavior: none;
   padding: 0 max(10px, env(safe-area-inset-right)) 12px max(10px, env(safe-area-inset-left));
 }
-.p-grab { position: absolute; inset: auto 0 0; display: grid; place-items: center; width: 100%; height: 44px; padding: 0; background: var(--surface); border: 0; box-shadow: 0 -4px 8px var(--surface); cursor: pointer; }
+.whole > .p-in { touch-action: none; }  /* nothing to scroll: every push is ours */
+.p-grab { position: absolute; inset: auto 0 0; display: grid; place-items: center; width: 100%; height: 44px; padding: 0; background: var(--surface); border: 0; cursor: pointer; }
+.more > .p-grab { box-shadow: 0 -4px 8px var(--surface); }  /* a fade, while there is something below */
 .p-grab::before { content: ""; width: 38px; height: 5px; border-radius: 3px; background: var(--text-faint); opacity: 0.6; }
 #panel h2 { padding: 14px 12px 6px; font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; }
 #panel a {
@@ -110,7 +112,8 @@
 #panel :is(a, .p-grab):focus-visible { outline-offset: -2px; }
 .p-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 22px; padding: 0 12px; }
 .p-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 4px 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
-.p-meter b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+.p-meter span { overflow-wrap: anywhere; }
+.p-meter b { font-weight: 560; }
 .p-meter i { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .p-meter u { display: block; height: 100%; border-radius: 2px; background: var(--text-muted); }
 .p-meter.bad u { background: var(--danger); }

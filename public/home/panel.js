@@ -20,7 +20,7 @@
     if (min < 1440) return `Resets in ${[[Math.floor(min / 60), 'h'], [min % 60, 'm']].filter(([n]) => n).map(([n, unit]) => n + unit).join(' ')}`;
     return `Resets ${at.toLocaleDateString([], min < 10080 ? { weekday: 'long' } : { month: 'short', day: 'numeric' })}`;
   }
-  const share = (part, all) => Math.round(part / all * 100);
+  const share = (part, all) => Math.min(Math.round(part / all * 100), part < all ? 99 : 100);  // full only when nothing is left
   const limits = (list, tool) => (list || []).map(u => ({ name: u.short.replace(`${tool} `, ''), pct: u.pct, note: reset(u.resetsAt), title: u.long }));
   function hardware({ cpuPct, ramUsedKb, ramTotalKb, disks = [], battery }) {
     const list = [], [used, unit] = size(ramUsedKb), [total, of] = size(ramTotalKb);
@@ -61,7 +61,7 @@
     rows(usage, groups.length, '<section><h2></h2><div class="p-meters"></div></section>').forEach((s, i) => {
       const [head, list] = groups[i];
       s.firstElementChild.textContent = head;
-      rows(s.lastElementChild, list.length, '<div class="p-meter"><b></b> <span></span> <i aria-hidden="true"><u></u></i> <small></small></div>').forEach((e, i) => {
+      rows(s.lastElementChild, list.length, '<div class="p-meter"><span></span> <b></b> <i aria-hidden="true"><u></u></i> <small></small></div>').forEach((e, i) => {
         const { name, pct, note = '', title = '', bad = pct >= 90 } = list[i], [label, value, bar, below] = e.children;
         label.textContent = name; value.textContent = `${pct}%`; below.textContent = note;
         bar.firstElementChild.style.width = `${pct}%`;
@@ -69,6 +69,7 @@
         e.classList.toggle('bad', bad);
       });
     });
+    edge();
     if (drag && !drag.on.isConnected) drop();  // nothing more is heard of a finger whose element is gone
     if (name.hidden) close();
   }
@@ -89,12 +90,15 @@
   function turn(on, from = halt()) {
     const at = document.activeElement, had = !at || at === document.body || panel.contains(at);
     panel.classList.toggle('on', on);
-    panel.inert = !on;
+    fold.inert = !on;  // and not the veil: that still takes taps while it fades
     name.setAttribute('aria-expanded', String(on));
     slide(from);
-    if (on || !had) return;
+    edge();
+    if (at !== name && (on || had)) give(name);  // open, nobody types into a field behind it any more
+  }
+  function give(button) {
     $('.app').classList.add('no-ring');  // on a touch screen, until a key is pressed: home.js
-    name.focus({ preventScroll: true });
+    button.focus({ preventScroll: true });
   }
   function open(from) {
     if (isOpen() || name.hidden) return;
@@ -116,7 +120,8 @@
     if (a.hasAttribute('aria-current')) { e.preventDefault(); close(); }
     else turn(false);  // the link is followed; going back would stop that
   });
-  $('.p-grab').addEventListener('click', () => close());
+  for (const e of [veil, $('.p-grab')]) e.addEventListener('click', () => close());
+  panel.addEventListener('click', e => { if (!isOpen()) g.cdashPopup.shield(e); });
   document.addEventListener('click', e => { if (isOpen() && !e.composedPath().some(n => n === fold || n === name)) close(); });
   // What gets the focus may be opening: its step is there a moment later.
   document.addEventListener('focusin', () => setTimeout(() => {
@@ -131,12 +136,21 @@
   addEventListener('popstate', () => { if (isOpen() && !history.state?.panel) turn(false); });
 
   /* ---------- Under a finger ---------- */
+  const below = () => inner.scrollTop + inner.clientHeight < inner.scrollHeight - 1;
+  // Whether something is hidden behind the handle, and whether there is anything to scroll at all: home.css.
+  function edge() {
+    fold.classList.toggle('more', drag?.height < drag?.full || below());
+    fold.classList.toggle('whole', inner.scrollHeight <= inner.clientHeight);
+  }
+  inner.addEventListener('scroll', edge, { passive: true });
+
   let drag = null;  // { on: what it went down on, y, last, speed, at: when it moved last } and, once it is a drag: { from, full, height }
 
   // Where it goes when the finger lets go: with a flick that way, else to the end it has left a quarter of the way behind.
   const settle = ({ open, share, speed }) => Math.abs(speed) > 3 ? speed > 0 : share > (open ? 0.75 : 0.25);
 
   function start(e) {
+    if (drag) drop();  // the end of the last one was lost
     if (e.touches.length > 1 || name.hidden || !$('#more-menu').hidden) return;
     drag = { on: e.target, y: e.touches[0].clientY };
   }
@@ -145,18 +159,22 @@
     if (e.touches.length > 1) return drop();
     const y = e.touches[0].clientY, by = y - drag.y;
     if (!drag.full) {
+      const scrolls = inner.contains(drag.on), ours = isOpen() ? by < 0 && !(scrolls && below()) : by > 0;
+      // Safari decides at the first move whether it scrolls. On a link a tap that trembles has to stay one.
+      if (ours && scrolls && !drag.on.closest('a')) prevent(e);
       if (Math.abs(by) < 6) return;
-      const more = inner.contains(drag.on) && inner.scrollTop + inner.clientHeight < inner.scrollHeight - 1;
-      if (isOpen() ? by > 0 || more : by < 0) { drag = null; return; }  // nowhere to go, or the browser scrolls
+      if (!ours) { drag = null; return; }  // nowhere to go, or the browser scrolls
       const from = halt();
       panel.classList.add('drag');
       Object.assign(drag, { y, last: y, from, full: fold.offsetHeight });
     }
-    e.preventDefault();
+    prevent(e);
     Object.assign(drag, { height: Math.min(drag.full, Math.max(0, drag.from + y - drag.y)), speed: y - drag.last, last: y, at: e.timeStamp });
     fold.style.height = `${drag.height}px`;
     veil.style.opacity = drag.height / drag.full;
+    edge();
   }
+  const prevent = e => { if (e.cancelable) e.preventDefault(); };
   // However it ends, the panel is open or closed.
   function drop(speed = 0) {
     const { full, height } = drag, was = isOpen();
@@ -165,11 +183,11 @@
     panel.classList.remove('drag');
     fold.style.height = veil.style.opacity = '';
     const on = settle({ open: was, share: height / full, speed });
-    if (on === was) slide(height); else on ? open(height) : close(height);
+    if (on === was) { slide(height); edge(); } else on ? open(height) : close(height);
   }
   function end(e) {
     if (!drag) return;
-    if (drag.full) e.preventDefault();  // no click on what is under the finger
+    if (drag.full) prevent(e);  // no click on what is under the finger
     drop(e.timeStamp - drag.at > 100 ? 0 : drag.speed);
   }
   for (const e of [$('#title'), $('.topbar-actions'), fold]) {
@@ -179,10 +197,18 @@
     e.addEventListener('touchcancel', () => drag && drop());
   }
   document.addEventListener('touchstart', e => e.touches.length > 1 && drag && drop(), { passive: true });
-  addEventListener('resize', () => drag && drop());
+  addEventListener('resize', () => {
+    if (drag) drop();
+    edge();
+    // On a turned phone the chat may lie over the title line now: nobody could close it there.
+    const { left, top, width, height } = name.getBoundingClientRect(), chat = $('#chat');
+    if (!isOpen() || !chat.contains(document.elementFromPoint(left + width / 2, top + height / 2))) return;
+    close();
+    give($('#chat-close'));
+  });
 
   new MutationObserver(paint).observe(dialog, { attributes: true, attributeFilter: ['open'] });
-  panel.inert = true;
+  fold.inert = true;
   paint();
 
   g.cdashPanel = {
