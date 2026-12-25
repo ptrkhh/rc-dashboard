@@ -1,5 +1,5 @@
 use super::ctx::Ctx;
-use super::fsio::read_if;
+use super::fsio::read_lossy;
 use super::projects::PastRef;
 use super::search::{claude_hit, other_hit};
 use super::sessions::{claude_name, collect_sessions, transcript_file, Resumable, RESUMABLE_MAX};
@@ -41,7 +41,7 @@ pub struct Found {
 pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
     let &Want { limit, query, dir, before, page } = want;
     let running_sids = ctx.running_sids.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|(_, sids)| sids).unwrap_or_default();
-    let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
+    let hist = read_lossy(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
     let pins = super::pins::read_pins(ctx).await.unwrap_or_else(|e| {
         ctx.host.log.push(format!("Could not read pinned conversations: {e}"));
         Default::default()
@@ -70,8 +70,8 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
     let mut ordinary = 0;
     let mut candidates = 0;
     // Scan three candidates per entry wanted, so ghosts (history without a
-    // transcript) and abandoned starts do not starve the list. A page has no
-    // such budget: it would end with sessions left.
+    // transcript) and abandoned starts do not starve the list. A page and a search
+    // have no such budget: they would end with sessions left.
     // shortcut: a page that passes hundreds of short sessions empties the 200-entry transcript cache and the next list parses its own again, count replies outside that cache if it shows.
     for g in groups {
         let pinned = pins.contains(&g.sid);
@@ -79,11 +79,10 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
         if let Some(q) = query {
             if hidden(&g.sid) { continue; }
             hit = claude_hit(ctx, q, &g).await;
-            // A search spends no budget on what does not match.
             if hit.is_none() && !pinned { continue; }
         }
         if !pinned {
-            if ordinary >= limit || (!page && candidates >= limit.saturating_mul(3)) { continue; }
+            if ordinary >= limit || (!page && query.is_none() && candidates >= limit.saturating_mul(3)) { continue; }
             candidates += 1;
         }
         if hidden(&g.sid) {
@@ -263,6 +262,18 @@ mod tests {
             let (at, sids) = ctx.running_sids.lock().unwrap().clone().unwrap();
             assert_eq!((at == then, sids), (age == 0, HashSet::from([running.to_string()])), "a set {age} s old");
         }
+    }
+
+    #[tokio::test]
+    async fn a_byte_in_the_history_that_is_no_text_hides_no_session() {
+        const SID: &str = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        let d = tempdir("past-bytes");
+        let hist = [seed(&d, SID, "/proj", 100, 3).as_bytes(), b"{\"display\":\"\xff\"}\n"].concat();
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let ctx = quiet(d, "");
+        assert_eq!(page(&ctx, Some("/proj"), None).await.sessions.len(), 1);
+        assert_eq!(collect_sessions(&ctx, 20, None).await.projects.len(), 1);
+        crate::collect::spawn::resume_session(&ctx, SID, None, None, None).await.expect("its folder is known");
     }
 
     #[tokio::test]

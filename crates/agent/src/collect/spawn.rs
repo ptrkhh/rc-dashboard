@@ -1,5 +1,5 @@
 use super::ctx::{Ctx, Meta, Resumed};
-use super::fsio::{read_if, write_atomic};
+use super::fsio::{read_if, read_lossy, write_atomic};
 use super::lookup::{rc_link_for, session_file_for};
 use super::sessions::collect_sessions;
 use super::validate::{
@@ -424,7 +424,7 @@ async fn start_resumed(
     variant: Option<&str>,
 ) -> Result<String, Refused> {
     if sid.starts_with("ses_") { return super::opencode::resume(ctx, sid, model, variant).await; }
-    let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
+    let hist = read_lossy(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
     let cwd = group_history(&hist).into_iter().find(|g| g.sid == sid).and_then(|g| g.cwd).filter(|c| !c.is_empty());
     // Codex only for what Claude does not know: where Codex cannot be read, Claude's sessions still resume.
     if cwd.is_none() {

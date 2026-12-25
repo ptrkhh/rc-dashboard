@@ -11,6 +11,12 @@ pub async fn read_if(file: &Path) -> Option<String> {
     tokio::fs::read_to_string(file).await.ok()
 }
 
+/// `read_if` for a file of lines, where bytes that are no text cost at most their own line.
+pub async fn read_lossy(file: &Path) -> Option<String> {
+    let bytes = tokio::fs::read(file).await.ok()?;
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
 /// Read at most the last `max` bytes of a file. A cut mid-character yields
 /// U+FFFD, exactly as Node's `buf.toString('utf8')` did.
 pub async fn read_tail(file: &Path, max: u64) -> Option<String> {

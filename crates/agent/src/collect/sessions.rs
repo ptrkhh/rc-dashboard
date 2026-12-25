@@ -1389,6 +1389,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_search_finds_what_lies_behind_many_short_sessions() {
+        let d = tempdir("search-short");
+        let mut hist = String::new();
+        for i in 0..70 { hist.push_str(&seed(&d, &format!("short{i}"), "/p", 1000 + i, 1)); }
+        for i in 0..30 { hist.push_str(&seed(&d, &format!("long{i}"), "/p", i, 3)); }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        assert_eq!(found(&ctx_for(d), Some("thing")).await["resumable"].as_array().unwrap().len(), 20, "a full page: there is more");
+    }
+
+    #[tokio::test]
     async fn a_search_matches_pasted_text() {
         let d = tempdir("search-paste");
         std::fs::create_dir_all(d.join("paste-cache")).unwrap();
