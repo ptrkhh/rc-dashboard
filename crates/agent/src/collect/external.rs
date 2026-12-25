@@ -163,7 +163,7 @@ pub async fn external_sessions(
             continue;
         };
         // Headless claude processes of our own: `sdk-cli` is filtered below as well.
-        if pane_pids.contains(&pid) || !alive.contains(&pid) || ctx.own_pids.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid) {
+        if pane_pids.contains(&pid) || !alive.contains(&pid) || ctx.own_pids.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid) || ctx.is_ending(pid) {
             continue;
         }
         let Some(sess) = session_file_for(&ctx.claude_dir, pid).await else { continue };

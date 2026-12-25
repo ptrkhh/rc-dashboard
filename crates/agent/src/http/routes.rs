@@ -546,7 +546,7 @@ pub async fn post_purge(
     State(ctx): State<Arc<Ctx>>,
     Json(body): Json<SidBody>,
 ) -> Result<Response, ApiError> {
-    purge_session(&ctx, &body.sid)?;
+    purge_session(&ctx, &body.sid).await?;
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1206,35 +1206,29 @@ mod tests {
 
     #[tokio::test]
     async fn purge_guards_the_sid_and_then_hides_it() {
-        let b = serve(cfg_for(tempdir("purge"))).await.unwrap();
-        let url = format!("http://{}/api/purge", b.addr);
-
-        let (status, _) = http_post(&url, "{\"sid\":\"../../etc/passwd\"}").await;
-        assert_eq!(status, 400);
-
+        use super::*;
+        // The handler itself: a served agent would ask this machine's tmux and Codex what runs.
+        let ctx = crate::collect::sessions::tests::quiet(tempdir("purge"), "");
+        let purge = |sid: &str| post_purge(State(Arc::clone(&ctx)), Json(SidBody { sid: sid.into() }));
+        assert_eq!(purge("../../etc/passwd").await.unwrap_err().status, StatusCode::BAD_REQUEST);
         let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
-        let (status, body) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
-        assert_eq!(status, 200);
-        assert_eq!(body, "{\"ok\":true}");
-        assert!(b.ctx.purged.lock().unwrap().contains(sid));
+        assert_eq!(purge(sid).await.ok().unwrap().status(), StatusCode::OK);
+        assert!(ctx.purged.lock().unwrap().contains(sid));
     }
 
     #[tokio::test]
     async fn delete_guards_the_sid_and_removes_the_files() {
+        use super::*;
         let dir = tempdir("delete");
         let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
         let file = dir.join("projects/-p").join(format!("{sid}.jsonl"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
-        let b = serve(cfg_for(dir)).await.unwrap();
-        let url = format!("http://{}/api/delete", b.addr);
-
-        let (status, _) = http_post(&url, "{\"sid\":\"../../etc/passwd\"}").await;
-        assert_eq!(status, 400);
+        let ctx = crate::collect::sessions::tests::quiet(dir, "");
+        let delete = |sid: &str| post_delete(State(Arc::clone(&ctx)), Json(SidBody { sid: sid.into() }));
+        assert_eq!(delete("../../etc/passwd").await.unwrap_err().status, StatusCode::BAD_REQUEST);
         assert!(file.exists());
-
-        let (status, body) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
-        assert_eq!((status, body.as_str()), (200, "{\"ok\":true}"));
+        assert_eq!(delete(sid).await.ok().unwrap().status(), StatusCode::OK);
         assert!(!file.exists());
     }
 
