@@ -183,8 +183,15 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && c && !c.ws && !c.done) { clearTimeout(c.retryTimer); connect(); }
     });
-    addEventListener('online', () => { if (c && !c.ws && !c.done) { clearTimeout(c.retryTimer); connect(); } });
-    addEventListener('offline', () => { if (c) { c.link = 'Offline'; schedule(); } });
+    // A socket that died with the network can look open for minutes, so it is dialled anew. Also when the browser goes offline: an agent on this device answers all the same.
+    for (const type of ['online', 'offline']) addEventListener(type, () => {
+      if (!c || c.done) return;
+      const { ws } = c;
+      if (ws) { dropped(c); ws.close(); }
+      clearTimeout(c.retryTimer);
+      away(c);
+      connect();
+    });
   }
 
   function open(opts) {
@@ -258,7 +265,7 @@
       + (s.epoch ? '&after=' + s.head + '&epoch=' + encodeURIComponent(s.epoch) : '');
     let url;
     try { url = await x.opts.wsUrl(q); }
-    catch { if (c === x) retry(x); return; }
+    catch { if (c === x && !x.ws) retry(x); return; }
     if (c !== x || x.ws) return; // closed, or another attempt won, while resolving the URL
     x.base = httpBase(url);
     const ws = new WebSocket(url);
@@ -273,8 +280,7 @@
       if (f.t === 'uploaded') { x.uploads.onFrame(f); return; }
       if (f.t === 'rewound') { rewound(f); return; }
       if (f.t === 'aside') { cdashSheets.onFrame(x, f); return; }
-      x.link = '';  // also after an `offline` that did not end this socket: an agent on this device
-      if (f.t === 'hello') { x.attempt = 0; ws.send(JSON.stringify({ t: 'focus', on: focusNow() })); }
+      if (f.t === 'hello') { x.attempt = 0; x.link = ''; ws.send(JSON.stringify({ t: 'focus', on: focusNow() })); }
       if (f.t === 'page') { x.paging = false; x.paged = true; }
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
@@ -285,17 +291,23 @@
     };
     ws.onclose = e => {
       if (c !== x || x.ws !== ws) return; // the UI closed it, or a newer socket replaced it
-      x.ws = null;
-      x.paging = false;
-      x.uploads.lost();
-      if (x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }  // the reply went with the socket
-      cdashSheets.lost(x);
-      cdashMenu.lost();
+      dropped(x);
       if (e.code === 4000) { x.done = true; Object.assign(x.state, { ended: true, asks: [] }); x.link = ''; schedule(); return; }
       if (e.code === 4002) { connect(); return; } // fell behind: catch up from the last position now
       if (!opened) x.opts.api?.('/api/hostinfo')?.catch(() => {}); // a refused upgrade says only 1006: ask over fetch, which 401s into a reload
       retry(x);
     };
+  }
+
+  // What waited for the socket's answer will not get it.
+  function dropped(x) {
+    x.ws = null;
+    x.paging = false;
+    x.uploads.lost();
+    if (x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }
+    cdashSheets.lost(x);
+    cdashMenu.lost();
+    cdashCards.lost();
   }
 
   // Older history is wanted at the top, or whenever the list is too short to scroll.
@@ -404,9 +416,12 @@
     input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + 'px';
   }
 
-  function retry(x) {
+  function away(x) {
     x.link = navigator.onLine === false ? 'Offline' : 'Reconnecting…';
     schedule();
+  }
+  function retry(x) {
+    away(x);
     x.retryTimer = setTimeout(() => { if (c === x && !x.ws) connect(); }, RETRY[Math.min(x.attempt++, RETRY.length - 1)]);
   }
 

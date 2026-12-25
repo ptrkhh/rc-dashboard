@@ -14,12 +14,12 @@ const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.in
 
 function dashboard(session = {}, overrides = {}) {
   let now = 0, id = 0, calls = 0, chat = false, error;
-  const timers = new Map(), every = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [], began = Date.UTC(2026, 11, 24);
+  const timers = new Map(), every = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [], body = new Set(), began = Date.UTC(2026, 11, 24);
   let off = 0; // how far the device's clock was set
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
     cdashBackoff: globalThis.cdashBackoff, cdashSessions: globalThis.cdashSessions, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web',
-    document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
+    document: { hidden: false, body: { classList: { toggle: (c, on) => { body[on ? 'add' : 'delete'](c); } } }, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
     $: selector => nodes[selector] ||= {},
@@ -47,6 +47,8 @@ function dashboard(session = {}, overrides = {}) {
   return {
     context, running, rendered, listeners, nodes, sockets, timers, calls: () => calls,
     label: () => nodes['#health-label'].textContent,
+    // What the list and its marks go by: whether the times stand still, and whether the page says so.
+    stands: () => [runInContext('stale()', context), body.has('gone')],
     set: ms => { off += ms; },
     fail: () => { error = Error('offline'); },
     recover: () => { error = null; },
@@ -142,7 +144,7 @@ test('the title line says how old the list is while the agent is gone, and only 
   d.fail();
   d.listeners.offline();
   await new Promise(setImmediate);
-  assert.deepEqual([d.label(), d.nodes['.health'].title, dot()], ['Updated just now', 'Updated just now', 'dot bad gone'], 'the browser says that it is offline, and the page asks at once');
+  assert.deepEqual([d.label(), d.nodes['.health'].title, dot()], ['Updated just now', 'Updated just now', 'dot bad'], 'the browser says that it is offline, and the page asks at once');
   // From here no request is answered at all, so nothing but the clock can change it.
   d.context.api = () => new Promise(() => {});
   await d.advance(3 * 60000 + 20000);
@@ -153,7 +155,48 @@ test('the title line says how old the list is while the agent is gone, and only 
   // A script error is told in its place (index.html), and the clock does not write over it.
   d.nodes['#health'].className = 'dot bad'; d.nodes['#health-label'].textContent = 'Error: x';
   await d.advance(60000);
-  assert.deepEqual([d.label(), dot()], ['Error: x', 'dot bad']);
+  assert.deepEqual([d.label(), dot(), d.stands()], ['Error: x', 'dot bad', [true, true]], 'nor does the error make the list look live');
+});
+
+test('after a long pause the times stand still until there is an answer, and the title line says so when it is late', async () => {
+  const pauses = {
+    'in the background': d => { d.context.document.hidden = true; return () => { d.context.document.hidden = false; d.listeners.visibilitychange(); }; },
+    'under a Terminal': d => { d.context.term = { ro: { disconnect() {} }, xterm: { dispose() {} } }; return () => d.context.closeTerm(); },
+  };
+  for (const [what, pause] of Object.entries(pauses)) for (const late of [100, 5000]) {
+    const d = dashboard({ external: true }), { api } = d.context;
+    await d.poll();
+    await d.advance(20000);
+    assert.deepEqual(d.stands(), [false, false]);
+    const back = pause(d);
+    await d.advance(3 * 3600000);
+    d.context.api = () => new Promise(done => d.context.setTimeout(() => done(api()), late));
+    back();
+    const seen = [];
+    for (let ms = 0; ms < 6000; ms += 50) { await d.advance(50); seen.push([d.label(), ...d.stands()].join()); }
+    const steps = seen.filter((s, i) => s !== seen[i - 1]);
+    assert.deepEqual(steps, ['Connected,true,false', ...(late > 1000 ? ['Updated 3h ago,true,true'] : []), 'Connected,false,false'], `${what}, answered after ${late} ms`);
+    if (late > 1000) assert.equal(seen.findIndex(s => s.startsWith('Updated')), 19, 'after a second');
+  }
+});
+
+test('a late answer to an ordinary poll says nothing before the list is old', async () => {
+  const d = dashboard({ external: true });
+  await d.poll();
+  await d.advance(59000);
+  d.context.api = () => new Promise(() => {});
+  await d.advance(30000);
+  assert.deepEqual([d.label(), d.stands()], ['Connected', [false, false]]);
+  await d.advance(2000);
+  assert.deepEqual([d.label(), d.stands()], ['Updated 1m ago', [true, true]]);
+});
+
+test('before the first list a late answer changes nothing', async () => {
+  const d = dashboard({ external: true });
+  d.context.api = () => new Promise(() => {});
+  await d.poll();
+  await d.advance(20000);
+  assert.deepEqual([d.nodes['#health-label'], d.stands()[1]], [undefined, false], 'still Connecting…');
 });
 
 test('a browser that goes offline beside its own agent changes nothing', async () => {

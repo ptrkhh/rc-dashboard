@@ -295,9 +295,9 @@
     const was = new Map(tabs().map(b => [b.dataset.key, x(b)]));
     // Tabs differ in width. One keeps its place on screen: that with the keyboard's ring, or else the open one, if in sight.
     const stays = [tabs().find(b => b.matches(':focus-visible')), openTab()].find(b => b && x(b) < right && b.getBoundingClientRect().right > left)?.dataset.key;
-    const at = tabs().indexOf(document.activeElement);
+    const next = nearest(tabs(), document.activeElement);
     put($('#tabs'), H.tabs(model, { tab: here.tab, order: tabOrder }));
-    if (at >= 0 && lost()) reach(tabs()[at] ?? tabs().at(-1));  // its project left
+    if (next && lost()) reach(first(tabs(), next));  // its project left
     if (here.tab !== middle) {
       if (!here.find) { middle = here.tab; centre(openTab(), was.size > 0 && !calm.matches); }
       return point();
@@ -518,13 +518,21 @@
     row(sid)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
   }
 
-  // Who gets the focus when `e` has left the list: the rows after it, and then those before it, the nearest first.
-  function heirs(e) {
-    const all = [...$('#home').querySelectorAll('[data-key]')], i = all.indexOf(e?.closest('.h-item')?.children[0] ?? e);
-    if (i >= 0) return [...all.slice(i + 1), ...all.slice(0, i).reverse()].filter(e => e.matches('.h-row, .h-card, .h-quiet')).map(e => e.dataset.key);
+  // Who gets the focus when `e` has gone: itself if it is there again, those after it, and then those before it, the nearest first.
+  function nearest(all, e) {
+    const i = all.indexOf(e);
+    if (i >= 0) return [...all.slice(i), ...all.slice(0, i).reverse()];
   }
-  function step(keys = []) {
-    const all = new Map([...$('#home').querySelectorAll('[data-key]')].map(e => [e.dataset.key, e])), next = all.get(keys.find(key => all.has(key)));
+  // The first of them that is there now. By their keys: others can have come in between.
+  function first(all, were) {
+    const now = new Map(all.map(e => [e.dataset.key, e]));
+    return were.map(e => now.get(e.dataset.key)).find(Boolean);
+  }
+  const keyed = () => [...$('#home').querySelectorAll('[data-key]')];
+  // In the list these are the rows, beginning with the one that `e` stands in.
+  const heirs = e => nearest(keyed(), e?.closest('.h-item')?.children[0] ?? e)?.filter(e => e.matches('.h-row, .h-card, .h-quiet'));
+  function step(were = []) {
+    const next = first(keyed(), were);
     refocus(next || above());
     return next;
   }

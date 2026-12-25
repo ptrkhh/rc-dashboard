@@ -630,7 +630,8 @@ within 2 s of the 5 s rule.
 **Connection lost.** The page keeps the last list, stops the working marks and
 shows "Updated 3m ago", so old states do not look live. The times on the rows
 stand still too, and in a chat without its connection the spinner, the caret and
-the time beside its status **(my call)**.
+the time beside its status **(my call)**. An answer that takes longer than a
+second counts as lost once the list is older than 90 s **(my call)**.
 
 **Names.** A project is called by the last part of its folder. If two listed
 folders share it, both show their parent too: `work/api`, `old/api`. A session

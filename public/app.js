@@ -1713,17 +1713,24 @@ let polled = false; // has any tick actually run to completion?
 let ticking = null; // the newest tick, done or not
 let overtake = () => {}; // ends a refresh's wait: poll()'s own request replaces it
 let live = null; // the agent's word that something changed; an older agent has none
-let gone = false; // the last request failed
+let gone = false; // the last request failed, or its answer is late
 let updated = 0; // when the last list came
+let late = null;
+const OLD = 90000; // a poll was missed
+// Whether the times in the list stand still. An old list may not look live, also before the page says that it is old.
+const stale = () => gone || Date.now() - updated > OLD;
+// For the styles. Not on #health, where a script error is told too.
+function setGone(on) { gone = on; document.body.classList.toggle('gone', on); }
 
 // The list stays when the agent is gone, so the title line says how old it is.
 function sayGone() {
+  setGone(true);
   const ago = cdashSessions.ago(updated, Date.now());
-  $('#health').className = 'dot bad gone';
+  $('#health').className = 'dot bad';
   // The title is the label's tooltip where it is cut.
   $('#health-label').textContent = $('.health').title = !ago ? 'Disconnected' : ago === 'now' ? 'Updated just now' : `Updated ${ago} ago`;
 }
-setInterval(() => { if ($('#health').className === 'dot bad gone') sayGone(); }, 10000); // not over a script error
+setInterval(() => { if (gone && !$('#health-label').textContent.startsWith('Error: ')) sayGone(); }, 10000); // not over a script error
 
 function arm(delay = cdashBackoff.delay(bk)) {
   clearTimeout(timer);
@@ -1734,6 +1741,7 @@ function arm(delay = cdashBackoff.delay(bk)) {
 const pollSignal = () => AbortSignal.timeout?.(30000);
 
 async function tick() {
+  clearTimeout(late);
   if (term || browserView) return; // closing the overlay restarts polling
   const g = gen;
   // Skip background polls, but never the first one. An Android WebView is
@@ -1742,10 +1750,13 @@ async function tick() {
   // "Connecting…", with no request ever sent.
   if (document.hidden && polled) { arm(); return; }
   let outcome, waitingForLink = false;
+  // A request can hang for its 30 s. Not at once: after a pause an answer in time must not flash it.
+  if (updated) late = setTimeout(sayGone, Math.max(1000, updated + OLD - Date.now()));
   try {
     const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
-    gone = false;
+    clearTimeout(late);
+    setGone(false);
     $('#health').className = 'dot ok'; // before the list, whose marks turn again from here
     $('#health-label').textContent = $('.health').title = 'Connected';
     render(data);
@@ -1761,12 +1772,12 @@ async function tick() {
     waitingForLink = data.running.some(s => !s.external && !s.rcLink && !s.rcUnavailable);
   } catch (err) {
     if (g !== gen) return;
+    clearTimeout(late);
     // Only transport errors and 401/403 reach here as distinct things;
     // everything non-auth backs off. A halt is cleared only by poll(),
     // which is user-initiated.
     answered(err);
     outcome = cdashBackoff.outcomeFor(err.status);
-    gone = true;
     sayGone();
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
@@ -2065,7 +2076,7 @@ const over = () => term || browserView || $('dialog[open], #panel.on'); // wheth
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale: () => gone, told: paintBars, tooShort: cdashChat.tooShort });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.

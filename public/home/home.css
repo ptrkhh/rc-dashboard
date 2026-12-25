@@ -130,7 +130,7 @@
   overflow-anchor: none;  /* home.js keeps what is on screen in its place, in every browser */
 }
 /* The agent never answered. */
-body:has(#health.gone) #home:is(:empty, :has(> .h-body[hidden]))::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
+body.gone #home:is(:empty, :has(> .h-body[hidden]))::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
 
 .h-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 0 26px; align-items: start; }
 .h-cols > * { min-width: 0; }
@@ -183,7 +183,7 @@ html.touch .no-ring :focus-visible { outline: none; }
 .h-mark.seen::before { width: 6px; height: 6px; background: var(--text-faint); }
 .h-mark:is(.working, .starting) { color: var(--work); }
 .h-mark.terminal { color: var(--text-muted); }
-@media (prefers-reduced-motion: no-preference) { body:not(:has(#health.gone)) .h-mark:is(.working, .starting) svg { animation: h-turn 2.4s linear infinite; } }
+@media (prefers-reduced-motion: no-preference) { body:not(.gone) .h-mark:is(.working, .starting) svg { animation: h-turn 2.4s linear infinite; } }
 @keyframes h-turn { to { transform: rotate(360deg); } }
 
 .h-claude { position: absolute; top: var(--lift, 0); right: 1px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--text-muted); }

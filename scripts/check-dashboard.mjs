@@ -1109,6 +1109,8 @@ async function unreached() {
   page.offline = true;
   await page.reload();
   await until(words, '"Can’t reach the agent. Retrying…" ', 'the message');
+  await scriptError(page, 'a script failed');
+  assert.equal(await words(), '"Can’t reach the agent. Retrying…" ', 'also after a script error');
   await page.locator('#find-open').click();
   await page.locator('#search').fill('ferry');
   await until(words, '"Can’t reach the agent. Retrying…" Searching…', 'and that it looks');
@@ -1122,6 +1124,7 @@ async function unreached() {
 /* The connection goes. The title line says how old the list is, what turned stands still, and nothing else changes its place. */
 const topLine = async page => await page.locator('.health').isVisible() ? page.locator('.health').innerText() : '';
 const turning = page => page.evaluate(() => document.getAnimations().map(a => a.animationName).filter(name => ['h-turn', 'chat-spin', 'chat-caret'].includes(name)).sort().join(' '));
+const scriptError = (page, message) => page.evaluate(message => { const broken = document.createElement('script'); broken.textContent = `throw Error(${JSON.stringify(message)})`; document.body.append(broken); }, message);
 const later = (page, minutes) => page.clock.setFixedTime(Date.now() + minutes * 60_000);  // timers go on
 async function outOfDate(width, theme) {
   const page = await open(width, { theme }), look = what => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `gone-${width}-${theme}-${slug(what)}.png`) });
@@ -1158,10 +1161,11 @@ async function outOfDate(width, theme) {
 
   page.gate = new Promise(done => { answered = done; });  // or the next answer would take its place
   await page.back();
-  await page.evaluate(() => { const broken = document.createElement('script'); broken.textContent = `throw Error('${'a field is missing in what the agent sent, and more '.repeat(5)}')`; document.body.append(broken); });
+  await scriptError(page, 'a field is missing in what the agent sent, and more '.repeat(5));
   await until(async () => (await topLine(page)).slice(0, 7), 'Error: ', 'a script error');
   const { whole, title, cut } = await page.locator('.health').evaluate(e => { const label = e.lastElementChild; return { whole: label.textContent, title: e.title, cut: label.scrollWidth > label.clientWidth }; });
   assert.deepEqual([title, cut, whole.length > 200], [whole, true, true], 'cut, and whole in its title');
+  assert.equal(await turning(page), '', 'the agent is as gone as before');
   assert.equal(await places(), were, 'with an error');
   await look('script error');
 
@@ -1191,6 +1195,96 @@ async function chatGone() {
   await until(() => banner.isVisible(), false, 'connected');
   await until(stands, was.replace('12m', '15m'), 'the time goes on');
   assert.match(await turning(page), /chat-spin/);
+}
+
+/* Shown again after three hours: the list does not look live before the agent has answered, and an answer in time says nothing. */
+async function shownAgain() {
+  const page = await open(390), time = () => row(page, CHECKOUT).locator('.h-time').innerText(), hide = hidden => page.evaluate(hidden => { Object.defineProperty(document, 'hidden', { configurable: true, value: hidden }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await page.evaluate(() => { window.said = []; new MutationObserver(() => window.said.push(document.querySelector('#health-label').textContent)).observe(document.querySelector('#health-label'), { childList: true }); });
+  const said = () => page.evaluate(() => [...new Set(window.said.splice(0))].filter(text => text !== 'Connected').join());
+  await until(() => page.asked.length > 1, true, 'the live connection has had it ask once more');
+  await page.waitForTimeout(100);
+  assert.equal(await time(), '12m');
+  let answered;
+  await hide(true);
+  page.gate = new Promise(done => { answered = done; });
+  await later(page, 180);
+  await hide(false);
+  await page.evaluate(() => window.cdashHome.update());
+  assert.deepEqual([await time(), await said()], ['12m', ''], 'at first');
+  await until(() => topLine(page), 'Updated 3h ago', 'its age');
+  assert.deepEqual([await time(), await turning(page)], ['12m', '']);
+  answered();
+  await until(() => topLine(page), '', 'answered');
+  assert.deepEqual([await time(), await turning(page) !== ''], ['3h', true]);
+  await hide(true);
+  await said();
+  await later(page, 360);
+  await hide(false);
+  await until(time, '6h', 'answered at once');
+  await page.waitForTimeout(1200);
+  assert.equal(await said(), '', 'and nothing was said of its age');
+}
+
+/* The browser goes offline and on again while the chat's socket looks open. Whether it lives, only a new one can tell. */
+async function chatRedials() {
+  const page = await open(1280), banner = page.locator('#chat-banner'), says = () => banner.isVisible().then(on => on ? banner.innerText() : ''), input = page.locator('#chat-input'), log = page.locator('#chat-log');
+  const chats = () => page.sent.filter(f => f.t === 'focus').length, sent = () => page.sent.filter(f => f.t === 'send').map(f => f.text).join(), offline = on => page.context().setOffline(on);
+  page.states[DRAFTS] = { waiting: false, asks: [] };  // its card comes later: it closes the field
+  await inChat(page, DRAFTS);
+  page.chats[DRAFTS]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(5), message: { id: 'm3', content: [{ type: 'text', text: 'One more line.\n\n'.repeat(60) }] } } });
+  // Sent and not heard of yet, one refused, one half typed; one answer picked and one half typed; and scrolled up.
+  await input.fill('Is it done?');
+  await input.press('Enter');
+  await input.fill('Then stop');
+  await input.press('Enter');
+  await until(sent, 'Is it done?,Then stop', 'both are sent');
+  const [first, second] = page.sent.filter(f => f.t === 'send');
+  page.chats[DRAFTS]({ t: 'ack', cid: second.cid, status: 'refused', error: 'busy' });
+  await input.fill('Half a');
+  page.states = {};
+  page.chats[DRAFTS](state({ working: false, waiting: true, asks: [CARD] }));
+  await page.waitForTimeout(650);  // a new card takes no answer at once
+  await page.locator('#chat-cards .chat-card-opt').first().click();
+  await page.locator('.chat-card-other').fill('Neither');
+  await log.evaluate(e => { e.scrollTop = 300; });
+  await page.waitForTimeout(100);
+  const stands = () => page.evaluate(() => [document.querySelector('#chat-input').value, ...[...document.querySelectorAll('#chat-cards .chat-card-opt')].map(b => b.getAttribute('aria-pressed') ?? b.className), document.querySelector('.chat-card-other').value, document.activeElement.className, document.querySelector('#chat-log').scrollTop, ...[...document.querySelectorAll('.chat-user')].map(e => e.innerText)].join(' | '));
+  const was = await stands();
+  assert.match(was, /Half a.*Neither \| chat-card-other \| 300 .*Is it done\?\s+Sending….*Then stop\s+Not sent: busy/s);
+
+  // An agent on this device: the browser is offline, and it answers all the same.
+  const dialled = chats();
+  await offline(true);
+  await until(chats, dialled + 1, 'the chat asks whether that is so');
+  await until(says, '', 'and is connected');
+  assert.deepEqual([await turning(page).then(all => all.includes('chat')), await page.locator('#chat.away').count(), await stands()], [false, 0, was]);
+  await offline(false);
+  await until(chats, dialled + 2, 'online again, it asks anew');
+  await until(says, '', 'and is connected');
+
+  // Any other: a last word that was still on its way does not make it look live.
+  const old = page.chats[DRAFTS];
+  page.offline = true;
+  await offline(true);
+  await until(says, 'Offline', 'its line');
+  old({ t: 'delta', id: 'm9', text: 'A last wo' });
+  await page.waitForTimeout(300);
+  assert.equal(await says(), 'Offline');
+  page.offline = false;
+  await offline(false);
+  await until(says, '', 'the network is back, and so is the chat');
+  assert.equal(await stands(), was, 'what was typed, picked, not sent and scrolled');
+  assert.equal(sent(), 'Is it done?,Then stop', 'nothing is sent twice');
+  page.chats[DRAFTS]({ t: 'ev', seq: 4, ev: { type: 'user', uuid: 'u4', ts: min(0), cid: first.cid, message: { content: first.text } } });
+  await until(() => page.locator('.chat-user', { hasText: 'Is it done?' }).allInnerTexts().then(all => all.join()), 'Is it done?', 'the one that was on its way is there once');
+
+  // An answer that went with the socket can be given again, and one that arrived is not asked for.
+  await page.locator('.chat-card').getByText('Submit').click();
+  await until(() => page.locator('.chat-card-note').innerText(), 'Sending…', 'answered');
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await until(() => page.locator('.chat-card').getByText('Submit').isEnabled(), true, 'the card is open still, with what was picked');
+  assert.equal(await page.locator('.chat-card-other').inputValue(), 'Neither');
 }
 
 /* An agent from before the states: Working and Seen, Earlier from its list, and nothing that it does not know. */
@@ -1485,13 +1579,19 @@ async function neighbours(width) {
   await resume(a).evaluate(e => e.scrollIntoView({ block: 'center' }));
   const { x, y, width: w, height: h } = await resume(a).boundingBox(), at = [x + w / 3, y + h / 2], tap = () => phone ? page.touchscreen.tap(...at) : page.mouse.click(...at);
   await page.waitForTimeout(300);  // the scroll is over
+  // By the page's own clock, so that on a busy machine the second tap does not come after the second that it is ignored for.
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
   await tap();
-  await page.waitForTimeout(650);  // no double click any more
+  await page.waitForTimeout(650);  // no double click any more, and that is counted in real time
+  await page.clock.runFor(950);
   assert.equal(await page.evaluate(at => document.elementFromPoint(...at).dataset.resume, at), b.sid, 'the same button in the same place');
   await tap();
   await page.waitForTimeout(200);  // a request would have come by now
   assert.deepEqual(page.posts.map(([path, body]) => [path, body.sid]), [['/api/resume', a.sid]], 'the neighbour is not resumed');
   assert.equal(await toast.innerText(), `Starting ${a.displayName.split(' · ')[1]}…`, 'what tells that the first one worked');
+  await page.clock.runFor(100);
+  await page.clock.resume();
   await until(() => toast.innerText().then(s => s.split('\n')[0].trim()), `${a.displayName.split(' · ')[1]} is running`, 'and then that it runs');
   assert.equal(await resume(b).count(), 1);
   await tap();
@@ -2354,6 +2454,8 @@ const checks = [
   ['an agent that never answered', unreached],
   ...[[320, 'light'], [390, 'dark'], [720, 'light'], [1280, 'dark']].map(([width, theme]) => [`a list that is out of date says so at ${width} px, ${theme}`, () => outOfDate(width, theme)]),
   ['a chat without its connection stands still', chatGone],
+  ['a list from three hours ago does not look live when the page is shown again', shownAgain],
+  ['a chat is back when the network is, with all that was in it', chatRedials],
   ['an older agent', olderAgent],
   ...[390, 1280].map(width => [`with the keyboard alone at ${width} px`, () => byKeyboard(width)]),
   ['the focus stays through 20 updates, and goes on when its row ends', focusStays],

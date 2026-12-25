@@ -125,8 +125,11 @@
     if (!kept.has(name)) kept.set(name, new Map());
     ui = kept.get(name);
     drawn = new Map();
-    for (const u of ui.values()) u.sent = false;  // what became of an answer on its way nobody heard: a card that is still open can be answered again
+    lost();
   }
+
+  // What became of an answer on its way nobody heard: a card that is still open can be answered again.
+  function lost() { for (const u of ui.values()) u.sent = false; }
 
   function render(box, state, send) {
     const asks = state.asks || [];
@@ -147,5 +150,5 @@
     });
   }
 
-  g.cdashCards = { open, render, complete, frame, el };
+  g.cdashCards = { open, lost, render, complete, frame, el };
 })(typeof globalThis === 'undefined' ? this : globalThis);

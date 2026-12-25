@@ -2233,6 +2233,13 @@ test('when the row with the focus goes, the next one has it, or the one before, 
   list(); await p.settled();
   assert.ok(focus().startsWith('project:'), `a quiet project is a row too: ${focus()}`);
 });
+test('when only the icon with the focus goes, its own row has it', () => {
+  const p = open();
+  p.home.update(usual());
+  p.list.querySelector('[data-claude="guest"]').focus();
+  p.home.update(listOf(usual().running.map(s => s.name === 'guest' ? { ...s, rcLink: null, rcUnavailable: true } : s)));
+  assert.equal(p.doc.activeElement?.dataset?.key, 'session:guest');
+});
 test('when the last row with the focus goes, the one before it has it, or the open tab', () => {
   const p = open(), focus = () => p.doc.activeElement?.dataset?.key, list = (...names) => p.home.update(listOf(usual().running.filter(s => names.includes(s.name))));
   p.home.update(usual());
@@ -2257,6 +2264,13 @@ test('when the tab with the focus goes, the next one has it, or the one before',
   p.pass(1000);
   list();
   assert.equal(focus(), 'all');
+  // Another one comes at the same time, before it.
+  p.pass(1000);
+  list('storefront', 'api-gateway', 'mobile-app', 'infra');
+  tab('api-gateway').focus();
+  p.pass(1000);
+  list('docs-site', 'storefront', 'mobile-app', 'infra');
+  assert.equal(focus(), 'project:/proj/mobile-app');
 });
 test('each new question is read out once: not the first ones, and not again', async () => {
   const p = open(), ask = (name, project, needText, more) => run(name, project, { state: 'needs', need: 'question', needText, since: min(3), ...more });
