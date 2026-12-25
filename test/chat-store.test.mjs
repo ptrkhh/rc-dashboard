@@ -42,6 +42,48 @@ test('held, returned, refused and unconfirmed messages keep their text', () => {
   assert.deepEqual(mine.map(r => r.status), ['held', 'returned', 'unconfirmed', 'refused']);
   assert.equal(mine[3].error, 'session ended');
 });
+test('what a new connection does not show is not confirmed, and an event shows it all the same', () => {
+  const rows = s => S.rows(s).map(r => [r.text, r.status]), again = hello({ reset: false });
+  let s = feed([hello()]);
+  for (const text of ['no answer', 'answered late', 'accepted', 'shown']) S.addMine(s, text, text);
+  s = S.apply(s, { t: 'ack', cid: 'accepted', status: 'sent' });
+  s = S.apply(s, again);
+  S.doubt(s);
+  s = S.apply(s, { t: 'ack', cid: 'answered late', status: 'sent' });
+  s = S.apply(s, ev(1, prompt('u1', 'shown', { cid: 'shown' })));
+  S.addMine(s, 'new', 'new');
+  S.giveUp(s);
+  assert.deepEqual(rows(s), [['shown', 'sent'], ['no answer', 'unconfirmed'], ['answered late', 'sent'], ['accepted', 'unconfirmed'], ['new', 'sending']],
+    'that an accepted one never showed can have been said before; of what came after, the agent says it itself');
+  s = S.apply(s, ev(2, prompt('u2', 'no answer', { cid: 'no answer' })));
+  s = S.apply(s, ev(3, prompt('u3', 'accepted')));  // the agent has given it up too, and names nobody
+  assert.deepEqual(rows(s), [['shown', 'sent'], ['no answer', 'sent'], ['accepted', 'sent'], ['answered late', 'sent'], ['new', 'sending']]);
+});
+test('a message that the agent holds is known as held, also when the answer that said so was lost', () => {
+  const held = (...held) => ({ ...WORKING, held }), mine = s => s.mine.map(m => [m.cid, m.status, m.heldId]);
+  let s = feed([hello(), WORKING]);
+  for (const cid of ['c1', 'c2']) S.addMine(s, cid, 'same text');
+  s = S.apply(s, held({ id: 'h2', cid: 'c2', text: 'same text' }, { id: 'h9', cid: 'another page', text: 'same text' }));
+  assert.deepEqual(mine(s), [['c1', 'sending', undefined], ['c2', 'held', 'h2']]);
+  s = S.apply(s, held());
+  assert.deepEqual(mine(s), [['c1', 'sending', undefined]], 'and removed');
+  // Send now was refused, and it is held still: the reason stays.
+  s = S.apply(s, held({ id: 'h1', cid: 'c1', text: 'same text' }));
+  s = S.apply(s, { t: 'ack', cid: 'c1', status: 'refused', error: 'answer the card first' });
+  s = S.apply(s, held({ id: 'h1', cid: 'c1', text: 'same text' }));
+  assert.deepEqual(mine(s), [['c1', 'refused', 'h1']]);
+  // An older agent gives no `cid`: the text decides, for one whose answer may be lost, and once for each.
+  s = feed([hello(), WORKING]);
+  S.addMine(s, 'c1', 'same text');
+  s = S.apply(s, held({ id: 'h1', text: 'same text' }));
+  assert.deepEqual(mine(s), [['c1', 'sending', undefined]], 'its answer is on its way');
+  S.addMine(s, 'c2', 'same text');
+  s = S.apply(s, hello({ reset: false }));
+  S.doubt(s);
+  s = S.apply(s, held({ id: 'h1', text: 'same text' }));
+  s = S.apply(s, held({ id: 'h1', text: 'same text' }));
+  assert.deepEqual(mine(s), [['c1', 'held', 'h1'], ['c2', 'sending', undefined]]);
+});
 test('a withdrawn prompt disappears and a queued one shows until Claude takes it', () => {
   let s = feed([hello(), WORKING, ev(1, prompt('u4', 'handed back')), ev(2, { type: 'cdash', subtype: 'retract', uuid: 'u4' }),
     ev(3, { type: 'cdash', subtype: 'queued', text: 'use -j4' })]);

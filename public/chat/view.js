@@ -6,6 +6,10 @@
   const $ = s => document.querySelector(s);
   const RETRY = [1000, 2000, 5000, 10000];
   const NEAR = 80; // px from the bottom that still counts as following
+  const CONFIRM = 10000; // ms after which the agent itself says that a message is not confirmed
+  // The answers that only the socket that asked gets.
+  const REPLY = { send: 'ack', answer: 'answered', set: 'set', menu: 'menu', rewind: 'rewound', rewind_undo: 'rewound', aside: 'aside', upload: 'uploaded' };
+  const owed = (kind, f) => kind + ' ' + (f.cid ?? f.ref ?? f.id ?? '');
   const TWICE = 600; // ms in which the second tap of two may come down on what took the place of the first
   let c = null;    // the open chat
   let wired = false;
@@ -181,14 +185,19 @@
     input.addEventListener('input', () => { grow(); if (c) { saveDraft(); renderComposer(); } });
     cdashAttach.wire(() => c?.uploads ?? null, schedule);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && c && !c.ws && !c.done) { clearTimeout(c.retryTimer); connect(); }
+      if (!c || c.done) return;
+      if (document.hidden) { c.hid = Date.now(); return; }
+      const x = c, slept = Date.now() - x.hid > 60000;  // long enough for its socket to have died with nobody to say so
+      if (!slept && (!x.link || x.next || x.ws?.readyState === 0)) return;
+      if (slept) {
+        x.checking = true;
+        setTimeout(() => { if (c === x && x.checking) away(x); }, 1000);
+      }
+      connect();
     });
-    // A socket that died with the network can look open for minutes, so it is dialled anew. Also when the browser goes offline: an agent on this device answers all the same.
+    // A socket that died with the network can look open for minutes, so a new one is dialled. Also when the browser goes offline: an agent on this device answers all the same.
     for (const type of ['online', 'offline']) addEventListener(type, () => {
       if (!c || c.done) return;
-      const { ws } = c;
-      if (ws) { dropped(c); ws.close(); }
-      clearTimeout(c.retryTimer);
       away(c);
       connect();
     });
@@ -198,10 +207,15 @@
     if (c) close();
     wireOnce();
     c = {
-      opts, state: cdashChatStore.initial(), ws: null, nodes: new Map(), raf: 0,
+      opts, state: cdashChatStore.initial(), nodes: new Map(), raf: 0,
+      ws: null, next: null,  // the socket in use, and the one that is dialled beside it
+      sockets: new Set(),    // these two, and those that are out of use and owe an answer
+      turn: null,            // the last dial: only that one counts
+      carrier: null,         // the socket that the file on its way goes by
+      hid: Date.now(), checking: false,  // when the page was hidden, and whether the chat is asked if it is still there
       attempt: 0, retryTimer: 0, done: false, follow: true, paging: false, paged: false,
       link: 'Connecting…', clock: 0,
-      now: Date.now(),  // stands still while the connection is gone, and with it every time that counts
+      now: Date.now(),  // stands still while the connection is gone or in doubt, and with it every time that counts
       acted: null, opened: new Set(), todoOpen: false, todoSig: null, hint: '',  // row with its action line, open Thinking rows
       rewinding: null,  // the button whose rewind or undo awaits its `rewound`
       row: null, project: '', others: 0,  // what the last list says, see row()
@@ -224,16 +238,22 @@
     $('#chat').hidden = false;
     $('#chat-input').value = opts.store.get(draftKey()) || '';
     grow();
-    c.clock = setInterval(() => { if (!c || c.link) return; renderStatus(); cdashSheets.refresh(c); }, 1000);
+    c.clock = setInterval(() => { if (!c || still(c)) return; renderStatus(); cdashSheets.refresh(c); }, 1000);
     const x = c;
     x.send = f => c === x && sendFrame(f);  // for the sheets: never onto a later chat's socket
-    // Read the socket per call: a reconnect replaces x.ws.
     x.uploads = new cdashAttach.Uploads({
-      send: d => { if (x.ws?.readyState !== WebSocket.OPEN) return false; x.ws.send(d); return true; },
-      buffered: () => x.ws?.bufferedAmount ?? 0,
+      // A file begins with a frame of text, on the socket in use by then, and all of it goes by that one.
+      send: d => {
+        if (typeof d === 'string') return post(x.carrier = x.ws, JSON.parse(d));
+        if (x.carrier?.readyState !== WebSocket.OPEN) return false;
+        x.carrier.send(d);
+        settle(x, x.carrier);
+        return true;
+      },
+      buffered: () => x.carrier?.bufferedAmount ?? 0,
       onChange: () => { if (c === x) schedule(); },
     });
-    x.unwatch = watchFocus(on => { if (x.ws?.readyState === 1) x.ws.send(JSON.stringify({ t: 'focus', on })); });
+    x.unwatch = watchFocus(on => { for (const ws of x.sockets) post(ws, { t: 'focus', on }); });
     schedule();
     connect();
   }
@@ -247,7 +267,7 @@
     x.unwatch?.();
     x.uploads.clear();
     if (x.raf) cancelAnimationFrame(x.raf);
-    x.ws?.close();
+    for (const ws of x.sockets) ws.close();
     $('#chat').hidden = true;
     $('#chat-log').textContent = '';
     $('#chat-held').textContent = '';
@@ -258,29 +278,52 @@
     cdashMenu.reset();
   }
 
+  // The socket in use stays so until the new one has said `hello`.
   async function connect() {
-    const x = c;
+    const x = c, turn = x.turn = {}, { next } = x;
     const s = x.state;
+    clearTimeout(x.retryTimer);
+    x.next = null;
+    if (next) drop(x, next);
     const q = '/api/chat?name=' + encodeURIComponent(x.opts.name)
       + (s.epoch ? '&after=' + s.head + '&epoch=' + encodeURIComponent(s.epoch) : '');
     let url;
     try { url = await x.opts.wsUrl(q); }
-    catch { if (c === x && !x.ws) retry(x); return; }
-    if (c !== x || x.ws) return; // closed, or another attempt won, while resolving the URL
-    x.base = httpBase(url);
+    catch { if (c === x && x.turn === turn) retry(x); return; }
+    if (c !== x || x.turn !== turn) return; // closed, ended or dialled again while resolving the URL
+    clearTimeout(x.retryTimer);  // the one in use may have gone meanwhile
     const ws = new WebSocket(url);
-    x.ws = ws;
+    ws.owes = new Set();
+    x.sockets.add(ws);
+    if (x.ws) x.next = ws; else x.ws = ws;
     setTimeout(() => { if (ws.readyState === 0) ws.close(); }, 15000); // an unanswered dial, as in app.js: onclose retries
     let opened = false;
     ws.onopen = () => { opened = true; };
     ws.onmessage = e => {
-      if (c !== x || x.ws !== ws) return;
+      if (c !== x || !x.sockets.has(ws)) return;
       let f;
       try { f = JSON.parse(e.data); } catch { return; }
+      if (f.t === 'hello') {
+        if (ws === x.next) {
+          const old = x.ws;
+          Object.assign(x, { ws, next: null, paging: false });
+          settle(x, old);
+        }
+        if (!x.next) { clearTimeout(x.retryTimer); Object.assign(x, { attempt: 0, link: '', checking: false }); }
+        x.base = httpBase(url);
+        post(ws, { t: 'focus', on: focusNow() });
+        cdashChatStore.doubt(x.state);
+        setTimeout(() => { if (c === x && x.ws === ws) { cdashChatStore.giveUp(x.state); schedule(); } }, CONFIRM);
+      }
+      const reply = owed(f.t, f), mine = ws.owes.has(reply);
+      if (f.t !== 'aside' || f.done) ws.owes.delete(reply);
+      if (ws !== x.ws) {
+        if (!mine) return;  // the one in use says it too
+        settle(x, ws);
+      }
       if (f.t === 'uploaded') { x.uploads.onFrame(f); return; }
       if (f.t === 'rewound') { rewound(f); return; }
       if (f.t === 'aside') { cdashSheets.onFrame(x, f); return; }
-      if (f.t === 'hello') { x.attempt = 0; x.link = ''; ws.send(JSON.stringify({ t: 'focus', on: focusNow() })); }
       if (f.t === 'page') { x.paging = false; x.paged = true; }
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
@@ -290,24 +333,50 @@
       schedule();
     };
     ws.onclose = e => {
-      if (c !== x || x.ws !== ws) return; // the UI closed it, or a newer socket replaced it
-      dropped(x);
-      if (e.code === 4000) { x.done = true; Object.assign(x.state, { ended: true, asks: [] }); x.link = ''; schedule(); return; }
+      if (c !== x || !x.sockets.has(ws)) return; // the page closed it
+      const { next } = x, used = ws === x.ws;
+      drop(x, ws);
+      if (!used && ws !== next) return;
+      if (e.code === 4000) {
+        for (const other of x.sockets) drop(x, other);
+        Object.assign(x, { ws: null, next: null, turn: null, done: true, link: '', checking: false });
+        Object.assign(x.state, { ended: true, asks: [] });
+        cdashChatStore.doubt(x.state);
+        cdashChatStore.giveUp(x.state);  // nobody is left to say more
+        schedule();
+        return;
+      }
+      x.next = null;
+      if (used) Object.assign(x, { ws: next, paging: false });
+      if (used && next) { away(x); return; }  // a new one is on its way
       if (e.code === 4002) { connect(); return; } // fell behind: catch up from the last position now
       if (!opened) x.opts.api?.('/api/hostinfo')?.catch(() => {}); // a refused upgrade says only 1006: ask over fetch, which 401s into a reload
       retry(x);
     };
   }
 
-  // What waited for the socket's answer will not get it.
-  function dropped(x) {
-    x.ws = null;
-    x.paging = false;
-    x.uploads.lost();
-    if (x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }
-    cdashSheets.lost(x);
-    cdashMenu.lost();
-    cdashCards.lost();
+  // Closed for good: what waited for its answers will not get them.
+  function drop(x, ws) {
+    clearTimeout(ws.idle);
+    x.sockets.delete(ws);
+    ws.close();
+    if (c !== x) return;
+    const owes = kind => [...ws.owes].some(k => k.startsWith(kind + ' '));
+    if (owes('uploaded')) x.uploads.lost();
+    if (owes('rewound') && x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }
+    if (owes('aside')) cdashSheets.lost(x);
+    if (owes('set')) cdashMenu.lost();
+    if (owes('answered')) cdashCards.lost();
+    schedule();
+  }
+
+  // A socket out of use lives on for the answers it owes.
+  function settle(x, ws) {
+    clearTimeout(ws.idle);
+    if (ws === x.ws || ws === x.next || !x.sockets.has(ws)) return;
+    if (!ws.owes.size) { drop(x, ws); return; }
+    // shortcut: a side question, a file or a rewind that is silent for a minute counts as lost, wait longer if slow ones get cut off
+    ws.idle = setTimeout(() => drop(x, ws), [...ws.owes].some(k => /^(aside|uploaded|rewound) /.test(k)) ? 60000 : CONFIRM);
   }
 
   // Older history is wanted at the top, or whenever the list is too short to scroll.
@@ -316,9 +385,8 @@
   }
 
   function askPage(log) {
-    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight) || c.ws?.readyState !== WebSocket.OPEN) return;
-    c.paging = true;
-    c.ws.send(JSON.stringify({ t: 'page', before: c.state.first }));
+    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight)) return;
+    c.paging = post(c.ws, { t: 'page', before: c.state.first });
   }
 
   // Thumbnails load over http(s) from the agent the socket reached: in the apps that is not the page's origin.
@@ -333,9 +401,19 @@
     return true;
   }
 
+  function post(ws, f) {
+    if (ws?.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(f));
+    if (REPLY[f.t]) ws.owes.add(owed(REPLY[f.t], f));
+    return true;
+  }
+
   function sendFrame(f) {
-    if (c?.ws?.readyState !== WebSocket.OPEN) { c?.opts.toast?.('Offline'); return false; }
-    c.ws.send(JSON.stringify(f));
+    if (!c) return false;
+    // A side question is cancelled where it was asked.
+    const asked = f.t === 'aside_cancel' && [...c.sockets].find(ws => ws.owes.delete(owed('aside', f))), ws = asked || c.ws;
+    if (!post(ws, f)) { c.opts.toast?.('Offline'); return false; }
+    settle(c, ws);
     return true;
   }
 
@@ -416,13 +494,15 @@
     input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + 'px';
   }
 
+  const still = x => x.link || x.checking || document.hidden;
   function away(x) {
     x.link = navigator.onLine === false ? 'Offline' : 'Reconnecting…';
     schedule();
   }
   function retry(x) {
     away(x);
-    x.retryTimer = setTimeout(() => { if (c === x && !x.ws) connect(); }, RETRY[Math.min(x.attempt++, RETRY.length - 1)]);
+    clearTimeout(x.retryTimer);
+    x.retryTimer = setTimeout(() => { if (c === x) connect(); }, RETRY[Math.min(x.attempt++, RETRY.length - 1)]);
   }
 
   function schedule() {
@@ -720,7 +800,7 @@
   }
 
   function renderStatus() {
-    if (!c.link) c.now = Date.now();
+    if (!still(c)) c.now = Date.now();
     const { state: s, row: r, now } = c, { text, kind } = statusText(s, r, now);
     write('#chat-state', text);
     $('#chat-state').className = 'chat-state ' + kind;

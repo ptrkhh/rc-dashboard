@@ -631,7 +631,10 @@ within 2 s of the 5 s rule.
 shows "Updated 3m ago", so old states do not look live. The times on the rows
 stand still too, and in a chat without its connection the spinner, the caret and
 the time beside its status **(my call)**. An answer that takes longer than a
-second counts as lost once the list is older than 90 s **(my call)**.
+second counts as lost once the list is older than 90 s **(my call)**. A chat
+checks its connection when the network comes or goes and after more than a
+minute in the background: it opens a second one, and the first stays in use
+until the second has answered.
 
 **Names.** A project is called by the last part of its folder. If two listed
 folders share it, both show their parent too: `work/api`, `old/api`. A session

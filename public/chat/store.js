@@ -90,6 +90,11 @@
         {
           // Held rows the agent no longer lists: the session ended, the agent lost its queue, or they left it elsewhere.
           const ids = new Set(s.held.map(h => h.id));
+          // The answer "held" can have gone with its connection. An older agent does not say whose they are: then the text decides, for one that is in doubt.
+          for (const h of s.held) {
+            const m = s.mine.find(m => m.seq == null && !m.heldId && (h.cid ? m.cid === h.cid : m.doubt === m.status && m.text === h.text && !s.mine.some(o => o.heldId === h.id)));
+            if (m) { Object.assign(m, { status: 'held', heldId: h.id }); s.rev++; }
+          }
           const gone = m => m.status === 'held' && !ids.has(m.heldId);
           for (const m of s.mine) if (gone(m) && (s.ended || s.forgetHeld)) { m.status = 'refused'; m.error = s.ended ? 'session ended' : 'not sent'; s.rev++; }
           const n = s.mine.length;
@@ -130,6 +135,11 @@
     s.rev++;
     return s;
   }
+
+  // A new connection: what the agent said of these can have gone with the one before.
+  function doubt(s) { for (const m of s.mine) if (m.seq == null && (m.status === 'sending' || m.status === 'sent')) m.doubt = m.status; }
+  // Nothing has been heard of them since. A later event still shows them as sent.
+  function giveUp(s) { for (const m of s.mine) if (m.seq == null && m.doubt === m.status) { m.status = 'unconfirmed'; s.rev++; } }
 
   // The view removes own rows here, so rows() never serves a stale memo.
   function dropMine(s, cid) {
@@ -321,5 +331,5 @@
     return out;
   }
 
-  g.cdashChatStore = { initial, apply, rows, addMine, dropMine, toolLabel, needsTerminal, chipText, todo, lineDiff, editDiff, canRewind };
+  g.cdashChatStore = { initial, apply, rows, addMine, doubt, giveUp, dropMine, toolLabel, needsTerminal, chipText, todo, lineDiff, editDiff, canRewind };
 })(typeof globalThis === 'undefined' ? this : globalThis);

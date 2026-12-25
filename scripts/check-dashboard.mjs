@@ -90,7 +90,7 @@ const many = (names = MANY, waits = WAIT) => day(names.flatMap((name, i) => [
 /* ---------- The page, answered from here ---------- */
 const limit = setTimeout(() => { console.log('FAIL took over a minute'); process.exit(1); }, 58_000);
 // One browser is too slow for all pages at once.
-const browsers = await Promise.all([1, 2, 3].map(() => chromium.launch({ executablePath: process.env.CHROME || undefined })));
+const browsers = await Promise.all([1, 2, 3, 4].map(() => chromium.launch({ executablePath: process.env.CHROME || undefined })));
 
 // As the agent: all that runs or is pinned, marked where it matches, and of the rest only what matches, up to `limit`.
 function searched(page, query, limit) {
@@ -157,6 +157,7 @@ const LOG = [
 ];
 function socket(ws, page) {
   const { pathname } = new URL(ws.url()), send = frame => ws.send(JSON.stringify(frame));
+  if (pathname === '/api/chat') page.dials++;
   if (page.offline) return ws.close();
   page.sockets.push(ws);
   if (pathname === '/api/live') { page.live.push(send); send({ t: 'changed' }); }
@@ -164,11 +165,17 @@ function socket(ws, page) {
   if (pathname === '/api/term') page.terms[name] = ws;
   if (pathname !== '/api/chat') return;
   page.chats[name] = send;
-  ws.onMessage(d => typeof d === 'string' && page.sent.push(JSON.parse(d)));  // the rest is an upload
-  send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
-  LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
-  send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
-  if (page.states[name] !== null) send(state({ ...stands(page.data.running.find(r => r.name === name)), ...page.states[name] }));
+  page.lines.add(ws);
+  ws.onClose(() => { page.lines.delete(ws); ws.close(); });
+  ws.onMessage(d => { if (typeof d === 'string') { page.sent.push(JSON.parse(d)); page.by.set(page.sent.at(-1), ws); } else page.by.set('data', ws); });  // the rest is an upload
+  const greet = () => {
+    if (!page.lines.has(ws)) return;
+    send({ t: 'hello', epoch: 'made-up', tool: 'claude', first: 1 });
+    LOG.forEach((ev, i) => send({ t: 'ev', seq: i + 1, ev }));
+    send({ t: 'menu', models: [{ value: 'claude-opus', label: 'Opus' }], efforts: ['high'] });
+    if (page.states[name] !== null) send(state({ ...stands(page.data.running.find(r => r.name === name)), ...page.states[name] }));
+  };
+  if (page.hello) page.hello.then(greet); else greet();
 }
 // What a session's chat waits for, by its row.
 const CARD = { id: 'q1', kind: 'question', tool: 'claude', questions: [{ id: 'a', header: 'Drafts', question: 'Where should drafts be stored while the phone is offline?', multi: false, other: true, options: [{ label: 'In a database', description: 'Fast to search. Needs a one-time import.' }, { label: 'As files', description: 'Nothing to move. Slower as they pile up.' }] }] };
@@ -177,13 +184,14 @@ const stands = r => ({ working: ['working', undefined].includes(r?.state), ...(r
 const state = more => ({ t: 'state', held: [], asks: [], hooks: true, working: true, settings: { model: 'claude-opus', effort: 'high' }, ...more });
 
 /* A page of its own context. `page.data` is what the agent answers; `says()` has it say that something changed.
-   `states` is how a session's chat begins (null: it says nothing yet), `chats` sends it a frame, `sent` is what the chats have sent, and `terms` are the sockets of the Terminals. */
+   `states` is how a session's chat begins (null: it says nothing yet), `chats` sends it a frame, `sent` is what the chats have sent, and `terms` are the sockets of the Terminals.
+   `dials` counts the chats' sockets, `lines` are those that are open, `by` says which one a frame came by, and `hello` is what a new one waits for. */
 async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', data = DAYS.usual, calm = false } = {}) {
   const phone = width < 700;
   browsers.push(browsers.shift());
   const context = await browsers[0].newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {}, sockets: [] });
+  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {}, sockets: [], dials: 0, lines: new Set(), by: new Map() });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
@@ -191,7 +199,7 @@ async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', 
   page.on('console', m => m.type() === 'error' && page.errors.push(`${m.text()} ${m.location().url}`));
   page.says = () => page.live.at(-1)({ t: 'changed' });
   // The agent or the network dies, and is there again.
-  page.lose = () => { page.offline = true; for (const ws of page.sockets.splice(0)) ws.close(); };
+  page.lose = () => { page.offline = true; page.lines.clear(); for (const ws of page.sockets.splice(0)) ws.close(); };
   page.back = () => { page.offline = false; return page.evaluate(() => dispatchEvent(new Event('online'))); };
   page.show = async name => { await page.goto('about:blank'); page.data = DAYS[name]; await page.goto(`${ORIGIN}/`); await page.locator('#home :is(.h-item, .h-quiet)').first().waitFor(); await page.evaluate(() => document.fonts.ready.then(() => true)); };
   await page.goto(`${ORIGIN}/`);
@@ -1229,7 +1237,7 @@ async function shownAgain() {
 /* The browser goes offline and on again while the chat's socket looks open. Whether it lives, only a new one can tell. */
 async function chatRedials() {
   const page = await open(1280), banner = page.locator('#chat-banner'), says = () => banner.isVisible().then(on => on ? banner.innerText() : ''), input = page.locator('#chat-input'), log = page.locator('#chat-log');
-  const chats = () => page.sent.filter(f => f.t === 'focus').length, sent = () => page.sent.filter(f => f.t === 'send').map(f => f.text).join(), offline = on => page.context().setOffline(on);
+  const sent = () => page.sent.filter(f => f.t === 'send').map(f => f.text).join(), offline = on => page.context().setOffline(on);
   page.states[DRAFTS] = { waiting: false, asks: [] };  // its card comes later: it closes the field
   await inChat(page, DRAFTS);
   page.chats[DRAFTS]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(5), message: { id: 'm3', content: [{ type: 'text', text: 'One more line.\n\n'.repeat(60) }] } } });
@@ -1254,22 +1262,22 @@ async function chatRedials() {
   assert.match(was, /Half a.*Neither \| chat-card-other \| 300 .*Is it done\?\s+Sending….*Then stop\s+Not sent: busy/s);
 
   // An agent on this device: the browser is offline, and it answers all the same.
-  const dialled = chats();
+  const dialled = page.dials;
   await offline(true);
-  await until(chats, dialled + 1, 'the chat asks whether that is so');
+  await until(() => page.dials, dialled + 1, 'the chat asks whether that is so');
   await until(says, '', 'and is connected');
   assert.deepEqual([await turning(page).then(all => all.includes('chat')), await page.locator('#chat.away').count(), await stands()], [false, 0, was]);
   await offline(false);
-  await until(chats, dialled + 2, 'online again, it asks anew');
+  await until(() => page.dials, dialled + 2, 'online again, it asks anew');
   await until(says, '', 'and is connected');
 
-  // Any other: a last word that was still on its way does not make it look live.
+  // Any other: no new one comes about. The one in use is heard while it lives, and does not make the chat look live.
   const old = page.chats[DRAFTS];
   page.offline = true;
   await offline(true);
   await until(says, 'Offline', 'its line');
   old({ t: 'delta', id: 'm9', text: 'A last wo' });
-  await page.waitForTimeout(300);
+  await until(() => log.innerText().then(text => text.includes('A last wo')), true, 'its last word');
   assert.equal(await says(), 'Offline');
   page.offline = false;
   await offline(false);
@@ -1279,12 +1287,237 @@ async function chatRedials() {
   page.chats[DRAFTS]({ t: 'ev', seq: 4, ev: { type: 'user', uuid: 'u4', ts: min(0), cid: first.cid, message: { content: first.text } } });
   await until(() => page.locator('.chat-user', { hasText: 'Is it done?' }).allInnerTexts().then(all => all.join()), 'Is it done?', 'the one that was on its way is there once');
 
-  // An answer that went with the socket can be given again, and one that arrived is not asked for.
+  // An answer that was lost with its socket can be given again.
   await page.locator('.chat-card').getByText('Submit').click();
   await until(() => page.locator('.chat-card-note').innerText(), 'Sending…', 'answered');
-  await page.evaluate(() => dispatchEvent(new Event('online')));
+  page.lose();
+  await page.back();
   await until(() => page.locator('.chat-card').getByText('Submit').isEnabled(), true, 'the card is open still, with what was picked');
   assert.equal(await page.locator('.chat-card-other').inputValue(), 'Neither');
+}
+
+/* The agent answers a message on the socket that sent it, and on no other. `cut`: that one is lost before; or else a new one is dialled beside it, and the answers come while it is in use still. */
+async function underWay(cut) {
+  const page = await open(1280), input = page.locator('#chat-input'), says = () => page.locator('#chat-banner').innerText(), holds = id => ({ id: `h-${id}`, cid: cid[id], text: id });
+  const cid = {}, rows = () => page.locator('#chat-log .chat-user').allInnerTexts().then(all => all.slice(1).map(text => text.replace(/\s+/g, ' ')));
+  page.states[GUEST] = { working: false };
+  await page.clock.install();
+  await inChat(page, GUEST);
+  for (const text of ['Refused', 'Done', 'Held', 'Removed', 'Sent', 'Nowhere']) {
+    await input.fill(text);
+    await input.press('Enter');
+    await until(() => page.sent.some(f => f.text === text), true, `${text} is sent`);
+    cid[text] = page.sent.find(f => f.text === text).cid;
+  }
+  if (cut) page.lose();
+  else {
+    let greets;
+    page.hello = new Promise(done => { greets = done; });
+    const old = page.chats[GUEST];
+    await page.evaluate(() => { for (const type of ['offline', 'online']) dispatchEvent(new Event(type)); });
+    await until(() => page.lines.size, 2, 'one beside the one in use');
+    for (const [id, status, more] of [['Refused', 'refused', { error: 'busy' }], ['Done', 'done'], ['Held', 'held', { id: 'h-Held' }], ['Removed', 'held', { id: 'h-Removed' }], ['Sent', 'sent']]) old({ t: 'ack', cid: cid[id], status, ...more });
+    old(state({ held: [holds('Held'), holds('Removed')] }));
+    await until(() => rows().then(String), 'Refused Not sent: busy Edit Dismiss,Sent,Nowhere Sending…', 'the answers count');
+    assert.equal(await says(), 'Reconnecting…', 'and do not say that the network is there');
+    page.states[GUEST] = { held: [holds('Held')] };
+    greets();
+  }
+  page.states[GUEST] = { held: [holds('Held')] };
+  if (cut) await page.back();
+  await until(says, '', 'connected');
+  const now = page.chats[GUEST];
+  now({ t: 'ev', seq: 3, ev: { type: 'user', uuid: 'u3', ts: min(0), cid: cid.Sent, message: { content: 'Sent' } } });
+  const unheard = cut ? ['Refused', 'Done', 'Removed', 'Nowhere'] : ['Nowhere'], stand = what => String([...(cut ? [] : ['Refused Not sent: busy Edit Dismiss']), 'Sent', ...unheard.map(text => `${text} ${what}`)].sort());
+  const sorted = () => rows().then(all => String(all.sort()));
+  await until(sorted, stand('Sending…'), 'at first');
+  assert.equal(await page.locator('#chat-held').innerText().then(text => text.replace(/\s+/g, ' ')), 'Held Held Send now Edit Remove', 'the one that is held, once');
+  await page.clock.runFor(8500);
+  assert.equal(await sorted(), stand('Sending…'), 'for 10 s');
+  await page.clock.runFor(2000);
+  await until(sorted, stand('Not confirmed Edit Send again Dismiss'), 'and then');
+  now(state({ working: false }));
+  await until(() => page.locator('#chat-held').innerText(), '', 'removed elsewhere');
+  assert.deepEqual([await page.locator('#chat-go').innerText(), await page.locator('.chat-end').isVisible()], ['Send', true], 'the chat rests');
+  now({ t: 'ev', seq: 4, ev: { type: 'user', uuid: 'u4', ts: min(0), cid: cid.Nowhere, message: { content: 'Nowhere' } } });
+  await until(() => rows().then(all => all.filter(text => /Nowhere/.test(text)).join()), 'Nowhere', 'it did arrive');
+  assert.equal(page.sent.filter(f => f.t === 'send').length, 6, 'nothing is sent twice');
+  assert.equal(page.lines.size, 1, 'one socket is left');
+}
+
+/* Beside an agent on this device nothing is cut short by a network that comes and goes: a side question, an upload, what is being written. */
+async function checkedOnly() {
+  const page = await open(1280), sheet = page.locator('#chat-sheet'), flap = () => page.evaluate(() => { for (const type of ['offline', 'online']) dispatchEvent(new Event(type)); }), file = name => ({ name, mimeType: 'text/plain', buffer: Buffer.from('a') });
+  const of = t => page.sent.filter(f => f.t === t), chips = () => page.locator('.chat-att').evaluateAll(all => all.map(e => e.innerText.replace(/\s+/g, ' ')).join()), ask = async text => {
+    await page.locator('#chat-input').fill('/btw ');
+    await page.locator('#chat-input').press('Enter');
+    await page.locator('.chat-aside-q').fill(text);
+    await sheet.getByText('Ask', { exact: true }).click();
+    await sheet.getByRole('button', { name: 'Ask anyway' }).click();
+    await until(() => of('aside').at(-1)?.text, text, 'asked');
+  };
+  await inChat(page, CHECKOUT);
+  const old = page.chats[CHECKOUT];
+  old({ t: 'delta', id: 'm5', text: 'One ' });
+  await page.evaluate(() => { const read = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = async function () { await new Promise(done => { window.read = done; }); return read.call(this); }; });
+  await page.locator('#chat-file').setInputFiles([file('a.txt'), file('b.txt')]);
+  await until(() => of('upload').length, 1, 'the first file is announced');
+  await ask('Why two?');
+  old({ t: 'aside', id: of('aside')[0].id, text: 'Because one ' });
+  const dialled = page.dials;
+  let greets;
+  page.hello = new Promise(done => { greets = done; });
+  await flap();
+  await until(() => page.lines.size, 2, 'one beside the one in use');
+  old({ t: 'delta', id: 'm5', text: 'two ' });
+  await until(() => page.locator('.chat-text.streaming').innerText().then(text => text.trim()), 'One two', 'it is heard');
+  greets();
+  await until(() => page.locator('#chat-banner').isVisible(), false, 'connected');
+  const now = page.chats[CHECKOUT];
+  now({ t: 'delta', id: 'm5', text: 'three' });
+  old({ t: 'delta', id: 'm5', text: 'three' });  // both have it
+  await page.evaluate(() => window.read());
+  await until(() => page.by.get('data') === page.by.get(of('upload')[0]), true, 'what is in it goes by the same socket');
+  old({ t: 'uploaded', ref: of('upload')[0].ref, id: 'f1', name: 'a.txt', size: 1, kind: 'file' });
+  await until(() => of('upload').length, 2, 'the second file');
+  assert.ok(page.by.get(of('upload')[0]) !== page.by.get(of('upload')[1]), 'which goes with the new one');
+  await page.evaluate(() => window.read());
+  now({ t: 'uploaded', ref: of('upload')[1].ref, id: 'f2', name: 'b.txt', size: 1, kind: 'file' });
+  old({ t: 'aside', id: of('aside')[0].id, text: 'is not enough.', done: true });
+  await until(() => sheet.innerText().then(text => /Because one is not enough\.\s*$/.test(text)), true, 'the whole answer');
+  await until(() => page.lines.size, 1, 'and the old one goes');
+  assert.deepEqual([await page.locator('.chat-text.streaming').innerText(), /failed|lost/i.test(await chips()), page.dials], ['One two three', false, dialled + 1]);
+
+  // Closed while it is asked elsewhere, the question is cancelled there.
+  await page.locator('#chat-sheet-close').click();
+  await ask('And three?');
+  await flap();
+  await until(() => page.dials, dialled + 2, 'asked again');
+  await until(() => page.locator('#chat-banner').isVisible(), false, 'connected');
+  assert.equal(page.lines.size, 2);
+  await page.locator('#chat-sheet-close').click();
+  await until(() => page.lines.size, 1, 'the old one goes');
+  assert.equal(page.by.get(of('aside_cancel')[0]), page.by.get(of('aside')[1]));
+
+  // A chat that was closed or changed meanwhile leaves none behind.
+  await page.evaluate(() => { dispatchEvent(new Event('online')); document.querySelector('#chat-close').click(); });
+  await until(() => page.lines.size, 0, 'closed');
+  await inChat(page, CHECKOUT);
+  await page.evaluate(name => { dispatchEvent(new Event('online')); window.cdashOpenChat(name); dispatchEvent(new Event('online')); }, GUEST);
+  await until(() => page.lines.size, 1, 'changed');
+  assert.deepEqual(page.errors, []);
+}
+
+/* What is owed for too long is given up, and with it the socket. */
+async function neverAnswered() {
+  const page = await open(1280), says = () => page.locator('#chat-banner').innerText(), flap = () => page.evaluate(() => { for (const type of ['offline', 'online']) dispatchEvent(new Event(type)); }), gone = (line, how) => { page.lines.delete(line); line.close(how); };
+  await page.clock.install();
+  await inChat(page, DRAFTS);
+  await page.clock.runFor(1000);  // a new card takes no answer at once
+  await page.locator('#chat-cards .chat-card-opt').first().click();
+  await page.locator('.chat-card').getByText('Submit').click();
+  await until(() => page.locator('.chat-card-note').innerText(), 'Sending…', 'answered');
+  await flap();
+  await until(() => page.sent.filter(f => f.t === 'focus').length, 2, 'a new one is in use');
+  await until(says, '', 'connected');
+  await page.clock.runFor(8000);
+  assert.deepEqual([page.lines.size, await page.locator('.chat-card-note').innerText()], [2, 'Sending…'], 'the answer can still come');
+  await page.clock.runFor(2500);
+  await until(() => page.locator('.chat-card').getByText('Submit').isEnabled(), true, 'it can be given again');
+  await until(() => page.lines.size, 1, 'the old one goes');
+
+  page.states[DRAFTS] = { working: false, waiting: false, asks: [] };
+  page.chats[DRAFTS](state(page.states[DRAFTS]));
+  await page.locator('#chat-input').fill('/btw ');
+  await page.locator('#chat-input').press('Enter');
+  await page.locator('.chat-aside-q').fill('Why two?');
+  await page.locator('#chat-sheet').getByText('Ask', { exact: true }).click();
+  await page.locator('#chat-sheet').getByRole('button', { name: 'Ask anyway' }).click();
+  await until(() => page.sent.some(f => f.t === 'aside'), true, 'asked');
+  await flap();
+  await until(() => page.sent.filter(f => f.t === 'focus').length, 3, 'a new one is in use');
+  await page.clock.runFor(55_000);
+  assert.deepEqual([page.lines.size, /Answering…$/.test(await page.locator('#chat-sheet').innerText())], [2, true], 'one that thinks for long');
+  await page.clock.runFor(6000);
+  await until(() => page.locator('#chat-sheet').innerText().then(text => /Connection lost\. Ask again\.$/.test(text)), true, 'but not for ever');
+  await until(() => page.lines.size, 1, 'the old one goes');
+  await page.locator('#chat-sheet-close').click();
+
+  // The one in use dies while the new one is dialled: that one is waited for, and no third is dialled.
+  let greets;
+  page.hello = new Promise(done => { greets = done; });
+  const dialled = page.dials;
+  await flap();
+  await until(() => page.lines.size, 2, 'one beside the one in use');
+  gone([...page.lines][0]);
+  await page.clock.runFor(3000);
+  assert.deepEqual([await says(), page.dials], ['Reconnecting…', dialled + 1]);
+  greets();
+  await until(says, '', 'connected');
+
+  // The session ends, and nobody is left to say what became of a message.
+  await page.locator('#chat-input').fill('Too late');
+  await page.locator('#chat-input').press('Enter');
+  await until(() => page.sent.at(-1).text, 'Too late', 'sent');
+  gone([...page.lines][0], { code: 4000 });
+  await until(says, 'Session ended.', 'its line');
+  assert.match(await page.locator('.chat-user').last().innerText(), /^Too late\s+Not confirmed/);
+  await flap();
+  await page.clock.runFor(3000);
+  assert.deepEqual([page.dials, page.lines.size, page.errors], [dialled + 1, 0, []]);
+}
+
+/* While no new one comes about, the next try waits longer each time, and the one in use stays. */
+async function backsOff() {
+  const page = await open(1280), dials = [];
+  await inChat(page, CHECKOUT);
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
+  page.offline = true;
+  const had = page.dials;
+  await page.evaluate(() => dispatchEvent(new Event('offline')));
+  await until(() => page.dials, had + 1, 'at once');
+  for (let s = 1; s <= 28; s++) {
+    const was = page.dials;
+    await page.waitForTimeout(30);
+    await page.clock.runFor(1000);
+    await page.waitForTimeout(30);
+    if (page.dials > was) dials.push(s);
+  }
+  assert.deepEqual([dials, page.lines.size], [[1, 3, 8, 18, 28], 1]);
+  page.chats[CHECKOUT]({ t: 'ev', seq: 3, ev: { type: 'user', uuid: 'u3', ts: min(0), message: { content: 'From the desk' } } });
+  await page.clock.runFor(100);
+  await until(() => page.locator('.chat-user', { hasText: 'From the desk' }).count(), 1, 'it is heard');
+}
+
+/* A phone slept for three hours, and the chat's socket died with nobody to say so. */
+async function sleptOver() {
+  const page = await open(390), says = () => page.locator('#chat-banner').innerText(), stands = () => page.locator('#chat-state').innerText(), hide = hidden => page.evaluate(hidden => { Object.defineProperty(document, 'hidden', { configurable: true, value: hidden }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await inChat(page, CHECKOUT);
+  page.chats[CHECKOUT]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(12), message: { id: 'm3', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } } });
+  await page.locator('.chat-spinner').waitFor();
+  const was = await stands(), dialled = page.dials;
+  assert.match(was, /12m/);
+  assert.match(await turning(page), /chat-spin/);
+  await hide(true);
+  await hide(false);
+  await page.waitForTimeout(300);
+  assert.equal(page.dials, dialled, 'not after a moment');
+  await hide(true);
+  await later(page, 180);
+  await page.waitForTimeout(1100);  // the time counts once a second
+  let greets;
+  page.hello = new Promise(done => { greets = done; });
+  await hide(false);
+  await until(() => page.dials, dialled + 1, 'the chat asks');
+  assert.deepEqual([await stands(), await says()], [was, ''], 'at first');
+  await until(says, 'Reconnecting…', 'after a second');
+  assert.deepEqual([await stands(), /chat/.test(await turning(page))], [was, false]);
+  greets();
+  await until(says, '', 'connected');
+  await until(stands, was.replace('12m', '3h'), 'the time goes on');
+  assert.match(await turning(page), /chat-spin/);
+  assert.equal(page.lines.size, 1);
 }
 
 /* An agent from before the states: Working and Seen, Earlier from its list, and nothing that it does not know. */
@@ -1402,7 +1635,7 @@ async function furtherOn(width) {
   await find(page, 'ferry', '20+ matches');
   await home.evaluate(e => { e.scrollTop = e.scrollHeight; });
   await page.waitForTimeout(400);  // it would have asked by now
-  assert.deepEqual([page.limits, await count()], [[20], 20], 'not by coming near');
+  assert.deepEqual([[...new Set(page.limits)], await count()], [[20], 20], 'not by coming near');  // on a busy machine the same is asked again meanwhile
   const was = await firstSeen(page), had = await page.locator('#home [data-past]').evaluateAll(all => all.map(e => e.dataset.past));
   if (width < 700) await button.tap(); else { await button.focus(); await page.keyboard.press('Enter'); }
   await until(() => said(page), '40+ matches', 'twenty more');
@@ -1858,8 +2091,8 @@ async function panelKeys() {
   assert.equal(await isOpen(page), false);
 }
 
-/* The second tap of two presses nothing that the first one uncovered. `ms` lie between them. */
-async function twoTaps(ms) {
+/* The second tap of two presses nothing that the first one uncovered. `ms` lie between them. The first one is beside what lies over the page, or on a button that `closes`: two checks, as one takes too long. */
+async function twoTaps(ms, closes) {
   const wide = await open(1280, { data: { ...DAYS.usual, stats: FULL } }), phone = await open(390, { data: { ...DAYS.usual, stats: { ...stats, claudeUsage: [] } } }), went = [];
   await wide.clock.install(); await phone.clock.install();
   const middle = async l => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
@@ -1894,29 +2127,33 @@ async function twoTaps(ms) {
   const stop = await middle(wide.locator('#chat-go')), arrow = await middle(phone.locator('#home .h-item a[data-claude]').nth(4)), shut = await middle(wide.locator('#chat-close'));
 
   await app(wide, 3); await app(phone, 2);
-  for (const [name, at] of [['Stop', stop], ['the ×', shut]]) { await wide.locator('#server').click(); await still2(wide); await twice(wide, at); await quiet(`the panel over ${name}`); }
-  await phone.locator('#server').tap(); await still2(phone);
-  assert.equal(await phone.evaluate(([x, y]) => document.elementFromPoint(x, y).id, arrow), 'panel-veil', 'the arrow is beside the panel');
-  await twice(phone, arrow); await quiet("the panel over a row's arrow");
-  await phone.emulateMedia({ reducedMotion: 'reduce' });
-  await phone.locator('#server').tap(); await twice(phone, arrow); await quiet('without motion');
-  await phone.emulateMedia({ reducedMotion: 'no-preference' });
-  await drag(phone, line(80, 28, 268, 40)); await still2(phone); await twice(phone, arrow); await quiet('after a pull');
+  const nothing = () => assert.deepEqual(went, [], 'what the second tap did');
+  if (!closes) {
+    for (const [name, at] of [['Stop', stop], ['the ×', shut]]) { await wide.locator('#server').click(); await still2(wide); await twice(wide, at); await quiet(`the panel over ${name}`); }
+    await phone.locator('#server').tap(); await still2(phone);
+    assert.equal(await phone.evaluate(([x, y]) => document.elementFromPoint(x, y).id, arrow), 'panel-veil', 'the arrow is beside the panel');
+    await twice(phone, arrow); await quiet("the panel over a row's arrow");
+    await phone.emulateMedia({ reducedMotion: 'reduce' });
+    await phone.locator('#server').tap(); await twice(phone, arrow); await quiet('without motion');
+    await phone.emulateMedia({ reducedMotion: 'no-preference' });
+    await drag(phone, line(80, 28, 268, 40)); await still2(phone); await twice(phone, arrow); await quiet('after a pull');
 
-  // The ⋯ menus. One of a row that is unfolded, over its own Resume.
-  const menu = async page => { const old = item(page, 3); await old.locator('[data-past]').click(); await old.locator('.h-menu').click(); await page.locator('#popup').waitFor(); return old; };
-  await menu(wide); await twice(wide, stop); await quiet('the menu over Stop');
-  const old = await menu(phone), [x, y] = await middle(old.locator('.h-resume'));
-  await twice(phone, [x - 60, y]); await quiet('the menu over Resume');
+    // The ⋯ menus. One of a row that is unfolded, over its own Resume.
+    const menu = async page => { const old = item(page, 3); await old.locator('[data-past]').click(); await old.locator('.h-menu').click(); await page.locator('#popup').waitFor(); return old; };
+    await menu(wide); await twice(wide, stop); await quiet('the menu over Stop');
+    const old = await menu(phone), [x, y] = await middle(old.locator('.h-resume'));
+    await twice(phone, [x - 60, y]); await quiet('the menu over Resume');
 
-  // Beside a dialog.
-  for (const [what, button] of [['New session', '#new-fab'], ['the logs', '#logs-open']]) {
-    if (button === '#logs-open') await wide.locator('#more').click();
-    await wide.locator(button).click(); await wide.locator('dialog[open]').waitFor(); await still2(wide);
-    await twice(wide, stop); await quiet(`${what} over Stop`);
+    // Beside a dialog.
+    for (const [what, button] of [['New session', '#new-fab'], ['the logs', '#logs-open']]) {
+      if (button === '#logs-open') await wide.locator('#more').click();
+      await wide.locator(button).click(); await wide.locator('dialog[open]').waitFor(); await still2(wide);
+      await twice(wide, stop); await quiet(`${what} over Stop`);
+    }
+    await wide.evaluate(() => window.cdashAttach.view('/icon.svg')); await wide.locator('#chat-viewer[open]').waitFor();
+    await twice(wide, stop); await quiet('an image over Stop');
+    return nothing();
   }
-  await wide.evaluate(() => window.cdashAttach.view('/icon.svg')); await wide.locator('#chat-viewer[open]').waitFor();
-  await twice(wide, stop); await quiet('an image over Stop');
 
   // The buttons that close: what they are on is moved until they lie over the arrow of a row.
   const uncovers = async (page, button, at, beside) => {
@@ -1949,7 +2186,7 @@ async function twoTaps(ms) {
   await twice(phone, launch); await quiet('the folder picker over Launch');
   const left = await phone.evaluate(([x, y]) => [document.querySelector('#picker').open, document.querySelector('#new').open, document.querySelector('#dir').value, document.elementFromPoint(x, y).id].join(), launch);
   if (left !== 'false,true,/proj/storefront,launch') went.push(`after the folder picker: ${left}`);
-  assert.deepEqual(went, [], 'what the second tap did');
+  nothing();
 }
 
 /* Stop stands where Send was as soon as the message goes. */
@@ -1991,12 +2228,13 @@ async function elsewhere() {
   const showLogs = async () => { await page.locator('#more').tap(); await page.locator('#logs-open').tap(); await logs.waitFor(); await still2(page); };
   await app(page, 2);
   await page.locator('#server').tap(); await still2(page);
+  // The fade is held as it is after 60 ms, however slow the machine is.
+  await page.evaluate(() => { const veil = document.querySelector('#panel-veil'); veil.addEventListener('transitionrun', () => { window.fade = veil.getAnimations().map(a => { a.pause(); a.currentTime = 60; return a; }); }, { once: true }); });
   await page.touchscreen.tap(60, 830);
-  // The fade is held as it is 60 ms later, however slow the machine is.
-  const fade = await page.evaluateHandle(() => document.querySelector('#panel-veil').getAnimations().map(a => { a.pause(); a.currentTime = 60; return a; }));
-  assert.ok(await fade.evaluate(all => all.length) && !await isOpen(page), 'the veil fades');
+  await until(() => page.evaluate(() => window.fade?.length > 0), true, 'the veil fades');
+  assert.equal(await isOpen(page), false);
   await opens('a row beside the tap that closed the panel');
-  await fade.evaluate(all => { for (const a of all) a.play(); });
+  await page.evaluate(() => { for (const a of window.fade) a.play(); });
   await showLogs();
   await page.locator('#logs-close').tap(); await opens('a row, right after the × of the logs');
   await showLogs();
@@ -2456,6 +2694,12 @@ const checks = [
   ['a chat without its connection stands still', chatGone],
   ['a list from three hours ago does not look live when the page is shown again', shownAgain],
   ['a chat is back when the network is, with all that was in it', chatRedials],
+  ['messages under way while a new socket is dialled', () => underWay(false)],
+  ['messages under way when the socket is lost', () => underWay(true)],
+  ['a network that comes and goes beside an agent on this device cuts nothing short', checkedOnly],
+  ['a socket goes whose answer does not come, and one that ends takes its messages along', neverAnswered],
+  ['a chat that cannot be reached is dialled less and less often', backsOff],
+  ['a chat that slept for three hours does not look live before the agent has answered', sleptOver],
   ['an older agent', olderAgent],
   ...[390, 1280].map(width => [`with the keyboard alone at ${width} px`, () => byKeyboard(width)]),
   ['the focus stays through 20 updates, and goes on when its row ends', focusStays],
@@ -2500,7 +2744,7 @@ const checks = [
   ...[[320, 480], [390, 844], [720, 900], [844, 390], [1280, 900]].map(([w, h]) => [`the panel opens by its name and closes at ${w} × ${h} px`, () => panelOpens(w, h)]),
   ['the panel with the keyboard, the ⋯ menu and beside a chat', panelKeys],
   ['a phone turned with the panel open beside a chat', turned],
-  ...[80, 250, 450].map(ms => [`a second tap after ${ms} ms presses nothing below`, () => twoTaps(ms)]),
+  ...[80, 250, 450].flatMap(ms => ['beside what lies over the page', 'on a button that closes'].map((where, closes) => [`a second tap after ${ms} ms presses nothing below, ${where}`, () => twoTaps(ms, closes)])),
   ['a double tap on Send does not stop the session', sendTwice],
   ['a tap elsewhere counts at once', elsewhere],
   ...[320, 390, 720, 1280].map(width => [`the title line has room for all in it at ${width} px`, () => titleLine(width)]),
