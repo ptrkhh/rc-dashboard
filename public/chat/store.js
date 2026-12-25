@@ -137,7 +137,8 @@
   }
 
   // A new connection: what the agent said of these can have gone with the one before.
-  function doubt(s) { for (const m of s.mine) if (m.seq == null && (m.status === 'sending' || m.status === 'sent')) m.doubt = m.status; }
+  // Codex and OpenCode show an accepted message only when they take it up, which can be much later.
+  function doubt(s) { for (const m of s.mine) if (m.seq == null && (m.status === 'sending' || m.status === 'sent' && s.tool === 'claude')) m.doubt = m.status; }
   // Nothing has been heard of them since. A later event still shows them as sent.
   function giveUp(s) { for (const m of s.mine) if (m.seq == null && m.doubt === m.status) { m.status = 'unconfirmed'; s.rev++; } }
 

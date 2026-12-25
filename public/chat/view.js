@@ -296,7 +296,7 @@
     ws.owes = new Set();
     x.sockets.add(ws);
     if (x.ws) x.next = ws; else x.ws = ws;
-    setTimeout(() => { if (ws.readyState === 0) ws.close(); }, 15000); // an unanswered dial, as in app.js: onclose retries
+    const late = setTimeout(() => ws.onclose({}), 15000);  // never dialled through, or silent since: a dead one takes long to say that it closed
     let opened = false;
     ws.onopen = () => { opened = true; };
     ws.onmessage = e => {
@@ -304,6 +304,7 @@
       let f;
       try { f = JSON.parse(e.data); } catch { return; }
       if (f.t === 'hello') {
+        clearTimeout(late);
         if (ws === x.next) {
           const old = x.ws;
           Object.assign(x, { ws, next: null, paging: false });
@@ -411,8 +412,9 @@
   function sendFrame(f) {
     if (!c) return false;
     // A side question is cancelled where it was asked.
-    const asked = f.t === 'aside_cancel' && [...c.sockets].find(ws => ws.owes.delete(owed('aside', f))), ws = asked || c.ws;
-    if (!post(ws, f)) { c.opts.toast?.('Offline'); return false; }
+    const cancels = f.t === 'aside_cancel', asked = cancels && [...c.sockets].find(ws => ws.owes.delete(owed('aside', f))), ws = asked || c.ws;
+    // While the chat says that it has no connection, a socket that looks open can be dead.
+    if (c.link && !cancels || !post(ws, f)) { c.opts.toast?.('Offline'); return false; }
     settle(c, ws);
     return true;
   }

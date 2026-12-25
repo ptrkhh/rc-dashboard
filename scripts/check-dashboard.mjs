@@ -1467,6 +1467,77 @@ async function neverAnswered() {
   assert.deepEqual([page.dials, page.lines.size, page.errors], [dialled + 1, 0, []]);
 }
 
+/* While the chat says that it has no connection nothing goes to its old socket, however open that looks: what is typed stays. */
+async function saysOffline() {
+  const page = await open(1280), banner = page.locator('#chat-banner'), line = () => banner.isVisible().then(on => on ? banner.innerText() : ''), input = page.locator('#chat-input'), frames = () => page.sent.map(f => f.t).filter(t => t !== 'focus').join();
+  const refused = async (what, press) => { await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); await press(); await until(() => says(page), 'Offline', what); assert.equal(frames(), '', what); };
+  page.states[GUEST] = { working: false };
+  await inChat(page, GUEST);
+  const old = page.chats[GUEST];
+  await until(() => page.sent.length > 0, true, 'it says who is there');
+  page.sent = [];
+  page.offline = true;
+  await page.context().setOffline(true);
+  await until(line, 'Offline', 'its line');
+  assert.equal(page.lines.size, 1, 'the old one looks open');
+  await input.fill('Typed on the train');
+  await refused('a message', () => input.press('Enter'));
+  assert.equal(await input.inputValue(), 'Typed on the train');
+  assert.equal(await page.locator('#chat-log .chat-user', { hasText: 'Typed on the train' }).count(), 0);
+  await page.locator('#chat-close').click();
+  await row(page, GUEST).click();
+  await until(() => input.inputValue(), 'Typed on the train', 'and closing the chat loses nothing');
+  await page.locator('#chat-close').click();
+
+  // The same for Stop, and for a message that the agent holds: it would be there and in the field.
+  page.offline = false;
+  await page.context().setOffline(false);
+  page.states[GUEST] = { working: true, held: [{ id: 'h1', cid: 'elsewhere', text: 'After this' }] };
+  await inChat(page, GUEST);
+  await until(line, '', 'connected');
+  await input.fill('');
+  page.sent = [];
+  page.offline = true;
+  await page.context().setOffline(true);
+  await until(line, 'Offline', 'its line');
+  await refused('Stop', () => page.locator('#chat-go').press('Enter'));
+  await refused('Edit', () => page.locator('#chat-held').getByText('Edit').click());
+  assert.deepEqual([await input.inputValue(), await page.locator('#chat-held').innerText().then(text => /After this/.test(text))], ['', true]);
+
+  // An agent on this device answers all the same, and takes messages.
+  page.offline = false;
+  await until(line, '', 'connected, and the browser is offline still');
+  page.states[GUEST] = {};
+  page.chats[GUEST](state({ working: false }));
+  await until(() => page.locator('#chat-go').innerText(), 'Send', 'the chat rests');
+  await input.fill('On this device');
+  await input.press('Enter');
+  await until(() => page.sent.filter(f => f.t === 'send').map(f => f.text).join(), 'On this device', 'sent');
+  assert.ok(page.chats[GUEST] !== old);
+}
+
+/* A new socket that opens and never says a word is given up like one that does not open, also beside the one in use. */
+async function neverGreets() {
+  const page = await open(1280), line = () => page.locator('#chat-banner').innerText(), dies = new Promise(() => {});
+  await page.clock.install();
+  await inChat(page, CHECKOUT);
+  let dialled = page.dials;
+  page.hello = dies;
+  await page.evaluate(() => { for (const type of ['offline', 'online']) dispatchEvent(new Event(type)); });
+  await until(() => page.lines.size, 2, 'one beside the one in use');
+  dialled = page.dials;
+  await page.clock.runFor(14_000);
+  assert.deepEqual([page.dials, await line()], [dialled, 'Reconnecting…'], 'for 15 s');
+  page.hello = null;
+  await page.clock.runFor(1500);
+  await page.clock.runFor(2500);
+  await until(() => page.dials, dialled + 1, 'then another is dialled');
+  await until(line, '', 'connected');
+  await until(() => page.lines.size, 1, 'and only that one is left');
+  await page.clock.runFor(20_000);
+  assert.deepEqual([page.dials, page.lines.size, await line()], [dialled + 1, 1, ''], 'which stays');
+}
+
 /* While no new one comes about, the next try waits longer each time, and the one in use stays. */
 async function backsOff() {
   const page = await open(1280), dials = [];
@@ -2698,6 +2769,8 @@ const checks = [
   ['messages under way when the socket is lost', () => underWay(true)],
   ['a network that comes and goes beside an agent on this device cuts nothing short', checkedOnly],
   ['a socket goes whose answer does not come, and one that ends takes its messages along', neverAnswered],
+  ['a chat that says Offline keeps what is typed', saysOffline],
+  ['a socket that opens and never says hello is given up', neverGreets],
   ['a chat that cannot be reached is dialled less and less often', backsOff],
   ['a chat that slept for three hours does not look live before the agent has answered', sleptOver],
   ['an older agent', olderAgent],

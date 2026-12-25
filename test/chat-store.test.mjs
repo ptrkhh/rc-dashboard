@@ -59,6 +59,17 @@ test('what a new connection does not show is not confirmed, and an event shows i
   s = S.apply(s, ev(3, prompt('u3', 'accepted')));  // the agent has given it up too, and names nobody
   assert.deepEqual(rows(s), [['shown', 'sent'], ['no answer', 'sent'], ['accepted', 'sent'], ['answered late', 'sent'], ['new', 'sending']]);
 });
+test('Codex and OpenCode show an accepted message when they take it up, so a new connection casts no doubt on it', () => {
+  for (const [tool, want] of [['codex', 'sent'], ['opencode', 'sent'], ['claude', 'unconfirmed']]) {
+    let s = feed([hello({ tool })]);
+    for (const text of ['accepted', 'no answer']) S.addMine(s, text, text);
+    s = S.apply(s, { t: 'ack', cid: 'accepted', status: 'sent' });
+    s = S.apply(s, hello({ tool, reset: false }));
+    S.doubt(s);
+    S.giveUp(s);
+    assert.deepEqual(S.rows(s).map(r => [r.text, r.status]), [['accepted', want], ['no answer', 'unconfirmed']], tool);
+  }
+});
 test('a message that the agent holds is known as held, also when the answer that said so was lost', () => {
   const held = (...held) => ({ ...WORKING, held }), mine = s => s.mine.map(m => [m.cid, m.status, m.heldId]);
   let s = feed([hello(), WORKING]);
