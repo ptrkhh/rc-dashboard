@@ -73,7 +73,7 @@
     earlier = { pinned: old.pinned.filter(stays), sessions: old.sessions.filter(stays), more: old.more };
     const groups = results ? S.found({ ...data, pinned: earlier.pinned, resumable: earlier.sessions }, at) : [];
     const more = full && answered && data.limit < 100;  // the agent gives no more than that
-    const view = { model, more, chat: here.chat, opened, pick: deps.pickHtml, order, moreNeeds, allQuiet, earlier, now: Date.now() };
+    const view = { model, more, chat: here.chat, opened, pick: deps.pickHtml, order, moreNeeds, allQuiet, earlier, now: deps.stale() ? at : Date.now() };
     if (!results) { tabOrder = order; paintTabs(model); }
     still(list, () => {
       body.hidden = false;
@@ -145,9 +145,24 @@
     }
     if (!onScreen || now - onScreen.at > 90000 || data.asked !== onScreen.data.asked) wanted = true;
     news = true;
+    tell((found || usual).model);
     deps.told();
     land();
     load({ update: true });
+  }
+
+  // Read out: who needs the user since the last list. Not the one whose chat is on screen, which says it there.
+  let waited = null;  // name -> its row in the last list
+  function tell({ needs, live }) {
+    const was = waited, key = r => r.external ? r.sid : r.name;
+    waited = new Map(needs.map(r => [key(r), r]));
+    // Asked anew between two lists: another text or a later time. The agent can date one question twice, a moment apart.
+    const anew = (r, old) => !old || old.needText !== r.needText || r.since - old.since > 5000;
+    const fresh = was ? needs.filter(r => anew(r, was.get(key(r))) && (r.name !== here.chat || covered())) : [];
+    if (!fresh.length) return;
+    const text = fresh.map(r => `${live.find(p => p.dir === (r.dir || '')).name} needs you: ${S.needLine(r.needText || r.title)}`).join('; ');
+    $('#say').textContent = '';
+    setTimeout(() => { $('#say').textContent = text; }, 100);  // the same words twice are read out twice
   }
 
   /* ---------- Sessions started here ---------- */
@@ -280,7 +295,9 @@
     const was = new Map(tabs().map(b => [b.dataset.key, x(b)]));
     // Tabs differ in width. One keeps its place on screen: that with the keyboard's ring, or else the open one, if in sight.
     const stays = [tabs().find(b => b.matches(':focus-visible')), openTab()].find(b => b && x(b) < right && b.getBoundingClientRect().right > left)?.dataset.key;
+    const at = tabs().indexOf(document.activeElement);
     put($('#tabs'), H.tabs(model, { tab: here.tab, order: tabOrder }));
+    if (at >= 0 && lost()) reach(tabs()[at] ?? tabs().at(-1));  // its project left
     if (here.tab !== middle) {
       if (!here.find) { middle = here.tab; centre(openTab(), was.size > 0 && !calm.matches); }
       return point();
@@ -501,17 +518,21 @@
     row(sid)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
   }
 
-  // The focus goes to what stands where the `i`th past session was.
-  function step(i) {
-    const all = pastRows(), next = all[Math.min(i, all.length - 1)];
+  // Who gets the focus when `e` has left the list: the rows after it, and then those before it, the nearest first.
+  function heirs(e) {
+    const all = [...$('#home').querySelectorAll('[data-key]')], i = all.indexOf(e?.closest('.h-item')?.children[0] ?? e);
+    if (i >= 0) return [...all.slice(i + 1), ...all.slice(0, i).reverse()].filter(e => e.matches('.h-row, .h-card, .h-quiet')).map(e => e.dataset.key);
+  }
+  function step(keys = []) {
+    const all = new Map([...$('#home').querySelectorAll('[data-key]')].map(e => [e.dataset.key, e])), next = all.get(keys.find(key => all.has(key)));
     refocus(next || above());
     return next;
   }
-  // Paints when the focus may be on a past session that leaves with it.
+  // Paints when what has the focus may leave with it.
   function repaint() {
-    const i = pastRows().indexOf(document.activeElement?.closest('.h-item')?.querySelector('[data-past]'));
+    const next = heirs(document.activeElement);
     paint();
-    if (i >= 0 && lost()) step(i);
+    if (next && lost()) step(next);
   }
 
   // Out of every list, until an answer has it again.
@@ -524,11 +545,12 @@
   // The row goes at once and the next one has the focus. Refused, it is back.
   let went = -Infinity;  // when a row last left or came back: another Resume can stand under the finger now
   async function leave(sid, how) {
-    const i = pastRows().indexOf(row(sid));
+    const next = heirs(row(sid));
     gone.add(sid);
     went = performance.now();
     paint();
-    step(i)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
+    const to = step(next);
+    (to?.closest('.h-item') ?? to)?.scrollIntoView({ block: 'nearest' });
     try { await how(); } catch (err) {
       const unknown = /^unknown (opencode )?session|^no conversation has that id/i.test(err.message);
       if (gone.delete(sid)) went = performance.now();

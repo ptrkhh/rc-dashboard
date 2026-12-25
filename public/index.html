@@ -329,7 +329,7 @@
 
 <div id="toast" role="status" aria-live="polite" popover="manual"></div>
 <div id="popup-veil" hidden></div>
-<div id="popup-say" class="sr-only" role="status"></div>
+<div id="say" class="sr-only" role="status"></div>
 <div id="popup" role="menu" tabindex="-1" hidden></div>
 <!-- Before app.js, deliberately: an error thrown while app.js is still loading
      leaves a dead shell reading "Connecting…", and a phone has no console to
@@ -351,7 +351,7 @@
       var label = document.getElementById('health-label');
       if (dot) dot.className = 'dot bad';
       if (label) {
-        label.textContent = 'Error: ' + first + (seen > 1 ? ' (+' + (seen - 1) + ' more)' : '');
+        label.textContent = label.parentNode.title = 'Error: ' + first + (seen > 1 ? ' (+' + (seen - 1) + ' more)' : '');
       }
     });
   })();

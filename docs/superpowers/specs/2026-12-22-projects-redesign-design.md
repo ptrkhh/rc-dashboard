@@ -367,6 +367,8 @@ other sessions wait, their number stands beside the arrow.
 - Changes, Browser and Terminal have their names beside the icons. On the
   phone, and in a chat up to 720 px wide, they are icons only, so the title
   keeps its room **(my call on the width)**.
+- Where the chat's second line is too narrow, the project gives way before the
+  status **(my call)**.
 - Beside an open chat the rows have no Claude icon: titles need the room, and
   the chat's ⋯ menu has the same entry **(my call)**.
 - **The title line and the tabs share one line across the whole window**; on
@@ -389,6 +391,12 @@ After Launch the project's tab shows the session at the top as "Starting…" unt
 it reports. After Resume the list stays where it is: the session leaves Earlier,
 stands in its project as "Starting…", and a toast says it is running, with
 **Open** for its chat. Neither opens the chat by itself **(my call)**.
+
+A session started outside the dashboard has no ⋯ while it runs: that is in the
+bar of a chat or a Terminal, and it has neither here **(my call)**.
+
+A second tap within 600 ms near the first does nothing when the first one
+closed or changed what was under the finger **(my call)**.
 
 ## Where everything goes
 
@@ -620,7 +628,9 @@ Target: a question shows within 2 s of its card existing, a permission prompt
 within 2 s of the 5 s rule.
 
 **Connection lost.** The page keeps the last list, stops the working marks and
-shows "Updated 3m ago", so old states do not look live.
+shows "Updated 3m ago", so old states do not look live. The times on the rows
+stand still too, and in a chat without its connection the spinner, the caret and
+the time beside its status **(my call)**.
 
 **Names.** A project is called by the last part of its folder. If two listed
 folders share it, both show their parent too: `work/api`, `old/api`. A session

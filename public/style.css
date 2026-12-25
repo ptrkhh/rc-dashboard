@@ -329,7 +329,7 @@ button, input, select, textarea { font: inherit; }
 .cb-menu li.active { background: var(--surface-hover); color: var(--text); }
 :where(html:not(.touch)) .cb-menu li:hover { background: var(--surface-hover); color: var(--text); }
 /* The small ⋯ menu (home/popup.js). The veil under it takes the touch outside, so nothing there is pressed. */
-#popup-say { position: fixed; }  /* .sr-only is absolute, and at the body's end that can add a pixel of scroll */
+#say { position: fixed; }  /* .sr-only is absolute, and at the body's end that can add a pixel of scroll */
 #popup-veil { position: fixed; inset: 0; z-index: 199; touch-action: none; }
 #popup {
   position: fixed; z-index: 200; top: max(var(--y), 8px + env(safe-area-inset-top));
@@ -762,6 +762,8 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   animation: chat-spin 0.8s linear infinite;
 }
 @keyframes chat-spin { to { transform: rotate(360deg); } }
+/* Without its connection nothing looks as if it still worked, neither this nor the caret. */
+#chat.away .chat-spinner, #chat.away .chat-text ::after { animation: none; }
 
 .chat-shell { align-self: stretch; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
 .chat-shell pre { margin: 0; padding: 8px 12px; font: var(--fs-md)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

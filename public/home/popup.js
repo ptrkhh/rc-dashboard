@@ -2,7 +2,7 @@
 (function (g) {
   const TOO_SOON = 400, FORGET = 3000, EDGE = 8, GAP = 4, TWICE = 600, REACH = 48;  // a slow double tap is 500 ms, and a finger comes down a little beside
   const doc = g.document;
-  const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil'), say = doc.getElementById('popup-say');
+  const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil'), say = doc.getElementById('say');
   let at = null, watch = null, y = 0;  // the anchor of the open menu, and the height it was placed at
   let held = null;  // the key whose repeats are swallowed until it is pressed anew
   const buzz = ms => { try { g.navigator?.vibrate?.(ms); } catch {} };

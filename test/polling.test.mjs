@@ -5,6 +5,7 @@ import { runInContext, runInNewContext } from 'node:vm';
 
 await import('../public/transport/backoff.js');
 await import('../public/home/live.js');
+await import('../public/home/sessions.js');
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const polling = source.slice(source.indexOf('let bk = cdashBackoff.initial();'), source.indexOf('/* ---------- Agent setup'));
 const search = source.slice(source.indexOf('function setQuery('), source.indexOf('function render(d) {'));
@@ -13,10 +14,11 @@ const closeTerm = source.slice(source.indexOf('function closeTerm()'), source.in
 
 function dashboard(session = {}, overrides = {}) {
   let now = 0, id = 0, calls = 0, chat = false, error;
-  const timers = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [];
+  const timers = new Map(), every = new Map(), rendered = [], nodes = {}, listeners = {}, sockets = [], began = Date.UTC(2026, 11, 24);
+  let off = 0; // how far the device's clock was set
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, cdashSessions: globalThis.cdashSessions, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web',
     document: { hidden: false, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
@@ -30,6 +32,8 @@ function dashboard(session = {}, overrides = {}) {
     markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {}, leave: update => update(),
     clearTimeout: key => timers.delete(key),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    setInterval: (fn, ms) => { every.set(++id, { fn, ms, at: now + ms }); },
+    Date: { now: () => began + now + off },
     cdashChat: { isOpen: () => chat, open: () => { chat = true; }, close: () => { chat = false; } },
     cdashHome: { chatClosed() {} }, paintBars() {}, navigator: {}, store: {}, toast() {}, remoteControl: false,
     wsUrl: async q => `ws://dash.test${q}`,
@@ -42,15 +46,17 @@ function dashboard(session = {}, overrides = {}) {
   runInNewContext(`${search}\n${polling}\n${openChat}\n${closeTerm}`, context);
   return {
     context, running, rendered, listeners, nodes, sockets, timers, calls: () => calls,
+    label: () => nodes['#health-label'].textContent,
+    set: ms => { off += ms; },
     fail: () => { error = Error('offline'); },
     recover: () => { error = null; },
     poll: async () => { context.poll(); await new Promise(setImmediate); },
     advance: async ms => {
       const end = now + ms;
-      while (timers.size) {
-        const [key, timer] = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+      for (;;) {
+        const [key, timer] = [...timers, ...every].sort((a, b) => a[1].at - b[1].at)[0] ?? [null, { at: Infinity }];
         if (timer.at > end) break;
-        now = timer.at; timers.delete(key); timer.fn(); await new Promise(setImmediate);
+        now = timer.at; if (!timers.delete(key)) timer.at += timer.ms; timer.fn(); await new Promise(setImmediate);
       }
       now = end;
     },
@@ -113,21 +119,59 @@ test('a pending link retains failure backoff and pauses polling under Terminal',
 
 test('a lost connection comes back by itself, and at once when the network does', async () => {
   const d = dashboard({ external: true });
-  const label = () => d.nodes['#health-label'].textContent;
   d.fail();
   await d.poll();
-  assert.equal(label(), 'Disconnected');
+  assert.equal(d.label(), 'Disconnected');
   d.recover();
   await d.advance(2000);
-  assert.equal(label(), 'Connected', 'with no event and no reload');
+  assert.equal(d.label(), 'Connected', 'with no event and no reload');
 
   d.fail();
   await d.advance(60000 + 2000 + 5000 + 10000 + 30000); // a long outage: the slowest rung
-  assert.equal(label(), 'Disconnected');
+  assert.equal(d.label(), 'Updated 1m ago');
   d.recover();
   d.listeners.online();
   await new Promise(setImmediate);
-  assert.equal(label(), 'Connected', 'the online event does not wait for the timer');
+  assert.equal(d.label(), 'Connected', 'the online event does not wait for the timer');
+});
+
+test('the title line says how old the list is while the agent is gone, and only then', async () => {
+  const d = dashboard({ external: true }), dot = () => d.nodes['#health'].className;
+  await d.poll();
+  assert.equal(dot(), 'dot ok');
+  d.fail();
+  d.listeners.offline();
+  await new Promise(setImmediate);
+  assert.deepEqual([d.label(), d.nodes['.health'].title, dot()], ['Updated just now', 'Updated just now', 'dot bad gone'], 'the browser says that it is offline, and the page asks at once');
+  // From here no request is answered at all, so nothing but the clock can change it.
+  d.context.api = () => new Promise(() => {});
+  await d.advance(3 * 60000 + 20000);
+  assert.deepEqual([d.label(), d.nodes['.health'].title], ['Updated 3m ago', 'Updated 3m ago']);
+  d.set(-3600000);
+  await d.advance(20000);
+  assert.equal(d.label(), 'Updated just now', 'a clock that was set back');
+  // A script error is told in its place (index.html), and the clock does not write over it.
+  d.nodes['#health'].className = 'dot bad'; d.nodes['#health-label'].textContent = 'Error: x';
+  await d.advance(60000);
+  assert.deepEqual([d.label(), dot()], ['Error: x', 'dot bad']);
+});
+
+test('a browser that goes offline beside its own agent changes nothing', async () => {
+  const d = dashboard({ external: true });
+  await d.poll();
+  d.listeners.offline();
+  await new Promise(setImmediate);
+  assert.deepEqual([d.label(), d.calls()], ['Connected', 2]);
+});
+
+test('an answer that cannot be shown is no update', async () => {
+  const d = dashboard({ external: true });
+  await d.poll();
+  await d.advance(59000);
+  d.context.render = () => { throw Error('a field is missing'); };
+  await d.poll();
+  await d.advance(10000);
+  assert.equal(d.label(), 'Updated 1m ago');
 });
 
 test('a poll that is never answered is given up, so the next one can run', async () => {
@@ -175,7 +219,7 @@ test('no setup dialog opens over a chat, also one opened while it was being prep
   d.context.openChat('cdash-new');
   d.fail();
   await d.advance(60000 + 2000 + 5000);
-  assert.deepEqual([d.nodes['#health-label'].textContent, d.dialog.open, d.asked.handoff], ['Disconnected', false, 0], 'the chat says so itself');
+  assert.deepEqual([d.label(), d.dialog.open, d.asked.handoff], ['Updated 1m ago', false, 0], 'the chat says so itself');
   let ready;
   d.preparing = new Promise(done => { ready = done; });
   d.context.closeChat();
@@ -224,10 +268,10 @@ test('an agent that only restarts brings up no dialog, one that stays away does'
     up = false;
     d.sockets.at(-1).onclose({});
     await d.advance(away);
-    assert.equal(d.nodes['#health-label'].textContent, 'Disconnected');
+    assert.match(d.label(), /^Updated/);
     up = true;
     await d.advance(20000);
-    assert.deepEqual([d.nodes['#health-label'].textContent, shown], ['Connected', dialogs]);
+    assert.deepEqual([d.label(), shown], ['Connected', dialogs]);
   }
 });
 

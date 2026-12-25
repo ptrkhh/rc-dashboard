@@ -20,7 +20,7 @@ class El {
   focus() { if (active !== this) { const old = active; active = this; old?.onblur?.(); } }
   click() { this.onclick?.(); ids.popup.onclick?.(); }
 }
-const ids = { popup: new El('div'), 'popup-veil': new El('div'), 'popup-say': new El('div') };
+const ids = { popup: new El('div'), 'popup-veil': new El('div'), say: new El('div') };
 ids.popup.hidden = ids['popup-veil'].hidden = true;
 const listeners = {};
 let now = 0, timers = [];
@@ -254,9 +254,9 @@ test('the second step is said aloud, and unsaid', () => {
   const b = new El('button');
   sure(b, { label: 'End session', confirm: 'End it?', run() {} });
   b.click();
-  assert.equal(ids['popup-say'].textContent, 'End it?');
+  assert.equal(ids.say.textContent, 'End it?');
   advance(3000);
-  assert.equal(ids['popup-say'].textContent, '');
+  assert.equal(ids.say.textContent, '');
 });
 
 test('sure again on an armed button disarms it, and the old 3 s cannot turn one tap into two', () => {

@@ -194,6 +194,7 @@
       opts, state: cdashChatStore.initial(), ws: null, nodes: new Map(), raf: 0,
       attempt: 0, retryTimer: 0, done: false, follow: true, paging: false, paged: false,
       link: 'Connecting…', clock: 0,
+      now: Date.now(),  // stands still while the connection is gone, and with it every time that counts
       acted: null, opened: new Set(), todoOpen: false, todoSig: null, hint: '',  // row with its action line, open Thinking rows
       rewinding: null,  // the button whose rewind or undo awaits its `rewound`
       row: null, project: '', others: 0,  // what the last list says, see row()
@@ -216,7 +217,7 @@
     $('#chat').hidden = false;
     $('#chat-input').value = opts.store.get(draftKey()) || '';
     grow();
-    c.clock = setInterval(() => { if (!c) return; renderStatus(); cdashSheets.refresh(c); }, 1000);
+    c.clock = setInterval(() => { if (!c || c.link) return; renderStatus(); cdashSheets.refresh(c); }, 1000);
     const x = c;
     x.send = f => c === x && sendFrame(f);  // for the sheets: never onto a later chat's socket
     // Read the socket per call: a reconnect replaces x.ws.
@@ -272,7 +273,8 @@
       if (f.t === 'uploaded') { x.uploads.onFrame(f); return; }
       if (f.t === 'rewound') { rewound(f); return; }
       if (f.t === 'aside') { cdashSheets.onFrame(x, f); return; }
-      if (f.t === 'hello') { x.attempt = 0; x.link = ''; ws.send(JSON.stringify({ t: 'focus', on: focusNow() })); }
+      x.link = '';  // also after an `offline` that did not end this socket: an agent on this device
+      if (f.t === 'hello') { x.attempt = 0; ws.send(JSON.stringify({ t: 'focus', on: focusNow() })); }
       if (f.t === 'page') { x.paging = false; x.paged = true; }
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
@@ -703,7 +705,8 @@
   }
 
   function renderStatus() {
-    const { state: s, row: r } = c, now = Date.now(), { text, kind } = statusText(s, r, now);
+    if (!c.link) c.now = Date.now();
+    const { state: s, row: r, now } = c, { text, kind } = statusText(s, r, now);
     write('#chat-state', text);
     $('#chat-state').className = 'chat-state ' + kind;
     write('#chat-said', statusText(s, r && { ...r, since: 0 }, now).text);  // read out without the time, or a screen reader would say it again every minute
@@ -768,6 +771,7 @@
   function renderBanner() {
     const b = $('#chat-banner');
     const s = c.state;
+    $('#chat').classList.toggle('away', Boolean(c.link));
     const [text, term] = c.link ? [c.link, false]
       : s.ended ? ['Session ended.', false]
       : s.unreadable ? ['Chat can’t read this session.', true]

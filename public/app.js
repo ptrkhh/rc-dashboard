@@ -1713,6 +1713,17 @@ let polled = false; // has any tick actually run to completion?
 let ticking = null; // the newest tick, done or not
 let overtake = () => {}; // ends a refresh's wait: poll()'s own request replaces it
 let live = null; // the agent's word that something changed; an older agent has none
+let gone = false; // the last request failed
+let updated = 0; // when the last list came
+
+// The list stays when the agent is gone, so the title line says how old it is.
+function sayGone() {
+  const ago = cdashSessions.ago(updated, Date.now());
+  $('#health').className = 'dot bad gone';
+  // The title is the label's tooltip where it is cut.
+  $('#health-label').textContent = $('.health').title = !ago ? 'Disconnected' : ago === 'now' ? 'Updated just now' : `Updated ${ago} ago`;
+}
+setInterval(() => { if ($('#health').className === 'dot bad gone') sayGone(); }, 10000); // not over a script error
 
 function arm(delay = cdashBackoff.delay(bk)) {
   clearTimeout(timer);
@@ -1734,14 +1745,15 @@ async function tick() {
   try {
     const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
+    gone = false;
+    $('#health').className = 'dot ok'; // before the list, whose marks turn again from here
+    $('#health-label').textContent = $('.health').title = 'Connected';
     render(data);
+    updated = Date.now();
     answered();
     if (!data.query) paged = Boolean(data.projects);
     flushOpen();
     if (data.projects && !live) listen();
-    $('#health').className = 'dot ok';
-    // The title is the label's tooltip where it is cut.
-    $('#health-label').textContent = $('.health').title = 'Connected';
     markConnected();
     refreshModels(g);
     checkAgent();
@@ -1754,8 +1766,8 @@ async function tick() {
     // which is user-initiated.
     answered(err);
     outcome = cdashBackoff.outcomeFor(err.status);
-    $('#health').className = 'dot bad';
-    $('#health-label').textContent = $('.health').title = 'Disconnected';
+    gone = true;
+    sayGone();
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
     // One that answered before may be restarting: only the second failure in a row counts, unless none will follow.
@@ -1783,6 +1795,7 @@ function poll() {
 }
 // A socket that died with the network can look open for minutes, so it is dialled anew.
 addEventListener('online', () => { poll(); live?.stop(); live?.sync(); });
+addEventListener('offline', () => poll()); // an agent on this device answers all the same
 
 // The agent says something changed. Unlike poll(), this drops no answer and ends no halt.
 async function refresh() {
@@ -2052,7 +2065,7 @@ const over = () => term || browserView || $('dialog[open], #panel.on'); // wheth
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim());
 $('#chat-sheet').addEventListener('close', () => cdashHome.go({}));
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, told: paintBars, tooShort: cdashChat.tooShort });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale: () => gone, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
 // Press and hold a session's title to copy its ID; a tap on it does nothing.

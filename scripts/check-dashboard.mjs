@@ -129,7 +129,8 @@ async function answer(route, page) {
   if (url.pathname === '/api/sessions') {
     const query = url.searchParams.get('q') || '', limit = Number(url.searchParams.get('resumable'));
     page.asked.push(query);
-    if (query) { page.limits.push(limit); await page.gate; }
+    if (query) page.limits.push(limit);
+    await page.gate;
     if (page.offline) return route.abort();
     return json(query && page.data.projects ? searched(page, query, limit) : page.data);  // the old one does not search
   }
@@ -156,6 +157,8 @@ const LOG = [
 ];
 function socket(ws, page) {
   const { pathname } = new URL(ws.url()), send = frame => ws.send(JSON.stringify(frame));
+  if (page.offline) return ws.close();
+  page.sockets.push(ws);
   if (pathname === '/api/live') { page.live.push(send); send({ t: 'changed' }); }
   const name = new URL(ws.url()).searchParams.get('name');
   if (pathname === '/api/term') page.terms[name] = ws;
@@ -180,13 +183,16 @@ async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', 
   browsers.push(browsers.shift());
   const context = await browsers[0].newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {} });
+  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {}, sockets: [] });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
   page.on('pageerror', e => page.errors.push(e.message));
   page.on('console', m => m.type() === 'error' && page.errors.push(`${m.text()} ${m.location().url}`));
   page.says = () => page.live.at(-1)({ t: 'changed' });
+  // The agent or the network dies, and is there again.
+  page.lose = () => { page.offline = true; for (const ws of page.sockets.splice(0)) ws.close(); };
+  page.back = () => { page.offline = false; return page.evaluate(() => dispatchEvent(new Event('online'))); };
   page.show = async name => { await page.goto('about:blank'); page.data = DAYS[name]; await page.goto(`${ORIGIN}/`); await page.locator('#home :is(.h-item, .h-quiet)').first().waitFor(); await page.evaluate(() => document.fonts.ready.then(() => true)); };
   await page.goto(`${ORIGIN}/`);
   await page.locator('#home :is(.h-item, .h-quiet)').first().waitFor();
@@ -409,6 +415,7 @@ async function covered() {
     await opened(page, 'the settings');
   })(), (async () => {
     const page = await open(390), field = page.locator('.chat-aside-q');
+    page.states['storefront-checkout-v2'] = { working: false };  // a Stop that has just come takes no tap for 600 ms
     await row(page, 'storefront-checkout-v2').click();
     await page.locator('#chat-input').fill('/btw ');
     await page.locator('#chat-go').click();
@@ -1110,6 +1117,166 @@ async function unreached() {
   await until(words, 'none No matches', 'then the answer alone');
   await page.locator('#search-clear').click();
   await until(() => page.locator('#home .h-item').count().then(n => n > 9), true, 'and the list');
+}
+
+/* The connection goes. The title line says how old the list is, what turned stands still, and nothing else changes its place. */
+const topLine = async page => await page.locator('.health').isVisible() ? page.locator('.health').innerText() : '';
+const turning = page => page.evaluate(() => document.getAnimations().map(a => a.animationName).filter(name => ['h-turn', 'chat-spin', 'chat-caret'].includes(name)).sort().join(' '));
+const later = (page, minutes) => page.clock.setFixedTime(Date.now() + minutes * 60_000);  // timers go on
+async function outOfDate(width, theme) {
+  const page = await open(width, { theme }), look = what => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `gone-${width}-${theme}-${slug(what)}.png`) });
+  const places = () => page.evaluate(() => ['#title > img', '#server', '.topbar', '#tabs', '#tabs [aria-selected="true"]', '#home', '#home .h-item', '#find-open', '#more'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return `${s} ${r.left} ${r.top} ${r.height}`; }).join());
+  const list = () => page.locator('#home').evaluate(e => [e.innerText, ...[...e.querySelectorAll('.h-mark')].map(m => `${m.className} ${getComputedStyle(m).color}`)].join('\n'));
+  let answered;
+  page.gate = new Promise(done => { answered = done; });
+  await page.reload();
+  await until(() => topLine(page), 'Connecting…', 'before the first answer');
+  await look('connecting');
+  page.lose(); answered();
+  await until(() => topLine(page), 'Disconnected', 'the first answer fails');
+  await look('disconnected');
+  await page.back();
+  await page.locator('#home .h-item').first().waitFor();
+  await page.locator('#home [data-past]').first().waitFor();
+  assert.equal(await topLine(page), '');
+  const were = await places(), had = await list();
+  assert.match(await turning(page), /h-turn/);
+
+  const from = Date.now();
+  page.lose();
+  await until(() => topLine(page), 'Updated just now', 'the live socket closed');
+  assert.ok(Date.now() - from < 5000, `after ${Date.now() - from} ms`);
+  assert.equal(await turning(page), '', 'nothing works any more, as far as the page knows');
+  await later(page, 3);
+  await page.evaluate(() => { dispatchEvent(new Event('offline')); window.cdashHome.update(); });
+  await until(() => topLine(page), 'Updated 3m ago', 'its age');
+  for (const text of ['Updated 3m ago', 'Updated 59m ago', 'Updated just now']) assert.ok(await page.locator('#health-label').evaluate((e, text) => { const was = e.textContent; e.textContent = text; const whole = e.scrollWidth <= e.clientWidth; e.textContent = was; return whole; }, text), `"${text}" is not cut`);
+  assert.equal(await list(), had, 'the rows as they were, with their times and colours');
+  assert.equal(await places(), were, 'and in their places');
+  assert.deepEqual(await page.evaluate(sticking), []);
+  await look('out of date');
+
+  page.gate = new Promise(done => { answered = done; });  // or the next answer would take its place
+  await page.back();
+  await page.evaluate(() => { const broken = document.createElement('script'); broken.textContent = `throw Error('${'a field is missing in what the agent sent, and more '.repeat(5)}')`; document.body.append(broken); });
+  await until(async () => (await topLine(page)).slice(0, 7), 'Error: ', 'a script error');
+  const { whole, title, cut } = await page.locator('.health').evaluate(e => { const label = e.lastElementChild; return { whole: label.textContent, title: e.title, cut: label.scrollWidth > label.clientWidth }; });
+  assert.deepEqual([title, cut, whole.length > 200], [whole, true, true], 'cut, and whole in its title');
+  assert.equal(await places(), were, 'with an error');
+  await look('script error');
+
+  answered();
+  await until(() => topLine(page), '', 'the agent answers again');
+  assert.equal((await page.evaluate(() => document.getAnimations().filter(a => a.animationName === 'h-turn').map(a => a.currentTime))).reduce((all, t) => all.add(t), new Set()).size, 1, 'the arcs turn on, in step');
+}
+
+/* The same in a chat: its own line says it, and what it knew last does not go on. */
+async function chatGone() {
+  const page = await open(1280), stands = () => page.locator('#chat-state').innerText(), banner = page.locator('#chat-banner');
+  await inChat(page, CHECKOUT);
+  page.chats[CHECKOUT]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(12), message: { id: 'm3', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } } });
+  page.chats[CHECKOUT]({ t: 'delta', id: 'm4', text: 'The first half of' });
+  await page.locator('.chat-text.streaming').waitFor();
+  assert.match(await turning(page), /chat-caret.*chat-spin/);
+  const was = await stands();
+  assert.match(was, /12m/);
+  page.lose();
+  await until(() => banner.innerText(), 'Reconnecting…', 'its line');
+  assert.doesNotMatch(await turning(page), /chat/, 'the spinner and the caret stand still');
+  await later(page, 3);
+  await page.waitForTimeout(1100);  // the time counts once a second
+  assert.equal(await stands(), was);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'gone-chat.png') });
+  await page.back();
+  await until(() => banner.isVisible(), false, 'connected');
+  await until(stands, was.replace('12m', '15m'), 'the time goes on');
+  assert.match(await turning(page), /chat-spin/);
+}
+
+/* An agent from before the states: Working and Seen, Earlier from its list, and nothing that it does not know. */
+async function olderAgent() {
+  const page = await open(1280, { data: { ...DAYS.old, running: DAYS.old.running.map(s => ({ ...s, external: false })) } }), marks = () => page.locator('#home .h-mark').evaluateAll(all => [...new Set(all.map(m => m.ariaLabel))].sort().join());
+  assert.equal(await marks(), 'Seen,Terminal,Working');
+  assert.deepEqual([await page.locator('#home').innerText().then(text => /needs you/i.test(text)), await page.locator('#tabs :is(.h-count, .h-dot)').count()], [false, 0], 'it does not say who waits, nor that nobody does');
+  assert.equal(await page.locator('#home [data-past]').count(), EARLIER.resumable.length, 'Earlier');
+  await tab(page, 'storefront').click();
+  await until(() => page.locator('#home [data-past]').count(), EARLIER.resumable.filter(s => s.dir === '/proj/storefront').length, 'by folder');
+  assert.deepEqual([page.pages, page.live, page.errors], [[], [], []], 'nothing is asked that it does not have');
+  await tab(page, 'All').click();
+  const none = { ...DAYS.old, running: [], resumable: [] };
+  await news(page, none);
+  await until(() => page.locator('#home').innerText(), 'No sessions yet. Press +, choose a folder and launch one.', 'no sessions at all');
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'older-none.png') });
+}
+
+/* With the keyboard alone: from the title through the tabs into a chat, an answer, and back. */
+async function byKeyboard(width) {
+  const page = await open(width), at = () => page.evaluate(() => { const e = document.activeElement; return e.dataset.key || e.id || e.className || e.tagName; });
+  const press = (...keys) => keys.reduce((done, key) => done.then(() => page.keyboard.press(key)), Promise.resolve());
+  const tabTo = async (what, key = 'Tab') => { for (let i = 0; i < 20 && await at() !== what; i++) await press(key); assert.equal(await at(), what); };
+  await tabTo('server');
+  await tabTo('all');
+  await press('ArrowRight', 'ArrowRight');
+  assert.equal(await at(), 'project:/proj/mobile-app');
+  await press('Enter');
+  await tabTo(`session:${DRAFTS}`);
+  await press('Enter');
+  await page.locator('#chat .chat-card-opt').first().waitFor();
+  await page.waitForTimeout(650);  // a new card takes no answer at once
+  for (let i = 0; i < 30 && !await page.evaluate(() => document.activeElement.matches('.chat-card-opt')); i++) await press('Tab');
+  await press('Space');
+  for (let i = 0; i < 9 && !await page.evaluate(() => /Submit/.test(document.activeElement.textContent)); i++) await press('Tab');
+  await press('Enter');
+  await until(() => page.sent.some(f => f.t === 'answer'), true, 'answered');
+  await tabTo('chat-close', 'Shift+Tab');
+  await press('Enter');
+  await shut(page, 'Back');
+  await until(at, `session:${DRAFTS}`, 'the focus is on its row again');
+  assert.deepEqual(page.errors, []);
+}
+
+/* What has the focus keeps it while the lists come, and hands it on when it goes. */
+async function focusStays() {
+  const page = await open(1280), at = () => page.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.id);
+  const others = i => usual.map((r, n) => r.name === CHECKOUT ? { ...r, ...(i % 4 === 3 && { state: 'needs', need: 'reply', needText: `Question ${i}?` }) } : { ...r, lastMessage: `Step ${i}`, state: (n + i) % 3 && r.state ? 'working' : r.state, since: min(((n * 7 + i * 3) % 20) + 1) });
+  for (const [what, key] of [[row(page, CHECKOUT), `session:${CHECKOUT}`], [tab(page, 'api-gateway'), 'project:/proj/api-gateway']]) {
+    await what.focus();
+    for (let i = 0; i < 20; i++) {
+      await news(page, day(others(i)));
+      assert.equal(await at(), key, `update ${i + 1}`);
+    }
+  }
+  await row(page, CHECKOUT).focus();
+  const next = await page.evaluate(() => { const all = [...document.querySelectorAll('#home :is(.h-row, .h-card, .h-quiet)')]; return all[all.indexOf(document.activeElement) + 1].dataset.key; });
+  await news(page, day(others(19).filter(r => r.name !== CHECKOUT)));
+  assert.equal(await at(), next, 'the row went, and the next one has it');
+  assert.deepEqual(page.errors, []);
+}
+
+/* Ten questions, left for days. */
+async function tenQuestions(width) {
+  const page = await open(width, { data: DAYS.waiting }), cards = page.locator('#home .h-card'), more = page.locator('#home [data-more="needs"]');
+  assert.deepEqual([await cards.count(), await more.innerText()], [6, '4 more']);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `ten-${width}.png`) });
+  await more.click();
+  assert.deepEqual([await cards.count(), await more.innerText()], [10, 'Show fewer']);
+  await more.click();
+  assert.equal(await cards.count(), 6);
+}
+
+/* The app's own page (tauri.localhost), where every request goes through the app: with no agent it says how to get one. */
+async function inTheApp() {
+  const page = await browsers[0].newPage({ viewport: { width: 390, height: 844 } }), errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/*', r => answer(r, page));
+  await page.addInitScript(() => {
+    const says = { host_platform: 'android', agent_handoff: { kind: 'curl', source: 'http://127.0.0.1:1/agent', port: 1 }, servers_state: { available: false, local: true, inproc: false, email: null, computers: [], current: null, notice: null } };
+    window.__TAURI__ = { core: { invoke: async cmd => { if (cmd in says) return says[cmd]; throw 'connection refused'; } } };
+  });
+  await page.goto('http://tauri.localhost/');
+  await page.locator('#setup').waitFor();
+  assert.deepEqual([await page.locator('#setup-title').innerText(), await topLine(page), errors], ['Can’t reach the agent', 'Disconnected', []]);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'app-setup.png') });
 }
 
 /* Each project is one block, whatever it holds, with its rows below its name and in columns of 340 px or more. */
@@ -2185,6 +2352,13 @@ const checks = [
   ]),
   ['what is found works as in the lists', foundWork],
   ['an agent that never answered', unreached],
+  ...[[320, 'light'], [390, 'dark'], [720, 'light'], [1280, 'dark']].map(([width, theme]) => [`a list that is out of date says so at ${width} px, ${theme}`, () => outOfDate(width, theme)]),
+  ['a chat without its connection stands still', chatGone],
+  ['an older agent', olderAgent],
+  ...[390, 1280].map(width => [`with the keyboard alone at ${width} px`, () => byKeyboard(width)]),
+  ['the focus stays through 20 updates, and goes on when its row ends', focusStays],
+  ...[390, 1280].map(width => [`ten questions fold to six at ${width} px`, () => tenQuestions(width)]),
+  ['the app without an agent shows how to set one up', inTheApp],
   ['the menus of a past session', pastMenus],
   ['a refused Delete leaves an old pin where it is', oldPin],
   ...[320, 390, 719, 720, 1024, 1440].flatMap(width => ['light', 'dark'].map(theme => [`nothing sticks out at ${width} px, ${theme}`, () => fits(width, theme)])),

@@ -91,7 +91,7 @@ function fakeDocument() {
 // `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
 // after what home.js adds when it loads and before what start() adds.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
-function open({ entries = [null], unsaved = () => false, over = () => true, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
+function open({ entries = [null], unsaved = () => false, over = () => true, stale = () => false, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, limits = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
@@ -126,7 +126,7 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
   const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch', 'openRename', 'copy'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
   // `told` is when the bars of the chat and the Terminal are painted, `brief` which session has too few replies for Earlier, as its chat knows while it is open.
-  Object.assign(deps, { unsaved, over, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name });
+  Object.assign(deps, { unsaved, over, stale, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name });
   if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
   Object.assign(deps, {
@@ -155,6 +155,8 @@ function open({ entries = [null], unsaved = () => false, over = () => true, pops
     // What the field of the search says, letter by letter or at once.
     type: text => { $('#search').value = text; $('#search').dispatch('input'); },
     said: () => list.querySelector('[role="status"]').text,
+    // What a screen reader is told, and that only once.
+    heard: () => { for (const [id, [, f]] of [...timers]) if (timers.get(id)[0] === now + 100) { timers.delete(id); f(); } const { textContent = '' } = $('#say'); $('#say').textContent = ''; return textContent; },
     // The results: each project with its sessions.
     groups: () => list.querySelector('.h-hits').children.filter(e => e.tag === 'section').map(e => [e.querySelector('.h-project').text, ...e.querySelectorAll('.h-item').map(i => i.children[0].dataset.key.split(':')[1])]),
     // The next answers to a request. Without a value it is held back, and answered by what this gives.
@@ -2201,4 +2203,84 @@ test('what the bars say of a session: its row, the name of its project, and how 
   const before = times;
   p.home.update(usual());
   assert.ok(times > before, 'the bars do not wait for the mouse as the list does');
+});
+
+/* ---------- Out of date, focus, and what is read out ---------- */
+test('while the agent is gone the list stands as it was at its last answer, and goes on with the next one', () => {
+  let gone = false;
+  const p = open({ stale: () => gone }), age = () => p.find('data-chat="checkout"').querySelector('.h-time').text.trim(), [land] = p.intervals.find(([, ms]) => ms === 30000);
+  p.home.update(usual());
+  p.pass(120000); land();
+  assert.equal(age(), '11m', 'counts on');
+  gone = true;
+  p.pass(600000); land();
+  assert.equal(age(), '9m', 'as of the last answer');
+  p.home.update();
+  assert.equal(age(), '9m', 'also after a tap');
+  gone = false;
+  p.home.update(usual());
+  assert.equal(age(), '21m');
+});
+test('when the row with the focus goes, the next one has it, or the one before, or the open tab', async () => {
+  const p = await earlier({ past: pasts(2) }), focus = () => p.doc.activeElement?.dataset?.key, list = (...names) => p.home.update(listOf(usual().running.filter(s => names.includes(s.name))));
+  p.home.update(usual());
+  p.find('data-chat="checkout"').focus();
+  list('guest', 'limits'); await p.settled();
+  assert.equal(focus(), 'session:guest');
+  p.list.querySelector('[data-claude="guest"]').focus();
+  list('limits'); await p.settled();
+  assert.equal(focus(), 'session:limits', 'also from the icon beside it');
+  list(); await p.settled();
+  assert.ok(focus().startsWith('project:'), `a quiet project is a row too: ${focus()}`);
+});
+test('when the last row with the focus goes, the one before it has it, or the open tab', () => {
+  const p = open(), focus = () => p.doc.activeElement?.dataset?.key, list = (...names) => p.home.update(listOf(usual().running.filter(s => names.includes(s.name))));
+  p.home.update(usual());
+  p.tab('storefront');
+  p.pass(1000);
+  p.find('data-chat="guest"').focus();
+  list('checkout', 'limits');
+  assert.equal(focus(), 'session:checkout');
+  list('limits');
+  assert.deepEqual([focus(), p.$('#tabs').contains(p.doc.activeElement)], ['project:/proj/storefront', true]);
+});
+test('when the tab with the focus goes, the next one has it, or the one before', () => {
+  const p = open(), focus = () => p.doc.activeElement?.dataset?.key, tab = name => p.$('#tabs').querySelector(`[data-project="/proj/${name}"]`);
+  const list = (...names) => p.home.update(listOf(names.map(name => run(name, name))));
+  list('storefront', 'api-gateway', 'mobile-app');
+  tab('api-gateway').focus();
+  list('storefront', 'mobile-app');
+  assert.equal(focus(), 'project:/proj/mobile-app');
+  p.pass(1000);  // it glides to the middle
+  list('storefront');
+  assert.equal(focus(), 'project:/proj/storefront');
+  p.pass(1000);
+  list();
+  assert.equal(focus(), 'all');
+});
+test('each new question is read out once: not the first ones, and not again', async () => {
+  const p = open(), ask = (name, project, needText, more) => run(name, project, { state: 'needs', need: 'question', needText, since: min(3), ...more });
+  const limits = ask('limits', 'api-gateway', 'Which key?'), tag = ask('checkout', 'storefront', 'Should I tag it?'), plan = ask('guest', 'storefront', 'The plan is ready.');
+  p.home.update(listOf([limits, run('checkout'), run('guest')]));
+  assert.equal(p.heard(), '', 'the first list');
+  p.home.update(listOf([limits, tag, run('guest')]));
+  assert.equal(p.heard(), 'storefront needs you: Should I tag it?');
+  p.home.update(listOf([limits, tag, run('guest')])); p.home.update(); p.tab('storefront');
+  assert.equal(p.heard(), '', 'a repaint, another tab');
+  p.home.update(listOf([limits, { ...tag, since: tag.since + 900 }, run('guest')]));
+  assert.equal(p.heard(), '', 'the same question, which its own file dates a little later');
+  p.home.update(listOf([run('limits', 'api-gateway'), run('checkout'), run('guest')]));
+  assert.equal(p.heard(), '', 'answered');
+  p.home.update(listOf([limits, tag, plan]));
+  assert.equal(p.heard(), 'api-gateway needs you: Which key?; storefront needs you: Should I tag it?; storefront needs you: The plan is ready.', 'asked anew, and several at once');
+  p.home.update(listOf([limits, { ...tag, needText: 'And push it?' }, { ...plan, since: NOW }]));
+  assert.equal(p.heard(), 'storefront needs you: The plan is ready.; storefront needs you: And push it?', 'answered and asked anew between two lists');
+  // The one whose chat is on screen says it there.
+  p.home.update(listOf([run('limits', 'api-gateway'), run('checkout'), run('guest')]));
+  p.tab(null); p.tap('data-chat="checkout"');
+  p.home.update(listOf([run('limits', 'api-gateway'), tag, run('guest')]));
+  assert.equal(p.heard(), '');
+  p.$('#chat-close').click(); await p.settled();
+  p.home.update(listOf([run('limits', 'api-gateway'), tag, run('guest')]));
+  assert.equal(p.heard(), '', 'nor later');
 });
