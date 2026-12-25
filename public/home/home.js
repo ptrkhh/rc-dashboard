@@ -399,7 +399,7 @@
   function arrived() {
     const back = travelling;
     travelling = false;
-    if (back && !held) { settle(); return endChat(); }
+    if (back && !held) { settle(); endChat(); return follow(); }
     const was = { ...here }, { tab = null, chat = null, find = false } = history.state || {};
     Object.assign(here, { tab, chat, find });
     show(was);

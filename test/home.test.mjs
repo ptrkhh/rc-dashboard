@@ -850,6 +850,16 @@ test('the tab moves to the folder the agent reports, when a link was typed', asy
   assert.deepEqual([under.where().tab, under.depth()], ['/link', 2], 'it takes no Terminal away');
   await under.back();
   assert.deepEqual([under.where(), under.depth()], [at('mobile-app'), 1]);
+
+  const menu = open();
+  menu.home.update(usual());
+  link(menu);
+  menu.history.pushState({ ...menu.history.state, menu: true }, '');
+  menu.home.update(real());
+  assert.equal(menu.where().tab, '/link', 'nor what a menu stands on');
+  menu.onTop.delete('menu'); menu.home.tidy(); menu.home.tidy();
+  await menu.settled();
+  assert.deepEqual([menu.where(), menu.depth()], [at('mobile-app'), 1], 'closed by itself, and only one step back');
 });
 test('a report that comes before the dialog has gone, or before the answer to Launch', async () => {
   const real = () => listOf([run('new', 'mobile-app'), ...usual().running]), dialog = p => p.history.pushState({ ...p.history.state, new: true }, '');
@@ -924,7 +934,9 @@ function launcher() {
     addEventListener: (_, f) => listeners.push(f), clearTimeout() {}, setTimeout() {}, closeOtherMenus() {},
     modelDD: { value: 'opus' }, effortDD: { value: 'high' }, refreshModels: (_, dir) => { calls.push(['models', dir ?? $('#dir').value]); },
     api: (path, body) => new Promise((yes, no) => { asked.push({ path, body: { ...body }, yes, no: text => no(new Error(text)) }); }),
-    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashHome: { started: s => calls.push(['started', { ...s }]) }, cdashRemote: {},
+    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashRemote: {},
+    // As home.js: the step of what has closed goes.
+    cdashHome: { started: s => calls.push(['started', { ...s }]), tidy() { const id = { new: '#new', picker: '#picker', logs: '#logs-dialog' }[Object.keys(history.state).at(-1)]; if (id && !$(id).open) history.back(); } },
   };
   runInNewContext(`${source.slice(source.indexOf('/* ---------- Dialogs that'), source.indexOf('/* ---------- Rename dialog'))}\nthis.openNew = openNew; this.typed = typed;`, context);
   const dir = $('#dir');

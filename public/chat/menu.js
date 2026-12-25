@@ -230,7 +230,7 @@
       else if (dirty()) { e.preventDefault(); ask(); }
     }, true);
     dlg.addEventListener('cancel', e => { if (dirty()) { e.preventDefault(); ask(); } });
-    dlg.addEventListener('close', () => { if (history.state?.settings) history.back(); });
+    dlg.addEventListener('close', () => g.cdashHome.tidy());
     addEventListener('popstate', () => {
       if (!dlg.open || history.state?.settings) return;
       if (!dirty()) { dlg.close(); return; }

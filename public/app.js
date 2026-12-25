@@ -1495,7 +1495,7 @@ function closeBeside(dlg) {
 const dialogs = { settings: $('#chat-settings'), viewer: $('#chat-viewer') }; // by the key of their step
 function stepped(dlg, key) {
   dialogs[key] = dlg;
-  dlg.addEventListener('close', () => { if (history.state?.[key]) history.back(); });
+  dlg.addEventListener('close', () => cdashHome.tidy()); // not history.back(): a menu's timer may just have done that
   addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); });
   return () => { dlg.showModal(); history.pushState({ ...history.state, [key]: true }, ''); };
 }

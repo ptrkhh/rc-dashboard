@@ -1114,6 +1114,8 @@ async function onTop(width) {
   ].map(async ([what, start, show, want, ways]) => {
     const page = await open(width);
     if (what === 'the ⋯ of a Terminal') await news(page, { ...DAYS.usual, running: DAYS.usual.running.map(s => s.name === shell ? { ...s, sid: 'sid-shell' } : s) });
+    // A menu's timer can come between the end of a dialog and the step back.
+    await page.evaluate(() => { for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => window.cdashHome.tidy()); });
     await start(page);
     const was = await step(page), under = await tops(page), opened = async () => { await show(page); await until(() => tops(page), want, `${what} is open`); };
     const closed = async how => { await until(async () => `${await tops(page)} ${await step(page)}`, `${under} ${was}`, `${what}, closed by ${how}: ${under || 'nothing'} on top, and the same step`); };
