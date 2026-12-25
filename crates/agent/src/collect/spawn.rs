@@ -1,5 +1,5 @@
 use super::ctx::{Ctx, Meta, Resumed};
-use super::fsio::{read_if, read_lossy, write_atomic};
+use super::fsio::{read_lossy, write_atomic_keeping_mode};
 use super::lookup::{rc_link_for, session_file_for};
 use super::sessions::collect_sessions;
 use super::validate::{
@@ -20,21 +20,30 @@ const RESUMED_FOR: Duration = Duration::from_secs(30);
 // ponytail: serialize settings writes; per-file locks if launch throughput matters.
 static TRUST_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// `trust_dir` for a launch, which goes on without it: the session may then open on the trust prompt.
+pub(super) async fn trust(ctx: &Ctx, dir: &str) {
+    if let Err(e) = trust_dir(&claude_json_path(&ctx.claude_dir), dir).await {
+        ctx.host.log.push(format!("trust write failed for {dir}: {e}"));
+    }
+}
+
 /// Mark a directory trusted in `~/.claude.json` so `claude` does not open on a
 /// trust prompt no one is sitting in front of. Read-modify-write: every other
-/// key in the file is preserved, and the write is atomic.
-pub async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
+/// key in the file is preserved, and the write is atomic. A file that cannot be
+/// read or parsed is an error and stays as it is.
+async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind::NotFound;
     let _write = TRUST_WRITE.lock().await;
-    let mut cfg: serde_json::Value = read_if(claude_json)
-        .await
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !cfg.is_object() {
-        cfg = serde_json::json!({});
-    }
+    // Behind a symlink the file it names is replaced, not the link; one that names nothing is an error.
+    let file = match tokio::fs::canonicalize(claude_json).await {
+        Err(e) if e.kind() == NotFound && tokio::fs::symlink_metadata(claude_json).await.is_err() => claude_json.to_owned(),
+        file => file?,
+    };
+    let mut cfg: serde_json::Map<String, serde_json::Value> = match tokio::fs::read(&file).await {
+        Err(e) if e.kind() == NotFound => Default::default(),
+        text => serde_json::from_slice(&text?)?,
+    };
     let projects = cfg
-        .as_object_mut()
-        .expect("cfg is an object")
         .entry("projects")
         .or_insert_with(|| serde_json::json!({}));
     if !projects.is_object() {
@@ -53,8 +62,7 @@ pub async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
         .expect("entry is an object")
         .insert("hasTrustDialogAccepted".into(), serde_json::Value::Bool(true));
 
-    let json = serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into());
-    write_atomic(claude_json, &json, ".cdash.tmp").await
+    write_atomic_keeping_mode(&file, &serde_json::to_string_pretty(&cfg)?, ".cdash.tmp").await
 }
 
 /// `~/.claude.json` lives in `$HOME` even when `CLAUDE_DIR` is overridden, but
@@ -201,9 +209,7 @@ async fn spawn_claude(
     claude_args: &[&str],
     meta: Meta,
 ) -> Result<String, Refused> {
-    if let Err(e) = trust_dir(&claude_json_path(&ctx.claude_dir), dir).await {
-        ctx.host.log.push(format!("trust write failed for {dir}: {e}"));
-    }
+    trust(ctx, dir).await;
     let name = tmux_name(dir);
     let sid = claude_args
         .windows(2)
@@ -706,6 +712,50 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&tokio::fs::read_to_string(&f).await.unwrap()).unwrap();
         assert_eq!(v["projects"]["/new"]["hasTrustDialogAccepted"], true);
+    }
+
+    #[tokio::test]
+    async fn a_claude_configuration_that_cannot_be_read_is_left_alone_and_the_launch_goes_on() {
+        let d = tempdir("trust-broken");
+        let f = d.join(".claude.json");
+        for broken in [&b"{\"theme\":\"dark\",}"[..], b"{\"theme\":\"\xff\"}", b"[]", b""] {
+            std::fs::write(&f, broken).unwrap();
+            assert!(trust_dir(&f, "/new").await.is_err());
+            assert_eq!(std::fs::read(&f).unwrap(), broken);
+        }
+        let ctx = ctx_with_tmux(d.clone(), 0).await;
+        launch_session(&ctx, d.to_str().unwrap(), "sonnet", "medium", None).await.unwrap();
+        assert!(ctx.host.log.lines().iter().any(|l| l.contains("trust write failed")));
+        assert_eq!(std::fs::read(&f).unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn trust_dir_keeps_the_mode_and_a_new_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = tempdir("trust-mode").join(".claude.json");
+        let mode = || std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        trust_dir(&f, "/new").await.unwrap();
+        assert_eq!(mode(), 0o600);
+        for want in [0o600, 0o644, 0o660] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(want)).unwrap();
+            trust_dir(&f, "/newer").await.unwrap();
+            assert_eq!(mode(), want);
+        }
+    }
+
+    #[tokio::test]
+    async fn trust_dir_writes_through_a_symlink_and_never_replaces_it() {
+        let d = tempdir("trust-link");
+        let (link, dotfiles) = (d.join(".claude.json"), d.join("dotfiles"));
+        std::fs::create_dir(&dotfiles).unwrap();
+        std::os::unix::fs::symlink("dotfiles/claude.json", &link).unwrap();
+        assert!(trust_dir(&link, "/new").await.is_err(), "it points to nothing");
+        std::fs::write(dotfiles.join("claude.json"), r#"{"theme":"dark"}"#).unwrap();
+        trust_dir(&link, "/new").await.unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dotfiles.join("claude.json")).unwrap()).unwrap();
+        assert_eq!((&v["theme"], &v["projects"]["/new"]["hasTrustDialogAccepted"]), (&"dark".into(), &true.into()));
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1, "no temp file stays there");
     }
 
     #[tokio::test]
