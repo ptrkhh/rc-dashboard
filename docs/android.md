@@ -87,7 +87,7 @@ codex login status
 opencode
 ```
 
-Now pick a project in RC Dashboard and tap **Launch**. If the phone has no project yet, clone one in Termux first (`git clone <repository address>`) and pick its folder. Launching in a folder that does not exist fails: RC Dashboard does not create it.
+Now tap **+** in RC Dashboard, pick a project and tap **Launch**. If the phone has no project yet, clone one in Termux first (`git clone <repository address>`) and pick its folder. Launching in a folder that does not exist fails: RC Dashboard does not create it.
 
 If your projects use Python, install it with `pkg install python`.
 

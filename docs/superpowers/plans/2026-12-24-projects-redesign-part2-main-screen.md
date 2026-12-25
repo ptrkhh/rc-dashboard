@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-22-projects-redesign-design.md`. It is the authority; where this plan and the spec differ, the spec wins.
 
-**Approved mockup:** `/home/node/projects/git/rc-dashboard/.superpowers/brainstorm/1223086-1798038758/content/final.html` (local only). Take sizes, spacing and icons from its CSS. Never commit it or its project names.
+**Mockup:** the approved mockup (local only). Take sizes, spacing and icons from its CSS. Never commit it or its project names.
 
 ## Global Constraints
 

@@ -20,7 +20,7 @@
     return a;
   }
 
-  /* The look approved in the mock: the dashboard's .picker-tabs (style.css:550-561), a little shorter. */
+  /* The look approved in the mock: the dashboard's .picker-tabs (style.css), a little shorter. */
   const HOST =
     ':host{display:flex;flex:1 1 0;min-width:0;justify-content:flex-end}' +
     /* On a phone the tabs take their own row under the logo and ⋯ (.topbar wraps: home/home.css). */
