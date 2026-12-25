@@ -389,8 +389,13 @@ async fn start_resumed(
     variant: Option<&str>,
 ) -> Result<String, Refused> {
     if sid.starts_with("ses_") { return super::opencode::resume(ctx, sid, model, variant).await; }
-    if let Some(name) = super::codex::resume(ctx, sid, model, effort).await? {
-        return Ok(name);
+    let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
+    let cwd = group_history(&hist).into_iter().find(|g| g.sid == sid).and_then(|g| g.cwd).filter(|c| !c.is_empty());
+    // Codex only for what Claude does not know: where Codex cannot be read, Claude's sessions still resume.
+    if cwd.is_none() {
+        if let Some(name) = super::codex::resume(ctx, sid, model, effort).await? {
+            return Ok(name);
+        }
     }
     if let Some(m) = model {
         if is_codex_model(m) {
@@ -401,13 +406,7 @@ async fn start_resumed(
     if let Some(e) = effort {
         assert_effort(e)?;
     }
-    let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
-    let cwd = group_history(&hist)
-        .into_iter()
-        .find(|g| g.sid == sid)
-        .and_then(|g| g.cwd)
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| Refused::BadRequest(format!("unknown session: {sid}")))?;
+    let cwd = cwd.ok_or_else(|| Refused::BadRequest(format!("unknown session: {sid}")))?;
 
     // D6: un-purge before spawning, so the resumed session is not filtered
     // straight back out of the resumable list it came from.
@@ -878,6 +877,21 @@ mod tests {
             assert!(matches!(e, Refused::BadRequest(_)), "{model:?} {effort:?}: {e:?}");
         }
         assert!(!tmux_log(&d).contains("new-session"), "a rejected pick must not start a session");
+    }
+
+    #[tokio::test]
+    async fn a_claude_session_resumes_when_codex_cannot_be_read() {
+        const OTHER: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+        let (d, ctx) = ctx_with_history("resume-codex-broken").await;
+        crate::chat::tmux_io::tests::install_stub(&d, "codex", "#!/bin/sh\nexit 0\n");
+        crate::chat::tmux_io::tests::install_stub(&d, "node", "#!/bin/sh\nexit 1\n");
+        let foreign = resume_session(&ctx, SID, Some("codex:gpt-5"), None, None).await;
+        assert_eq!(foreign, Err(Refused::BadRequest("not a Claude session: cannot resume with codex:gpt-5".into())));
+        assert!(!tmux_log(&d).contains("new-session"));
+        resume_session(&ctx, SID, Some("opus"), None, None).await.unwrap();
+        assert!(launched(&d).contains(&format!("--resume {SID} --model opus")));
+        let theirs = resume_session(&ctx, OTHER, None, None, None).await;
+        assert_eq!(theirs, Err(Refused::Failed("Codex metadata --threads: exit 1".into())));
     }
 
     /// Conversation `SID` in /tmp, and in `sessions/` which process holds which conversation.

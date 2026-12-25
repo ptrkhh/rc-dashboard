@@ -37,7 +37,7 @@ pub async fn rename(ctx: &Ctx, tool: &str, sid: &str, dir: &str, name: &str) -> 
             fh.write_all(format!("{line}\n").as_bytes()).await.map_err(failed)?;
             tokio::fs::create_dir_all(project.join(sid)).await.map_err(failed)?;
             let title = serde_json::json!({ "customTitle": name }).to_string();
-            write_atomic(&project.join(sid).join("custom-title.json"), &title, ".cdash.tmp").await.map_err(failed)
+            write_atomic(&project.join(sid).join("custom-title.json"), &title, ".cdash.tmp").await.map_err(failed)?;
         }
         "codex" => {
             assert_valid_sid(sid)?;
@@ -45,7 +45,6 @@ pub async fn rename(ctx: &Ctx, tool: &str, sid: &str, dir: &str, name: &str) -> 
             tokio::fs::create_dir_all(&root).await.map_err(failed)?;
             write_atomic_private(&root.join(format!("{sid}.name")), name).await.map_err(failed)?;
             *ctx.codex_threads.lock().await = None;
-            Ok(())
         }
         "opencode" => {
             assert_opencode_sid(sid)?;
@@ -58,10 +57,11 @@ pub async fn rename(ctx: &Ctx, tool: &str, sid: &str, dir: &str, name: &str) -> 
             owned["display_name"] = name.into();
             write_atomic_private(&file, &owned.to_string()).await.map_err(failed)?;
             *ctx.opencode_threads.lock().await = None;
-            Ok(())
         }
-        _ => Err(bad("tool must be claude, codex, or opencode")),
+        _ => return Err(bad("tool must be claude, codex, or opencode")),
     }
+    ctx.changed();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -164,5 +164,23 @@ mod tests {
         }
         assert!(!ctx.claude_dir.join("cdash-codex").exists());
         rename(&ctx, "codex", SID, DIR, &"é".repeat(120)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_name_is_reported_to_every_device() {
+        let ctx = ctx("report");
+        std::fs::create_dir_all(transcript(&ctx).parent().unwrap()).unwrap();
+        std::fs::write(transcript(&ctx), "").unwrap();
+        let root = ctx.claude_dir.join("cdash-opencode");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("ses_x1.owned.json"), r#"{"sid":"ses_x1","dir":"/p"}"#).unwrap();
+        for (said, (tool, sid)) in [("claude", SID), ("codex", SID), ("opencode", "ses_x1")].into_iter().enumerate() {
+            rename(&ctx, tool, sid, DIR, "Renamed").await.unwrap();
+            assert_eq!(*ctx.changes.borrow(), said as u64 + 1, "{tool}");
+        }
+        for (tool, sid, name) in [("claude", SID, " "), ("claude", "0123abcd-0123-4567-89ab-0123456789ac", "X"), ("opencode", "ses_x2", "X"), ("vim", SID, "X")] {
+            assert!(rename(&ctx, tool, sid, DIR, name).await.is_err());
+        }
+        assert_eq!(*ctx.changes.borrow(), 3, "a refused name is no news");
     }
 }
