@@ -135,5 +135,5 @@
         `<span>${esc(p.name)}</span>${p.rows?.some(r => r.state === 'needs') ? ' <span class="h-dot" role="img" aria-label="Needs you"></span>' : ''}`)).join('');
   }
 
-  g.cdashHtml = { esc, mark, all, tabs, top, project, past, results, more, ICON };
+  g.cdashHtml = { esc, all, tabs, top, project, past, results, more, ICON };
 })(typeof globalThis === 'undefined' ? this : globalThis);

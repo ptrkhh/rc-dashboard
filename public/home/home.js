@@ -10,7 +10,7 @@
   const listed = new Set();                 // every session a list has had
   let moreNeeds = false, allQuiet = false;  // "4 more" and "All projects" are unfolded
   const places = new Map();                 // where each list was scrolled to
-  let before = null;                        // where this one was when the chat was opened
+  let before = null;                        // this one when the chat was opened: { top, seen } before that, { left } right after it
 
   /* ---------- Painting ---------- */
   const FRAME = '<p class="h-said" role="status"></p><div class="h-hits h-cols"></div><div class="h-top"></div><div class="h-body" hidden><section class="h-now"></section><section class="h-earlier"><h2 class="h-label">Earlier</h2><div class="h-past"></div><div class="h-next"></div></section></div>';
@@ -39,20 +39,26 @@
       });
     });
   }
-  // What comes or goes above must not move what is on screen: the first thing in sight stays where it is. Not at the very top, where new things may appear.
-  function still(list, how) {
-    const all = () => [...list.querySelectorAll('[data-key]')], y = e => e.getBoundingClientRect().top;
-    const name = e => e.dataset.key + Boolean(e.closest('.h-item')?.querySelector('.h-card, .h-pin'));  // a row that became a card, or was pinned, went elsewhere
+  // What is in sight, and where. Nothing at the very top, where new things may appear.
+  const y = e => e.getBoundingClientRect().top;
+  const marked = e => e.dataset.key + Boolean(e.closest('.h-item')?.querySelector('.h-card, .h-pin'));  // a row that became a card, or was pinned, went elsewhere
+  function inSight(list) {
     const { top, bottom } = list.getBoundingClientRect();
-    const seen = list.scrollTop > 0 ? all().filter(e => { const r = e.getBoundingClientRect(); return r.bottom > top && r.top < bottom; }).map(e => [name(e), y(e)]) : [];
-    how();
+    return list.scrollTop > 0 ? keyed().filter(e => { const r = e.getBoundingClientRect(); return r.bottom > top && r.top < bottom; }).map(e => [marked(e), y(e)]) : [];
+  }
+  // How far the first of it that is still there has moved.
+  function shift(seen) {
     for (const [was, at] of seen) {
-      const e = all().find(e => name(e) === was);
-      if (!e) continue;
-      const by = y(e) - at;
-      if (by) list.scrollTop += by;  // not by 0: that would stop a glide
-      return;
+      const e = keyed().find(e => marked(e) === was);
+      if (e) return y(e) - at;
     }
+    return 0;
+  }
+  // What comes or goes above must not move what is on screen: the first thing in sight stays where it is.
+  function still(list, how, seen = inSight(list)) {
+    how();
+    const by = shift(seen);
+    if (by) list.scrollTop += by;  // not by 0: that would stop a glide
   }
 
   let tabOrder = [];  // folders; the projects on All stand in the same order
@@ -81,7 +87,7 @@
       body.hidden = false;
       body.className = tab === null ? 'h-body' : 'h-body h-cols fit';
       past.className = tab === null ? 'h-past h-cols' : 'h-past';
-      put(said, !text ? '' : !answered ? 'Searching…' : results ? counted(groups, full, more) : 'This agent can\'t search yet. Update it to search.');
+      put(said, !text ? '' : !answered ? 'Searching…' : results ? counted(groups, full, more) : 'This agent can’t search yet. Update it to search.');
       fill(hits, H.results(groups, view));
       put(top, tab === null ? '' : H.top(model, tab));
       put(now, results ? '' : tab === null ? H.all(model, view) : H.project(model, tab, view));
@@ -432,7 +438,7 @@
   function show(was) {
     const list = $('#home'), top = list.scrollTop, turned = page(here) !== page(was);
     if (turned) { if (!was.find) places.set(was.tab, top); before = null; }
-    else if (here.chat && !was.chat) before = top;
+    else if (here.chat && !was.chat) before = { top, seen: inSight(list) };
     if (turned || here.chat && here.chat !== was.chat) kin = [];
     if (here.chat) $('.app').classList.add('open');  // chatClosed() takes it away
     if (was.find && !here.find) { found = null; deps.endSearch(); }
@@ -448,15 +454,20 @@
     if (!here.chat) return deps.closeChat();
     deps.openChat(here.chat);
     list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    if (before && !was.chat) before.left = inSight(list);
     shield();
   }
 
   // app.js calls this once the chat has gone from the screen.
   function chatClosed() {
-    $('.app').classList.remove('open');
-    shield();
-    if (before !== null) $('#home').scrollTop = before;
+    const list = $('#home'), stayed = before && (before.left.length ? Math.abs(shift(before.left)) <= 1 : !list.scrollTop);
+    // Where the user has scrolled meanwhile, there it stays. Else it goes back to where it was.
+    still(list, () => {
+      $('.app').classList.remove('open');
+      if (stayed) list.scrollTop = before.top;
+    }, stayed ? before.seen : inSight(list));
     before = null;
+    shield();
     if (lost() || $('#chat').contains(document.activeElement)) toRow();
   }
   // And this once the Terminal has, with what had the focus before.
@@ -483,10 +494,11 @@
   let coming;                 // watches for "Show more" to come near
 
   /* Asks for what the open tab lacks: its first page, again when something changed; with `more` the next one; with an
-     `update` those where a summary is missing. One request at a time, and after a failed page only a `tap` asks for it. */
+     `update` those where a summary is missing. One request at a time.
+     A page that failed waits for a `tap`; the first one is asked for again by the updates too, at most every ten seconds. */
   async function load({ more, tap, update } = {}) {
     const tab = here.tab, p = pages.get(tab) || { shown: NONE, sought: new Set(), at: 0 }, had = p.list;
-    if (!usual || usual.model.old || sought() && found || document.hidden || p.busy || !had && p.failed && !tap) return;
+    if (!usual || usual.model.old || sought() && found || document.hidden || p.busy || !had && p.failed && !tap && Date.now() - p.at < 10000) return;
     pages.set(tab, p);
     const ids = usual.data.running.filter(s => s.sid && (tab === null || (s.dir || '') === tab)).map(s => s.sid).sort();
     const anew = !had || p.stale || String(ids) !== String(p.ids), late = update && Date.now() - p.at >= 30000;
@@ -504,7 +516,7 @@
     };
     let asked = false, next = !had;
     Object.assign(p, { busy: true, stale: false, ids });
-    if (tap) p.failed = false;
+    if (tap || !had) p.failed = false;
     try {
       // A session that ended or has a new name can stand further down: the pages after the first one are asked for until it is found.
       for (let i = 0; !p.stale && i < (p.list?.sessions.length || 1); i += PAGE) if (i ? p.sought.size || lacks(i) : anew || lacks(i)) { asked = true; await get(i); }
@@ -645,7 +657,7 @@
   let from;
   function rename(s, tool) {
     from = document.activeElement?.closest('[data-key]')?.dataset.key;
-    deps.openRename({ sid: s.sid, tool, dir: s.dir || '', name: s.displayName || '' });
+    deps.openRename({ sid: s.sid, tool, dir: s.dir || '', name: s.displayName ? S.title(s) : '' });
   }
   function renameClosed() {
     if (lost()) refocus([...$('#home').querySelectorAll('[data-key]')].find(e => e.dataset.key === from) || above());
@@ -733,12 +745,17 @@
   const inClaude = name => deps.api('/api/opened', { name }).catch(() => {});  // the browser follows the link
   function visit(name) {
     const r = [...onScreen.model.rows, ...usual.model.rows].find(r => r.name === name);
-    if (r?.opens === 'term' && r.state !== 'starting') deps.openTerm(name, r.displayName || r.title);
+    if (r?.opens === 'term' && r.state !== 'starting') deps.openTerm(name, r.title);
     else go({ chat: name });
   }
+  let touched = 0;  // when a finger or a button came down on the tabs
   function tapped(e) {
     const at = e.target.closest('[data-key]');
     if (!at || e.detail > 1) return;  // the first click of two may have moved the page
+    if (at === openTab()) {
+      if (!e.detail || e.timeStamp - touched < 500) $('#home').scrollTo({ top: 0, behavior: calm.matches ? 'instant' : 'smooth' });  // not after a hold
+      return;
+    }
     const { chat, term, claude, web, project, more, past } = at.dataset;
     if (chat !== undefined) go({ chat });
     else if (term !== undefined) visit(term);
@@ -766,6 +783,7 @@
     settle();  // after a reload the history is still where it was: back to the first step
     $('#home').addEventListener('click', tapped);
     $('#home').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
+    $('#tabs').addEventListener('pointerdown', e => { touched = e.timeStamp; });
     $('#tabs').addEventListener('click', tapped);
     $('#tabs').addEventListener('keydown', arrows);
     $('#edges').innerHTML = ['left', 'right'].map(side => `<button type="button" data-edge="${side}" hidden></button>`).join('');

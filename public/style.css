@@ -346,7 +346,7 @@ button, input, select, textarea { font: inherit; }
 #popup [aria-disabled] { opacity: 0.5; cursor: default; background: none; }
 /* The second step, in the menu or on a button of its own (cdashPopup.sure). */
 /* #popup in the :is() lends both halves an id's weight, over every button's hover. */
-:is(button, #popup button).armed { background: var(--surface); box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-sm); color: var(--danger); font-weight: 600; }
+:is(button, #popup button).armed { background: var(--surface); border-color: transparent; box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-sm); color: var(--danger); font-weight: 600; }
 #popup button.armed { background: var(--danger); box-shadow: none; color: var(--bg); }
 
 /* ---------- Logs ---------- */
@@ -537,6 +537,9 @@ button, input, select, textarea { font: inherit; }
 #term-more:not([hidden]) + #term-close { margin-left: -6px; }
 .term-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-status { flex: 1; color: var(--text-muted); font-size: var(--fs-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The Terminal's title gives way to its status. The browser's bar has no room for that. */
+#term-title { flex: 0 9999 auto; min-width: 5em; }
+#term-status { flex-basis: auto; }
 .browser-codec { flex: none; padding: 1px 6px; font-size: var(--fs-xs); color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
 .browser-codec:empty { display: none; }
 .term-reconnect { background: transparent; }

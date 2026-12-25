@@ -144,14 +144,18 @@ test('the title line says how old the list is while the agent is gone, and only 
   d.fail();
   d.listeners.offline();
   await new Promise(setImmediate);
-  assert.deepEqual([d.label(), d.nodes['.health'].title, dot()], ['Updated just now', 'Updated just now', 'dot bad'], 'the browser says that it is offline, and the page asks at once');
+  assert.deepEqual([d.label(), d.nodes['.health'].title, dot()], ['Disconnected', 'Disconnected', 'dot bad'], 'the browser says that it is offline, and the page asks at once');
   // From here no request is answered at all, so nothing but the clock can change it.
   d.context.api = () => new Promise(() => {});
-  await d.advance(3 * 60000 + 20000);
+  await d.advance(50000);
+  assert.equal(d.label(), 'Disconnected', 'beside a red dot "just now" would read as good news');
+  await d.advance(20000);
+  assert.equal(d.label(), 'Updated 1m ago');
+  await d.advance(2 * 60000 + 10000);
   assert.deepEqual([d.label(), d.nodes['.health'].title], ['Updated 3m ago', 'Updated 3m ago']);
   d.set(-3600000);
   await d.advance(20000);
-  assert.equal(d.label(), 'Updated just now', 'a clock that was set back');
+  assert.equal(d.label(), 'Disconnected', 'a clock that was set back');
   // A script error is told in its place (index.html), and the clock does not write over it.
   d.nodes['#health'].className = 'dot bad'; d.nodes['#health-label'].textContent = 'Error: x';
   await d.advance(60000);
@@ -311,7 +315,7 @@ test('an agent that only restarts brings up no dialog, one that stays away does'
     up = false;
     d.sockets.at(-1).onclose({});
     await d.advance(away);
-    assert.match(d.label(), /^Updated/);
+    assert.equal(d.label(), 'Disconnected');
     up = true;
     await d.advance(20000);
     assert.deepEqual([d.label(), shown], ['Connected', dialogs]);

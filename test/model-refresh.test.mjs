@@ -201,5 +201,6 @@ test('a list of models that cannot be read is told of once, and again only after
   };
   assert.deepEqual([await at('/a'), await at('/b'), await at('/a')], [1, 1, 1]);
   assert.deepEqual([await at('/b', catalog), await at('/c'), await at('/d')], [1, 2, 2]);
+  assert.deepEqual([await at('/b', catalog), await at('/e', {})], [2, 3], 'something that is no list');
   assert.deepEqual([...new Set(ui.notices)], ['Could not load the list of models.']);
 });

@@ -41,7 +41,7 @@ Object.assign(globalThis, {
   setTimeout: (fn, ms = 0) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
   clearTimeout: t => { timers = timers.filter(x => x !== t); },
 });
-Date.now = () => now;
+performance.now = () => now;
 const advance = ms => { now += ms; for (const t of timers.filter(t => t.at <= now)) { timers = timers.filter(x => x !== t); t.fn(); } };
 
 await import('../public/home/popup.js');

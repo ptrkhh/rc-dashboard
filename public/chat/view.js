@@ -870,7 +870,7 @@
     const s = c.state;
     $('#chat').classList.toggle('away', Boolean(c.link));
     const [text, term] = c.link ? [c.link, false]
-      : s.ended ? ['Session ended.', false]
+      : s.ended ? ['This session has ended.', false]
       : s.unreadable ? ['Chat can’t read this session.', true]
       : ['', false];
     const sig = text + term;

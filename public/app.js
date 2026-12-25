@@ -277,6 +277,7 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
     try {
       const models = await api(`/api/models${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`);
       if (g !== gen || modelCatalogs.get(key) !== entry) return;
+      if (!Array.isArray(models)) throw new Error('no list');
       entry.models = models; entry.at = Date.now(); modelsFailed = false; apply(models);
     } catch {
       if (g === gen && modelCatalogs.get(key) === entry) {
@@ -353,15 +354,14 @@ function sessionLost() {
   toast('The server still refuses after signing in', { label: 'Sign in again', run: () => location.reload() });
 }
 
-const NO_ANSWER = 'The agent did not answer.';
+const NO_ANSWER = 'The agent did not answer.';  // the browser's own words, and the app's, say nothing to the user
 async function api(path, body, signal) {
   if (pageMode === 'bundled') {
     let res;
     try {
       res = await invoke('api_request', { method: body ? 'POST' : 'GET', path, body });
-    } catch (e) {
-      // invoke rejects with the command's Err(String), not an Error.
-      throw new Error(String(e?.message ?? e));
+    } catch {
+      throw new Error(NO_ANSWER);
     }
     // api_request returns { status, body } without throwing on non-2xx;
     // re-raise as an Error to keep api()'s fetch-style contract.
@@ -375,7 +375,7 @@ async function api(path, body, signal) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
-  const res = await fetch(path, { ...opts, signal }).catch(err => { throw err.name === 'TimeoutError' ? new Error(NO_ANSWER) : err; });
+  const res = await fetch(path, { ...opts, signal }).catch(() => { throw new Error(NO_ANSWER); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) sessionLost();
@@ -666,7 +666,7 @@ async function termConnect() {
     // A refused upgrade says nothing but 1006, and polling pauses under an overlay: ask over fetch, which 401s into a reload.
     if (!opened) api('/api/hostinfo').catch(() => {});
     t.ws = null;
-    if (e.code === 4000) { t.ended = true; paintBars(); return termStatus('Session ended', false); }
+    if (e.code === 4000) { t.ended = true; paintBars(); return termStatus('This session has ended.', false); }
     if (e.code === 4001) return termStatus('Disconnected', true);
     termStatus(e.reason || (opened ? 'Disconnected' : 'Couldn’t connect'), true);
     // The agent's own refusal, which has a reason, is tried again only when the page is next shown.
@@ -721,6 +721,7 @@ function openTerm(name, title) {
   term = { name, opener, xterm, fit, ro: null, ws: null, ctrl: false, retry: false };
   setCtrl(false); // the key bar is shared DOM: clear a highlight left by the last session
   xterm.onData(d => {
+    if (!term) return;  // it is sliding away
     if (term.ctrl) { d = cdashKeys.applyCtrl(d); setCtrl(false); }
     termSend(d);
   });
@@ -1315,7 +1316,7 @@ document.addEventListener('visibilitychange', () => {
    Polling goes on under both. */
 let chatOpenName = null; // the session whose chat overlay is open; its row is highlighted
 
-const headline = name => { const r = cdashHome.about(name)?.row; return r && (r.displayName || r.title); };
+const headline = name => cdashHome.about(name)?.row.title;
 // The bars of what is open say what the newest list says. Called by home/home.js after every update and every change made here.
 function paintBars() {
   if (chatOpenName) { const at = cdashHome.about(chatOpenName); cdashChat.row(at?.row ?? null, at ?? {}); }
@@ -1430,7 +1431,7 @@ let pendingOpen = null;
 function noteOpen(s) {
   if (!listed) { pendingOpen = s; return; }
   if (lastRunning.some(r => r.name === s && r.chat)) cdashHome.go({ chat: s });
-  else toast('That session has ended');
+  else toast('This session has ended.');
 }
 function flushOpen() {
   const s = pendingOpen;
@@ -1587,6 +1588,7 @@ $('#rename-close').onclick = $('#rename-cancel').onclick = () => renameDlg.close
 $('#rename-form').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#rename-name').value.trim();
+  if (name && name === renaming.name) return renameDlg.close();
   if (!name || [...name].length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     toast('Name must be 1–120 characters, no control characters'); return;
   }
@@ -1746,8 +1748,8 @@ function sayGone() {
   setGone(true);
   const ago = cdashSessions.ago(updated, Date.now());
   $('#health').className = 'dot bad';
-  // The title is the label's tooltip where it is cut.
-  $('#health-label').textContent = $('.health').title = !ago ? 'Disconnected' : ago === 'now' ? 'Updated just now' : `Updated ${ago} ago`;
+  // The title is the label's tooltip where it is cut. "Updated just now" would read as good news.
+  $('#health-label').textContent = $('.health').title = !ago || ago === 'now' ? 'Disconnected' : `Updated ${ago} ago`;
 }
 setInterval(() => { if (gone && !$('#health-label').textContent.startsWith('Error: ')) sayGone(); }, 10000); // not over a script error
 

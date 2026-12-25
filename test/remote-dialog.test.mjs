@@ -333,14 +333,14 @@ test('Sign out is in the dialog only through the relay', async () => {
 });
 
 /* The page's own api(), run against a fake network. */
-function pageApi({ tauri = false, last = null, storage = 'works', status = 401, page = false, slow = false } = {}) {
+function pageApi({ tauri = false, last = null, storage = 'works', status = 401, page = false, lost } = {}) {
   const code = app.slice(app.indexOf('let reloading = false'), app.indexOf('let listed = '));
   assert.ok(code.includes('async function api('), 'the 401 handling sits with api()');
   const log = { reloads: 0, toasts: [], stored: [] };
   const context = {
     pageMode: tauri ? 'bundled' : 'web',
-    invoke: async () => ({ status, body: { error: 'no' } }),
-    fetch: async () => { if (slow) throw new DOMException('signal timed out', 'TimeoutError'); return { ok: false, status, statusText: page ? '' : 'x', json: async () => { if (page) throw new SyntaxError('<h1>'); return { error: 'no' }; } }; },
+    invoke: async () => { if (lost) throw lost; return { status, body: { error: 'no' } }; },
+    fetch: async () => { if (lost) throw lost; return { ok: false, status, statusText: page ? '' : 'x', json: async () => { if (page) throw new SyntaxError('<h1>'); return { error: 'no' }; } }; },
     cdashBackoff: globalThis.cdashBackoff,
     sessionStorage: storage === 'works'
       ? { getItem: () => (last === null ? null : String(last)), setItem: (k, v) => log.stored.push([k, v]) }
@@ -382,7 +382,12 @@ test('a page that cannot keep the time does not reload in a loop', async () => {
 
 test('a failure without a word still says something: the page of a relay without an agent, over HTTP/2', async () => {
   await assert.rejects(pageApi({ status: 503, page: true }).api('/api/kill', { name: 'x' }), { message: 'The agent did not answer.', status: 503 });
-  await assert.rejects(pageApi({ slow: true }).api('/api/pin', {}), { message: 'The agent did not answer.' });
+});
+
+test('a request that got no answer says so in our words, not in the browser\'s or the app\'s', async () => {
+  for (const o of [{ lost: new DOMException('signal timed out', 'TimeoutError') }, { lost: new TypeError('Failed to fetch') }, { tauri: true, lost: 'error sending request for url (http://127.0.0.1:1/api/pin)' }, { tauri: true, lost: 'server not running' }]) {
+    await assert.rejects(pageApi(o).api('/api/pin', {}), e => e.message === 'The agent did not answer.' && e.status === undefined, String(o.lost));
+  }
 });
 
 test('only a 401 over fetch reloads: not Tauri, not a refusal', async () => {

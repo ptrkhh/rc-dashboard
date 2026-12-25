@@ -28,10 +28,8 @@ const keys = html => [...html.matchAll(/ data-key="([^"]*)"/g)].map(m => m[1]);
 const order = (html, ...parts) => { const at = parts.map(p => html.indexOf(p)); assert.ok(at.every((n, i) => n >= 0 && (!i || n > at[i - 1])), `${parts} at ${at}`); };
 
 test('each state has a mark with its name', () => {
-  const label = state => says(H.mark(state));
-  assert.deepEqual(['needs', 'working', 'finished', 'seen', 'terminal'].map(label), ['[Needs you]', '[Working]', '[Finished]', '[Seen]', '[Terminal]']);
-  assert.equal(H.mark('paused'), H.mark('seen'), 'a state of a newer agent');
-  for (const [state, name] of [['working', 'Working'], ['finished', 'Finished'], ['seen', 'Seen']]) assert.equal(says(el(all(build([run('a', { state })])), 'data-chat="a"')), `[${name}] a 1h`);
+  for (const [state, name] of [['working', 'Working'], ['finished', 'Finished'], ['seen', 'Seen'], ['paused', 'Seen']])  // the last one of a newer agent
+    assert.equal(says(el(all(build([run('a', { state })])), 'data-chat="a"')), `[${name}] a 1h`);
   assert.equal(says(el(all(build([run('t', { provider: 'terminal', displayName: 'Terminal', chat: false })])), 'data-term="t"')), '[Terminal] Terminal 1h');
 });
 test('who needs the user stands on All once, and its tab has a dot', () => {

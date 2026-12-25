@@ -328,6 +328,49 @@ async function backToPlace(width) {
   }
 }
 
+/* A tap on the open tab scrolls its list to the top. A hold does not, nor a swipe that starts on it. */
+async function tapToTop() {
+  const page = await open(390, { height: 500 }), home = page.locator('#home'), cdp = await page.context().newCDPSession(page);
+  const { x, y, height } = await page.locator('#tabs [aria-selected="true"]').boundingBox(), at = [x + 20, y + height / 2];
+  const finger = (type, ...points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) });
+  await home.evaluate(e => { e.scrollTop = 200; });
+  await finger('touchStart', at);
+  await page.waitForTimeout(700);  // a hold is as long as this
+  await finger('touchEnd');
+  await finger('touchStart', at);
+  for (const by of [10, 20, 30, 40]) await finger('touchMove', [at[0] - by, at[1]]);
+  await finger('touchEnd');
+  await page.waitForTimeout(400);  // it would have moved by now
+  assert.equal(await place(page), 200, 'held, and swiped');
+  await page.touchscreen.tap(...at);
+  await until(() => place(page), 0, 'tapped');
+  assert.match(await chosen(page), /^All/);
+}
+
+/* Closing a chat leaves the first row in sight where it is: where it was when the chat was opened, though questions came meanwhile,
+   or where the user has scrolled to beside the chat. */
+async function placeKept(width) {
+  const page = await open(width, { height: 500 }), close = async () => { await page.locator('#chat-close').click(); await shut(page, 'closed'); };
+  const same = async ([key, was], what) => { const is = await page.locator(`#home [data-key="${key}"]`).evaluate(e => Math.round(e.getBoundingClientRect().top)); assert.ok(Math.abs(is - was) <= 1, `${what}: ${key} was at ${was} and is at ${is}`); };
+  const asked = n => news(page, { ...DAYS.usual, running: [...Array.from({ length: n }, (_, i) => ask('docs-site', `Asked meanwhile ${i}`, 1, 'Should I go on with the second part?', { need: 'reply' })), ...DAYS.usual.running] });
+  await row(page, GUEST).evaluate(e => e.scrollIntoView({ block: 'center' }));
+  const was = await firstSeen(page);
+  await row(page, GUEST).click();
+  await page.locator('#chat').waitFor();
+  await page.mouse.move(width - 10, 300);  // off the list, or it waits
+  await asked(2);
+  await until(() => page.locator('#home [data-chat^="docs-site-asked-meanwhile"]').count(), 2, 'the questions');
+  await close();
+  await same(was, 'with questions that came meanwhile');
+  if (width < 720) return;
+  await row(page, GUEST).click();
+  await page.locator('#chat').waitFor();
+  await page.locator('#home .h-earlier').evaluate(e => e.scrollIntoView({ block: 'start' }));
+  const seen = await firstSeen(page);
+  await close();
+  await same(seen, 'scrolled beside the chat');
+}
+
 async function columns() {
   const page = await open(1280), count = () => page.locator('#home .h-cols').first().evaluate(e => getComputedStyle(e).gridTemplateColumns.split(' ').length);
   assert.equal(await count(), 3);
@@ -1209,13 +1252,13 @@ async function outOfDate(width, theme) {
 
   const from = Date.now();
   page.lose();
-  await until(() => topLine(page), 'Updated just now', 'the live socket closed');
+  await until(() => topLine(page), 'Disconnected', 'the live socket closed');
   assert.ok(Date.now() - from < 5000, `after ${Date.now() - from} ms`);
   assert.equal(await turning(page), '', 'nothing works any more, as far as the page knows');
   await later(page, 3);
   await page.evaluate(() => { dispatchEvent(new Event('offline')); window.cdashHome.update(); });
   await until(() => topLine(page), 'Updated 3m ago', 'its age');
-  for (const text of ['Updated 3m ago', 'Updated 59m ago', 'Updated just now']) assert.ok(await page.locator('#health-label').evaluate((e, text) => { const was = e.textContent; e.textContent = text; const whole = e.scrollWidth <= e.clientWidth; e.textContent = was; return whole; }, text), `"${text}" is not cut`);
+  for (const text of ['Updated 3m ago', 'Updated 59m ago', 'Disconnected']) assert.ok(await page.locator('#health-label').evaluate((e, text) => { const was = e.textContent; e.textContent = text; const whole = e.scrollWidth <= e.clientWidth; e.textContent = was; return whole; }, text), `"${text}" is not cut`);
   assert.equal(await list(), had, 'the rows as they were, with their times and colours');
   assert.equal(await places(), were, 'and in their places');
   assert.deepEqual(await page.evaluate(sticking), []);
@@ -1514,7 +1557,7 @@ async function neverAnswered() {
   await page.locator('#chat-input').press('Enter');
   await until(() => page.sent.at(-1).text, 'Too late', 'sent');
   gone([...page.lines][0], { code: 4000 });
-  await until(says, 'Session ended.', 'its line');
+  await until(says, 'This session has ended.', 'its line');
   assert.match(await page.locator('.chat-user').last().innerText(), /^Too late\s+Not confirmed/);
   await flap();
   await page.clock.runFor(3000);
@@ -1859,8 +1902,12 @@ async function furtherOn(width) {
   const after = await firstSeen(page);
   assert.ok(after[0] === before[0] && Math.abs(after[1] - before[1]) <= 1, `nothing on screen has moved: ${before}, then ${after}`);
   assert.ok(await place(page) > top, 'though it stands above');
+  let answered;
+  page.gate = new Promise(done => { answered = done; });  // or the answer could be there first
   await page.locator('#search').fill('ferry 1');
-  assert.deepEqual([await place(page), await said(page)], [0, 'Searching…'], 'a new search starts at the top');
+  await until(() => said(page), 'Searching…', 'a new search');
+  assert.equal(await place(page), 0, 'starts at the top');
+  answered();
   await until(() => said(page), '20+ matches', 'and with twenty');
   assert.deepEqual([page.limits.at(-1), await place(page)], [20, 0]);
   page.errors = page.errors.filter(e => !e.includes('ERR_FAILED'));
@@ -1895,7 +1942,7 @@ async function foundWork() {
   assert.deepEqual([await said(page), page.errors], [`${first.length - 3} matches`, []], 'beside the results');
 
   await page.show('old');
-  await find(page, 'dark', "This agent can't search yet. Update it to search.");
+  await find(page, 'dark', 'This agent can’t search yet. Update it to search.');
   await page.locator('#home [data-past]').first().click();
   assert.equal(await page.locator('#home [data-resume]').count(), 1, 'its list stays usable');
 }
@@ -2752,6 +2799,7 @@ async function runningMenus() {
   const paint = () => page.locator('#popup').evaluate(e => { const s = getComputedStyle(e); return [s.backgroundColor, s.color].join(); }), over = await paint();
   page.terms[terminal].close({ code: 4000 });
   await until(() => popupOpen(page), false, 'the Terminal says so');
+  await until(() => page.evaluate(() => history.state.menu), undefined, 'its step goes a moment later');
   await page.goBack();
   await until(() => page.locator('#term').isVisible(), false, 'Back');
   await page.locator('#more').click();
@@ -2909,6 +2957,8 @@ const checks = [
   ['a long project name is cut, not wrapped', longName],
   ['Back from a chat returns to the tab and the place, on a phone', () => backToPlace(390)],
   ['Back from a chat returns to the tab and the place, beside it', () => backToPlace(1280)],
+  ['a tap on the open tab leads to the top of its list', tapToTop],
+  ...[390, 1280].map(width => [`closing a chat leaves the list where it is at ${width} px`, () => placeKept(width)]),
   ['three columns, one beside a chat, and three again', columns],
   ['the Claude icon opens the link and no chat', claudeIcon],
   ['Back and × at 390 px', () => steps(390)],

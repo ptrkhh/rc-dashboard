@@ -23,8 +23,8 @@
         button.textContent = confirm; button.classList.add('armed');
         button.focus();  // so that blur and Escape find it where a click gives no focus
         say.textContent = confirm;  // a focused button's new name is not announced
-        armed = Date.now(); timer = g.setTimeout(back, FORGET); buzz(8);
-      } else if (Date.now() - armed >= TOO_SOON) { back(); buzz(20); run(); }
+        armed = performance.now(); timer = g.setTimeout(back, FORGET); buzz(8);
+      } else if (performance.now() - armed >= TOO_SOON) { back(); buzz(20); run(); }
     };
     button.onblur = back;
     button.onmousedown = e => { if (armed !== null) e.preventDefault(); };  // Safari would blur it before the second click

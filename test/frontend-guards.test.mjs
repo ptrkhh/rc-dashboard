@@ -1221,7 +1221,7 @@ test('a tapped notification opens its chat, or says the session has ended', () =
   c.noteOpen('cdash-a');
   c.noteOpen('cdash-gone');
   assert.deepEqual(c.opened, ['cdash-a']);
-  assert.deepEqual(c.toasts, ['That session has ended']);
+  assert.deepEqual(c.toasts, ['This session has ended.']);
 });
 test('a tap before the first session list waits for it', () => {
   const c = notifyHelpers({ listed: false, lastRunning: [{ name: 'cdash-a', chat: true }] });
@@ -1284,6 +1284,10 @@ test('a rename writes to the store it was opened for, and the lists are told; a 
   nodes['#rename-name'].value = '  '; await submit();
   nodes['#rename-name'].value = ' New '; await submit();
   assert.deepEqual([calls.splice(1), nodes['#rename'].open, nodes['#rename-name'].value], [['no prompt yet'], true, ' New ']);
+  nodes['#rename-name'].value = 'Old'; await submit();
+  assert.deepEqual([calls.length, nodes['#rename'].open], [1, false], 'an unchanged name is not sent, and closes');
+  context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
+  nodes['#rename-name'].value = ' New ';
   refuse = false; await submit();
   assert.deepEqual(calls, ['Name must be 1–120 characters, no control characters', ['/api/rename', { sid: 's', tool: 'codex', dir: '/p', name: 'New' }], ['changed', 's', 'New']]);
   assert.equal(nodes['#rename'].open, false);
@@ -1310,13 +1314,13 @@ test('the bars of an open chat and Terminal say what the newest list says', () =
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('const headline ='), src.indexOf('// Called by home/home.js'));
   const els = { '#term-title': { textContent: 'old' }, '#term-more': {} }, told = [];
-  const list = { a: { row: { displayName: 'Renamed', opens: 'chat' }, project: 'storefront', others: 2 }, sh: { row: { displayName: null, title: 'Terminal', opens: 'term' } } };
+  const list = { a: { row: { displayName: '[Claude] storefront · Renamed', title: 'Renamed', opens: 'chat' }, project: 'storefront', others: 2 }, sh: { row: { displayName: null, title: 'Terminal', opens: 'term' } } };
   const paint = (chatOpenName, term) => runInNewContext(`${code}; paintBars();`, {
     $: id => els[id], cdashChat: { row: (row, more) => told.push([row, more.project, more.others]) }, cdashHome: { about: name => list[name] || null }, chatOpenName, term,
   });
   const terminal = () => [els['#term-title'].textContent, els['#term-more'].hidden];
   paint('a', { name: 'sh' });
-  assert.deepEqual([told, terminal()], [[[list.a.row, 'storefront', 2]], ['Terminal', false]], 'without a name of its own, what it is');
+  assert.deepEqual([told, terminal()], [[[list.a.row, 'storefront', 2]], ['Terminal', false]], 'the title that its row has');
   paint('a', { name: 'a' });
   assert.deepEqual(terminal(), ['Renamed', true], 'one with a chat has its menu there');
   paint(null, { name: 'sh', ended: true });

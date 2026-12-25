@@ -78,7 +78,7 @@ function fakeDocument() {
     get clientWidth() { return 300; }
     get offsetLeft() { const all = this.parentElement?.children.filter(c => c.tag) ?? []; return all.slice(0, Math.max(0, all.indexOf(this))).reduce((sum, e) => sum + e.offsetWidth, 0); }
     getBoundingClientRect() { let left = this.offsetLeft; for (let e = this.parentElement; e; e = e.parentElement) left -= e.scrollLeft; return { left, right: left + this.offsetWidth, ...doc.placed?.(this) }; }
-    scrollTo({ left, behavior }) { this.scrollLeft = left; this.scrolled.push([this.scrollLeft, behavior]); }
+    scrollTo({ left = this.scrollLeft, top = this.scrollTop, behavior }) { Object.assign(this, { scrollLeft: left, scrollTop: top }); this.scrolled.push([this.scrollLeft, behavior]); }
     animate(frames, timing) { this.slid.push([frames[0].transform, timing.duration, timing.easing]); return {}; }
   }
   doc.body = new Element('body');
@@ -586,18 +586,40 @@ test('a chat that lies over the list takes the focus, and what is behind it cann
 test('opening a chat brings its row into view, and closing returns to the place from before', async () => {
   const p = open();
   p.home.update(usual());
+  // Each row is 100 px high, and the list shows 400.
+  p.doc.placed = e => { const i = p.list.querySelectorAll('[data-key]').indexOf(e), top = i * 100 - p.list.scrollTop; return e === p.list ? { top: 0, bottom: 400 } : { top, bottom: top + 100 }; };
   p.list.scrollTop = 300;
+  p.list.querySelector('[data-chat="limits"]').scrollIntoView = function () { this.seen++; p.list.scrollTop = 40; };
   p.tap('data-chat="limits"');
   assert.equal(p.find('aria-current="true"').seen, 1);
-  p.list.scrollTop = 40;
   await p.back();
   assert.equal(p.list.scrollTop, 300);
+  p.tap('data-chat="limits"');
+  p.list.scrollTop = 170;
+  await p.back();
+  assert.equal(p.list.scrollTop, 170, 'scrolled beside the chat');
 
   p.tap('data-chat="limits"');
   p.tab('storefront'); p.list.scrollTop = 25;
   p.$('#chat-close').click();
   await p.settled();
   assert.equal(p.list.scrollTop, 25, 'the tab changed: this is another list');
+});
+test('a tap on the open tab scrolls its list to the top, a hold does not', () => {
+  for (const calm of [false, true]) {
+    const p = open({ calm }), tab = name => name ? p.$('#tabs').querySelector(`[data-project="/proj/${name}"]`) : p.$('#tabs').querySelector('[data-all]');
+    const press = (name, ms) => { tab(name).dispatch('pointerdown', { timeStamp: 1000 }); tab(name).dispatch('click', { detail: 1, timeStamp: 1000 + ms }); return p.list.scrollTop; };
+    p.home.update(usual());
+    p.list.scrollTop = 300;
+    assert.equal(press(null, 700), 300, 'held');
+    assert.equal(press(null, 100), 0);
+    assert.deepEqual([p.list.scrolled, p.where(), p.depth()], [[[0, calm ? 'instant' : 'smooth']], ALL, 0]);
+    p.list.scrollTop = 300;
+    press('storefront', 100);
+    assert.equal(press(null, 700), 300, 'another tab opens where it was, however long the finger stays');
+    tab().click();
+    assert.equal(p.list.scrollTop, 0, 'Enter has no press');
+  }
 });
 test('each tab keeps its place', async () => {
   const p = open();
@@ -709,7 +731,7 @@ test('a search without a match says so, and so does an agent that cannot search'
   p.home.update(found('nothing', [run('checkout')]));
   assert.equal(p.list.text, 'No matches', 'once');
   p.home.update({ ...usual(), asked: 'nothing' });
-  assert.match(p.list.text, /^This agent can't search yet\. Update it to search\./);
+  assert.match(p.list.text, /^This agent can’t search yet\. Update it to search\./);
   assert.ok(p.find('data-chat="checkout"'));
 });
 
@@ -1465,6 +1487,19 @@ test('a first page that fails can be asked for with a tap', async () => {
   more(p).click(); await p.settled();
   assert.deepEqual([p.asked, p.past()], [['', ''], sidsOf(20)], 'the first page, and only that');
 });
+test('a first page that failed is asked for again by the updates, at most every ten seconds', async () => {
+  const p = open({ past: pasts(3) }), update = async () => { p.home.update(usual()); await p.settled(); };
+  p.reply('/api/past', new Error('Out of reach'), new Error('Still out of reach'));
+  await update();
+  p.pass(9000); await update();
+  assert.equal(p.asked.length, 1);
+  p.pass(1000); await update();
+  assert.deepEqual([p.asked.length, p.past()], [2, []]);
+  p.pass(9000); await update();
+  assert.equal(p.asked.length, 2, 'counted from the last one');
+  p.pass(1000); await update(); await update();
+  assert.deepEqual([p.asked.length, p.past(), toasts(p)], [3, ['s0', 's1', 's2'], []]);
+});
 test('Show more by keyboard goes on with the first new session', async () => {
   const p = await earlier({ past: pasts(30) });
   more(p).focus(); more(p).click(); await p.settled();
@@ -1709,7 +1744,7 @@ test('Open on the toast of a session without a chat opens its Terminal', async (
   p.row('s0').click(); p.tap('data-resume="s0"'); await p.settled();
   p.home.update(listOf([run('again', 'storefront', { sid: 's0', chat: false }), ...usual().running]));
   p.calls.findLast(([what]) => what === 'toast')[2].run();
-  assert.deepEqual(p.calls.at(-1), ['openTerm', 'again', '[Claude] storefront · again']);
+  assert.deepEqual(p.calls.at(-1), ['openTerm', 'again', 'again']);
 });
 test('a refused Resume brings the row back as it was, and says why', async () => {
   const p = await earlier({ past: pasts(3) });
@@ -1869,7 +1904,7 @@ test('Rename goes to the name store of the session\'s own tool, and the new name
   const p = await earlier({ past: Object.entries(tools).map(([sid, [modelId]], i) => past(sid, 9 + i, 'storefront', { modelId })) });
   for (const [sid, [, tool]] of Object.entries(tools)) {
     p.row(sid).click(); p.menu(sid); await p.choose('Rename');
-    assert.deepEqual({ ...p.calls.at(-1)[1] }, { sid, tool, dir: '/proj/storefront', name: `[Claude] storefront · Title ${sid}` });
+    assert.deepEqual({ ...p.calls.at(-1)[1] }, { sid, tool, dir: '/proj/storefront', name: `Title ${sid}` }, 'the name that its row has');
   }
   p.agent.past = p.agent.past.map(s => ({ ...s, displayName: 'A new name' }));
   p.home.changed('a'); await p.settled();
@@ -2081,7 +2116,7 @@ test('found projects have the names of the tabs, and their browser', async () =>
   assert.match(q.list.text, / 10m/, 'and only says how long a session ran');
 });
 test('an agent that cannot search says so once, and its usual list stays usable', async () => {
-  const older = more => listOf(usual().running, { projects: undefined, resumable: pasts(3), ...more }), p = open(), sentence = "This agent can't search yet. Update it to search.";
+  const older = more => listOf(usual().running, { projects: undefined, resumable: pasts(3), ...more }), p = open(), sentence = 'This agent can’t search yet. Update it to search.';
   p.home.update(older());
   p.tab('storefront'); p.pass(200);
   p.$('#find-open').click(); p.type('c');
@@ -2149,8 +2184,11 @@ test('Copy session ID and Rename of a running session: its own ID, and the name 
     p.running(name); await p.choose('Copy session ID');
     assert.deepEqual(p.calls.at(-1), ['copy', `sid-${name}`]);
     p.running(name); await p.choose('Rename');
-    assert.deepEqual({ ...p.calls.at(-1)[1] }, { sid: `sid-${name}`, tool, dir: '/proj/storefront', name: `[Claude] storefront · ${name}` });
+    assert.deepEqual({ ...p.calls.at(-1)[1] }, { sid: `sid-${name}`, tool, dir: '/proj/storefront', name }, 'the name that its row has');
   }
+  p.home.update(listOf([bare('checkout', 'storefront', { sid: 'sid-checkout' })]));
+  p.running('checkout'); await p.choose('Rename');
+  assert.equal(p.calls.at(-1)[1].name, '', 'none yet');
 });
 test('a new name is on the row and in the bar at once', () => {
   let p, bar;

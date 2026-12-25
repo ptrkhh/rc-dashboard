@@ -588,7 +588,7 @@ test('an agent that never answers holds up the list for 3 s at most, then the li
   t.mock.timers.tick(2999); await new Promise(setImmediate);
   assert.equal(p.text(), '');
   t.mock.timers.tick(1); await opened;
-  assert.match(p.text(), /This device's agent did not answer\./);
+  assert.match(p.text(), /This device’s agent did not answer\./);
   assert.ok(p.button('Open') && /Workstation/.test(p.text()), 'the rest of the list is there');
 });
 

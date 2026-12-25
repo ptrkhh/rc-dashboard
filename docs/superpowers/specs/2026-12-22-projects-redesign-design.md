@@ -290,6 +290,8 @@ a running session in the folder, and several folders can share one browser.
   scrolls to the nearest one without opening it. Both edges can have one.
 - **Numbers match:** All and the pointers both count sessions, not projects.
 - The open tab is scrolled to the middle, so a pointer does not cover its name.
+- A tap on the open tab scrolls its list to the top; a swipe or a hold does not
+  **(my call)**.
 
 **A project's tab**: its folder path; its running sessions,
 those that need the user first, then pinned ones, then newest; then **Earlier**, its past
@@ -628,9 +630,10 @@ Target: a question shows within 2 s of its card existing, a permission prompt
 within 2 s of the 5 s rule.
 
 **Connection lost.** The page keeps the last list, stops the working marks and
-shows "Updated 3m ago", so old states do not look live. The times on the rows
-stand still too, and in a chat without its connection the spinner, the caret and
-the time beside its status **(my call)**. An answer that takes longer than a
+shows "Updated 3m ago", so old states do not look live; in the first minute it
+says "Disconnected", as "Updated just now" reads as good news **(my call)**. The
+times on the rows stand still too, and in a chat without its connection the
+spinner, the caret and the time beside its status **(my call)**. An answer that takes longer than a
 second counts as lost once the list is older than 90 s **(my call)**. A chat
 checks its connection when the network comes or goes and after more than a
 minute in the background: it opens a second one, and the first stays in use
