@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "cdash-agent"
-version = "0.12.0"
+version = "0.15.0-redesign"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "cdash-relay"
-version = "0.12.0"
+version = "0.15.0-redesign"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "cdash-tauri"
-version = "0.12.0"
+version = "0.15.0-redesign"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "cdash-tunnel"
-version = "0.12.0"
+version = "0.15.0-redesign"
 dependencies = [
  "axum",
  "base64 0.22.1",

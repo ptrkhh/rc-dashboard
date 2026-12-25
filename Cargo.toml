@@ -4,7 +4,7 @@ resolver = "2"
 
 # Release builds replace this with the tag's version (scripts/stamp-version.sh).
 [workspace.package]
-version = "0.12.0"
+version = "0.15.0-redesign"
 license = "Apache-2.0"
 
 # The KDF is unusably slow unoptimised — 1.08s per verify, measured — which
