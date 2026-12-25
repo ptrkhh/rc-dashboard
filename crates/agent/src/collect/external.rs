@@ -1,11 +1,10 @@
 use super::ctx::Ctx;
 use super::fsio::{read_tail, TAIL_BYTES};
-use super::lookup::session_file_for;
+use super::lookup::{conversation_file, custom_title, session_file_for, title_beside};
 use super::state::{judge_claude, Facts, Status};
 use crate::chat::turn::{of_transcript, Turn};
 use crate::host::proc::ProcRow;
 use crate::parse::git::{parse_git_status, GitStatus};
-use crate::parse::paths::project_dir_name;
 use crate::parse::transcript::{parse_transcript, Transcript};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -174,18 +173,13 @@ pub async fn external_sessions(
             continue;
         }
 
-        let file = ctx
-            .claude_dir
-            .join("projects")
-            .join(project_dir_name(&cwd))
-            .join(format!("{sid}.jsonl"));
-        let md = tokio::fs::metadata(&file).await.ok();
-        let written = md.as_ref().map(|m| (file.as_path(), super::cache::mtime_ms(m)));
+        let tr = conversation_file(ctx, &sid, &[&cwd]).await;
+        let written = tr.as_ref().map(|(file, mtime)| (file.as_path(), *mtime));
         let working = claude_working(sess.status.as_deref(), written, rows, pid, now_ms).await;
         let busy = sess.busy(working);
         let (mut last_message, mut turn) = (None, Turn::default());
-        if md.is_some() {
-            if let Some((txt, said)) = claude_tail(&file, busy).await {
+        if let Some((file, _)) = &tr {
+            if let Some((txt, said)) = claude_tail(file, busy).await {
                 last_message = said.last_assistant_text;
                 // Its user reads and answers it where it runs, which the dashboard cannot see.
                 turn = Turn { error: None, question: None, ..of_transcript(&txt) };
@@ -202,7 +196,10 @@ pub async fn external_sessions(
             Arc::clone(&ctx.git).status_for(Arc::clone(&ctx.runner), &cwd, now_ms as u64);
 
         out.push(Session {
-            display_name: super::lookup::custom_title(&ctx.claude_dir, &cwd, &sid).await,
+            display_name: match &tr {
+                Some((file, _)) => title_beside(file).await,
+                None => custom_title(&ctx.claude_dir, &cwd, &sid).await,
+            },
             name: sess
                 .name
                 .filter(|n| !n.is_empty())
@@ -246,6 +243,7 @@ mod tests {
     use crate::chat::turn::Need;
     use crate::collect::state::State;
     use crate::host::log::LogBuffer;
+    use crate::parse::paths::project_dir_name;
     use std::path::PathBuf;
 
     fn tempdir(tag: &str) -> PathBuf {
@@ -379,6 +377,18 @@ mod tests {
 
         let out = external_sessions(&ctx_for(d), &rows(&[508]), &HashSet::new(), 0.0).await;
         assert_eq!(out[0].display_name.as_deref(), Some("[Claude] proj · renamed"));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_moved_keeps_its_last_message_and_its_name() {
+        let d = tempdir("moved");
+        write_session(&d, 510, &CLI.replace("/proj", "/moved"));
+        let project = d.join("projects").join(project_dir_name("/proj"));
+        std::fs::create_dir_all(project.join("s-1")).unwrap();
+        std::fs::write(project.join("s-1.jsonl"), super::super::sessions::tests::TURN.replace("SAID", "Mine.")).unwrap();
+        std::fs::write(project.join("s-1/custom-title.json"), r#"{"customTitle":"Release"}"#).unwrap();
+        let out = external_sessions(&ctx_for(d), &rows(&[510]), &HashSet::new(), 0.0).await;
+        assert_eq!((out[0].last_message.as_deref(), out[0].display_name.as_deref()), (Some("Mine."), Some("Release")));
     }
 
     #[tokio::test]

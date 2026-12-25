@@ -9,7 +9,7 @@ use super::rewind::{self, Tui};
 use super::tap::{is_cut, Listed, Tap};
 use super::tmux_io;
 use crate::collect::ctx::Ctx;
-use crate::collect::lookup::session_file_for;
+use crate::collect::lookup::{conversation_file, session_file_for};
 use crate::host::log::LogBuffer;
 use crate::parse::paths::project_dir_name;
 use serde_json::{json, Value};
@@ -618,10 +618,19 @@ async fn run(
                     l.branch.clear();
                     l.rewound = false;
                 }
-                let path = ctx.claude_dir.join("projects").join(project_dir_name(&cwd)).join(format!("{sid}.jsonl"));
+                let path = match conversation_file(&ctx, &sid, &[&cwd]).await {
+                    Some((file, _)) => file,
+                    None => ctx.claude_dir.join("projects").join(project_dir_name(&cwd)).join(format!("{sid}.jsonl")),
+                };
                 *transcript.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
                 conv = Some(Conv { sid, tail: Tail::new(path), tap: Tap::default(), ready: false });
                 last = None;
+            } else if let Some(c) = conv.as_mut().filter(|c| c.tail.offset == 0) {
+                // It had no file yet; one that begins now need not be under the session's folder.
+                if let Some((file, _)) = conversation_file(&ctx, &sid, &[&cwd]).await.filter(|(file, _)| *file != c.tail.path) {
+                    *transcript.lock().unwrap_or_else(|e| e.into_inner()) = Some(file.clone());
+                    c.tail = Tail::new(file);
+                }
             }
         }
         if let Some(c) = conv.as_mut() {
@@ -971,6 +980,23 @@ pub(crate) mod tests {
         assert!(!engine.shared.parked.load(Ordering::Relaxed), "someone watches: not parked");
         append(&dir.join("projects/-proj/sid-1.jsonl"), &fixture_lines(13..14));
         assert!(tokio::time::timeout(SLOW_OK, next_ev(&mut rx)).await.is_ok(), "and what is appended is read");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_begins_later_is_read_wherever_it_lies() {
+        for folder in ["-proj", "-before"] {
+            let (ctx, dir) = fixture_ctx(&format!("later{folder}"));
+            write_session(&dir, r#"{"sessionId":"sid-2","cwd":"/proj","status":"idle"}"#);
+            let (engine, mut rx) = start(Arc::clone(&ctx), "cdash-a".into(), 4242);
+            collect_until_ready(&mut rx).await;
+            let file = dir.join("projects").join(folder).join("sid-2.jsonl");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, fixture_lines(1..10)).unwrap();
+            // Looked for in vain a while ago, not just now.
+            ctx.elsewhere.lock().unwrap().values_mut().for_each(|looked| looked.0 = std::time::Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
+            next_ev(&mut rx).await;
+            assert_eq!(*engine.transcript.lock().unwrap(), Some(file));
+        }
     }
 
     #[tokio::test]

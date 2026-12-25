@@ -47,6 +47,9 @@ pub struct Ctx {
     /// When each session was last opened; see `opened_at`.
     pub opened: Opened,
     pub pin_lock: tokio::sync::Mutex<()>,
+    /// By session id: where a running Claude session's conversation is when not under its folder, and when that was looked
+    /// for; see `lookup::conversation_file`.
+    pub elsewhere: Mutex<HashMap<String, (Instant, Option<PathBuf>)>>,
     /// Per conversation; see `spawn::lock_conversation`.
     pub resumed: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Resumed>>>>,
     pub transcripts: TranscriptCache,
@@ -113,6 +116,7 @@ impl Ctx {
             running_sids: Mutex::new(None),
             folders: super::projects::Folders::default(),
             pin_lock: tokio::sync::Mutex::new(()),
+            elsewhere: Mutex::new(HashMap::new()),
             resumed: Mutex::new(HashMap::new()),
             transcripts: TranscriptCache::new(),
             search: super::search::SearchCache::default(),

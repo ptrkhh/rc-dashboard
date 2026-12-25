@@ -498,19 +498,22 @@ pub(super) fn deleted(result: std::io::Result<()>) -> Result<(), Refused> {
 }
 
 /// Where Claude keeps this conversation, if it has it.
-async fn claude_transcript(ctx: &Ctx, sid: &str) -> Result<Option<PathBuf>, Refused> {
-    let mut projects = match tokio::fs::read_dir(ctx.claude_dir.join("projects")).await {
-        Ok(projects) => projects,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(failed(e)),
-    };
-    while let Some(dir) = projects.next_entry().await.map_err(failed)? {
-        let file = dir.path().join(format!("{sid}.jsonl"));
-        if tokio::fs::try_exists(&file).await.unwrap_or(false) {
-            return Ok(Some(file));
+pub(super) async fn claude_transcript(ctx: &Ctx, sid: &str) -> Result<Option<PathBuf>, Refused> {
+    let (projects, name) = (ctx.claude_dir.join("projects"), format!("{sid}.jsonl"));
+    // One task for all the folders: there can be hundreds, and a list waits for this.
+    let look = move || -> std::io::Result<Option<PathBuf>> {
+        for dir in std::fs::read_dir(projects)? {
+            let file = dir?.path().join(&name);
+            if file.exists() {
+                return Ok(Some(file));
+            }
         }
+        Ok(None)
+    };
+    match tokio::task::spawn_blocking(look).await.unwrap_or_else(|e| Err(e.into())) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        found => found.map_err(failed),
     }
-    Ok(None)
 }
 
 /// Delete a past conversation for good, whichever tool it belongs to. An OpenCode id and a UUID

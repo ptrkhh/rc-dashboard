@@ -1,9 +1,15 @@
 use super::cache::mtime_ms;
+use super::ctx::Ctx;
 use super::fsio::read_if;
+use super::spawn::claude_transcript;
 use crate::parse::paths::project_dir_name;
 use crate::parse::transcript::parse_rc_file;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long a conversation that was found nowhere is not looked for again: a new session has none before its first prompt.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
 /// `~/.claude/sessions/<pid>.json` — the authoritative link between a pane's
 /// pid and its session id, so the transcript never has to be guessed.
@@ -61,15 +67,37 @@ struct CustomTitle {
     custom_title: Option<String>,
 }
 
+/// The conversation file of a running Claude session and when it was written: under one of `folders`, else wherever its
+/// id is. A session can move to another folder, and its conversation stays where it began.
+pub async fn conversation_file(ctx: &Ctx, sid: &str, folders: &[&str]) -> Option<(PathBuf, f64)> {
+    let written = |file: PathBuf| async { tokio::fs::metadata(&file).await.ok().map(|md| (file, mtime_ms(&md))) };
+    for folder in folders {
+        let file = ctx.claude_dir.join("projects").join(project_dir_name(folder)).join(format!("{sid}.jsonl"));
+        if let Some(found) = written(file).await {
+            return Some(found);
+        }
+    }
+    let known = ctx.elsewhere.lock().unwrap_or_else(|e| e.into_inner()).get(sid).cloned();
+    match known {
+        Some((_, Some(file))) => if let Some(found) = written(file).await { return Some(found) },
+        Some((at, None)) if at.elapsed() < LOOK_AGAIN => return None,
+        _ => {}
+    }
+    let file = claude_transcript(ctx, sid).await.ok().flatten();
+    ctx.elsewhere.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.into(), (Instant::now(), file.clone()));
+    written(file?).await
+}
+
 /// `projects/<dir>/<sid>/custom-title.json` — the name the user gave the
 /// session in the Claude app. It outlives the session file, so it also names
 /// resumable entries.
 pub async fn custom_title(claude_dir: &Path, cwd: &str, sid: &str) -> Option<String> {
-    let file = claude_dir
-        .join("projects")
-        .join(project_dir_name(cwd))
-        .join(sid)
-        .join("custom-title.json");
+    title_beside(&claude_dir.join("projects").join(project_dir_name(cwd)).join(format!("{sid}.jsonl"))).await
+}
+
+/// `custom_title` of the conversation in this file.
+pub async fn title_beside(transcript: &Path) -> Option<String> {
+    let file = transcript.with_extension("").join("custom-title.json");
     let title: CustomTitle = serde_json::from_str(&read_if(&file).await?).ok()?;
     title.custom_title.filter(|t| !t.trim().is_empty())
 }

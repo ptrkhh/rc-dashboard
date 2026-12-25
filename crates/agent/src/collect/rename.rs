@@ -4,7 +4,6 @@
 use super::ctx::Ctx;
 use super::fsio::{read_if, write_atomic, write_atomic_private};
 use super::validate::{assert_opencode_sid, assert_path, assert_valid_sid, Refused};
-use crate::parse::paths::project_dir_name;
 use tokio::io::AsyncWriteExt;
 
 fn bad(msg: &str) -> Refused {
@@ -24,20 +23,17 @@ pub async fn rename(ctx: &Ctx, tool: &str, sid: &str, dir: &str, name: &str) -> 
     match tool {
         "claude" => {
             assert_valid_sid(sid)?;
-            let project = ctx.claude_dir.join("projects").join(project_dir_name(dir));
-            let transcript = project.join(format!("{sid}.jsonl"));
-            if !transcript.is_file() {
-                return Err(bad("No Claude transcript for this session"));
-            }
+            let (transcript, _) = super::lookup::conversation_file(ctx, sid, &[dir]).await.ok_or_else(|| bad("No Claude transcript for this session"))?;
             // What Claude Code's own rename does: one appended `custom-title`
             // line (its /resume list prefers it), then the sidecar the dashboard reads.
             // O_APPEND + one write_all: Claude may be appending concurrently.
             let line = serde_json::json!({ "type": "custom-title", "customTitle": name, "sessionId": sid });
             let mut fh = tokio::fs::OpenOptions::new().append(true).open(&transcript).await.map_err(failed)?;
             fh.write_all(format!("{line}\n").as_bytes()).await.map_err(failed)?;
-            tokio::fs::create_dir_all(project.join(sid)).await.map_err(failed)?;
+            let beside = transcript.with_extension("");
+            tokio::fs::create_dir_all(&beside).await.map_err(failed)?;
             let title = serde_json::json!({ "customTitle": name }).to_string();
-            write_atomic(&project.join(sid).join("custom-title.json"), &title, ".cdash.tmp").await.map_err(failed)?;
+            write_atomic(&beside.join("custom-title.json"), &title, ".cdash.tmp").await.map_err(failed)?;
         }
         "codex" => {
             assert_valid_sid(sid)?;
@@ -68,6 +64,7 @@ pub async fn rename(ctx: &Ctx, tool: &str, sid: &str, dir: &str, name: &str) -> 
 mod tests {
     use super::*;
     use crate::collect::lookup::custom_title;
+    use crate::parse::paths::project_dir_name;
     use crate::host::cmd::Runner;
     use crate::host::log::LogBuffer;
     use std::path::PathBuf;
@@ -107,6 +104,17 @@ mod tests {
         assert_eq!(lines[0], "{\"type\":\"user\"}");
         let last: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(last, serde_json::json!({"type":"custom-title","customTitle":"Brainstorming: Rename Session","sessionId":SID}));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_moved_is_renamed_where_its_conversation_is() {
+        let ctx = ctx("claude-moved");
+        std::fs::create_dir_all(transcript(&ctx).parent().unwrap()).unwrap();
+        std::fs::write(transcript(&ctx), "").unwrap();
+        rename(&ctx, "claude", SID, "/home/u/proj/worktree", "Release").await.unwrap();
+        assert!(std::fs::read_to_string(transcript(&ctx)).unwrap().contains(r#""customTitle":"Release""#));
+        assert_eq!(custom_title(&ctx.claude_dir, DIR, SID).await.as_deref(), Some("Release"));
+        assert_eq!(std::fs::read_dir(ctx.claude_dir.join("projects")).unwrap().count(), 1, "no second folder");
     }
 
     #[tokio::test]
