@@ -1687,6 +1687,75 @@ async function byKeyboard(width) {
   assert.deepEqual(page.errors, []);
 }
 
+/* Where the chat lies over the list, nothing behind it can be reached, by Tab or by a screen reader; beside it all can. The focus goes along, in and out. */
+async function behindTheChat() {
+  const page = await open(390), at = () => page.evaluate(() => { const e = document.activeElement; return e.id || e.dataset.key || e.tagName; }), press = key => page.keyboard.press(key);
+  const behind = () => page.evaluate(() => ['.topbar', '#home', '#new-fab'].filter(s => document.querySelector(s).inert).join(' ')), all = '.topbar #home #new-fab';
+  const size = async (width, want) => { await page.setViewportSize({ width, height: 844 }); await until(behind, want, `at ${width} px`); };
+  await row(page, CHECKOUT).focus();
+  await press('Enter');
+  await until(at, 'chat-close', 'the focus is in the chat, and brings up no keyboard');
+  assert.equal(await behind(), all);
+  await page.locator('#chat-log [data-row]').first().waitFor();
+  const reached = [];
+  for (let i = 0; i < 60; i++) { await press('Tab'); reached.push(await page.evaluate(() => { const e = document.activeElement; return e === document.body || document.querySelector('#chat').contains(e) ? '' : e.id || e.dataset.key; })); }
+  assert.deepEqual([...new Set(reached)], [''], 'Tab stays in the chat');
+  // What lies on top works on.
+  await page.locator('#chat-more').focus();
+  await press('Enter');
+  await until(() => page.evaluate(() => document.activeElement.role), 'menuitem', 'its ⋯ menu');
+  await press('Escape');
+  await page.locator('#chat-input').focus();
+  await size(720, '');
+  assert.equal(await at(), 'chat-input', 'beside the list the focus stays');
+  await row(page, GUEST).focus();
+  await size(719, all);
+  assert.equal(await at(), 'chat-close', 'and not on a row that is covered now');
+  await size(1280, '');
+  await size(390, all);
+  await press('Enter');
+  await until(at, `session:${CHECKOUT}`, 'closed, its row has the focus');
+  assert.equal(await behind(), '');
+  // It closes by itself.
+  await press('Enter');
+  await until(behind, all, 'open again');
+  await news(page, { ...DAYS.usual, running: DAYS.usual.running.filter(s => s.name !== CHECKOUT) });
+  await shut(page, 'ended');
+  assert.equal(await behind(), '');
+  assert.match(await at(), /^session:/);
+}
+
+/* Whatever closes the Terminal, the focus is where it came from, or on the next row when that has gone. */
+async function terminalFocus() {
+  await Promise.all([390, 1280].map(async width => {
+    const page = await open(width), at = () => page.evaluate(() => { const e = document.activeElement; return e.id || e.dataset.key || e.tagName; }), shell = page.locator('#home [data-term]').first(), key = await shell.getAttribute('data-key');
+    const next = await page.evaluate(key => { const all = [...document.querySelectorAll('#home :is(.h-row, .h-card, .h-quiet)')]; return all[all.findIndex(e => e.dataset.key === key) + 1].dataset.key; }, key);
+    const opened = () => until(() => page.locator('#term-more').isVisible(), true, 'the Terminal'), closed = () => until(() => page.locator('#term').isVisible(), false, 'closed');
+    for (const [how, close] of [['×', () => page.locator('#term-close').click()], ['Back', () => page.goBack()]]) {
+      await shell.focus();
+      await page.keyboard.press('Enter');
+      await opened();
+      await close();
+      await closed();
+      await until(at, key, `${how}: the row`);
+    }
+    await page.keyboard.press('Enter');
+    await opened();
+    await page.locator('#term-more').click();
+    await page.locator('#popup [role=menuitem]', { hasText: 'End session' }).press('Enter');
+    await page.waitForTimeout(450);
+    await page.locator('#popup .armed').press('Enter');
+    await closed();
+    await until(at, next, 'ended: the next row');
+    await inChat(page, CHECKOUT);
+    await page.locator('#chat-term').evaluate(b => { b.focus(); b.click(); });
+    await until(() => page.locator('#term').isVisible(), true, 'from the chat');
+    await page.locator('#term-close').click();
+    await closed();
+    if (await page.locator('#chat-term').isVisible()) await until(at, 'chat-term', 'its button in the chat');
+  }));
+}
+
 /* What has the focus keeps it while the lists come, and hands it on when it goes. */
 async function focusStays() {
   const page = await open(1280), at = () => page.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.id);
@@ -2830,6 +2899,8 @@ const checks = [
   ['an older agent', olderAgent],
   ...[390, 1280].map(width => [`with the keyboard alone at ${width} px`, () => byKeyboard(width)]),
   ['the focus stays through 20 updates, and goes on when its row ends', focusStays],
+  ['nothing behind a chat that covers the list can be reached', behindTheChat],
+  ['the focus is back where a Terminal was opened', terminalFocus],
   ...[390, 1280].map(width => [`ten questions fold to six at ${width} px`, () => tenQuestions(width)]),
   ['the app without an agent shows how to set one up', inTheApp],
   ['the menus of a past session', pastMenus],

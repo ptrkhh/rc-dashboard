@@ -140,7 +140,7 @@ body.gone #home:is(:empty, :has(> .h-body[hidden]))::before { content: "Can’t 
 
 :where(#home) button { padding: 0; font: inherit; color: inherit; text-align: left; background: none; border: 0; border-radius: var(--r-md); cursor: pointer; }
 #home :focus-visible { outline-offset: 0; }
-html.touch .no-ring :focus-visible { outline: none; }
+html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visible) { outline: none; }
 
 .h-label { padding: 16px 12px 7px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
 .h-label.you { padding-top: 8px; color: var(--you); }

@@ -64,6 +64,8 @@
     if (!list.children.length) list.innerHTML = FRAME;
     const [said, hits, top, body, now, past, next, whole] = ['.h-said', '.h-hits', '.h-top', '.h-body', '.h-now', '.h-past', '.h-next', '.h-earlier'].map(part => list.querySelector(part));
     if (!onScreen) return put(said, text && 'Searching…');
+    const row = heirs(rowOf(history.state?.term ?? here.chat));
+    if (row) kin = row;
     const { data, model, at, full } = onScreen, results = Boolean(data.query), answered = data.asked === text;
     const tab = results ? null : here.tab;
     // The open project has a tab, and so a place, also when nothing runs there any more.
@@ -412,13 +414,26 @@
     e?.focus({ preventScroll: true });
   }
   const above = () => here.find ? $('#search-clear') : openTab();  // where the focus goes when the list has no place for it
-  let closing = null;  // the chat that is sliding out
+  // The row of the session whose Terminal or chat is open, and those that take its place when it has gone.
+  let kin = [];
+  const rowOf = name => name && keyed().find(e => [e.dataset.chat, e.dataset.term].includes(name));
+  const toRow = () => refocus(first(keyed(), kin) || above());
+
+  // Where the chat lies over the list nothing behind it can be reached, and the focus goes into it. Not into the field: that brings up a phone's keyboard.
+  function shield() {
+    const on = $('.app').classList.contains('open') && $('#chat').offsetLeft <= $('#home').offsetLeft;  // wherever it slides just now
+    if (on === $('#home').inert) return;
+    const at = document.activeElement;
+    for (const s of ['.topbar', '#home', '#new-fab']) $(s).inert = on;
+    if (on && (lost() || $('.app').contains(at))) refocus($('#chat-close'));
+  }
 
   const page = at => at.find || at.tab;  // which list is on screen
   function show(was) {
     const list = $('#home'), top = list.scrollTop, turned = page(here) !== page(was);
     if (turned) { if (!was.find) places.set(was.tab, top); before = null; }
     else if (here.chat && !was.chat) before = top;
+    if (turned || here.chat && here.chat !== was.chat) kin = [];
     if (here.chat) $('.app').classList.add('open');  // chatClosed() takes it away
     if (was.find && !here.find) { found = null; deps.endSearch(); }
     $('.tabs-wrap').hidden = here.find;
@@ -430,18 +445,24 @@
     else if (turned && lost()) refocus(openTab());
     load();
     if (here.chat === was.chat) return;
-    if (!here.chat) { closing = was.chat; return deps.closeChat(); }
+    if (!here.chat) return deps.closeChat();
     deps.openChat(here.chat);
     list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    shield();
   }
 
   // app.js calls this once the chat has gone from the screen.
   function chatClosed() {
     $('.app').classList.remove('open');
+    shield();
     if (before !== null) $('#home').scrollTop = before;
     before = null;
-    if (!lost() && !$('#chat').contains(document.activeElement)) return;
-    refocus([...$('#home').querySelectorAll('[data-chat]')].find(e => e.dataset.chat === closing) || above());
+    if (lost() || $('#chat').contains(document.activeElement)) toRow();
+  }
+  // And this once the Terminal has, with what had the focus before.
+  function termClosed(opener) {
+    if (opener !== document.body) refocus(opener);
+    if (lost()) toRow();
   }
 
   // Not under what lies on top: closing that comes back here.
@@ -740,6 +761,7 @@
 
   function start(d) {
     deps = d;
+    addEventListener('resize', shield);
     addEventListener('popstate', arrived);  // here, behind those of app.js: what lay on top has closed then, and holds nothing back
     settle();  // after a reload the history is still where it was: back to the first step
     $('#home').addEventListener('click', tapped);
@@ -771,5 +793,5 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, about, end: endSession, menu: runningMenu };
+  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, termClosed, about, end: endSession, menu: runningMenu };
 })(typeof globalThis === 'undefined' ? this : globalThis);

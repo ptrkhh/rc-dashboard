@@ -683,6 +683,7 @@ function setCtrl(on) {
 
 function openTerm(name, title) {
   if (term || browserView) return;
+  const opener = document.activeElement;
   $('#term-title').textContent = title;
   $('#term').hidden = false;
   const xterm = new Terminal({
@@ -717,7 +718,7 @@ function openTerm(name, title) {
   for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'], ['spellcheck', 'false']])
     xterm.textarea.setAttribute(k, v);
   fit.fit();
-  term = { name, xterm, fit, ro: null, ws: null, ctrl: false, retry: false };
+  term = { name, opener, xterm, fit, ro: null, ws: null, ctrl: false, retry: false };
   setCtrl(false); // the key bar is shared DOM: clear a highlight left by the last session
   xterm.onData(d => {
     if (term.ctrl) { d = cdashKeys.applyCtrl(d); setCtrl(false); }
@@ -746,7 +747,12 @@ function closeTerm() {
   t.ro.disconnect();
   t.ws?.close();
   // The screen leaves with its last picture: the terminal goes after it is taken.
-  leave(() => { t.xterm.dispose(); if (!term) $('#term').hidden = true; });
+  leave(() => {
+    t.xterm.dispose();
+    if (term) return; // opened again before the last picture was taken
+    $('#term').hidden = true;
+    cdashHome.termClosed(t.opener);
+  });
   poll(); // the poll paused while the overlay was open
 }
 

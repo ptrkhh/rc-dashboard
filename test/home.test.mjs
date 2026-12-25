@@ -68,7 +68,7 @@ function fakeDocument() {
     addEventListener(type, f) { if (!this.on[type]?.includes(f)) (this.on[type] ||= []).push(f); }
     dispatch(type, more) { const event = { type, target: this, preventDefault() {}, ...more }; for (let e = this; e; e = e.parentElement) for (const f of e.on[type] || []) f(event); doc.window(event); }
     click() { this.dispatch('click'); }
-    focus() { doc.activeElement = this; }
+    focus() { if (this.isConnected) doc.activeElement = this; }
     scrollIntoView() { this.seen++; }
     getAnimations() { return this.turning ?? []; }
     get isConnected() { let e = this; while (e.parentElement) e = e.parentElement; return Object.values(nodes).includes(e); }
@@ -515,6 +515,72 @@ test('focus that went with what closed goes to the row of the chat, or to the op
   field.focus();
   await p.back();
   assert.deepEqual([p.where(), p.doc.activeElement === field], [at(null, 'checkout'), true], 'also in the chat beside a tab that changes');
+});
+
+test('a session that ended in its own chat hands the focus on: the next row, or the one before it, or the tab', async () => {
+  const p = open(), focus = () => p.doc.activeElement?.dataset.key;
+  p.home.update(usual());
+  p.tab('storefront');
+  p.$('#chat-close').parentElement = p.$('#chat');
+  for (const [name, next] of [['guest', 'session:checkout'], ['checkout', 'project:/proj/storefront']]) {
+    p.tap(`data-chat="${name}"`);
+    p.$('#chat-close').focus();
+    await p.home.end(name);
+    await p.settled();
+    assert.deepEqual([p.where(), focus()], [at('storefront'), next], name);
+  }
+  // By itself, with news in between.
+  p.tab(null);
+  p.home.update(usual());
+  p.pass(6000);
+  await p.settled();
+  p.tap('data-chat="checkout"');
+  p.$('#chat-close').focus();
+  p.home.update(listOf([run('newer'), ...usual().running]));
+  p.home.update(listOf([run('newer'), ...usual().running.slice(1)]));
+  p.pass(6000);
+  await p.settled();
+  assert.deepEqual([p.where(), focus()], [ALL, 'session:guest']);
+});
+test('the focus is back on what opened a Terminal, or on its row that was painted anew, or on the next one', () => {
+  const p = open(), focus = () => p.doc.activeElement?.dataset.key, shell = run('shell', 'infra', { provider: 'terminal', chat: false });
+  p.home.update(listOf([shell, ...usual().running]));
+  const opener = p.find('data-term="shell"');
+  opener.focus();
+  const closed = (how = () => {}) => {
+    p.history.pushState({ ...p.history.state, term: 'shell' }, '');
+    p.doc.activeElement = p.doc.body;
+    how();
+    p.home.termClosed(opener);
+    return focus();
+  };
+  assert.equal(closed(), 'session:shell');
+  assert.equal(closed(() => p.home.update(listOf([{ ...shell, displayName: 'Renamed' }, ...usual().running]))), 'session:shell');
+  assert.equal(opener.isConnected, false, 'painted anew');
+  assert.equal(closed(() => p.home.update(usual())), 'session:checkout');
+});
+test('a chat that lies over the list takes the focus, and what is behind it cannot be reached; beside it nothing changes', async () => {
+  const p = open(), behind = () => ['.topbar', '#home', '#new-fab'].map(s => Boolean(p.$(s).inert)).join(), beside = on => Object.defineProperty(p.$('#chat'), 'offsetLeft', { configurable: true, value: on ? 300 : 0 });
+  p.$('.app').contains = e => p.list.contains(e);
+  p.home.update(usual());
+  beside(true);
+  p.find('data-chat="checkout"').focus();
+  p.tap('data-chat="checkout"');
+  assert.deepEqual([behind(), p.doc.activeElement.dataset.key], ['false,false,false', 'session:checkout']);
+  beside(false);
+  p.fire('resize');
+  assert.deepEqual([behind(), p.doc.activeElement === p.$('#chat-close')], ['true,true,true', true]);
+  p.$('#chat-input').focus();
+  p.fire('resize');
+  assert.equal(p.doc.activeElement, p.$('#chat-input'), 'a keyboard that folds takes no focus');
+  beside(true);
+  p.fire('resize');
+  assert.equal(behind(), 'false,false,false');
+  beside(false);
+  p.fire('resize');
+  p.doc.activeElement = p.doc.body;
+  await p.back();
+  assert.deepEqual([behind(), p.doc.activeElement.dataset.key], ['false,false,false', 'session:checkout']);
 });
 
 test('opening a chat brings its row into view, and closing returns to the place from before', async () => {

@@ -493,7 +493,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     WebSocket: FakeWS, Image: FakeImage, Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
-    cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {},
+    cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {}, cdashHome: { termClosed: e => e?.focus() },
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
@@ -892,6 +892,7 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
 
     h.api.openTerm('cdash-a', 'JOBS');
     await h.flush();
+    h.doc.activeElement = h.$('#term-screen');
     assert.equal(h.sockets.at(-1).url, `${base}/api/term?name=cdash-a&cols=80&rows=24`, label);
     assert.equal(h.live(), 1);
 
@@ -903,6 +904,7 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
     h.history.back();
     assert.equal(h.api.termOpen(), false);
     assert.equal(h.live(), 0);
+    assert.equal(h.doc.activeElement, opener, 'and so does the Terminal');
     h.api.openBrowser('cdash-a', 'JOBS');
     await h.flush();
 

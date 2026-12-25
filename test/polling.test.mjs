@@ -35,7 +35,7 @@ function dashboard(session = {}, overrides = {}) {
     setInterval: (fn, ms) => { every.set(++id, { fn, ms, at: now + ms }); },
     Date: { now: () => began + now + off },
     cdashChat: { isOpen: () => chat, open: () => { chat = true; }, close: () => { chat = false; } },
-    cdashHome: { chatClosed() {} }, showSheet() {}, paintBars() {}, navigator: {}, store: {}, toast() {}, remoteControl: false,
+    cdashHome: { chatClosed() {}, termClosed() {} }, showSheet() {}, paintBars() {}, navigator: {}, store: {}, toast() {}, remoteControl: false,
     wsUrl: async q => `ws://dash.test${q}`,
     dial: url => { const s = { url, close() { s.closed = true; } }; sockets.push(s); return s; },
     ...overrides,
