@@ -293,15 +293,20 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
 }
 
 // navigator.clipboard needs a secure context, which a phone on plain-HTTP LAN
-// lacks; execCommand still works there. Last resort: show it for a long-press.
+// lacks; execCommand still works there. Last resort: show it, with a button, whose tap may be what the browser wants.
 async function copyText(text, label = 'Session ID') {
-  try { await navigator.clipboard.writeText(text); toast(`${label} copied`); return; } catch {}
+  if (await tryCopy(text)) toast(`${label} copied`);
+  else toast(`${label}: ${text}`, { label: 'Copy', run: () => copyText(text, label) });
+}
+async function tryCopy(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {}
   const ta = document.createElement('textarea');
+  ta.readOnly = true; // no keyboard
   ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
   document.body.append(ta); ta.select();
   const ok = document.execCommand('copy');
   ta.remove();
-  toast(ok ? `${label} copied` : `${label}: ${text}`);
+  return ok;
 }
 
 // A copy from inside the terminal comes with no tap, and Safari, Firefox and
@@ -1704,8 +1709,8 @@ async function renderPlaces(tab) {
   pkList.innerHTML = '<div class="picker-empty wait">Loading…</div>';
   try {
     const p = await api('/api/places');
-    if (mine !== pkAsked) return;
     favorites = p.favorites;
+    if (mine !== pkAsked) return refreshStars(); // of the list that is shown instead
     const list = tab === 'recents' ? p.recents : p.favorites;
     const icon = tab === 'recents' ? ICONS.clock : ICONS.starFilled;
     fillPicker(list.length
@@ -2125,18 +2130,29 @@ cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowse
 poll();
 
 // Press and hold: a session, in the list or as the title of its chat, gives its ID, and the plus the favorite folders.
-let holdTimer, heldLong = false;
+let holdTimer, heldLong = false, lifted = () => {}, rolled = -Infinity;
 const HOLDS = '[data-copy], #new-fab';
+// Many browsers let only a tap copy, and a finger makes one when it leaves the glass: a refused copy is tried again then.
+async function copyHeld(text) {
+  const lift = new Promise(done => { lifted = done; });
+  if (await tryCopy(text)) return toast('Session ID copied');
+  await lift;
+  copyText(text);
+}
+for (const type of ['touchend', 'touchcancel']) document.addEventListener(type, () => lifted());
+$('#home').addEventListener('scroll', () => { rolled = performance.now(); }, { passive: true });
 document.body.addEventListener('pointerdown', e => {
   clearTimeout(holdTimer);
   heldLong = false;
-  const t = e.button === 0 && e.target.closest(HOLDS);
-  if (t) holdTimer = setTimeout(() => { heldLong = true; if (t.dataset.copy) copyText(t.dataset.copy); else openFavorites(); }, 500);
+  const t = e.button === 0 && performance.now() - rolled > 150 && e.target.closest(HOLDS); // not the finger that stops a moving list
+  if (t) holdTimer = setTimeout(() => { heldLong = true; if (t.dataset.copy) copyHeld(t.dataset.copy); else openFavorites(); }, 500);
 });
 // A tap there opens something, the end of a hold does not.
 document.body.addEventListener('click', e => { if (heldLong && e.detail) e.stopPropagation(); heldLong = false; }, true);
 // A scroll ends in pointercancel, so scrolling past a title never copies.
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => clearTimeout(holdTimer));
+document.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') lifted(); });
+document.addEventListener('pointerout', e => { if (e.target.closest?.(HOLDS) !== e.relatedTarget?.closest?.(HOLDS)) clearTimeout(holdTimer); }); // the mouse slid off it
 // Touch browsers open a menu or select the word on a long press.
 document.body.addEventListener('contextmenu', e => { if (e.target.closest(HOLDS)) e.preventDefault(); });
 

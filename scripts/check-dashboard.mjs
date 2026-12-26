@@ -2072,7 +2072,7 @@ async function glides(width) {
     for (const a of motion) a.pause();
     for (const ms of [0, 75, 150, 225, 299]) { for (const a of motion) a.currentTime = ms; seen.push(look()); }
     for (const a of motion) a.finish();
-    await new Promise(r => setTimeout(r, 50));
+    for (let i = 0; i < 100 && document.querySelector('#home .h-item .h-item'); i++) await new Promise(r => setTimeout(r, 20));
     return [...seen, look()];
   }, PAST[3].sid);
   for (const up of [true, false]) {
@@ -2960,21 +2960,41 @@ async function cards(width, height) {
   assert.deepEqual(page.errors.filter(e => !/'dimensions'/.test(e)), []);
 }
 
-/* Held, a session in the list gives its ID, whether it runs, waits or is over, and nothing opens. */
+/* Held, a session in the list gives its ID, whether it runs, waits or is over, and nothing opens.
+   Nobody has tapped before, so Chromium refuses the clipboard until the finger leaves the glass. */
 async function holdsRow() {
   const page = await open(390), touch = await page.context().newCDPSession(page);
+  await page.evaluate(() => {
+    window.tries = [];
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = async text => { try { await write(text); window.tries.push(text); } catch (e) { window.tries.push('refused'); throw e; } };
+    document.addEventListener('copy', () => window.tries.push(document.activeElement.value));
+  });
+  const first = [];
   for (const [which, sid] of [['[data-chat="mobile-app-offline-drafts"]', 'sid-mobile-app-offline-drafts'], ['[data-chat="storefront-checkout-v2"]', 'sid-storefront-checkout-v2'], [`[data-past="${PAST[3].sid}"]`, PAST[3].sid]]) {
     const row = page.locator(`#home ${which}`);
     await row.waitFor();
-    await row.evaluate(e => { e.scrollIntoView({ block: 'center' }); window.copied = null; navigator.clipboard.writeText = async text => { window.copied = text; }; });
+    await row.evaluate(e => { e.scrollIntoView({ block: 'center' }); });
     await page.waitForTimeout(250);
     const { x, y } = await row.boundingBox();
     await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 60, y: y + 20 }] });
-    await until(() => page.evaluate(() => window.copied), sid, 'copied');
+    await until(() => page.evaluate(() => window.tries.length > 0), true, 'half a second later');
+    first.push(await page.evaluate(() => window.tries.shift()));
     await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await page.waitForTimeout(100);
-    assert.deepEqual([await says(page), await page.evaluate(() => window.cdashHome.where().chat), await page.locator('#home .h-item.open').count()], ['Session ID copied', null, 0]);
+    await page.waitForTimeout(150);
+    assert.equal([first.at(-1), ...await page.evaluate(() => window.tries.splice(0))].at(-1), sid);
+    await page.evaluate(() => { document.querySelector('#toast').dataset.said = document.querySelector('#toast').textContent; document.querySelector('#toast').textContent = ''; });
+    assert.deepEqual([await page.locator('#toast').getAttribute('data-said'), await page.evaluate(() => window.cdashHome.where().chat), await page.locator('#home .h-item.open').count()], ['Session ID copied', null, 0]);
   }
+  assert.equal(first[0], 'refused', 'or this shows nothing');
+  // A finger that stops a moving list, and stays.
+  const { x, y, height } = await page.locator('#home').boundingBox();
+  await page.locator('#home').evaluate(e => { e.scrollTop -= 60; });
+  await page.waitForTimeout(40);
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 100, y: y + height / 2 }] });
+  await page.waitForTimeout(700);
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert.deepEqual([await page.evaluate(() => window.tries), await says(page)], [[], '']);
 }
 
 /* Held, the title gives the session's ID, and the tap at its end opens nothing. */
