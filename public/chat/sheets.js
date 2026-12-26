@@ -49,7 +49,7 @@
     $('#chat-sheet-title').textContent = title;
     const body = $('#chat-sheet-body');
     body.textContent = '';
-    if (!dlg.open) dlg.showModal();
+    if (!dlg.open) c.opts.showSheet();
     return body;
   }
 
@@ -133,7 +133,7 @@
       + (l.resetsAt ? ' · resets ' + resetAt(l.resetsAt) : '')]));
   }
 
-  // As app.js's fmtReset: a time it cannot read shows as given.
+  // A time it cannot read shows as given.
   const resetAt = iso => { const d = new Date(iso); return isNaN(d) ? String(iso) : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
 
   /* ---------- Running list ---------- */

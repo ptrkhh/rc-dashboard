@@ -8,6 +8,7 @@ use crate::host::init::Host;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const PURGED_FILE: &str = "cdash-purged.json";
 
@@ -19,6 +20,12 @@ pub struct Meta {
     pub effort: Option<String>,
     pub rc_link: Option<String>,
 }
+
+/// When a conversation was last resumed, and in which tmux session.
+pub type Resumed = Option<(Instant, String)>;
+
+/// How long a process may outlive the tmux session it was ended with.
+const ENDING_FOR: Duration = Duration::from_secs(30);
 
 /// The shared context every collect entry point takes. Mirrors the `ctx`
 /// object built in `server.js:20-26`, plus the two caches and the `Runner`,
@@ -40,6 +47,11 @@ pub struct Ctx {
     /// When each session was last opened; see `opened_at`.
     pub opened: Opened,
     pub pin_lock: tokio::sync::Mutex<()>,
+    /// By session id: where a running Claude session's conversation is when not under its folder, and when that was looked
+    /// for; see `lookup::conversation_file`.
+    pub elsewhere: Mutex<HashMap<String, (Instant, Option<PathBuf>)>>,
+    /// Per conversation; see `spawn::lock_conversation`.
+    pub resumed: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Resumed>>>>,
     pub transcripts: TranscriptCache,
     pub search: super::search::SearchCache,
     pub summaries: super::summaries::SummaryCache,
@@ -73,6 +85,8 @@ pub struct Ctx {
     /// Pids of headless `claude` processes the agent started itself.
     // external.rs already skips `sdk-cli` sessions; this survives a change of that entrypoint.
     pub own_pids: Mutex<HashSet<i32>>,
+    /// Processes of the sessions ended last, and when; see `is_ending`.
+    ending_pids: Mutex<HashMap<i32, Instant>>,
     /// The port Claude's permission hook posts to, while that listener runs.
     pub hook_port: Option<u16>,
     /// Whether tmux has `new-session -e` (3.2+), once `tmux -V` answered; see `spawn::launch_hook_port`.
@@ -102,6 +116,8 @@ impl Ctx {
             running_sids: Mutex::new(None),
             folders: super::projects::Folders::default(),
             pin_lock: tokio::sync::Mutex::new(()),
+            elsewhere: Mutex::new(HashMap::new()),
+            resumed: Mutex::new(HashMap::new()),
             transcripts: TranscriptCache::new(),
             search: super::search::SearchCache::default(),
             summaries: super::summaries::SummaryCache::default(),
@@ -120,6 +136,7 @@ impl Ctx {
             notes: tokio::sync::broadcast::channel(64).0,
             changes: tokio::sync::watch::channel(0).0,
             own_pids: Mutex::new(HashSet::new()),
+            ending_pids: Mutex::new(HashMap::new()),
             hook_port: None,
             tmux_env: tokio::sync::OnceCell::new(),
         }
@@ -178,13 +195,25 @@ impl Ctx {
     /// A resume brings the session back. Failing to save that must not fail the resume.
     pub fn unpurge(&self, sid: &str) {
         if let Err(e) = self.set_purged(sid, false) {
-            self.host.log.push(format!("Could not save that {sid} is no longer purged: {e}"));
+            self.host.log.push(format!("Could not save that {sid} is listed again: {e}"));
         }
     }
 
     /// A session was started or ended: whoever asks what runs looks again.
     pub fn forget_running(&self) {
         *self.running_sids.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// These processes' tmux session was just ended.
+    pub fn ending(&self, pids: impl Iterator<Item = i32>) {
+        let mut ending = self.ending_pids.lock().unwrap_or_else(|e| e.into_inner());
+        ending.retain(|_, at| at.elapsed() < ENDING_FOR);
+        ending.extend(pids.map(|pid| (pid, Instant::now())));
+    }
+
+    /// It still runs only because it has not noticed yet: no session in another terminal.
+    pub fn is_ending(&self, pid: i32) -> bool {
+        self.ending_pids.lock().unwrap_or_else(|e| e.into_inner()).get(&pid).is_some_and(|at| at.elapsed() < ENDING_FOR)
     }
 
     /// Tells whoever follows `changes` that the session list has something new.

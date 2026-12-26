@@ -1,35 +1,49 @@
-use super::ctx::{Ctx, Meta};
-use super::fsio::{read_if, write_atomic};
-use super::lookup::rc_link_for;
+use super::ctx::{Ctx, Meta, Resumed};
+use super::fsio::{read_lossy, write_atomic_keeping_mode};
+use super::lookup::{rc_link_for, session_file_for};
+use super::sessions::collect_sessions;
 use super::validate::{
     assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
 };
 use crate::parse::history::group_history;
+use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::OwnedMutexGuard;
 
 /// 60 × 500 ms = the 30 s budget from `lib/collect.js:143`.
 pub const RC_POLL_ATTEMPTS: u32 = 60;
 pub const RC_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a resumed session may take to report which conversation it holds. Until then it counts as the resumed one.
+const RESUMED_FOR: Duration = Duration::from_secs(30);
 // ponytail: serialize settings writes; per-file locks if launch throughput matters.
 static TRUST_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// `trust_dir` for a launch, which goes on without it: the session may then open on the trust prompt.
+pub(super) async fn trust(ctx: &Ctx, dir: &str) {
+    if let Err(e) = trust_dir(&claude_json_path(&ctx.claude_dir), dir).await {
+        ctx.host.log.push(format!("trust write failed for {dir}: {e}"));
+    }
+}
+
 /// Mark a directory trusted in `~/.claude.json` so `claude` does not open on a
 /// trust prompt no one is sitting in front of. Read-modify-write: every other
-/// key in the file is preserved, and the write is atomic.
-pub async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
+/// key in the file is preserved, and the write is atomic. A file that cannot be
+/// read or parsed is an error and stays as it is.
+async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind::NotFound;
     let _write = TRUST_WRITE.lock().await;
-    let mut cfg: serde_json::Value = read_if(claude_json)
-        .await
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !cfg.is_object() {
-        cfg = serde_json::json!({});
-    }
+    // Behind a symlink the file it names is replaced, not the link; one that names nothing is an error.
+    let file = match tokio::fs::canonicalize(claude_json).await {
+        Err(e) if e.kind() == NotFound && tokio::fs::symlink_metadata(claude_json).await.is_err() => claude_json.to_owned(),
+        file => file?,
+    };
+    let mut cfg: serde_json::Map<String, serde_json::Value> = match tokio::fs::read(&file).await {
+        Err(e) if e.kind() == NotFound => Default::default(),
+        text => serde_json::from_slice(&text?)?,
+    };
     let projects = cfg
-        .as_object_mut()
-        .expect("cfg is an object")
         .entry("projects")
         .or_insert_with(|| serde_json::json!({}));
     if !projects.is_object() {
@@ -48,8 +62,7 @@ pub async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
         .expect("entry is an object")
         .insert("hasTrustDialogAccepted".into(), serde_json::Value::Bool(true));
 
-    let json = serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into());
-    write_atomic(claude_json, &json, ".cdash.tmp").await
+    write_atomic_keeping_mode(&file, &serde_json::to_string_pretty(&cfg)?, ".cdash.tmp").await
 }
 
 /// `~/.claude.json` lives in `$HOME` even when `CLAUDE_DIR` is overridden, but
@@ -196,9 +209,7 @@ async fn spawn_claude(
     claude_args: &[&str],
     meta: Meta,
 ) -> Result<String, Refused> {
-    if let Err(e) = trust_dir(&claude_json_path(&ctx.claude_dir), dir).await {
-        ctx.host.log.push(format!("trust write failed for {dir}: {e}"));
-    }
+    trust(ctx, dir).await;
     let name = tmux_name(dir);
     let sid = claude_args
         .windows(2)
@@ -345,9 +356,41 @@ pub async fn launch_session(
     .await
 }
 
-/// `model`/`effort` override what the session last used; `None` keeps it. A
-/// model from the other provider is refused: a Claude transcript and a Codex
-/// thread cannot resume each other.
+/// Waits for whoever resumes, hides or deletes this conversation, and keeps the next one out. Its value: the last Resume.
+async fn lock_conversation(ctx: &Ctx, sid: &str) -> Result<OwnedMutexGuard<Resumed>, Refused> {
+    if sid.starts_with("ses_") { assert_opencode_sid(sid)?; } else { assert_valid_sid(sid)?; }
+    let resumed = Arc::clone(ctx.resumed.lock().unwrap_or_else(|e| e.into_inner()).entry(sid.to_owned()).or_default());
+    Ok(resumed.lock_owned().await)
+}
+
+/// The session that holds the conversation and whether that is one in another terminal: the row with its id, else the tmux
+/// session of its last Resume, as long as that lives and does not report another conversation.
+async fn holder(ctx: &Arc<Ctx>, sid: &str, resumed: &Resumed) -> Option<(String, bool)> {
+    let mut last = None;
+    if let Some((at, name)) = resumed {
+        if ctx.runner.run_checked("tmux", &["has-session", "-t", &format!("={name}")], "tmux has-session").await.is_ok() {
+            if at.elapsed() < RESUMED_FOR {
+                return Some((name.clone(), false));
+            }
+            last = Some(name);
+        }
+    }
+    // shortcut: a `tmux list-panes` that fails or times out reads as "nothing runs", so a second copy starts or one in use is deleted; have the list say so if that shows.
+    let running = collect_sessions(ctx, 0, None).await.running;
+    if let Some(row) = running.iter().find(|r| r.sid.as_deref() == Some(sid)) {
+        return Some((row.name.clone(), row.external));
+    }
+    let name = last?;
+    let reported = match running.iter().find(|r| !r.external && r.name == *name) {
+        // This row's id may be a guess, so ask Claude's own file.
+        Some(r) if r.provider.is_none() => session_file_for(&ctx.claude_dir, r.pid).await.and_then(|f| f.session_id),
+        row => row.and_then(|r| r.sid.clone()),
+    };
+    reported.is_none_or(|own| own == sid).then(|| (name.clone(), false))
+}
+
+/// The tmux session that holds the conversation: the one it already runs in, else a new one. Two on
+/// one conversation would write over each other.
 pub async fn resume_session(
     ctx: &Arc<Ctx>,
     sid: &str,
@@ -355,10 +398,45 @@ pub async fn resume_session(
     effort: Option<&str>,
     variant: Option<&str>,
 ) -> Result<String, Refused> {
+    // Held to the end, so a second tap waits and gets the session of the first.
+    let mut resumed = lock_conversation(ctx, sid).await?;
+    match holder(ctx, sid, &resumed).await {
+        Some((_, true)) => return Err(Refused::BadRequest("This session is open in another terminal.".into())),
+        Some((name, false)) => return Ok(name),
+        None => {}
+    }
+    let name = start_resumed(ctx, sid, model, effort, variant).await?;
+    *resumed = Some((Instant::now(), name.clone()));
+    Ok(name)
+}
+
+/// The lock on a conversation that nothing runs, for what must not happen to one in use.
+async fn lock_ended(ctx: &Arc<Ctx>, sid: &str) -> Result<OwnedMutexGuard<Resumed>, Refused> {
+    let resumed = lock_conversation(ctx, sid).await?;
+    match holder(ctx, sid, &resumed).await {
+        Some(_) => Err(Refused::BadRequest("This session is running. End it first.".into())),
+        None => Ok(resumed),
+    }
+}
+
+/// `model`/`effort` override what the session last used; `None` keeps it. A
+/// model from the other provider is refused: a Claude transcript and a Codex
+/// thread cannot resume each other.
+async fn start_resumed(
+    ctx: &Arc<Ctx>,
+    sid: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    variant: Option<&str>,
+) -> Result<String, Refused> {
     if sid.starts_with("ses_") { return super::opencode::resume(ctx, sid, model, variant).await; }
-    assert_valid_sid(sid)?;
-    if let Some(name) = super::codex::resume(ctx, sid, model, effort).await? {
-        return Ok(name);
+    let hist = read_lossy(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
+    let cwd = group_history(&hist).into_iter().find(|g| g.sid == sid).and_then(|g| g.cwd).filter(|c| !c.is_empty());
+    // Codex only for what Claude does not know: where Codex cannot be read, Claude's sessions still resume.
+    if cwd.is_none() {
+        if let Some(name) = super::codex::resume(ctx, sid, model, effort).await? {
+            return Ok(name);
+        }
     }
     if let Some(m) = model {
         if is_codex_model(m) {
@@ -369,13 +447,7 @@ pub async fn resume_session(
     if let Some(e) = effort {
         assert_effort(e)?;
     }
-    let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
-    let cwd = group_history(&hist)
-        .into_iter()
-        .find(|g| g.sid == sid)
-        .and_then(|g| g.cwd)
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| Refused::BadRequest(format!("unknown session: {sid}")))?;
+    let cwd = cwd.ok_or_else(|| Refused::BadRequest(format!("unknown session: {sid}")))?;
 
     // D6: un-purge before spawning, so the resumed session is not filtered
     // straight back out of the resumable list it came from.
@@ -397,24 +469,26 @@ pub async fn resume_session(
 /// agreed, which is what stops a poll still in flight from resurrecting it.
 pub async fn kill_session(ctx: &Arc<Ctx>, name: &str) -> Result<(), Refused> {
     assert_kill_name(name)?;
+    let panes = ctx.runner.run("tmux", &["list-panes", "-s", "-t", &format!("={name}:"), "-F", PANE_FORMAT], "tmux list-panes").await;
     // Checked, and the meta entry is dropped only after the kill succeeds:
     // reporting a kill that did not happen removes the card from the UI while
     // the session keeps running. Node's route threw here; ours swallowed.
     ctx.runner
-        .run_checked("tmux", &["kill-session", "-t", name], "tmux kill-session")
+        .run_checked("tmux", &["kill-session", "-t", &format!("={name}")], "tmux kill-session")
         .await
         .map_err(Refused::Failed)?;
+    ctx.ending(parse_tmux_panes(&panes).iter().map(|p| p.pid));
     ctx.meta_delete(name);
     ctx.forget_running();
     ctx.changed();
-    ctx.host.log.push(format!("kill {name}"));
+    ctx.host.log.push(format!("end {name}"));
     Ok(())
 }
 
 /// Hide a resumable session from the list for good (until it is resumed). Only
 /// a note to ourselves in `cdash-purged.json`: the transcript is not deleted.
-pub fn purge_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), Refused> {
-    if sid.starts_with("ses_") { assert_opencode_sid(sid)?; } else { assert_valid_sid(sid)?; }
+pub async fn purge_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), Refused> {
+    let _ended = lock_ended(ctx, sid).await?;
     ctx.set_purged(sid, true).map_err(|e| {
         Refused::Failed(format!("Hidden until the agent restarts; could not save it: {e}"))
     })
@@ -430,19 +504,22 @@ pub(super) fn deleted(result: std::io::Result<()>) -> Result<(), Refused> {
 }
 
 /// Where Claude keeps this conversation, if it has it.
-async fn claude_transcript(ctx: &Ctx, sid: &str) -> Result<Option<PathBuf>, Refused> {
-    let mut projects = match tokio::fs::read_dir(ctx.claude_dir.join("projects")).await {
-        Ok(projects) => projects,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(failed(e)),
-    };
-    while let Some(dir) = projects.next_entry().await.map_err(failed)? {
-        let file = dir.path().join(format!("{sid}.jsonl"));
-        if tokio::fs::try_exists(&file).await.unwrap_or(false) {
-            return Ok(Some(file));
+pub(super) async fn claude_transcript(ctx: &Ctx, sid: &str) -> Result<Option<PathBuf>, Refused> {
+    let (projects, name) = (ctx.claude_dir.join("projects"), format!("{sid}.jsonl"));
+    // One task for all the folders: there can be hundreds, and a list waits for this.
+    let look = move || -> std::io::Result<Option<PathBuf>> {
+        for dir in std::fs::read_dir(projects)? {
+            let file = dir?.path().join(&name);
+            if file.exists() {
+                return Ok(Some(file));
+            }
         }
+        Ok(None)
+    };
+    match tokio::task::spawn_blocking(look).await.unwrap_or_else(|e| Err(e.into())) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        found => found.map_err(failed),
     }
-    Ok(None)
 }
 
 /// Delete a past conversation for good, whichever tool it belongs to. An OpenCode id and a UUID
@@ -451,6 +528,7 @@ async fn claude_transcript(ctx: &Ctx, sid: &str) -> Result<Option<PathBuf>, Refu
 /// under the same id elsewhere in the Claude directory. `history.jsonl` is left alone: Claude
 /// appends to it, so rewriting it could drop a line, and a card needs the transcript, not that line.
 pub async fn delete_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), Refused> {
+    let _ended = lock_ended(ctx, sid).await?;
     delete_conversation(ctx, sid).await?;
     ctx.folders.forget();
     ctx.changed();
@@ -461,7 +539,6 @@ async fn delete_conversation(ctx: &Ctx, sid: &str) -> Result<(), Refused> {
     if sid.starts_with("ses_") {
         return super::opencode::delete(ctx, sid).await;
     }
-    assert_valid_sid(sid)?;
     let Some(transcript) = claude_transcript(ctx, sid).await? else {
         return super::codex::delete(ctx, sid).await;
     };
@@ -520,6 +597,24 @@ mod tests {
                 dir.display()
             ),
         )
+    }
+
+    /// What the stub `tmux` was asked, a line each.
+    fn tmux_log(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("tmux-args")).unwrap_or_default()
+    }
+
+    /// The first `new-session` among them.
+    fn launched(dir: &Path) -> String {
+        tmux_log(dir).lines().find(|l| l.starts_with("new-session")).expect("a session was started").to_owned()
+    }
+
+    /// `stub_tmux` again, now with these `panes`, and with `has-session` failing unless `kept`.
+    fn stub_panes(dir: &Path, panes: &str, kept: bool) {
+        crate::chat::tmux_io::tests::install_stub(dir, "tmux", &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}/tmux-args'\ncase \"$1\" in\nlist-panes) echo '{panes}' ;;\nhas-session) exit {} ;;\n*) echo 4242 ;;\nesac\n",
+            dir.display(), i32::from(!kept),
+        ));
     }
 
     async fn ctx_with_tmux(claude_dir: PathBuf, exit: i32) -> Arc<Ctx> {
@@ -617,6 +712,50 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&tokio::fs::read_to_string(&f).await.unwrap()).unwrap();
         assert_eq!(v["projects"]["/new"]["hasTrustDialogAccepted"], true);
+    }
+
+    #[tokio::test]
+    async fn a_claude_configuration_that_cannot_be_read_is_left_alone_and_the_launch_goes_on() {
+        let d = tempdir("trust-broken");
+        let f = d.join(".claude.json");
+        for broken in [&b"{\"theme\":\"dark\",}"[..], b"{\"theme\":\"\xff\"}", b"[]", b""] {
+            std::fs::write(&f, broken).unwrap();
+            assert!(trust_dir(&f, "/new").await.is_err());
+            assert_eq!(std::fs::read(&f).unwrap(), broken);
+        }
+        let ctx = ctx_with_tmux(d.clone(), 0).await;
+        launch_session(&ctx, d.to_str().unwrap(), "sonnet", "medium", None).await.unwrap();
+        assert!(ctx.host.log.lines().iter().any(|l| l.contains("trust write failed")));
+        assert_eq!(std::fs::read(&f).unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn trust_dir_keeps_the_mode_and_a_new_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = tempdir("trust-mode").join(".claude.json");
+        let mode = || std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        trust_dir(&f, "/new").await.unwrap();
+        assert_eq!(mode(), 0o600);
+        for want in [0o600, 0o644, 0o660] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(want)).unwrap();
+            trust_dir(&f, "/newer").await.unwrap();
+            assert_eq!(mode(), want);
+        }
+    }
+
+    #[tokio::test]
+    async fn trust_dir_writes_through_a_symlink_and_never_replaces_it() {
+        let d = tempdir("trust-link");
+        let (link, dotfiles) = (d.join(".claude.json"), d.join("dotfiles"));
+        std::fs::create_dir(&dotfiles).unwrap();
+        std::os::unix::fs::symlink("dotfiles/claude.json", &link).unwrap();
+        assert!(trust_dir(&link, "/new").await.is_err(), "it points to nothing");
+        std::fs::write(dotfiles.join("claude.json"), r#"{"theme":"dark"}"#).unwrap();
+        trust_dir(&link, "/new").await.unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dotfiles.join("claude.json")).unwrap()).unwrap();
+        assert_eq!((&v["theme"], &v["projects"]["/new"]["hasTrustDialogAccepted"]), (&"dark".into(), &true.into()));
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1, "no temp file stays there");
     }
 
     #[tokio::test]
@@ -744,12 +883,12 @@ mod tests {
         )
         .await
         .unwrap();
-        purge_session(&ctx, sid).unwrap();
+        purge_session(&ctx, sid).await.unwrap();
         assert!(ctx.purged.lock().unwrap().contains(sid));
 
         resume_session(&ctx, sid, None, None, None).await.unwrap();
-        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
-        assert!(args.lines().next().unwrap().ends_with(
+        let args = launched(&d);
+        assert!(args.ends_with(
             &format!("--remote-control {}", super::super::names::session_name("Claude", "/tmp", sid))
         ));
         assert!(!args.contains("--session-id"), "resume keeps the existing session ID");
@@ -790,8 +929,8 @@ mod tests {
         std::fs::create_dir_all(&titled).unwrap();
         std::fs::write(titled.join("custom-title.json"), r#"{"customTitle":"Brainstorming"}"#).unwrap();
         resume_session(&ctx, SID, None, None, None).await.unwrap();
-        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
-        assert!(args.lines().next().unwrap().ends_with("--remote-control Brainstorming"), "{args}");
+        let args = launched(&d);
+        assert!(args.ends_with("--remote-control Brainstorming"), "{args}");
     }
 
     #[tokio::test]
@@ -802,8 +941,8 @@ mod tests {
         std::fs::write(&transcript, "").unwrap();
         super::super::summaries::save_title(&ctx, &transcript, "Fix model menu flicker");
         resume_session(&ctx, SID, None, None, None).await.unwrap();
-        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
-        assert!(args.lines().next().unwrap().ends_with("--remote-control [Claude] tmp · Fix model menu flicker"), "{args}");
+        let args = launched(&d);
+        assert!(args.ends_with("--remote-control [Claude] tmp · Fix model menu flicker"), "{args}");
     }
 
     #[tokio::test]
@@ -827,7 +966,228 @@ mod tests {
             let e = resume_session(&ctx, SID, model, effort, None).await.unwrap_err();
             assert!(matches!(e, Refused::BadRequest(_)), "{model:?} {effort:?}: {e:?}");
         }
-        assert!(!d.join("tmux-args").exists(), "a rejected pick must not reach tmux");
+        assert!(!tmux_log(&d).contains("new-session"), "a rejected pick must not start a session");
+    }
+
+    #[tokio::test]
+    async fn a_claude_session_resumes_when_codex_cannot_be_read() {
+        const OTHER: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+        let (d, ctx) = ctx_with_history("resume-codex-broken").await;
+        crate::chat::tmux_io::tests::install_stub(&d, "codex", "#!/bin/sh\nexit 0\n");
+        crate::chat::tmux_io::tests::install_stub(&d, "node", "#!/bin/sh\nexit 1\n");
+        let foreign = resume_session(&ctx, SID, Some("codex:gpt-5"), None, None).await;
+        assert_eq!(foreign, Err(Refused::BadRequest("not a Claude session: cannot resume with codex:gpt-5".into())));
+        assert!(!tmux_log(&d).contains("new-session"));
+        resume_session(&ctx, SID, Some("opus"), None, None).await.unwrap();
+        assert!(launched(&d).contains(&format!("--resume {SID} --model opus")));
+        let theirs = resume_session(&ctx, OTHER, None, None, None).await;
+        assert_eq!(theirs, Err(Refused::Failed("Codex metadata --threads: exit 1".into())));
+    }
+
+    /// Conversation `SID` in /tmp, and in `sessions/` which process holds which conversation.
+    fn conversation(dir: &Path, processes: &[(i32, &str)]) {
+        let project = dir.join("projects").join(crate::parse::paths::project_dir_name("/tmp"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{SID}.jsonl")), "").unwrap();
+        for (pid, sid) in processes {
+            let file = serde_json::json!({"sessionId": sid, "cwd": "/tmp", "entrypoint": "cli"});
+            std::fs::write(dir.join(format!("sessions/{pid}.json")), file.to_string()).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn resuming_a_running_session_starts_no_second_copy() {
+        let (d, ctx) = ctx_with_history("resume-running").await;
+        // 4343 is left of a Claude that ended: its pid is a bridge's now.
+        conversation(&d, &[(4242, SID), (4343, "ended")]);
+        stub_panes(&d, "cdash-a|4242|1785050000||/tmp", true);
+        assert_eq!(resume_session(&ctx, SID, None, None, None).await.unwrap(), "cdash-a");
+        for (tool, sid) in [("codex", "0123abcd-0123-4567-89ab-0123456789ab"), ("opencode", "ses_1")] {
+            let root = d.join(format!("cdash-{tool}"));
+            std::fs::create_dir_all(&root).unwrap();
+            let state = serde_json::json!({"sid": sid, "dir": "/tmp", "pid": 4343});
+            std::fs::write(root.join(format!("cdash-{tool}-1.json")), state.to_string()).unwrap();
+            stub_panes(&d, &format!("cdash-{tool}-1|4343|1785050000||/tmp"), true);
+            assert_eq!(resume_session(&ctx, sid, None, None, None).await, Ok(format!("cdash-{tool}-1")));
+        }
+        assert!(!tmux_log(&d).contains("new-session"));
+    }
+
+    #[tokio::test]
+    async fn a_running_session_is_found_when_its_conversation_is_in_another_folder() {
+        let (d, ctx) = ctx_with_history("resume-moved").await;
+        conversation(&d, &[(4242, SID)]);
+        let projects = d.join("projects");
+        std::fs::create_dir_all(projects.join("-before")).unwrap();
+        std::fs::rename(projects.join(format!("-tmp/{SID}.jsonl")), projects.join(format!("-before/{SID}.jsonl"))).unwrap();
+        std::fs::write(projects.join("-tmp/neighbour.jsonl"), "").unwrap();
+        stub_panes(&d, "cdash-a|4242|1785050000||/tmp", true);
+        assert_eq!(resume_session(&ctx, SID, None, None, None).await.unwrap(), "cdash-a");
+        assert!(!tmux_log(&d).contains("new-session"));
+        assert!(ctx.running_sids.lock().unwrap().as_ref().unwrap().1.contains(SID), "nor is it listed as a past one");
+    }
+
+    #[tokio::test]
+    async fn two_resumes_at_once_start_one_session() {
+        let (d, ctx) = ctx_with_history("resume-twice").await;
+        let (a, b) = tokio::join!(resume_session(&ctx, SID, None, None, None), resume_session(&ctx, SID, None, None, None));
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert_eq!(tmux_log(&d).matches("new-session").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_resume_does_not_wait_for_that_of_another_conversation() {
+        let (_d, ctx) = ctx_with_history("resume-other").await;
+        let other = Arc::clone(ctx.resumed.lock().unwrap().entry("0123abcd-0123-4567-89ab-0123456789ab".into()).or_default());
+        let _starting = other.lock().await;
+        let resume = resume_session(&ctx, SID, None, None, None);
+        tokio::time::timeout(Duration::from_secs(20), resume).await.expect("it waits for the other one").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ended_right_after_its_resume_can_be_resumed_again() {
+        let (d, ctx) = ctx_with_history("resume-ended").await;
+        resume_session(&ctx, SID, None, None, None).await.unwrap();
+        stub_panes(&d, "", false);
+        resume_session(&ctx, SID, None, None, None).await.unwrap();
+        assert_eq!(tmux_log(&d).matches("new-session").count(), 2);
+    }
+
+    /// What hiding or deleting answers while the conversation is in use.
+    fn running<T>() -> Result<T, Refused> {
+        Err(Refused::BadRequest("This session is running. End it first.".into()))
+    }
+
+    /// Its last Resume was this long ago.
+    fn resumed_before(ctx: &Ctx, sid: &str, ago: Duration) {
+        let entry = Arc::clone(&ctx.resumed.lock().unwrap()[sid]);
+        entry.try_lock().unwrap().as_mut().unwrap().0 = Instant::now().checked_sub(ago).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_running_conversation_is_neither_deleted_nor_hidden() {
+        const CODEX: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+        let (d, ctx) = ctx_with_history("running-kept").await;
+        conversation(&d, &[(4242, SID)]);
+        for (tool, sid, pid) in [("codex", CODEX, 4343), ("opencode", "ses_1", 4444)] {
+            let root = d.join(format!("cdash-{tool}"));
+            std::fs::create_dir_all(&root).unwrap();
+            let state = serde_json::json!({"sid": sid, "dir": "/tmp", "pid": pid});
+            std::fs::write(root.join(format!("cdash-{tool}.json")), state.to_string()).unwrap();
+        }
+        stub_panes(&d, "cdash-a|4242|1785050000||/tmp\ncdash-codex|4343|1785050000||/tmp\ncdash-opencode|4444|1785050000||/tmp", true);
+        for sid in [SID, CODEX, "ses_1"] {
+            assert_eq!(delete_session(&ctx, sid).await, running(), "{sid}");
+            assert_eq!(purge_session(&ctx, sid).await, running(), "{sid}");
+        }
+        assert!(d.join(format!("projects/-tmp/{SID}.jsonl")).exists() && ctx.purged.lock().unwrap().is_empty());
+        assert_eq!(*ctx.changes.borrow(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_open_in_another_terminal_is_neither_deleted_nor_hidden() {
+        let (d, ctx) = ctx_with_history("external-kept").await;
+        let bin = crate::chat::tmux_io::tests::install_stub(&d.join("elsewhere"), "claude", "#!/bin/sh\nread _\n");
+        let claude = ctx.runner.spawn_piped(&format!("{bin}/claude"), &[], &d).unwrap();
+        conversation(&d, &[(claude.id().unwrap() as i32, SID)]);
+        assert_eq!(delete_session(&ctx, SID).await, running());
+        assert_eq!(purge_session(&ctx, SID).await, running());
+        assert!(d.join(format!("projects/-tmp/{SID}.jsonl")).exists());
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_is_being_resumed_is_neither_deleted_nor_hidden() {
+        for deletes in [true, false] {
+            let (d, ctx) = ctx_with_history(&format!("resume-kept-{deletes}")).await;
+            conversation(&d, &[]);
+            let remove = || async { if deletes { delete_session(&ctx, SID).await } else { purge_session(&ctx, SID).await } };
+            let (resumed, removed) = tokio::join!(resume_session(&ctx, SID, None, None, None), remove());
+            assert_eq!((resumed.is_ok(), removed), (true, running()), "at the same time");
+            resumed_before(&ctx, SID, Duration::from_secs(3600));
+            assert_eq!(remove().await, running(), "it lives, and has not said yet what it holds");
+            stub_panes(&d, "", false);
+            assert_eq!(remove().await, Ok(()), "it ended");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_was_just_ended_can_be_hidden_deleted_and_resumed_at_once() {
+        let (d, ctx) = ctx_with_history("just-ended").await;
+        // Claude outlives its tmux session: the process and its file are still there.
+        let bin = crate::chat::tmux_io::tests::install_stub(&d.join("pane"), "claude", "#!/bin/sh\nread _\n");
+        let claude = ctx.runner.spawn_piped(&format!("{bin}/claude"), &[], &d).unwrap();
+        let pid = claude.id().unwrap() as i32;
+        conversation(&d, &[(pid, SID)]);
+        stub_panes(&d, &format!("cdash-a|{pid}|1785050000||/tmp"), true);
+        assert_eq!(purge_session(&ctx, SID).await, running());
+        kill_session(&ctx, "cdash-a").await.unwrap();
+        stub_panes(&d, "", false);
+        assert!(collect_sessions(&ctx, 0, None).await.running.is_empty(), "nor is it one in another terminal");
+        assert_eq!(purge_session(&ctx, SID).await, Ok(()));
+        resume_session(&ctx, SID, None, None, None).await.unwrap();
+        assert_eq!(delete_session(&ctx, SID).await, Ok(()));
+        assert!(!d.join(format!("projects/-tmp/{SID}.jsonl")).exists());
+    }
+
+    #[tokio::test]
+    async fn a_resume_long_after_the_first_starts_no_second_copy_until_that_holds_another_conversation() {
+        let (d, ctx) = ctx_with_history("resume-late").await;
+        conversation(&d, &[]);
+        // Newer, so the row is taken for this one as long as it reports nothing itself.
+        let neighbour = d.join("projects/-tmp/neighbour.jsonl");
+        std::fs::write(&neighbour, "").unwrap();
+        crate::collect::cache::tests::filetime_set(&neighbour, SystemTime::now() + Duration::from_secs(60));
+        let first = resume_session(&ctx, SID, None, None, None).await.unwrap();
+        stub_panes(&d, &format!("{first}|4242|1785050000||/tmp"), true);
+        let again = || async { resume_session(&ctx, SID, None, None, None).await.unwrap() };
+        for ago in [0, 31, 3600] {
+            resumed_before(&ctx, SID, Duration::from_secs(ago));
+            assert_eq!(again().await, first, "{ago} s later");
+        }
+        conversation(&d, &[(4242, SID)]);
+        assert_eq!(again().await, first, "it reports the conversation");
+        conversation(&d, &[(4242, "0123abcd-0123-4567-89ab-0123456789ab")]);
+        assert_ne!(again().await, first, "/clear or /resume gave it another one");
+        assert_eq!(tmux_log(&d).matches("new-session").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_codex_or_opencode_session_that_holds_another_thread_is_not_the_resumed_one() {
+        for (tool, sid, other) in [("codex", SID, "0123abcd-0123-4567-89ab-0123456789ab"), ("opencode", "ses_1", "ses_2")] {
+            let d = tempdir(&format!("resumed-{tool}"));
+            let ctx = ctx_with_tmux(d.clone(), 0).await;
+            let long_ago = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap();
+            ctx.resumed.lock().unwrap().insert(sid.into(), Arc::new(tokio::sync::Mutex::new(Some((long_ago, "cdash-a".into())))));
+            stub_panes(&d, "cdash-a|4242|1785050000||/tmp", true);
+            assert_eq!(purge_session(&ctx, sid).await, running(), "{tool}: its bridge has not started yet");
+            let root = d.join(format!("cdash-{tool}"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("cdash-a.json"), serde_json::json!({"sid": other, "dir": "/tmp", "pid": 4242}).to_string()).unwrap();
+            assert_eq!(purge_session(&ctx, sid).await, Ok(()), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_session_in_the_same_folder_is_not_taken_for_the_resumed_one() {
+        let (d, ctx) = ctx_with_history("resume-neighbour").await;
+        conversation(&d, &[(4242, SID), (4343, "new")]);
+        stub_panes(&d, "cdash-new|4343|1785050000||/tmp\ncdash-a|4242|1785050000||/tmp", true);
+        assert_eq!(resume_session(&ctx, SID, None, None, None).await.unwrap(), "cdash-a");
+        stub_panes(&d, "cdash-new|4343|1785050000||/tmp", true);
+        assert_ne!(resume_session(&ctx, SID, None, None, None).await.unwrap(), "cdash-new");
+        assert_eq!(tmux_log(&d).matches("new-session").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_open_in_another_terminal_is_not_resumed() {
+        let (d, ctx) = ctx_with_history("resume-external").await;
+        // A process called `claude` that waits on its input, and is killed when this test drops it.
+        let bin = crate::chat::tmux_io::tests::install_stub(&d.join("elsewhere"), "claude", "#!/bin/sh\nread _\n");
+        let claude = ctx.runner.spawn_piped(&format!("{bin}/claude"), &[], &d).unwrap();
+        conversation(&d, &[(claude.id().unwrap() as i32, SID)]);
+        let refused = resume_session(&ctx, SID, None, None, None).await;
+        assert_eq!(refused, Err(Refused::BadRequest("This session is open in another terminal.".into())));
+        assert!(!tmux_log(&d).contains("new-session"));
     }
 
     #[tokio::test]
@@ -847,6 +1207,15 @@ mod tests {
         ctx.meta_set("cdash-gone-1200-abc", Meta::default());
         kill_session(&ctx, "cdash-gone-1200-abc").await.unwrap();
         assert!(!ctx.meta_has("cdash-gone-1200-abc"));
+    }
+
+    #[tokio::test]
+    async fn ending_goes_by_the_exact_name_and_tells_the_pages() {
+        let d = tempdir("kill-exact");
+        let ctx = ctx_with_tmux(d.clone(), 0).await;
+        kill_session(&ctx, "cdash-a").await.unwrap();
+        assert!(tmux_log(&d).lines().any(|l| l == "kill-session -t =cdash-a"), "not cdash-a-2 when cdash-a is gone");
+        assert_eq!(*ctx.changes.borrow(), 1);
     }
 
     #[tokio::test]
@@ -906,8 +1275,9 @@ mod tests {
         launch_session(&ctx, d.to_str().unwrap(), "sonnet", "medium", None).await.unwrap();
         resume_session(&ctx, SID, None, None, None).await.unwrap();
         let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
-        let lines: Vec<_> = args.lines().collect();
-        assert_eq!(lines.len(), 2, "no pane-pid lookup, so no link poll: {args}");
+        assert!(!args.contains("display-message"), "no pane-pid lookup, so no link poll: {args}");
+        let lines: Vec<_> = args.lines().filter(|l| l.starts_with("new-session")).collect();
+        assert_eq!(lines.len(), 2, "{args}");
         for launch in lines {
             assert!(launch.contains(r#"--settings {"tui":"fullscreen","remoteControlAtStartup":false} "#), "{launch}");
             assert!(launch.ends_with("--dangerously-skip-permissions") && !launch.contains("--remote-control"), "{launch}");
@@ -966,16 +1336,16 @@ mod tests {
     #[tokio::test]
     async fn opencode_purge_accepts_only_its_own_id_shape() {
         let dir = tempdir("opencode-purge");
-        let ctx = ctx_for(dir).await;
-        assert!(purge_session(&ctx, "ses_saved").is_ok());
+        let ctx = ctx_with_tmux(dir, 0).await;
+        assert!(purge_session(&ctx, "ses_saved").await.is_ok());
         assert!(ctx.purged.lock().unwrap().contains("ses_saved"));
-        assert!(purge_session(&ctx, "ses_../bad").is_err());
+        assert!(purge_session(&ctx, "ses_../bad").await.is_err());
     }
 
     #[tokio::test]
     async fn a_purge_survives_an_agent_restart_until_the_session_is_resumed() {
         let d = tempdir("purge-restart");
-        purge_session(&ctx_for(d.clone()).await, SID).unwrap();
+        purge_session(&ctx_with_tmux(d.clone(), 0).await, SID).await.unwrap();
 
         let restarted = ctx_for(d.clone()).await; // a new Ctx reads the same ~/.claude
         assert!(restarted.purged.lock().unwrap().contains(SID), "the purge was forgotten");
@@ -987,11 +1357,11 @@ mod tests {
     #[tokio::test]
     async fn purge_rejects_a_bad_sid_and_records_a_good_one() {
         let d = tempdir("purge");
-        let ctx = ctx_for(d).await;
-        assert!(purge_session(&ctx, "../../etc/passwd").is_err());
+        let ctx = ctx_with_tmux(d, 0).await;
+        assert!(purge_session(&ctx, "../../etc/passwd").await.is_err());
         assert_eq!(*ctx.changes.borrow(), 0);
         for _ in 0..2 {
-            purge_session(&ctx, "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34").unwrap();
+            purge_session(&ctx, "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34").await.unwrap();
             assert_eq!(*ctx.changes.borrow(), 1, "open pages hear of it, once");
         }
         assert!(ctx

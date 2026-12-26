@@ -202,6 +202,34 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/servers.js"),
         ),
+        "home/sessions.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/sessions.js"),
+        ),
+        "home/html.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/html.js"),
+        ),
+        "home/live.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/live.js"),
+        ),
+        "home/popup.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/popup.js"),
+        ),
+        "home/panel.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/panel.js"),
+        ),
+        "home/home.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/home/home.js"),
+        ),
+        "home/home.css" => (
+            "text/css; charset=utf-8",
+            include_bytes!("../../../../public/home/home.css"),
+        ),
         "transport/backoff.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/transport/backoff.js"),
@@ -544,6 +572,20 @@ pub(crate) mod tests {
         let b = serve(cfg_for(tempdir("bound"))).await.unwrap();
         assert_ne!(b.addr.port(), 0, "port 0 must resolve to a real port");
         assert!(b.addr.ip().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn every_script_and_stylesheet_the_page_loads_is_served() {
+        let b = serve(cfg_for(tempdir("scripts"))).await.unwrap();
+        let page = reqwest_get(&format!("http://{}/", b.addr)).await;
+        let after = |tag: &str| page.split(tag).skip(1).filter_map(|s| s.split('"').next()).collect::<Vec<_>>();
+        let (scripts, styles) = (after("<script src=\""), after("<link rel=\"stylesheet\" href=\""));
+        assert!(scripts.contains(&"home/sessions.js") && scripts.contains(&"app.js"), "{scripts:?}");
+        assert!(styles.contains(&"style.css") && styles.contains(&"home/home.css"), "{styles:?}");
+        for path in scripts.into_iter().chain(styles) {
+            let (status, _) = http_get(&format!("http://{}/{path}", b.addr)).await;
+            assert_eq!(status, 200, "{path}");
+        }
     }
 
     #[tokio::test]

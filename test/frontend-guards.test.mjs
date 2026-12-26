@@ -6,68 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-
-function statsRenderer() {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const statTile = src.slice(src.indexOf('function statTile('), src.indexOf('function runningCard('));
-  const render = src.slice(src.indexOf('function render(d) {'), src.indexOf("document.body.addEventListener('click'", src.indexOf('function render(d) {')));
-  const nodes = {};
-  const context = {
-    $: id => nodes[id] ||= {},
-    document: { activeElement: null, querySelectorAll: () => [] },
-    esc: s => s, fmtKb: String, fmtReset: String,
-    runningCard: () => '', resumableCard: () => '',
-    resLimit: 20, query: '', lastRes: [], lastPinned: [],
-    markChatCards: () => {}, retitleOverlays: () => {}, paintRemoteControl: () => {}, remoteControl: true,
-  };
-  runInNewContext(`${statTile}\n${render}; this.render = render;`, context);
-  return stats => {
-    context.render({ running: [], resumable: [], stats: { cpuPct: 1, ramUsedKb: 1, ramTotalKb: 2, disks: [], ...stats } });
-    return nodes['#stats'].innerHTML;
-  };
-}
-
-test('battery tile shows percentage, meter and connection only with both readings', () => {
-  const render = statsRenderer();
-  const show = battery => render({ battery });
-  for (const battery of [undefined, null, {}, { pct: 50 }, { pct: null, plugged: true }, { pct: -1, plugged: false }, { pct: 101, plugged: true }])
-    assert.ok(!show(battery).includes('Battery'));
-  assert.match(show({ pct: 100, plugged: true }), /Battery.*100.*Plugged in/);
-  assert.match(show({ pct: 0, plugged: false }), /Battery.*0.*Unplugged/);
-  for (const pct of [0, 50, 100]) {
-    const tile = show({ pct, plugged: false }).split('Battery')[1];
-    assert.match(tile, new RegExp(`class="meter-fill [^"]*" style="width:${pct}%"`));
-  }
-  assert.ok(!show(undefined).includes('Battery'), 'tile disappears if a later poll loses readings');
-});
-
-test('CPU tile is hidden when the server cannot read a load average', () => {
-  const render = statsRenderer();
-  assert.match(render({ cpuPct: 0 }), /CPU/);
-  assert.ok(!render({ cpuPct: null }).includes('CPU'));
-});
-
-test('hardware and usage tiles stay in separate rows as optional readings disappear', () => {
-  const show = statsRenderer();
-  const stats = {
-    disks: [{ mount: '/', freeKb: 50, totalKb: 100 }, { mount: '/data', freeKb: 25, totalKb: 100 }],
-    battery: { pct: 50, plugged: true },
-    claudeUsage: [{ short: '5h', long: 'Five hours', pct: 25 }],
-    codexUsage: [{ short: 'Codex 5h', long: 'Codex five hours', pct: 75 }],
-  };
-  const rows = html => html.split('<div class="stats-row">').slice(1);
-  const both = rows(show(stats));
-  assert.equal(both.length, 2);
-  assert.match(both[0], /CPU.*RAM.*\/.*\/data.*Battery/);
-  assert.doesNotMatch(both[0], /Claude|Codex/);
-  assert.match(both[1], /Claude 5h.*Codex 5h/);
-  const claudeOnly = rows(show({ ...stats, battery: null, codexUsage: [] }));
-  assert.equal(claudeOnly.length, 2);
-  assert.doesNotMatch(claudeOnly[0], /Battery/);
-  assert.match(claudeOnly[1], /Claude 5h/);
-  assert.doesNotMatch(claudeOnly[1], /Codex/);
-  assert.equal(rows(show({})).length, 1, 'no empty usage row');
-});
+await import('../public/home/sessions.js');
+const { cdashSessions } = globalThis;
 
 test('app.js is wrapped so a second evaluation cannot throw', () => {
   // The page evaluated app.js twice on Android. Top-level `const`s are
@@ -113,86 +53,33 @@ test('the old send bar stays gone: chat is a view, not a key-injecting bar', () 
   assert.ok(!app.includes('send-keys'), 'the browser never names terminal keys');
 });
 
-test('legacy Codex sessions do not offer unsupported terminal controls', () => {
-  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null };
-  runInNewContext(`${code}; this.card = runningCard;`, context);
-  const session = { name: 'cdash-test', dir: '/tmp/project', provider: 'codex' };
-  assert.doesNotMatch(context.card(session), /data-term=/);
-  assert.match(context.card(session), /Terminal.*new or resumed sessions/);
-  assert.match(context.card({ ...session, nativeTerminal: true }), /data-term=/);
-  for (const rcUnavailable of [undefined, false]) {
-    const card = context.card({ ...session, nativeTerminal: true, rcUnavailable });
-    assert.match(card, /Waiting for link/);
-    assert.doesNotMatch(card, /Claude link unavailable/);
-  }
-  const failed = { ...session, nativeTerminal: true, rcUnavailable: true };
-  assert.match(context.card(failed), /Claude link unavailable/);
-  assert.doesNotMatch(context.card(failed), /Waiting for link/);
-  assert.match(context.card({ ...failed, rcLink: 'https://claude.ai/code/session_test' }), /Open in Claude/);
-  assert.match(context.card({ ...session, provider: undefined }), /data-term=/);
-  assert.doesNotMatch(context.card({ ...session, nativeTerminal: true, external: true }), /data-term=/);
-});
-
-test('a card\'s title holds the session ID for copying once one exists', () => {
-  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS: {}, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null };
-  runInNewContext(`${code}; this.card = runningCard;`, context);
-  const session = { name: 'cdash-test', dir: '/tmp/project' };
-  assert.doesNotMatch(context.card(session), /data-copy=/, 'no sid yet, nothing to hold');
-  assert.match(context.card({ ...session, sid: '3c7254a1-54ff' }), /data-copy="3c7254a1-54ff"/);
-  assert.match(context.card({ ...session, sid: 'ext', external: true }), /data-copy="ext"/);
-});
-
 test('copy reports success and shows the ID when the clipboard APIs fail', async () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = app.slice(app.indexOf('async function copyText('), app.indexOf('function toast('));
   const run = async (write, exec, args = ['sid-123']) => {
-    let toastMsg;
+    let toastMsg, button;
     const field = { style: {}, select() {}, remove() {} };
     const context = {
       navigator: { clipboard: { writeText: write } },
       document: { createElement: () => field, body: { append() {} }, execCommand: () => exec },
-      toast: msg => { toastMsg = msg; },
+      toast: (msg, action) => { toastMsg = msg; button = action; },
     };
     runInNewContext(`${code}; this.copy = copyText;`, context);
     await context.copy(...args);
+    if (button) { exec = true; await button.run(); assert.match(toastMsg, /copied$/, 'a tap on its button is another try'); return 'Copy? ' + toastMsg; }
     return toastMsg;
   };
   assert.equal(await run(async () => {}, false), 'Session ID copied');
   assert.equal(await run(async () => { throw Error('denied'); }, true), 'Session ID copied');
-  assert.equal(await run(async () => { throw Error('denied'); }, false), 'Session ID: sid-123');
+  assert.equal(await run(async () => { throw Error('denied'); }, false), 'Copy? Session ID copied');
   assert.equal(await run(async () => {}, false, ['x', 'Text']), 'Text copied');
-  assert.equal(await run(async () => { throw Error('denied'); }, false, ['x', 'Text']), 'Text: x');
+  assert.equal(await run(async () => { throw Error('denied'); }, false, ['x', 'Text']), 'Copy? Text copied');
 });
 
 test('chat gets the store, copy, api and limits', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const open = app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat('));
   for (const s of ['store,', 'copy:', 'api,', 'limits:']) assert.ok(open.includes(s), s);
-});
-
-test('external sessions without a link explain how to enable Remote Control instead of waiting forever', () => {
-  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = {
-    esc: s => String(s || ''), ICONS: { spinner: '<svg class="spinner"></svg>' },
-    gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null,
-  };
-  runInNewContext(`${code}; this.card = runningCard;`, context);
-  const session = { name: 'external-test', dir: '/tmp/project', external: true, rcLink: null };
-  for (const uptimeSec of [0, 180, 8940]) {
-    const card = context.card({ ...session, uptimeSec });
-    assert.match(card, /\/remote-control/);
-    assert.match(card, /original terminal/);
-    assert.doesNotMatch(card, /Waiting for link|class="spinner"|data-term=|data-kill=/);
-  }
-  const linked = context.card({ ...session, rcLink: 'https://claude.ai/code/session_external' });
-  assert.match(linked, /href="https:\/\/claude.ai\/code\/session_external"[^>]*>.*Open in Claude/);
-  assert.doesNotMatch(linked, /\/remote-control|Waiting for link/);
-  assert.match(context.card({ ...session, external: false }), /Waiting for link/);
 });
 
 test('terminal scripts load before app.js', () => {
@@ -211,13 +98,13 @@ test('⋯ directly precedes its menu, which holds the header buttons in order', 
   assert.match(html.slice(moreEnd), /^\s*<div id="more-menu" class="cb-menu more-menu" hidden>/, '#more directly precedes #more-menu');
   const menu = html.slice(moreEnd, html.indexOf('</div>', moreEnd));
   assert.deepEqual([...menu.matchAll(/<label class="more-row"><button id="([^"]+)"/g)].map(m => m[1]),
-    ['server-switch', 'agent-update', 'rc-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle'],
-    'the seven rows keep the header buttons\' ids and order');
+    ['server-switch', 'agent-update', 'rc-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle', 'logs-open'],
+    'the seven rows keep the header buttons\' ids and order, and Logs is last');
 });
 
 test('the ⋯ menu grows to fit its rows instead of scrolling them', () => {
-  // .cb-menu caps its dropdowns at 264px with overflow-y: auto; seven rows plus
-  // padding and border overflow that, clipping Theme behind a scrollbar.
+  // .cb-menu caps its dropdowns at 264px with overflow-y: auto; eight rows plus
+  // padding and border overflow that, clipping the last behind a scrollbar.
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   const rule = css.match(/\.cb-menu\.more-menu\s*\{([^}]*)\}/);
   assert.ok(rule, 'a .cb-menu.more-menu rule exists');
@@ -233,64 +120,13 @@ test('openTerm resets the Ctrl highlight after creating the session state', () =
   assert.ok(/\n  term = \{[^\n]*\n  setCtrl\(false\);/.test(body), 'setCtrl(false) follows term = {');
 });
 
-test('resumable summary uses escaped, keyboard-expandable peek and retains prompt fallback', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = {
-    esc: s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
-    fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', effortLabel: String,
-    ICONS: { refresh: '', trash: '', pin: '', pencil: '' }, armedDelete: null, armedPurge: null, holdCopy: sid => ` data-copy="${sid}"`,
-  };
-  runInNewContext(`${card}; this.card = resumableCard;`, context);
-  const session = { sid: 'one', title: 'Title', prompts: ['Earlier prompt'] };
-  const fallback = context.card(session);
-  assert.match(fallback, /Earlier prompt/);
-  assert.doesNotMatch(fallback, /<details/);
-  const summary = context.card({ ...session, summary: '<script>alert("x")</script>' });
-  assert.match(summary, /<details class="peek summary" data-summary="one"><summary class="peek-text">/);
-  assert.match(summary, /&lt;script&gt;/);
-  assert.doesNotMatch(summary, /<script>|Earlier prompt|class="desc"|Title/);
-  const empty = context.card({ sid: 'empty', prompts: [] });
-  assert.match(empty, /No conversation preview available/);
-  assert.doesNotMatch(empty, /undefined|class="desc"/);
-  const codex = context.card({ sid: 'codex', prompts: ['<img src=x onerror=alert(1)>', 'Add tests'] });
-  assert.match(codex, /&lt;img src=x onerror=alert\(1\)&gt; · Add tests/);
-  assert.doesNotMatch(codex, /<img/);
-  assert.match(summary, /data-resume="one"/);
-  assert.match(summary, /data-copy="one"/);
-});
-
-test('polling preserves expanded summaries and keyboard focus by session ID', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const render = src.slice(src.indexOf('function renderResumable('), src.indexOf('function render(d) {'));
-  const before = [{ dataset: { summary: 'one' } }];
-  let focused = false, replaced = false;
-  const after = ['one', 'two'].map(sid => ({
-    dataset: { summary: sid }, open: false,
-    querySelector: () => ({ focus: options => { focused = options.preventScroll; } }),
-  }));
-  const container = {
-    querySelectorAll: () => replaced ? after : before,
-    set innerHTML(_) { replaced = true; },
-  };
-  const context = {
-    $: id => id === '#pinned' ? { querySelectorAll: () => [] } : container,
-    lastRes: [{ sid: 'one' }, { sid: 'two' }], lastPinned: [], resLimit: 20, searching: false,
-    resumableCard: () => '', document: { activeElement: { closest: () => before[0] } },
-  };
-  runInNewContext(`${render}; renderResumable();`, context);
-  assert.equal(after[0].open, true);
-  assert.equal(after[1].open, false);
-  assert.equal(focused, true);
-});
-
 function openCodePicker() {
   const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = source.slice(source.indexOf('function pickState('), source.indexOf('function resumableCard('));
+  const code = source.slice(source.indexOf('function pickState('), source.indexOf('// Setting the query starts'));
   const context = {
     MODELS: [{ value: 'sonnet', label: 'Claude Sonnet' }], EFFORTS: ['low', 'medium', 'high'],
     modelChoices: [{ value: 'codex:gpt', label: 'Codex GPT', efforts: ['high'] }],
-    modelCatalogs: new Map(), picks: {}, esc: value => String(value ?? ''), effortLabel: String,
+    modelCatalogs: new Map(), picks: {}, picking: new Map(), latestModels: models => models, esc: value => String(value ?? ''), effortLabel: String, cdashSessions,
     optionsHtml: (items, selected) => items.map(item => `<option value="${item.value}"${item.value === selected ? ' selected' : ''}>${item.label}</option>`).join(''),
   };
   runInNewContext(`${code}; this.state = pickState; this.html = pickHtml; this.payload = typeof resumePayload === 'function' ? resumePayload : undefined;`, context);
@@ -305,15 +141,17 @@ test('OpenCode resume controls preserve saved variants and send only applicable 
   assert.equal(h.state(session).isOpenCode, true);
   assert.match(h.html(session), /Variant/);
   assert.doesNotMatch(h.html(session), /Effort/);
+  assert.equal(h.picking.get('ses_saved'), session, 'what its dropdowns belong to');
+  assert.equal(h.state(session).models[0].label, 'Fixture', 'the row says which tool it is');
   assert.equal(h.payload(session).variant, undefined, 'unchanged resume preserves the native variant');
   h.picks.ses_saved = { variant: 'fast' };
   assert.equal(h.payload(session).variant, 'fast');
   assert.equal('effort' in h.payload(session), false);
   h.picks.ses_saved.variant = '';
   assert.equal(h.payload(session).variant, '', 'the default is an explicit selection');
-  const claude = { sid: 'uuid', modelId: 'sonnet', effort: 'high' };
-  assert.equal(h.payload(claude).effort, 'high');
-  assert.equal('variant' in h.payload(claude), false);
+  const claude = { sid: 'uuid', modelId: 'sonnet', effort: 'high' }, codex = { sid: 'thread', modelId: 'codex:gpt', effort: 'high' };
+  assert.deepEqual({ ...h.payload(claude) }, { sid: 'uuid', model: 'sonnet', effort: 'high' });
+  assert.deepEqual({ ...h.payload(codex) }, { sid: 'thread', model: 'codex:gpt', effort: 'high' });
   h.modelCatalogs.set('/project', { models: [{ value: 'opencode:fixture/other', label: 'Other', variants: [] }] });
   h.picks.ses_saved = { model: 'opencode:fixture/other' };
   assert.doesNotMatch(h.html(session), /Effort|Variant/);
@@ -332,7 +170,7 @@ test('project model loads do not let stale responses replace the active project 
     $: selector => selector === '#dir' ? dir : {},
     buildDropdown: (_el, _label, _items, initial) => ({ value: initial, setItems() {}, setLabel() {} }),
     api: path => { calls.push(path); return new Promise((resolve, reject) => pending.push({ resolve, reject })); },
-    toast() {}, renderResumable() {},
+    toast() {},
   };
   runInNewContext(`${code}; this.refresh = refreshModels; this.catalogs = modelCatalogs; this.values = () => modelChoices.map(model => model.value);`, context);
   const first = context.refresh(1, '/a');
@@ -374,7 +212,7 @@ test('changing from effort to an OpenCode model resets the secondary picker', ()
   const captured = [], control = { hidden: false }, modelDD = { value: 'opencode:fixture/model' };
   const context = { modelChoices: [{ value: modelDD.value, variants: ['high', 'deep'] }], modelDD,
     effortDD: { setLabel: label => captured.push({ label }), setItems: (items, fallback, reset) => captured.push({ items, fallback, reset }) },
-    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', $: () => control };
+    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', lastChoice: { model: {} }, $: () => control };
   runInNewContext(`${code}; updateEfforts();`, context);
   assert.equal(captured[0].label, 'Variant');
   assert.equal(captured[1].reset, true, 'an old effort must not silently become an OpenCode variant');
@@ -386,24 +224,65 @@ test('changing from effort to an OpenCode model resets the secondary picker', ()
 });
 
 
-test('opening an OpenCode card loads that card project', async () => {
+// The dropdowns of an unfolded past session, on as much of a page as they need.
+function pickers() {
   const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = source.slice(source.indexOf('function ddOpen('), source.indexOf('function ddPick('));
-  const calls = [], menu = { hidden: true, querySelector: () => null }, trigger = { setAttribute() {} };
-  const dd = { dataset: { sid: 'ses_saved', pick: 'model' }, isConnected: true };
-  const context = { lastRes: [{ sid: 'ses_saved', modelId: 'opencode:fixture/model', dir: '/saved' }], gen: 1,
-    refreshModels: async (...args) => calls.push(args), ddMenu: () => menu, ddTrigger: () => trigger,
-    ddActive() {}, closeOtherMenus() {}, document: { querySelectorAll: () => [] }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
+  const code = source.slice(source.indexOf('// Dropdowns of past sessions'), source.indexOf('/* The ⋯ menu: the header'));
+  const calls = [], on = {}, node = more => ({ setAttribute() {}, querySelector: () => null, querySelectorAll: () => [], scrollIntoView() { calls.push('in sight'); }, focus() { calls.push('focus'); }, blur() { calls.push('blur'); }, ...more });
+  const menu = node({ hidden: true }), trigger = node();
+  const dd = { dataset: { sid: 'ses_saved', pick: 'model' }, isConnected: true, querySelector: s => s === '.cb-menu' ? menu : trigger };
+  menu.parentElement = dd;
+  const context = { picking: new Map([['ses_saved', { sid: 'ses_saved', modelId: 'opencode:fixture/model', dir: '/saved' }]]), picks: {}, gen: 1, CSS: { escape: String },
+    refreshModels: async (...args) => calls.push(args), closeOtherMenus() {}, cdashHome: { update: () => calls.push(`painted, ${menu.hidden ? 'closed' : 'open'}`) },
+    document: { addEventListener: (type, f) => { on[type] = f; }, querySelectorAll: () => menu.hidden ? [] : [menu], querySelector: () => trigger }, pickState: () => ({ models: [], model: '' }), optionsHtml: () => '' };
   runInNewContext(`${code}; this.open = ddOpen;`, context);
+  // A click on something in the dropdown, or elsewhere.
+  const click = what => on.click({ target: { closest: s => s === '.pick-dd' ? what && dd : s === what ? { dataset: { value: 'opencode:fixture/model' } } : null } });
+  return { context, calls, menu, dd, click };
+}
+test('opening an OpenCode card loads that card project', async () => {
+  const { context, calls, menu, dd } = pickers();
   context.open(dd);
   await Promise.resolve();
   assert.deepEqual(calls[0], [1, '/saved']);
   assert.equal(menu.hidden, false);
 });
+test('a tap that ends a picker lets go of it, so that updates go on', () => {
+  for (const what of ['li[data-value]', '.cb-trigger', null]) {
+    const { calls, menu, click } = pickers();
+    click('.cb-trigger');
+    assert.deepEqual([menu.hidden, calls.includes('blur')], [false, false]);
+    click(what);
+    assert.deepEqual([menu.hidden, calls.includes('blur'), calls.includes('painted, open')], [true, true, false], `${what}: closed, also where the same one was picked again`);
+  }
+});
+test('a toast goes with its action, and waits for whoever is about to use it', () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('let toastTimer;'), source.indexOf('const invoke ='));
+  const shown = new Set(), timers = [], ran = [], opened = [];
+  let near = false, button;
+  const t = { classList: { add: c => shown.add(c), remove: c => shown.delete(c) }, append: (_, b) => { button = b; }, matches: () => near, hidePopover() {}, showPopover: how => opened.push(how?.source) };
+  const at = { tag: 'row' }, body = {};
+  const context = { $: () => t, document: { createElement: () => ({}), activeElement: at, body }, setTimeout: (f, ms) => timers.push([f, ms]), clearTimeout() {} };
+  runInNewContext(`${code}; this.toast = toast;`, context);
+  context.toast('It runs', { label: 'Open', run: () => ran.push(shown.size) });
+  assert.deepEqual([button.textContent, timers.at(-1)[1], opened], ['Open', 10000, [at]], 'Tab goes from where the user is to the button');
+  near = true; timers.at(-1)[0]();
+  assert.equal(shown.has('show'), true);
+  near = false; timers.at(-1)[0]();
+  assert.equal(shown.has('show'), false);
+  context.toast('It runs', { label: 'Open', run: () => ran.push(shown.size) });
+  button.onclick();
+  assert.deepEqual(ran, [0], 'it does not cover what it opened');
+  context.document.activeElement = body; context.toast('Copied');
+  assert.deepEqual([timers.at(-1)[1], opened.at(-1)], [4000, undefined]);
+  context.toast('Starting…', null, 30000);
+  assert.equal(timers.at(-1)[1], 30000, 'what waits for an answer stays');
+});
 
 test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () => {
   const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = source.slice(source.indexOf("const more = $('#more')"), source.indexOf('// The search box'));
+  const code = source.slice(source.indexOf("const more = $('#more')"), source.indexOf('// The search box waits'));
   const els = {};
   const el = id => els[id] ||= {
     hidden: true, attrs: {}, focused: 0,
@@ -412,8 +291,10 @@ test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () 
     focus() { this.focused++; },
     addEventListener(type, fn) { if (type === 'click') this.onClick = fn; },
   };
-  const handlers = {};
-  const context = { $: el, document: { addEventListener: (type, fn) => (handlers[type] ||= []).push(fn) }, closeOtherMenus() {} };
+  const handlers = {}, steps = [{ tab: null }];
+  const listen = (type, fn) => (handlers[type] ||= []).push(fn), back = () => { steps.pop(); handlers.popstate.forEach(fn => fn()); };
+  const history = { get state() { return steps.at(-1); }, pushState(s) { steps.push(s); } };
+  const context = { $: el, document: { addEventListener: listen }, addEventListener: listen, history, closeOtherMenus() {}, setTimeout: fn => fn(), cdashHome: { tidy() { if (steps.at(-1).menu) back(); } } };
   runInNewContext(code, context);
   const more = el('#more'), menu = el('#more-menu');
   const click = e => handlers.click.forEach(fn => fn(e));
@@ -442,12 +323,18 @@ test('the ⋯ menu closes only on outside clicks, and Escape returns focus', () 
   assert.equal(more.focused, 1, 'Escape returns focus to ⋯');
   escape();
   assert.equal(more.focused, 1, 'Escape while closed does nothing');
+  assert.equal(steps.length, 1, 'each way out took its step along');
+
+  more.onclick();
+  assert.equal(steps.at(-1).menu, true);
+  back();
+  assert.deepEqual([menu.hidden, more.focused, steps.length], [true, 2, 1], 'Back closes it, as Escape does');
 
   // A row that opens a dialog hides the menu, so focus must already be on ⋯ for showModal() to return to it.
   more.onclick();
   el('#server-switch').onClick();
   assert.equal(menu.hidden, true, 'a dialog row closes the menu');
-  assert.equal(more.focused, 2, 'and puts focus on ⋯');
+  assert.equal(more.focused, 3, 'and puts focus on ⋯');
 });
 
 test('the ⋯ update dot follows running vs bundled on the dialog\'s close and the Update row', async () => {
@@ -512,127 +399,9 @@ test('changing between Claude models preserves a compatible effort', () => {
   let reset;
   const context = { modelChoices: [{ value: 'opus', efforts: ['high'] }], modelDD: { value: 'opus' },
     effortDD: { setLabel() {}, setItems(_items, _fallback, value) { reset = value; } },
-    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', $: () => ({}) };
+    TERMINAL: { value: 'terminal', label: 'Terminal' }, EFFORTS: ['high'], effortLabel: String, effortModel: 'sonnet', lastChoice: { model: {} }, $: () => ({}) };
   runInNewContext(`${code}; updateEfforts();`, context);
   assert.equal(reset, false);
-});
-
-test('inactive cards offer pin and unpin without changing Resume', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', armedDelete: null, armedPurge: null, pickHtml: () => '', ICONS: {}, holdCopy: () => '' };
-  runInNewContext(`${card}; this.card = resumableCard;`, context);
-  const s = { sid: 'one', prompts: [] };
-  assert.match(context.card(s), /data-pin="one"[^>]*aria-pressed="false"[^>]*>.*Pin/s);
-  assert.match(context.card(s, true), /data-pin="one"[^>]*aria-pressed="true"[^>]*>.*Unpin/s);
-  assert.match(context.card(s, true), /data-resume="one"/);
-});
-
-test('pinned summaries retain expansion and keyboard focus during polling', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const render = src.slice(src.indexOf('function renderResumable('), src.indexOf('function render(d) {'));
-  let replaced = false, focused = false;
-  const detail = { dataset: { summary: 'pinned' }, open: false,
-    querySelector: () => ({ focus: () => { focused = true; } }) };
-  const pinned = { querySelectorAll: () => replaced ? [detail] : [{ dataset: { summary: 'pinned' } }],
-    set innerHTML(value) { this.html = value; replaced = true; } };
-  const resumable = { querySelectorAll: () => [] };
-  const context = {
-    $: id => id === '#pinned' ? pinned : resumable,
-    lastPinned: [{ sid: 'pinned' }], lastRes: [{ sid: 'history' }], resLimit: 1, searching: false,
-    resumableCard: (s, pin) => `${s.sid}:${pin}`,
-    document: { activeElement: { closest: () => detail } },
-  };
-  runInNewContext(`${render}; renderResumable();`, context);
-  assert.equal(detail.open, true);
-  assert.equal(focused, true);
-  assert.match(pinned.html, /pinned:true/);
-  assert.doesNotMatch(pinned.html, /data-more|history/);
-  assert.match(resumable.innerHTML, /history:false.*data-more/);
-});
-
-test('a newly running conversation leaves inactive sections without disturbing another picker', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('function render(d) {'), src.indexOf("document.body.addEventListener('click'", src.indexOf('function render(d) {')));
-  let painted = false;
-  const nodes = {};
-  const context = {
-    $: id => nodes[id] ||= {},
-    document: { activeElement: { closest: () => ({ dataset: { sid: 'two' } }) },
-      querySelectorAll: () => [{ dataset: { resume: 'one' }, closest: () => card }] },
-    lastPinned: [{ sid: 'one' }], lastRes: [], query: '',
-    esc: String, fmtKb: String, runningCard: () => '',
-    statTile: () => '', renderResumable: () => { painted = true; },
-    markChatCards: () => {}, retitleOverlays: () => {}, paintRemoteControl: () => {}, remoteControl: true,
-  };
-  let removed = false;
-  const card = { parentElement: { id: 'pinned', querySelector: () => null }, remove: () => { removed = true; } };
-  runInNewContext(`${code}; this.render = render;`, context);
-  context.render({ running: [{ sid: 'one' }], pinned: [], resumable: [],
-    stats: { cpuPct: 1, ramUsedKb: 1, ramTotalKb: 2, disks: [] } });
-  assert.equal(removed, true, 'a stale pinned card must not remain beside its running card');
-  assert.equal(painted, false, 'the unrelated open picker keeps its DOM and focus');
-});
-
-test('summary expansion follows a conversation when it moves between inactive sections', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const render = src.slice(src.indexOf('function renderResumable('), src.indexOf('function render(d) {'));
-  for (const destination of ['#pinned', '#resumable']) {
-    const detail = { dataset: { summary: 'one' }, open: false };
-    const nodes = Object.fromEntries(['#pinned', '#resumable'].map(id => {
-      let replaced = false;
-      return [id, { querySelectorAll: () => replaced ? (id === destination ? [detail] : [])
-        : (id !== destination ? [{ dataset: { summary: 'one' } }] : []),
-        set innerHTML(_) { replaced = true; } }];
-    }));
-    runInNewContext(`${render}; renderResumable();`, {
-      $: id => nodes[id], document: { activeElement: null },
-      lastPinned: destination === '#pinned' ? [{ sid: 'one' }] : [],
-      lastRes: destination === '#resumable' ? [{ sid: 'one' }] : [],
-      resLimit: 20, searching: false, resumableCard: () => '',
-    });
-    assert.equal(detail.open, true, `summary stays expanded after moving to ${destination}`);
-  }
-});
-
-test('pin keeps keyboard focus unless the user focuses something else while saving', async () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const start = src.indexOf("document.body.addEventListener('click'");
-  const handler = src.slice(start, src.indexOf('// Resume-card dropdowns:', start));
-  for (const moveFocus of [false, true]) {
-    const body = {};
-    const other = {};
-    const document = { body, activeElement: null };
-    const el = {
-      dataset: { pin: 'one' }, getAttribute: () => 'false', setAttribute() {}, lastElementChild: {},
-      set disabled(value) { if (value && document.activeElement === el) document.activeElement = body; },
-      focus: () => { document.activeElement = el; },
-    };
-    document.activeElement = el;
-    let click, polledFocus;
-    body.addEventListener = (_, callback) => { click = callback; };
-    runInNewContext(handler, { document,
-      api: async (path, request) => {
-        assert.equal(path, '/api/pin');
-        assert.equal(request.sid, 'one');
-        assert.equal(request.pinned, true);
-        if (moveFocus) document.activeElement = other;
-      },
-      poll: () => { polledFocus = document.activeElement; },
-      toast: message => { assert.fail(message); },
-    });
-    await click({ target: { closest: selector => selector === '[data-term]' || selector === '[data-browser]' || selector === '[data-chat]' ? null : el } });
-    assert.equal(polledFocus, moveFocus ? other : el);
-  }});
-
-test('only sessions with a live browser get the Browser button', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
-  runInNewContext(`${card}; this.runningCard = runningCard;`, context);
-  const row = { name: 'cdash-a', dir: '/x/JOBS', working: false };
-  assert.match(context.runningCard({ ...row, browser: true }), /data-browser="cdash-a"/);
-  assert.doesNotMatch(context.runningCard(row), /data-browser/);
 });
 
 test('the browser typing field stays focusable and its scripts load before app.js', () => {
@@ -713,6 +482,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
   }
   const history = {
     entries: [], pushes: 0, replaces: 0,
+    get state() { return this.entries.at(-1) ?? null; },
     pushState(s) { this.pushes++; this.entries.push(s); },
     replaceState(s) { this.replaces++; this.entries[this.entries.length - 1] = s; },
     back() { this.entries.pop(); for (const f of listeners.popstate || []) f({}); },
@@ -724,7 +494,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     WebSocket: FakeWS, Image: FakeImage, Blob: class { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
-    cdashChat: { watchFocus: () => () => {}, focusNow: () => false },
+    cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {}, cdashHome: { termClosed: e => e?.focus() },
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
@@ -1123,6 +893,7 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
 
     h.api.openTerm('cdash-a', 'JOBS');
     await h.flush();
+    h.doc.activeElement = h.$('#term-screen');
     assert.equal(h.sockets.at(-1).url, `${base}/api/term?name=cdash-a&cols=80&rows=24`, label);
     assert.equal(h.live(), 1);
 
@@ -1134,6 +905,7 @@ test('browser_and_terminal_lifecycles_do_not_conflict', async () => {
     h.history.back();
     assert.equal(h.api.termOpen(), false);
     assert.equal(h.live(), 0);
+    assert.equal(h.doc.activeElement, opener, 'and so does the Terminal');
     h.api.openBrowser('cdash-a', 'JOBS');
     await h.flush();
 
@@ -1346,56 +1118,6 @@ test('the composer follows the session: send, stop, or off', async () => {
   assert.equal(mode(st({ unreadable: true }), false), 'off');
 });
 
-function runningCardWith(ICONS) {
-  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = app.slice(app.indexOf('const holdCopy ='), app.indexOf('let lastRes ='));
-  const context = { esc: s => String(s || ''), ICONS, gitBadge: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null };
-  runInNewContext(`${code}; this.card = runningCard;`, context);
-  return context.card;
-}
-test('cards offer Chat as the primary action where the agent says chat works', () => {
-  const card = runningCardWith({});
-  const base = { name: 'cdash-a', dir: '/p/proj', uptimeSec: 60, working: false, model: 'opus', sid: 's1', rcLink: 'https://claude.ai/code/x' };
-  const withChat = card({ ...base, chat: true });
-  assert.match(withChat, /<button class="action primary" type="button" data-chat="cdash-a" data-title="proj">/);
-  assert.match(withChat, /<a class="action" href="https:\/\/claude\.ai\/code\/x"/, 'Open in Claude stays, no longer primary');
-  assert.match(withChat, /data-term="cdash-a"/);
-  const without = card({ ...base });
-  assert.ok(!without.includes('data-chat='));
-  assert.match(without, /<a class="action primary" href=/);
-  assert.ok(!card({ ...base, chat: false, external: true }).includes('data-chat='));
-});
-test('a Claude card whose link never came says so instead of waiting', () => {
-  const html = runningCardWith({ spinner: '' })({ name: 'cdash-a', dir: '/p/proj', uptimeSec: 90, working: false, model: 'opus', chat: true, rcUnavailable: true });
-  assert.match(html, /Claude link unavailable/);
-  assert.ok(!html.includes('Waiting for link'));
-});
-test('running cards put Chat and Open in Claude on one row and the session tools on the next', () => {
-  const card = runningCardWith({});
-  const rows = html => [...html.matchAll(/<div class="actions-row">(.*?)<\/div>/gs)].map(m => m[1]);
-  const full = rows(card({ name: 'cdash-a', dir: '/p/proj', sid: 's1', chat: true, rcLink: 'https://claude.ai/code/x' }));
-  assert.equal(full.length, 2);
-  assert.match(full[0], /data-chat="cdash-a".*Open in Claude/s);
-  assert.ok(!/data-term=|data-copy=|data-kill=/.test(full[0]));
-  assert.ok(/data-term=/.test(full[1]) && /data-kill=/.test(full[1]));
-  assert.ok(!/data-copy=|data-rename=/.test(full[1]), 'the ID and the rename sit on the title, not in the actions');
-  assert.equal(rows(card({ name: 'cdash-t', dir: '/p', provider: 'terminal' })).length, 1, 'a bare terminal has no empty row');
-});
-test('with Remote Control off a running card is one row without its Claude link or link statuses', () => {
-  const card = runningCardWith({ spinner: '' });
-  const rows = html => [...html.matchAll(/<div class="actions-row">(.*?)<\/div>/gs)].map(m => m[1]);
-  const base = { name: 'cdash-a', dir: '/p/proj', sid: 's1', chat: true, browser: true };
-  for (const r of [{ ...base, rcLink: 'https://claude.ai/code/x' }, base, { ...base, rcUnavailable: true }, { ...base, chat: false, external: true }]) {
-    const html = card(r, false);
-    assert.match(html, /class="actions actions-stack actions-one"/);
-    assert.equal(rows(html).length, 1);
-    assert.ok(!/Open in Claude|claude\.ai|Waiting for link|Claude link unavailable|No Claude link/.test(html), html);
-  }
-  assert.match(rows(card({ ...base, rcLink: 'https://claude.ai/code/x' }, false))[0], /data-chat=.*data-term=.*data-browser=.*data-kill=/s);
-  const legacy = card({ name: 'cdash-c', dir: '/p', sid: 's2', provider: 'codex', rcLink: 'https://claude.ai/code/y' }, false);
-  assert.match(legacy, /Open in Claude/, 'a Codex bridge from before native terminals is only reachable through claude.ai');
-  assert.ok(!legacy.includes('actions-one'));
-});
 test('the Remote Control switch shows the agent\'s setting and asks the agent to flip it', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('let remoteControl = true;'), src.indexOf('/* ---------- Notifications'));
@@ -1482,7 +1204,7 @@ function notifyHelpers(extra = {}) {
   const slice = src.slice(src.indexOf('function notifyBlocked('), src.indexOf('/* notify wiring */'));
   const opened = [], toasts = [];
   const ctx = { atob, URLSearchParams, listed: true, lastRunning: [], opened, toasts,
-    openChat: (s, p) => opened.push([s, p]), toast: m => toasts.push(m), ...extra };
+    cdashHome: { go: to => opened.push(to.chat) }, toast: m => toasts.push(m), ...extra };
   runInNewContext(slice, ctx);
   return ctx;
 }
@@ -1495,26 +1217,22 @@ test('the switch says why it cannot work here', () => {
   assert.equal(notifyBlocked(env({})), '');
   assert.equal(notifyBlocked(env({ tauri: true, secure: false, push: false })), '', 'the apps use their own channel');
 });
-const plain = o => JSON.parse(JSON.stringify(o)); // objects from the vm context have another prototype
 test('a tapped notification opens its chat, or says the session has ended', () => {
   const c = notifyHelpers({ lastRunning: [{ name: 'cdash-a', chat: true }] });
-  assert.deepEqual(plain(c.chatFromQuery('?chat=cdash-a&title=proj')), { s: 'cdash-a', p: 'proj' });
-  assert.deepEqual(plain(c.chatFromQuery('?chat=cdash-a&title=a%26b%23c%20d')), { s: 'cdash-a', p: 'a&b#c d' });
-  assert.equal(c.chatFromQuery('?x=1'), null);
-  c.noteOpen('cdash-a', 'proj');
-  c.noteOpen('cdash-gone', 'old');
-  assert.deepEqual(c.opened, [['cdash-a', 'proj']]);
-  assert.deepEqual(c.toasts, ['That session has ended']);
+  c.noteOpen('cdash-a');
+  c.noteOpen('cdash-gone');
+  assert.deepEqual(c.opened, ['cdash-a']);
+  assert.deepEqual(c.toasts, ['This session has ended.']);
 });
 test('a tap before the first session list waits for it', () => {
   const c = notifyHelpers({ listed: false, lastRunning: [{ name: 'cdash-a', chat: true }] });
-  c.noteOpen('cdash-a', 'proj');
+  c.noteOpen('cdash-a');
   assert.deepEqual(c.opened, []);
   assert.deepEqual(c.toasts, []);
   c.listed = true;
   c.flushOpen();
   c.flushOpen();
-  assert.deepEqual(c.opened, [['cdash-a', 'proj']], 'opened once, after the list arrived');
+  assert.deepEqual(c.opened, ['cdash-a'], 'opened once, after the list arrived');
 });
 test('a browser subscription follows the agent key and is registered again on each load', async () => {
   const { syncPush } = notifyHelpers();
@@ -1553,104 +1271,101 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
   assert.match(readFileSync(new URL('../public/chat/menu.js', import.meta.url), 'utf8'), /name: 'btw'/);
 });
 
-test('overlay titles carry the session headline, not just its folder', () => {
+test('the folder picker shows only what the last tap asked for, and comes in from the side of its tab', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const card = src.slice(src.indexOf('function runningCard('), src.indexOf('\n}\n', src.indexOf('function runningCard(')) + 2);
-  const context = { esc: s => s, effortLabel: s => s, gitBadge: () => '', holdCopy: () => '', fmtUp: () => '', armedKill: null, armedDelete: null, armedPurge: null, ICONS: new Proxy({}, { get: () => '' }) };
-  runInNewContext(`${card}; this.runningCard = runningCard;`, context);
-  const row = {
-    name: 'cdash-a', dir: '/git/rc-dashboard', displayName: '[Codex] rc-dashboard · monkey',
-    working: false, chat: true, nativeTerminal: true, browser: true,
-  };
-  const html = context.runningCard(row);
-  for (const kind of ['chat', 'term', 'browser'])
-    assert.match(html, new RegExp(`data-${kind}="cdash-a" data-title="\\[Codex\\] rc-dashboard · monkey"`));
-  // The card splits the headline: the name is the title, the tool leads the facts under it.
-  assert.match(html, /class="session-title">rc-dashboard · monkey</);
-  assert.match(html, /class="session-meta">\s*<span class="chip">Codex<\/span>/);
-  const bare = { ...row, displayName: undefined, chat: false, browser: false };
-  assert.match(context.runningCard(bare), /data-term="cdash-a" data-title="rc-dashboard"/);
-});
-
-test('only the running card whose chat is open is marked active', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('function markChatCards('), src.indexOf('\n}\n', src.indexOf('function markChatCards(')) + 2);
-  for (const open of ['a', null]) {
-    const marks = {};
-    const btn = chat => ({
-      dataset: { chat },
-      closest: () => ({ classList: { toggle: (cls, on) => { marks[chat] = [cls, on]; } } }),
-    });
-    runInNewContext(`${code}; markChatCards();`, {
-      chatOpenName: open,
-      document: { querySelectorAll: () => [btn('a'), btn('b')] },
-    });
-    assert.deepEqual(marks.a, ['chat-active', open === 'a']);
-    assert.deepEqual(marks.b, ['chat-active', open === 'b']);
-  }
-});
-
-test('cards with a session id offer Rename; terminals and sid-less panes do not', () => {
-  const card = runningCardWith({});
-  const base = { name: 'cdash-a', dir: '/p/proj', uptimeSec: 60, working: false };
-  assert.match(card({ ...base, sid: 's1' }), /data-rename="s1"[^>]*aria-label="Rename session"/);
-  assert.match(card({ ...base, sid: 's1', external: true }), /data-rename="s1"/);
-  assert.doesNotMatch(card(base), /data-rename/);
-  assert.doesNotMatch(card({ ...base, provider: 'terminal' }), /data-rename/);
-  assert.match(card({ ...base, sid: 's1' }), /<span class="session-title"[^>]*>[^<]*<\/span><button[^>]*data-rename="s1"/, 'the pencil sits right after the title');
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const res = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', armedDelete: null, armedPurge: null, pickHtml: () => '', ICONS: {}, holdCopy: () => '' };
-  runInNewContext(`${res}; this.card = resumableCard;`, context);
-  assert.match(context.card({ sid: 'one', prompts: [] }, true), /data-rename="one"[^>]*aria-label="Rename session"/);
-  assert.match(context.card({ sid: 'one', prompts: [] }, true), /<span class="session-title"[^>]*>[^<]*<\/span>\s*<button[^>]*data-rename="one"/, 'the pencil sits right after the title');
-});
-
-test('a rename targets the name store of the session\'s own tool', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('function renameTarget('), src.indexOf('\n}\n', src.indexOf('function renameTarget(')) + 2);
+  const code = src.slice(src.indexOf("const picker = $('#picker')"), src.indexOf('let bk = cdashBackoff'));
+  const nodes = {}, asked = [], slid = [];
+  const make = () => ({ dataset: {}, value: '', style: { setProperty(k, v) { this[k] = v; } }, classList: { toggle() {} }, setAttribute(k, v) { this[k] = v; }, addEventListener() {}, focus() {}, querySelectorAll: () => [], close() { this.open = false; }, animate(frames) { slid.push(frames[0].translate); } });
+  const $ = id => nodes[id] ||= make();
+  $('#picker-tabs').children = ['browse', 'recents', 'favorites'].map(tab => ({ ...make(), dataset: { tab } }));
   const context = {
-    lastRunning: [{ sid: 'run-c', dir: '/r', displayName: 'Live' }, { sid: 'run-x', dir: '/r', provider: 'codex' }],
-    lastPinned: [{ sid: 'pin-x', dir: '/p', modelId: 'codex', displayName: 'Pinned' }],
-    lastRes: [{ sid: 'ses_o', dir: '/o' }, { sid: 'res-o', dir: '/o', modelId: 'opencode:a/b' }, { sid: 'res-x', dir: '/x', modelId: 'codex:gpt' }, { sid: 'res-c', dir: '/c', modelId: 'opus' }],
+    $, document: { querySelector: $ }, ICONS: {}, esc: s => s, calm: { matches: false }, URLSearchParams, newDlg: { open: false }, toast() {},
+    stepped: dlg => () => { dlg.open = true; }, cdashHome: { where: () => ({ tab: '/proj/infra' }) }, openNew: dir => { $('#dir').value = dir; context.newDlg.open = !context.late; },
+    api: path => new Promise(yes => asked.push([path, yes])),
   };
-  runInNewContext(`${code}; this.target = renameTarget;`, context);
-  const t = sid => JSON.parse(JSON.stringify(context.target(sid)));
-  assert.deepEqual(t('run-c'), { sid: 'run-c', tool: 'claude', dir: '/r', name: 'Live' });
-  assert.equal(t('run-x').tool, 'codex');
-  assert.deepEqual(t('pin-x'), { sid: 'pin-x', tool: 'codex', dir: '/p', name: 'Pinned' });
-  assert.equal(t('ses_o').tool, 'opencode');
-  assert.equal(t('res-o').tool, 'opencode');
-  assert.equal(t('res-x').tool, 'codex');
-  assert.equal(t('res-c').tool, 'claude');
+  runInNewContext(`${code}; Object.assign(this, { setTab, openFavorites });`, context);
+  const answer = async (i, body) => { asked[i][1](body); await new Promise(setImmediate); }, list = () => $('#picker-list').innerHTML, tab = () => $('#picker-tabs').children.map(b => b['aria-selected']).indexOf('true');
+  context.late = true; context.openFavorites();
+  assert.deepEqual([asked.length, Boolean($('#picker').open)], [0, false], 'no picker without its dialog');
+  context.late = false; context.openFavorites();
+  assert.deepEqual([asked.map(([path]) => path), $('#dir').value, tab(), $('#picker').open], [['/api/places'], '/proj/infra', 2, true]);
+  await answer(0, { recents: [], favorites: ['/proj/api'] });
+  assert.match(list(), /data-pick="\/proj\/api"/);
+  assert.deepEqual(slid, [], 'it opens in place');
+  context.setTab('browse'); context.setTab('recents');
+  assert.match(asked[1][0], /^\/api\/browse\?path=%2Fproj%2Finfra/);
+  await answer(2, { recents: ['/proj/web'], favorites: [] });
+  await answer(1, { path: '/proj/infra', entries: [{ name: 'src', path: '/proj/infra/src' }] });
+  assert.match(list(), /data-pick="\/proj\/web"/, 'the late answer to Browse is not shown under Recents');
+  assert.deepEqual([slid, tab(), $('#picker-tabs').style['--at']], [['32px'], 1, 1], 'from the right of Browse');
+  context.setTab('favorites'); await answer(3, { recents: [], favorites: [] });
+  assert.match(list(), /No favorites yet\. The star/);
+  $('#picker-list').querySelectorAll = () => stars; const stars = [{ dataset: { fav: '/proj/web' } }];
+  context.setTab('favorites'); context.setTab('browse');
+  await answer(5, { path: '/proj', entries: [{ name: 'web', path: '/proj/web' }] });
+  await answer(4, { recents: [], favorites: ['/proj/web'] });
+  assert.match(stars[0].outerHTML, /pk-star on.*Remove favorite/, 'favorites that come late still fill their stars');
+  context.setTab('recents'); await answer(6, { recents: [], favorites: [] });
+  assert.deepEqual([slid.slice(1), list().includes('No recents yet<')], [['32px', '-32px', '32px'], true]);
 });
 
-test('open overlays take a session\'s new name on the next poll', () => {
+test('a rename writes to the store it was opened for, and the lists are told; a refused one stays open', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('function retitleOverlays('), src.indexOf('\n}\n', src.indexOf('function retitleOverlays(')) + 2);
-  const els = { '#term-title': { textContent: 'old' }, '#browser-title': { textContent: 'old' } };
-  let chat = 'old';
-  const context = {
-    $: id => els[id], cdashChat: { retitle: t => { chat = t; } },
-    lastRunning: [{ name: 'cdash-a', dir: '/p/proj', displayName: 'Renamed' }, { name: 'cdash-b', dir: '/p/bare' }],
-    chatOpenName: 'cdash-a', term: { name: 'cdash-b' }, browserView: { name: 'cdash-a' },
-  };
-  runInNewContext(`${code}; retitleOverlays();`, context);
-  assert.equal(chat, 'Renamed');
-  assert.equal(els['#term-title'].textContent, 'bare', 'no custom name: the folder, as the card shows');
-  assert.equal(els['#browser-title'].textContent, 'Browser · Renamed');
-  chat = 'kept';
-  runInNewContext(`${code}; retitleOverlays();`, { ...context, chatOpenName: 'gone', term: null, browserView: null });
-  assert.equal(chat, 'kept', 'an ended session leaves the open overlay alone');
+  const code = src.slice(src.indexOf("const renameDlg = $('#rename')"), src.indexOf('/* ---------- Folder picker'));
+  const nodes = {}, calls = [];
+  let refuse = true;
+  const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
+  const context = { $, ICONS: {}, stepped: dlg => () => dlg.showModal(), toast: text => calls.push(text), api: async (path, body) => { if (refuse) throw Error('no prompt yet'); calls.push([path, { ...body }]); }, cdashHome: { changed: (...of) => calls.push(['changed', ...of]) } };
+  runInNewContext(`${code}; this.open = openRename;`, context);
+  context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
+  assert.deepEqual([nodes['#rename-name'].value, nodes['#rename'].open], ['Old', true]);
+  const submit = () => nodes['#rename-form'].on.submit({ preventDefault() {} });
+  nodes['#rename-name'].value = '  '; await submit();
+  nodes['#rename-name'].value = ' New '; await submit();
+  assert.deepEqual([calls.splice(1), nodes['#rename'].open, nodes['#rename-name'].value], [['no prompt yet'], true, ' New ']);
+  nodes['#rename-name'].value = 'Old'; await submit();
+  assert.deepEqual([calls.length, nodes['#rename'].open], [1, false], 'an unchanged name is not sent, and closes');
+  context.open({ sid: 's', tool: 'codex', dir: '/p', name: 'Old' });
+  nodes['#rename-name'].value = ' New ';
+  refuse = false; await submit();
+  assert.deepEqual(calls, ['Name must be 1–120 characters, no control characters', ['/api/rename', { sid: 's', tool: 'codex', dir: '/p', name: 'New' }], ['changed', 's', 'New']]);
+  assert.equal(nodes['#rename'].open, false);
 });
 
-test('sizes and uptimes read in the largest sensible unit', () => {
+test('a slow answer to a rename closes no dialog that was opened meanwhile, and names its own session', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const context = {};
-  runInNewContext(`${src.slice(src.indexOf('const fmtUp ='), src.indexOf('const fmtReset ='))}; this.fmtUp = fmtUp; this.fmtKb = fmtKb;`, context);
-  const GB = 1048576;
-  assert.deepEqual([0.4, 13.4, 32, 612, 3400].map(g => context.fmtKb(g * GB)), ['410 MB', '13.4 GB', '32 GB', '612 GB', '3.3 TB']);
-  assert.deepEqual([3, 2580, 4380, 400000].map(context.fmtUp), ['3s', '43m', '1h 13m', '4d 15h']);
+  const code = src.slice(src.indexOf("const renameDlg = $('#rename')"), src.indexOf('/* ---------- Folder picker'));
+  const nodes = {}, changed = [], answers = [];
+  const $ = id => nodes[id] ||= { on: {}, addEventListener(type, f) { this.on[type] = f; }, showModal() { this.open = true; }, close() { this.open = false; } };
+  const context = { $, ICONS: {}, stepped: dlg => () => dlg.showModal(), toast() {}, api: () => new Promise(done => answers.push(done)), cdashHome: { changed: (...of) => changed.push(of) } };
+  runInNewContext(`${code}; this.open = openRename;`, context);
+  const rename = (sid, name) => { context.open({ sid, name: 'Old' }); nodes['#rename-name'].value = name; return nodes['#rename-form'].on.submit({ preventDefault() {} }); };
+  const first = rename('a', 'Name of a');
+  nodes['#rename-cancel'].onclick();
+  const second = rename('b', 'Name of b');
+  answers[0](); await first;
+  assert.deepEqual([changed, nodes['#rename'].open], [[['a', 'Name of a']], true]);
+  answers[1](); await second;
+  assert.deepEqual([changed[1], nodes['#rename'].open], [['b', 'Name of b'], false]);
+});
+
+test('the bars of an open chat and Terminal say what the newest list says', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('const headline ='), src.indexOf('// Called by home/home.js'));
+  const els = { '#term-title': { textContent: 'old' }, '#term-more': {} }, told = [];
+  const list = { a: { row: { displayName: '[Claude] storefront · Renamed', title: 'Renamed', opens: 'chat' }, project: 'storefront', others: 2 }, sh: { row: { displayName: null, title: 'Terminal', opens: 'term' } } };
+  const paint = (chatOpenName, term) => runInNewContext(`${code}; paintBars();`, {
+    $: id => els[id], cdashChat: { row: (row, more) => told.push([row, more.project, more.others]) }, cdashHome: { about: name => list[name] || null }, chatOpenName, term,
+  });
+  const terminal = () => [els['#term-title'].textContent, els['#term-more'].hidden];
+  paint('a', { name: 'sh' });
+  assert.deepEqual([told, terminal()], [[[list.a.row, 'storefront', 2]], ['Terminal', false]], 'the title that its row has');
+  paint('a', { name: 'a' });
+  assert.deepEqual(terminal(), ['Renamed', true], 'one with a chat has its menu there');
+  paint(null, { name: 'sh', ended: true });
+  assert.equal(els['#term-more'].hidden, true);
+  paint('gone', { name: 'gone' });
+  assert.deepEqual([told.at(-1), terminal()], [[null, undefined, undefined], ['Terminal', true]], 'an ended session leaves the names alone');
 });
 
 test('hover looks apply only while the input is not a finger', () => {
@@ -1658,7 +1373,7 @@ test('hover looks apply only while the input is not a finger', () => {
   // look until the next tap somewhere else: a web page's tell inside the app. The
   // gate is the `touch` class on <html> (app.js), not a media query, so a touchscreen
   // laptop is covered too.
-  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = ['style.css', 'home/home.css'].map(f => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8')).join('').replace(/\/\*[\s\S]*?\*\//g, '');
   const gate = ':where(html:not(.touch)) ';
   const loose = [];
   let from = 0, depth = 0;
@@ -1667,7 +1382,9 @@ test('hover looks apply only while the input is not a finger', () => {
     if (ch === '{') {
       const prelude = css.slice(from, i).trim();
       // a comma that is not inside parentheses starts the next selector
-      const bare = prelude.split(/,(?![^(]*\))/).map(s => s.trim()).filter(s => s.includes(':hover') && !s.startsWith(gate));
+      let inside = 0;
+      const selectors = [...prelude].map(c => { inside += (c === '(') - (c === ')'); return c === ',' && !inside ? '\0' : c; }).join('').split('\0');
+      const bare = selectors.map(s => s.trim()).filter(s => s.includes(':hover') && !s.startsWith(gate));
       loose.push(...bare);
       depth++;
     } else if (ch === '}') depth--;
@@ -1679,7 +1396,7 @@ test('hover looks apply only while the input is not a finger', () => {
 
 test('the page follows the input in use: a finger is touch, a mouse is not', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const section = src.slice(src.indexOf('/* ---------- Native feel'), src.indexOf('// Switches and the pin tick'));
+  const section = src.slice(src.indexOf('/* ---------- Native feel'), src.indexOf('// Switches tick'));
   assert.ok(section.includes('function leave('), 'the Native feel section is found');
   const run = hoverNone => {
     const on = new Set(), listeners = {}, views = [];
@@ -1713,29 +1430,57 @@ test('the page follows the input in use: a finger is touch, a mouse is not', () 
   assert.deepEqual([closed, laptop.views.length], [1, 0], 'a mouse closes a screen at once');
 });
 
-test('holding a title for half a second copies its session ID; a tap, a scroll or another button does not', () => {
+test('holding a session for half a second copies its ID, and the plus opens the favorites; a tap, a scroll or another button does not', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('let holdTimer;'), src.indexOf('// Registration lives here'));
-  const on = {}, copied = [];
-  let timer = null;
+  const code = src.slice(src.indexOf('let holdTimer'), src.indexOf('// Registration lives here'));
+  const on = {}, copied = [], home = {};
+  let timer = null, now = 1000, refused = false;
+  const end = (type, e = {}) => { for (const f of on[`doc:${type}`]) f(e); };
   const title = { dataset: { copy: 'sid-1' } };
-  const target = hit => ({ closest: sel => (sel === '[data-copy]' && hit ? title : null) });
+  const target = hit => ({ closest: sel => (assert.equal(sel, '[data-copy], #new-fab'), hit && (hit === true ? title : hit)) });
   runInNewContext(code, {
-    document: { body: { addEventListener: (type, fn) => { on[type] = fn; } }, addEventListener: (type, fn) => { on[`doc:${type}`] = fn; } },
+    document: { body: { addEventListener: (type, fn) => { on[type] = fn; } }, addEventListener: (type, fn) => { (on[`doc:${type}`] ||= []).push(fn); } },
+    $: () => ({ addEventListener: (type, fn) => { home[type] = fn; } }), performance: { now: () => now }, toast: text => copied.push(text),
+    tryCopy: async text => !refused && copied.push(text) > 0,
     setTimeout: (fn, ms) => (timer = { fn, ms }),
     clearTimeout: () => { timer = null; },
-    copyText: id => copied.push(id),
+    copyText: id => copied.push('again', id), openFavorites: () => copied.push('favorites'),
   });
+  on.pointerdown({ button: 0, target: target({ dataset: {} }) });
+  timer.fn();
+  assert.deepEqual(copied.splice(0), ['favorites'], 'the plus');
   on.pointerdown({ button: 0, target: target(true) });
   assert.equal(timer.ms, 500);
   assert.deepEqual(copied, [], 'nothing is copied before the hold is long enough');
-  timer.fn();
-  assert.deepEqual(copied, ['sid-1']);
-  for (const end of ['doc:pointerup', 'doc:pointercancel']) {
+  timer.fn(); await new Promise(setImmediate);
+  assert.deepEqual(copied.splice(0), ['sid-1', 'Session ID copied'], 'while it is still held');
+  let clicks = 0;
+  const click = () => on.click({ detail: 1, stopPropagation: () => clicks++ });
+  click();
+  assert.equal(clicks, 1, 'the click at its end opens nothing');
+  click();
+  assert.equal(clicks, 1, 'the next one does');
+  refused = true;
+  on.pointerdown({ button: 0, target: target(true) });
+  timer.fn(); await new Promise(setImmediate);
+  end('pointerup', { pointerType: 'touch' }); await new Promise(setImmediate);
+  assert.deepEqual(copied, [], 'a finger makes a tap only when it leaves the glass');
+  end('touchend'); await new Promise(setImmediate);
+  assert.deepEqual(copied.splice(0), ['again', 'sid-1']);
+  for (const type of ['pointerup', 'pointercancel']) {
     on.pointerdown({ button: 0, target: target(true) });
-    on[end]();
-    assert.equal(timer, null, `${end} cancels the hold`);
+    end(type);
+    assert.equal(timer, null, `${type} cancels the hold`);
   }
+  on.pointerdown({ button: 0, target: target(true) });
+  end('pointerout', { target: target(true), relatedTarget: target(true) });
+  assert.ok(timer, 'from the title to the time of one row');
+  end('pointerout', { target: target(true), relatedTarget: target({}) });
+  assert.equal(timer, null, 'the mouse went on to another row');
+  home.scroll(); now += 100;
+  on.pointerdown({ button: 0, target: target(true) });
+  assert.equal(timer, null, 'the finger that stops a moving list copies nothing');
+  now += 100;
   on.pointerdown({ button: 2, target: target(true) });
   assert.equal(timer, null, 'only the primary button holds');
   on.pointerdown({ button: 0, target: target(false) });
@@ -1744,112 +1489,4 @@ test('holding a title for half a second copies its session ID; a tap, a scroll o
   on.contextmenu({ target: target(true), preventDefault: () => prevented++ });
   on.contextmenu({ target: target(false), preventDefault: () => prevented++ });
   assert.equal(prevented, 1, 'the long-press menu is suppressed on titles only');
-});
-
-test('every card offers the hold-to-delete; once armed its trash button asks to confirm', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const card = src.slice(src.indexOf('function resumableCard('), src.indexOf('function renderResumable('));
-  const context = { esc: String, fmtTs: () => '', gitBadge: () => '', pickHtml: () => '', ICONS: {}, armedDelete: null, armedPurge: null, holdCopy: () => '' };
-  runInNewContext(`${card}; this.card = resumableCard;`, context);
-  const trash = s => context.card(s).match(/<button[^>]*data-purge[^>]*>[^<]*/)[0];
-  // Claude, Codex and OpenCode ids alike.
-  for (const sid of ['2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34', 'ses_abc']) assert.match(trash({ sid, prompts: [] }), /data-forever/);
-  context.armedDelete = 's1';
-  assert.match(trash({ sid: 's1', prompts: [] }), /class="action danger"[^>]*data-arm="1"[^>]*>Delete forever\?/);
-  assert.doesNotMatch(trash({ sid: 's1', prompts: [] }), /data-forever/);
-  assert.doesNotMatch(trash({ sid: 's3', prompts: [] }), /data-arm/, 'only the armed card changes');
-  context.armedDelete = null; context.armedPurge = 's2';
-  assert.match(trash({ sid: 's2', prompts: [] }), /class="action danger"[^>]*data-arm="1"[^>]*>Sure\?/);
-  assert.doesNotMatch(trash({ sid: 's2', prompts: [] }), /data-forever/);
-});
-
-test('a tap on the trash asks Sure? and a second tap hides the card; once armed forever, the next tap deletes it', async () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const start = src.indexOf("document.body.addEventListener('click'");
-  const handler = src.slice(start, src.indexOf('// Resume-card dropdowns:', start));
-  const tap = async (sid, state = {}) => {
-    const calls = [], timers = [];
-    let click;
-    const context = {
-      renderResumable() {}, buzz() {}, dismiss() {}, setTimeout: fn => timers.push(fn),
-      document: { body: { addEventListener: (_, callback) => { click = callback; } } },
-      api: async (path, body) => { calls.push([path, body.sid, body.pinned]); },
-      poll() {}, toast: message => assert.fail(message),
-      lastPinned: [{ sid: 'pinned' }], armedDelete: null, armedPurge: null, foreverHeld: false, ...state,
-    };
-    runInNewContext(handler, context);
-    const el = { dataset: { purge: sid }, closest: () => null };
-    await click({ target: { closest: selector => ['[data-term]', '[data-browser]', '[data-copy]', '[data-chat]'].includes(selector) ? null : el } });
-    return { calls, context, timers };
-  };
-  // The first tap only asks; walking away disarms it.
-  const asked = await tap('s1');
-  assert.deepEqual([asked.calls, asked.context.armedPurge], [[], 's1']);
-  asked.timers.forEach(fn => fn());
-  assert.equal(asked.context.armedPurge, null);
-  const sure = await tap('s1', { armedPurge: 's1' });
-  assert.deepEqual([sure.calls, sure.context.armedPurge], [[['/api/purge', 's1', undefined]], null]);
-  assert.deepEqual((await tap('pinned', { armedPurge: 'pinned' })).calls, [['/api/pin', 'pinned', false], ['/api/purge', 'pinned', undefined]]);
-  // "Sure?" on one card does not hide another: that tap asks again for its own card.
-  const other = await tap('s2', { armedPurge: 's1' });
-  assert.deepEqual([other.calls, other.context.armedPurge], [[], 's2']);
-  const armed = await tap('s1', { armedDelete: 's1' });
-  assert.deepEqual(armed.calls, [['/api/delete', 's1', undefined]]);
-  assert.equal(armed.context.armedDelete, null, 'one confirming tap, not a standing permission');
-  // A pinned card is unpinned first, as for a hide, or its pin would outlive it.
-  assert.deepEqual((await tap('pinned', { armedDelete: 'pinned' })).calls, [['/api/pin', 'pinned', false], ['/api/delete', 'pinned', undefined]]);
-  // Armed for one card does not delete another.
-  assert.deepEqual((await tap('s2', { armedDelete: 's1' })).calls, []);
-  // The click that ends the press which armed the delete is not the confirming tap.
-  assert.deepEqual((await tap('s1', { armedDelete: 's1', foreverHeld: true })).calls, []);
-});
-
-test('holding the trash for 600 ms arms the delete; a tap, a scroll or another button does not', () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const hold = src.slice(src.indexOf('let foreverTimer;'), src.lastIndexOf('})();'));
-  const timers = [];
-  let now = 0, repaints = 0;
-  const on = {};
-  const listen = (type, callback) => (on[type] ||= []).push(callback);
-  const context = {
-    armedDelete: null, armedPurge: null, foreverHeld: false, renderResumable: () => { repaints++; },
-    document: { addEventListener: listen, body: { addEventListener: listen } },
-    setTimeout: (fn, ms = 0) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
-    clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
-  };
-  runInNewContext(hold, context);
-  const advance = ms => {
-    now += ms;
-    for (const t of timers.filter(t => t.at <= now).sort((a, b) => a.at - b.at)) { timers.splice(timers.indexOf(t), 1); t.fn(); }
-  };
-  const press = (button = 0, onTrash = true) => on.pointerdown.forEach(fn => fn({
-    button, target: { closest: selector => (onTrash && selector === '[data-forever]' ? { dataset: { purge: 'sid-1' } } : null) },
-  }));
-  const release = type => on[type].forEach(fn => fn());
-
-  press(); advance(599);
-  assert.equal(context.armedDelete, null, 'not yet');
-  advance(1);
-  assert.deepEqual([context.armedDelete, context.foreverHeld, repaints], ['sid-1', true, 1]);
-  // The click ends the press right after pointerup: the flag outlives that, then clears.
-  release('pointerup');
-  assert.equal(context.foreverHeld, true);
-  advance(0);
-  assert.equal(context.foreverHeld, false);
-  // Walking away disarms it, like Kill's "Sure?".
-  advance(3000);
-  assert.deepEqual([context.armedDelete, repaints], [null, 2]);
-
-  // Let go early (a tap), scroll away (pointercancel), the wrong button, another button: nothing arms.
-  press(); advance(300); release('pointerup'); advance(1000);
-  press(); advance(300); release('pointercancel'); advance(1000);
-  press(2); advance(1000);
-  press(0, false); advance(1000);
-  assert.deepEqual([context.armedDelete, repaints], [null, 2]);
-
-  // A long press must not open the browser's menu on that button.
-  let prevented = 0;
-  const menu = onTrash => on.contextmenu.forEach(fn => fn({ target: { closest: s => (onTrash && s === '[data-forever]' ? {} : null) }, preventDefault: () => { prevented++; } }));
-  menu(false); menu(true);
-  assert.equal(prevented, 1);
 });

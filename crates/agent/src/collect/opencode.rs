@@ -431,12 +431,7 @@ pub async fn launch(
     tokio::fs::create_dir_all(&control)
         .await
         .map_err(|e| Refused::Failed(e.to_string()))?;
-    super::spawn::trust_dir(
-        &super::spawn::claude_json_path(&ctx.claude_dir),
-        &control.to_string_lossy(),
-    )
-    .await
-    .map_err(|e| Refused::Failed(format!("OpenCode runner trust write: {e}")))?;
+    super::spawn::trust(ctx, &control.to_string_lossy()).await;
     let media_env = format!("CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display());
     let (script, state_path) = (script.to_string_lossy(), state_path.to_string_lossy());
     let mut args = vec![
@@ -615,6 +610,16 @@ mod tests {
             std::fs::metadata(root(&ctx)).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[tokio::test]
+    async fn a_claude_configuration_that_cannot_be_read_stops_no_opencode_session() {
+        let (dir, ctx) = fixture("trust-broken", true);
+        std::fs::create_dir_all(&ctx.claude_dir).unwrap();
+        std::fs::write(ctx.claude_dir.join(".claude.json"), "{,}").unwrap();
+        launch(&ctx, dir.to_str().unwrap(), "nvidia/deepseek-ai/deepseek-v4.1-flash", None, None).await.unwrap();
+        assert!(std::fs::read_to_string(dir.join("tmux-args")).unwrap().contains("new-session"));
+        assert_eq!(std::fs::read_to_string(ctx.claude_dir.join(".claude.json")).unwrap(), "{,}");
     }
 
     #[tokio::test]
@@ -884,6 +889,7 @@ mod tests {
         let state: OpenCodeSession =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(state.variant.as_deref(), Some("deep"));
+        ctx.resumed.lock().unwrap().clear(); // that session ended, or it would be the answer again
         crate::http::routes::post_resume(axum::extract::State(ctx), axum::Json(call(Some(""))))
             .await
             .ok()

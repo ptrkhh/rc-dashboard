@@ -521,7 +521,7 @@ impl<E: Engine> Actor<E> {
                     .iter()
                     .filter_map(|id| self.uploads.get(id).map(|a| json!({"id":id,"name":a.name,"kind":a.kind,"size":a.size,"mime":a.mime})))
                     .collect();
-                json!({"id":h.id,"text":h.text,"files":files})
+                json!({"id":h.id,"cid":h.cid,"text":h.text,"files":files})
             })
             .collect();
         json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
@@ -1355,6 +1355,7 @@ mod tests {
         settle(&hub, &tx).await;
         let state = frames(&mut sub).into_iter().rev().find(|f| f["t"] == "state").unwrap();
         assert_eq!(state["held"][0]["files"], json!([{"id":"aaaa","name":"shot.png","kind":"image","size":8,"mime":"image/png"}]));
+        assert_eq!(state["held"][0]["cid"], "c1", "its sender knows it by that, also when the ack was lost");
         hub.command(ClientFrame::Held { op: HeldOp::Now, id: "h1".into() }).await;
         assert_eq!(*calls.lock().unwrap(), ["send:later:true:shot.png"]);
     }

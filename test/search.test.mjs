@@ -1,69 +1,45 @@
-// The search box: what render() shows while the agent answers a ?q= request.
+// The search box: what render() does with the answer to a ?q= request, and when one is asked.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-// Only function declarations may sit in this range, so it runs without the page.
-const code = src.slice(src.indexOf('function resumableCard('), src.indexOf("document.body.addEventListener('click'"));
+// Only function declarations may sit in these ranges, so they run without the page.
+const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
 const nodes = {};
-let names = [], pollCount = 0;
+let pollCount = 0, painted = [];
 const context = {
-  $: selector => selector.startsWith('.pick-dd') ? null
-    : nodes[selector] ||= { textContent: '', innerHTML: '', hidden: false, querySelectorAll: () => [] },
-  document: { activeElement: null, querySelectorAll: () => [] },
-  esc: s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
-  runningCard: r => { names.push(r.name); return ''; },
+  $: selector => nodes[selector] ||= { innerHTML: '' },
+  esc: s => s,
   poll: () => { pollCount++; },
-  statTile: () => '', fmtTs: () => '', fmtKb: String, fmtReset: String, effortLabel: String, gitBadge: () => '',
-  armedDelete: null, armedPurge: null, pickHtml: () => '', holdCopy: () => '', ICONS: new Proxy({}, { get: () => '' }),
-  markChatCards() {}, retitleOverlays() {}, paintRemoteControl() {}, remoteControl: true,
-  query: '', searching: false, resLimit: 20, lastRes: [], lastPinned: [], lastRunning: [],
+  cdashHome: { update: d => painted.push(d) }, cdashPanel: { stats() {} },
+  paintRemoteControl() {},
+  query: '', findLimit: 20,
 };
-runInNewContext(code, context);
+runInNewContext(cut('function setQuery(', '// Dropdowns of past sessions'), context);
 
-const runningCalls = () => names, polls = () => pollCount;
-const render = d => context.render({ running: [], pinned: [], resumable: [],
-  stats: { cpuPct: 1, ramUsedKb: 1, ramTotalKb: 2, disks: [] }, ...d });
+const polls = () => pollCount;
+const render = d => context.render({ running: [], pinned: [], resumable: [], ...d });
 const res = (sid, dir = '/p') => ({ sid, dir, ts: 1, prompts: [] });
-const pin = (sid, matched) => ({ ...res(sid), matched });
-const twenty = () => Array.from({ length: 20 }, (_, i) => res(`r${i}`));
 
-beforeEach(() => { names = []; pollCount = 0; context.query = ''; context.resLimit = 20; });
+beforeEach(() => { painted = []; pollCount = 0; context.query = ''; context.findLimit = 20; });
 
-test('the matched line is escaped', () => {
-  const html = context.resumableCard({ sid: 'a', dir: '/p', ts: 1, prompts: [], matchLine: '<img src=x onerror=alert(1)>' });
-  assert.doesNotMatch(html, /<img/);
-  assert.match(html, /<div class="match-line">↳ "&lt;img/);
+test('an answer without the query is marked: an old agent sends its usual lists', () => {
+  render({});
+  context.query = 'codec';
+  render({});
+  render({ query: 'codec' });
+  assert.deepEqual(painted.map(d => Boolean(d.asked && !d.query)), [false, true, false]);
 });
 
-test('a search shows only matching running and pinned cards', () => {
-  context.query = 'alpha';
-  render({ query: 'alpha', running: [{ name: 'a', matched: true }, { name: 'b' }], pinned: [pin('p1', true), pin('p2')], resumable: [] });
-  assert.deepEqual(runningCalls(), ['a']);
-  assert.equal(String(nodes['#nrun'].textContent), '1');
-  assert.match(nodes['#pinned'].innerHTML, /p1/); assert.doesNotMatch(nodes['#pinned'].innerHTML, /p2/);
-  assert.match(nodes['#resumable'].innerHTML, /No matches/);
-  assert.equal(nodes['#res-scope'].hidden, false);
-  assert.equal(context.lastPinned.length, 2);
-});
-
-test('the count says + when Show more is offered, and only while searching', () => {
-  context.query = 'x'; render({ query: 'x', resumable: twenty() });
-  assert.equal(String(nodes['#nres'].textContent), '20+');
-  context.query = ''; render({ resumable: twenty() });
-  assert.equal(String(nodes['#nres'].textContent), '20');
-  assert.equal(nodes['#res-scope'].hidden, true);
-});
-
-test('an old agent shows the update notice', () => {
-  context.query = 'codec'; render({ resumable: [res('r1')] });
-  assert.equal(nodes['#search-note'].hidden, false);
-  assert.match(nodes['#search-note'].textContent, /can't search yet/);
-  assert.match(nodes['#resumable'].innerHTML, /r1/);
-  render({ query: 'codec', resumable: [] });
-  assert.equal(nodes['#search-note'].hidden, true);
+test('an answer to a search says what was asked for, and how many', () => {
+  const said = () => { const { asked, limit } = painted.at(-1); return [asked, limit]; };
+  render({});
+  assert.deepEqual(said(), [undefined, undefined]);
+  context.query = 'codec'; context.findLimit = 40;
+  render({ query: 'cod' });
+  assert.deepEqual(said(), ['codec', 40], 'also when the agent cut it');
 });
 
 test('folder suggestions ignore search results', () => {
@@ -72,32 +48,39 @@ test('folder suggestions ignore search results', () => {
   assert.match(nodes['#dirs'].innerHTML, /\/a/); assert.doesNotMatch(nodes['#dirs'].innerHTML, /\/b/);
 });
 
+test('the projects are the folder suggestions, last used first; an older agent has none, so its lists are', () => {
+  const values = () => [...nodes['#dirs'].innerHTML.matchAll(/value="([^"]*)"/g)].map(m => m[1]);
+  render({ projects: [{ dir: '/p/new', ts: 9 }, { dir: '', ts: 8 }, { dir: '/p/old', ts: 7 }], resumable: [res('r1', '/a')] });
+  assert.deepEqual(values(), ['/p/new', '/p/old']);
+  render({ pinned: [res('p1', '/b')], resumable: [res('r1', '/a'), res('r2', '/b')] });
+  assert.deepEqual(values(), ['/b', '/a']);
+});
+
 test('a new query starts from the first page and polls once', () => {
-  context.resLimit = 60;
+  context.findLimit = 60;
   context.setQuery('  codec ');
-  assert.equal(context.query, 'codec'); assert.equal(context.resLimit, 20); assert.equal(polls(), 1);
+  assert.equal(context.query, 'codec'); assert.equal(context.findLimit, 20); assert.equal(polls(), 1);
   context.setQuery('codec');
   assert.equal(polls(), 1);
 });
 
-test('the box waits for a pause in typing, the clear button does not, and it hides while the box is empty', () => {
-  const field = () => { const on = {}; return { on, value: '', hidden: true, addEventListener: (type, fn) => { on[type] = fn; }, focus() { this.focused = true; } }; };
-  const els = { '#search': field(), '#search-clear': field() }, timers = [], queries = [];
-  runInNewContext(src.slice(src.indexOf('const searchBox ='), src.indexOf('/* ---------- Terminal:')), {
-    $: selector => els[selector], ICONS: { x: 'x' }, setQuery: value => queries.push(value),
+test('the box waits for a pause in typing, the end of a search does not', () => {
+  const on = {}, timers = [], queries = [];
+  const box = { value: '', addEventListener: (type, fn) => { on[type] = fn; } };
+  const page = {
+    $: selector => selector === '#search' ? box : {}, ICONS: {}, setQuery: value => queries.push(value),
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout: id => { if (id) timers[id - 1] = null; },
-  });
-  const [box, clear] = [els['#search'], els['#search-clear']];
-  box.value = 'co'; box.on.input();
-  box.value = 'codec'; box.on.input();
-  assert.equal(clear.hidden, false);
+  };
+  runInNewContext(`${cut('const searchBox =', '/* ---------- Terminal:')}; this.endSearch = endSearch;`, page);
+  box.value = 'co'; on.input();
+  box.value = 'codec'; on.input();
   assert.deepEqual(timers.map(t => t?.ms), [undefined, 300], 'the first keystroke\'s timer was replaced');
   timers[1].fn();
   assert.deepEqual(queries, ['codec']);
-  box.value = 'x'; box.on.input();
-  clear.on.click();
-  assert.equal(box.value, ''); assert.equal(clear.hidden, true); assert.equal(box.focused, true);
-  assert.deepEqual(queries, ['codec', ''], 'the pending keystroke never fires after Clear');
+  box.value = 'x'; on.input();
+  page.endSearch();
+  assert.equal(box.value, '');
+  assert.deepEqual(queries, ['codec', ''], 'the pending keystroke never fires after the end');
   assert.equal(timers.at(-1), null);
 });

@@ -21,8 +21,8 @@ async fn opencode_routes_are_guarded_and_reject_bad_inputs_before_spawn() {
     assert_eq!(invalid_launch.status().as_u16(), 400);
     let invalid_resume = common::send(&addr, "POST", "/api/resume", &authorized, Some(("application/json", r#"{"sid":"ses_../bad"}"#))).await;
     assert_eq!(invalid_resume.status().as_u16(), 400);
-    let purge = common::send(&addr, "POST", "/api/purge", &authorized, Some(("application/json", r#"{"sid":"ses_saved"}"#))).await;
-    assert_eq!(purge.status().as_u16(), 200);
+    let invalid_purge = common::send(&addr, "POST", "/api/purge", &authorized, Some(("application/json", r#"{"sid":"ses_../bad"}"#))).await;
+    assert_eq!(invalid_purge.status().as_u16(), 400);
     assert!(!dir.join("cdash-opencode").exists());
     let _ = std::fs::remove_dir_all(dir);
 }

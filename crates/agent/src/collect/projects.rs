@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// and a session can get its third reply without a new line there.
 const RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A past session as the histories list it. `transcript` is set for Claude's, which count only with enough replies.
+/// A past session as the histories list it. `transcript` is set for Claude's that are not pinned, which count only with enough replies.
 pub struct PastRef {
     pub dir: String,
     pub ts: f64,
@@ -237,13 +237,13 @@ mod tests {
     async fn a_search_and_a_list_of_none_show_the_same_projects_and_start_no_second_check() {
         let d = tempdir("folders-search");
         std::fs::write(d.join("history.jsonl"), seed(&d, "a1", "/a", 200, 3) + &seed(&d, "b1", "/b", 100, 1)).unwrap();
-        std::fs::write(d.join("cdash-pins.json"), r#"["a1","b1"]"#).unwrap();
+        std::fs::write(d.join("cdash-pins.json"), r#"["a1"]"#).unwrap();
         let query = Query::parse("zzz");
         let asked = [(20, None), (20, query.as_ref()), (0, None)];
         for (limit, q) in asked {
             let ctx = quiet(d.clone(), "");
             let mut changes = ctx.changes.subscribe();
-            assert_eq!(dirs(&collect_sessions(&ctx, limit, q).await), [("/a", 200.0), ("/b", 100.0)], "{limit}, pins count like the others");
+            assert_eq!(dirs(&collect_sessions(&ctx, limit, q).await), [("/a", 200.0), ("/b", 100.0)], "{limit}");
             tokio::join!(collect_sessions(&ctx, 20, None), collect_sessions(&ctx, 20, query.as_ref()), collect_sessions(&ctx, 0, None));
             tokio::time::timeout(Duration::from_secs(30), changes.changed()).await.expect("checked").unwrap();
             for (limit, q) in asked {
@@ -252,6 +252,19 @@ mod tests {
             assert!(!ctx.folders.lock().checking, "all is known");
             assert_eq!(*ctx.changes.borrow(), 1, "a second report would make every page ask again");
         }
+    }
+
+    #[tokio::test]
+    async fn a_pinned_session_lists_its_folder_however_short_but_not_without_a_conversation() {
+        let d = tempdir("folders-pinned");
+        let hist = seed(&d, "a1", "/a", 200, 1) + "{\"sessionId\":\"g1\",\"project\":\"/ghost\",\"timestamp\":100,\"display\":\"x\"}\n";
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        std::fs::write(d.join("cdash-pins.json"), r#"["a1","g1"]"#).unwrap();
+        let ctx = quiet(d, "");
+        let mut changes = ctx.changes.subscribe();
+        assert_eq!(dirs(&collect_sessions(&ctx, 20, None).await), [("/a", 200.0), ("/ghost", 100.0)]);
+        tokio::time::timeout(Duration::from_secs(30), changes.changed()).await.expect("checked").unwrap();
+        assert_eq!(dirs(&collect_sessions(&ctx, 20, None).await), [("/a", 200.0)]);
     }
 
     #[tokio::test]

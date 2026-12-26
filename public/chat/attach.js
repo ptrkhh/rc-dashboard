@@ -240,5 +240,5 @@
     d.showModal();
   }
 
-  g.cdashAttach = { LIMIT, MAX, CHUNK, Uploads, fmtSize, wire, renderChips, view };
+  g.cdashAttach = { LIMIT, MAX, Uploads, fmtSize, wire, renderChips, view };
 })(typeof globalThis === 'undefined' ? this : globalThis);

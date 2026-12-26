@@ -57,9 +57,9 @@ pub async fn get_sessions(
     Json(collect_sessions(&ctx, limit, query.as_ref()).await).into_response()
 }
 
-/// One folder's past sessions, a page at a time. `dir` is only compared with theirs, never opened.
+/// The past sessions of one folder, or of all without `dir`, a page at a time. `dir` is only compared with theirs, never opened.
 pub async fn get_past(State(ctx): State<Arc<Ctx>>, Query(q): Query<HashMap<String, String>>) -> Result<Response, ApiError> {
-    let dir = q.get("dir").ok_or_else(|| BadRequest("missing dir".into()))?;
+    let dir = q.get("dir").map(String::as_str);
     let before = match q.get("before") {
         // "NaN" and "inf" parse too.
         Some(b) => Some(b.parse().ok().filter(|b: &f64| b.is_finite()).ok_or_else(|| BadRequest(format!("bad before: {b}")))?),
@@ -546,7 +546,7 @@ pub async fn post_purge(
     State(ctx): State<Arc<Ctx>>,
     Json(body): Json<SidBody>,
 ) -> Result<Response, ApiError> {
-    purge_session(&ctx, &body.sid)?;
+    purge_session(&ctx, &body.sid).await?;
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1078,12 +1078,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn past_needs_a_folder_and_a_number() {
-        let b = serve(cfg_for(tempdir("past"))).await.unwrap();
-        let url = format!("http://{}/api/past", b.addr);
-        assert_eq!(http_get(&url).await, (400, r#"{"error":"missing dir"}"#.into()));
+    async fn past_takes_a_folder_or_none_and_a_number() {
+        use super::*;
+        use crate::collect::sessions::tests::{quiet, seed};
+        let d = tempdir("past");
+        let hist = seed(&d, "in", "/proj", 200, 3) + &seed(&d, "nowhere", "", 100, 3).replace(r#""project":"","#, "");
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        // The handler itself: a served agent would ask this machine's tmux and Codex.
+        let ctx = quiet(d, "");
+        let past = |query: &str| {
+            let q = Query(query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect());
+            get_past(State(Arc::clone(&ctx)), q)
+        };
+        for (query, want) in [("", vec!["in", "nowhere"]), ("dir=/proj", vec!["in"]), ("dir=", vec!["nowhere"]), ("before=150", vec!["nowhere"])] {
+            let body = axum::body::to_bytes(past(query).await.unwrap_or_else(|e| panic!("{query}: {}", e.message)).into_body(), usize::MAX).await.unwrap();
+            let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let sids: Vec<_> = page["sessions"].as_array().unwrap().iter().map(|s| s["sid"].as_str().unwrap()).collect();
+            assert_eq!((sids, &page["pinned"], &page["more"]), (want, &serde_json::json!([]), &serde_json::json!(false)), "{query}");
+        }
         for bad in ["", "x", "NaN", "inf"] {
-            assert_eq!(http_get(&format!("{url}?dir=/proj&before={bad}")).await, (400, format!(r#"{{"error":"bad before: {bad}"}}"#)));
+            let e = past(&format!("before={bad}")).await.unwrap_err();
+            assert_eq!((e.status, e.message), (StatusCode::BAD_REQUEST, format!("bad before: {bad}")));
         }
     }
 
@@ -1154,17 +1169,17 @@ mod tests {
 
     #[tokio::test]
     async fn resume_rejects_a_model_outside_the_allowlist_and_ignores_an_empty_pick() {
-        let b = serve(cfg_for(tempdir("resume-pick"))).await.unwrap();
-        let url = format!("http://{}/api/resume", b.addr);
+        use super::*;
+        // The handler itself: a served agent would ask this machine's tmux and Codex what runs.
+        let ctx = crate::collect::sessions::tests::quiet(tempdir("resume-pick"), "");
+        let resume = |body: &str| post_resume(State(Arc::clone(&ctx)), Json(serde_json::from_str(body).unwrap()));
         let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
-        let (status, body) =
-            http_post(&url, &format!("{{\"sid\":\"{sid}\",\"model\":\"gpt-4\"}}")).await;
-        assert_eq!(status, 400);
-        assert!(body.contains("bad model"), "{body}");
+        let e = resume(&format!("{{\"sid\":\"{sid}\",\"model\":\"gpt-4\"}}")).await.unwrap_err();
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert!(e.message.contains("bad model"), "{}", e.message);
         // "" means "keep": it must get past model/effort validation to the sid lookup.
-        let (_, body) =
-            http_post(&url, &format!("{{\"sid\":\"{sid}\",\"model\":\"\",\"effort\":\"\"}}")).await;
-        assert!(!body.contains("bad model") && !body.contains("bad effort"), "{body}");
+        let e = resume(&format!("{{\"sid\":\"{sid}\",\"model\":\"\",\"effort\":\"\"}}")).await.unwrap_err();
+        assert!(e.message.contains("unknown session"), "{}", e.message);
     }
 
     #[tokio::test]
@@ -1191,35 +1206,29 @@ mod tests {
 
     #[tokio::test]
     async fn purge_guards_the_sid_and_then_hides_it() {
-        let b = serve(cfg_for(tempdir("purge"))).await.unwrap();
-        let url = format!("http://{}/api/purge", b.addr);
-
-        let (status, _) = http_post(&url, "{\"sid\":\"../../etc/passwd\"}").await;
-        assert_eq!(status, 400);
-
+        use super::*;
+        // The handler itself: a served agent would ask this machine's tmux and Codex what runs.
+        let ctx = crate::collect::sessions::tests::quiet(tempdir("purge"), "");
+        let purge = |sid: &str| post_purge(State(Arc::clone(&ctx)), Json(SidBody { sid: sid.into() }));
+        assert_eq!(purge("../../etc/passwd").await.unwrap_err().status, StatusCode::BAD_REQUEST);
         let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
-        let (status, body) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
-        assert_eq!(status, 200);
-        assert_eq!(body, "{\"ok\":true}");
-        assert!(b.ctx.purged.lock().unwrap().contains(sid));
+        assert_eq!(purge(sid).await.ok().unwrap().status(), StatusCode::OK);
+        assert!(ctx.purged.lock().unwrap().contains(sid));
     }
 
     #[tokio::test]
     async fn delete_guards_the_sid_and_removes_the_files() {
+        use super::*;
         let dir = tempdir("delete");
         let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
         let file = dir.join("projects/-p").join(format!("{sid}.jsonl"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
-        let b = serve(cfg_for(dir)).await.unwrap();
-        let url = format!("http://{}/api/delete", b.addr);
-
-        let (status, _) = http_post(&url, "{\"sid\":\"../../etc/passwd\"}").await;
-        assert_eq!(status, 400);
+        let ctx = crate::collect::sessions::tests::quiet(dir, "");
+        let delete = |sid: &str| post_delete(State(Arc::clone(&ctx)), Json(SidBody { sid: sid.into() }));
+        assert_eq!(delete("../../etc/passwd").await.unwrap_err().status, StatusCode::BAD_REQUEST);
         assert!(file.exists());
-
-        let (status, body) = http_post(&url, &format!("{{\"sid\":\"{sid}\"}}")).await;
-        assert_eq!((status, body.as_str()), (200, "{\"ok\":true}"));
+        assert_eq!(delete(sid).await.ok().unwrap().status(), StatusCode::OK);
         assert!(!file.exists());
     }
 

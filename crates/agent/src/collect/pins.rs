@@ -21,5 +21,28 @@ pub async fn set_pin(ctx: &Ctx, sid: &str, pinned: bool) -> Result<(), Refused> 
         let json = serde_json::to_string(&pins).map_err(std::io::Error::other)?;
         write_atomic(&ctx.claude_dir.join("cdash-pins.json"), &json, ".tmp").await
     };
-    save.await.map_err(|e| Refused::Failed(format!("Could not save pinned conversations: {e}")))
+    save.await.map_err(|e| Refused::Failed(format!("Could not save pinned conversations: {e}")))?;
+    ctx.changed();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::sessions::tests::{quiet, tempdir};
+
+    #[tokio::test]
+    async fn a_pin_is_reported_to_every_device() {
+        const SID: &str = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        let d = tempdir("pin-report");
+        let ctx = quiet(d.clone(), "");
+        set_pin(&ctx, SID, true).await.unwrap();
+        assert_eq!(*ctx.changes.borrow(), 1);
+        set_pin(&ctx, SID, false).await.unwrap();
+        assert_eq!(*ctx.changes.borrow(), 2);
+        assert!(set_pin(&ctx, "../bad", true).await.is_err());
+        std::fs::write(d.join("cdash-pins.json"), "broken").unwrap();
+        assert!(set_pin(&ctx, SID, true).await.is_err());
+        assert_eq!(*ctx.changes.borrow(), 2, "a refused pin is no news");
+    }
 }

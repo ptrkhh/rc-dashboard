@@ -1,6 +1,6 @@
-use super::fsio::read_if;
-use crate::parse::transcript::{parse_transcript, Transcript};
+use crate::parse::transcript::{parse_transcript_lines, Transcript};
 use std::collections::HashMap;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -23,9 +23,9 @@ struct Entry {
     result: Transcript,
 }
 
-/// `enough_replies` of a file, off the async threads. Not through `TranscriptCache`: it reads whole files, and many would push out those the list needs.
+/// `enough_replies` of a file, off the async threads. Not through `TranscriptCache`: it reads files to their end, and many would push out those the list needs.
 pub async fn enough_replies(file: PathBuf) -> bool {
-    let read = move || std::fs::File::open(file).is_ok_and(|f| crate::parse::transcript::enough_replies(std::io::BufReader::new(f)));
+    let read = move || std::fs::File::open(file).is_ok_and(|f| crate::parse::transcript::enough_replies(BufReader::new(f)));
     tokio::task::spawn_blocking(read).await.unwrap_or(false)
 }
 
@@ -59,8 +59,9 @@ impl TranscriptCache {
                 }
             }
         }
-        let txt = read_if(file).await?;
-        let result = parse_transcript(&txt);
+        let path = file.to_path_buf();
+        let read = move || std::fs::File::open(path).map(|f| parse_transcript_lines(BufReader::new(f)));
+        let result = tokio::task::spawn_blocking(read).await.ok()?.ok()?;
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         // ponytail: crude cap, same as Node's — swap for an LRU only if a
         // profile ever shows the reparse storm mattering.
@@ -107,6 +108,13 @@ pub(crate) mod tests {
     async fn missing_file_yields_none() {
         let c = TranscriptCache::new();
         assert!(c.get(Path::new("/no/such/cdash.jsonl")).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_line_that_is_no_text_does_not_hide_the_transcript() {
+        let f = tempdir("bytes").join("x.jsonl");
+        std::fs::write(&f, [msg("a").as_bytes(), b"\xff\xfe\n", msg("b").as_bytes(), msg("c").as_bytes()].concat()).unwrap();
+        assert_eq!(TranscriptCache::new().get(&f).await.map(|t| t.assistant_count), Some(3));
     }
 
     #[tokio::test]

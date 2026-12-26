@@ -1,6 +1,6 @@
 /* The "Remote access" dialog: link this computer to an account, see where it
    stands, unlink it. Everything the agent says goes in as text, never markup.
-   A classic script loaded before app.js, which hands it the page's `api()`. */
+   A classic script loaded before app.js, which hands it the page's `api()` and what shows the dialog. */
 (function (g) {
   function describe(s) {
     if (!s) return 'Remote access is not available in this build.';
@@ -124,7 +124,7 @@
     const title = back ? 'Servers' : 'Remote access';
     $('#remote-title').textContent = title;
     dlg.setAttribute('aria-label', title);
-    if (!dlg.open) dlg.showModal();
+    if (!dlg.open) g.cdashRemote.show();
     await show();
   }
 
@@ -133,5 +133,5 @@
     g.location = (await api('/api/logout', {})).home;
   }
 
-  g.cdashRemote = { describe, open, signOut, api: null };
+  g.cdashRemote = { describe, open, signOut, api: null, show: null };
 })(typeof globalThis === 'undefined' ? this : globalThis);

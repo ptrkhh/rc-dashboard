@@ -11,6 +11,7 @@
     rev: 0,              // bumped by whatever rows() reads; rows() is reused while it holds still
     forgetHeld: false,   // after a reset, the next state frame says which held ones survived
     asks: [], settings: {}, hooks: true, waiting_for: null,
+    heard: false,        // a state frame has come: until then nobody knows whether a card is open
     menu: null,          // {commands, models, efforts, agents} once the menu frame arrived
     answered: new Map(), // ask id -> {ok, error}; forgotten once the ask leaves `asks`
     setReply: null,      // {ok, error} of the last settings change
@@ -84,11 +85,16 @@
       case 'state':
         Object.assign(s, { usage: f.usage ?? null, tasks: f.tasks ?? [], stateTodo: f.todo ?? null });
         Object.assign(s, { working: !!f.working, waiting: !!f.waiting, ended: !!f.ended, unreadable: !!f.unreadable, held: f.held || [] });
-        Object.assign(s, { asks: f.asks ?? [], settings: f.settings ?? {}, hooks: f.hooks !== false, waiting_for: f.waiting_for ?? null });
+        Object.assign(s, { asks: f.asks ?? [], settings: f.settings ?? {}, hooks: f.hooks !== false, waiting_for: f.waiting_for ?? null, heard: true });
         for (const id of s.answered.keys()) if (!s.asks.some(a => a.id === id)) s.answered.delete(id);
         {
           // Held rows the agent no longer lists: the session ended, the agent lost its queue, or they left it elsewhere.
           const ids = new Set(s.held.map(h => h.id));
+          // The answer "held" can have gone with its connection. An older agent does not say whose they are: then the text decides, for one that is in doubt.
+          for (const h of s.held) {
+            const m = s.mine.find(m => m.seq == null && !m.heldId && (h.cid ? m.cid === h.cid : m.doubt === m.status && m.text === h.text && !s.mine.some(o => o.heldId === h.id)));
+            if (m) { Object.assign(m, { status: 'held', heldId: h.id }); s.rev++; }
+          }
           const gone = m => m.status === 'held' && !ids.has(m.heldId);
           for (const m of s.mine) if (gone(m) && (s.ended || s.forgetHeld)) { m.status = 'refused'; m.error = s.ended ? 'session ended' : 'not sent'; s.rev++; }
           const n = s.mine.length;
@@ -130,6 +136,12 @@
     return s;
   }
 
+  // A new connection: what the agent said of these can have gone with the one before.
+  // Codex and OpenCode show an accepted message only when they take it up, which can be much later.
+  function doubt(s) { for (const m of s.mine) if (m.seq == null && (m.status === 'sending' || m.status === 'sent' && s.tool === 'claude')) m.doubt = m.status; }
+  // Nothing has been heard of them since. A later event still shows them as sent.
+  function giveUp(s) { for (const m of s.mine) if (m.seq == null && m.doubt === m.status) { m.status = 'unconfirmed'; s.rev++; } }
+
   // The view removes own rows here, so rows() never serves a stale memo.
   function dropMine(s, cid) {
     s.mine = s.mine.filter(x => x.cid !== cid);
@@ -137,14 +149,14 @@
     return s;
   }
 
-  // The Terminal banner waits 500 ms for a card, unless none can come.
+  // "Answer in Terminal" waits 500 ms for a card, unless none can come.
   const needsTerminal = (s, waitedMs) => s.waiting && s.asks.length === 0 && (s.waiting_for === 'dialog open' || !s.hooks || waitedMs >= 500);
 
   function chipText(s) {
-    const { model, effort, variant, plan, agent } = s.settings || {};
-    const label = !model ? '' : s.tool === 'claude' ? model.replace(/^claude-/, '').split('-')[0].replace(/^./, c => c.toUpperCase())
+    const { model, effort, variant, plan, agent } = s.settings || {}, big = t => t.replace(/^./, c => c.toUpperCase());
+    const label = !model ? '' : s.tool === 'claude' ? big(model.replace(/^claude-/, '').split('-')[0])
       : s.tool === 'opencode' ? model.split('/').pop() : model;
-    return [label, effort ?? variant, plan === true && 'Plan', s.tool === 'opencode' && agent && agent !== 'build' && agent].filter(Boolean).join(' · ');
+    return [label, effort ? big(effort) : variant, plan === true && 'Plan', s.tool === 'opencode' && agent && agent !== 'build' && agent].filter(Boolean).join(' · ');
   }
 
   const base = p => String(p || '').split('/').filter(Boolean).pop() || '';
@@ -320,5 +332,5 @@
     return out;
   }
 
-  g.cdashChatStore = { initial, apply, rows, addMine, dropMine, toolLabel, needsTerminal, chipText, todo, lineDiff, editDiff, canRewind };
+  g.cdashChatStore = { initial, apply, rows, addMine, doubt, giveUp, dropMine, toolLabel, needsTerminal, chipText, todo, lineDiff, editDiff, canRewind };
 })(typeof globalThis === 'undefined' ? this : globalThis);

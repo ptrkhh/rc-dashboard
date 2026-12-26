@@ -21,16 +21,13 @@ const MODELS = ['sonnet', 'opus', 'haiku', 'fable'].map(value => ({ value, label
 // Launcher only: it is never a resume choice.
 const TERMINAL = { value: 'terminal', label: 'Terminal' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-let armedKill = null; // ponytail: survives render() replacing #running.innerHTML
-// The sid whose trash button is armed ("Delete forever?"), and whether the press that armed it is still ending.
-let armedDelete = null, foreverHeld = false;
-let armedPurge = null; // the sid whose trash asks "Sure?" before it hides the card
-const picks = {}; // explicit model/effort choices on resumable cards by sid, kept across the poll's re-render
-let resLimit = 20; // resumable entries asked for; "Show more" raises it, and it matches the server's first page
+const picks = {}; // explicit model/effort choices for past sessions by sid, kept across the poll's re-render
+const picking = new Map(); // the past sessions whose pickers are on the page, by sid
+let paged = false; // the agent has /api/past, so the list need not bring past sessions
 let query = ''; // the search box, trimmed; sent as ?q= and read when each request is built
-let searching = false; // the last answer was a search: only an agent that understood q says so
+let findLimit = 20; // how many past sessions a search asks for; "Show more" raises it, and it matches the server's first page
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const { esc } = cdashHtml;
 const effortLabel = value => value === 'xhigh' ? 'xHigh' : cap(value);
 
 /* ---------- Native feel: what a touch screen expects of an app ---------- */
@@ -50,42 +47,16 @@ function leave(update) {
   if (!root.classList.contains('touch') || calm.matches || !document.startViewTransition) return update();
   document.startViewTransition(update).ready.catch(() => {}); // a skipped transition still ran the update
 }
-// Switches and the pin tick as they flip.
-document.addEventListener('click', e => { if (e.target.closest('[role="switch"], [data-pin]')) buzz(); });
-/* A card leaves at once, not after the server's answer and the poll after it: it fades, then
-   the cards after it close the gap. A failed action re-polls, which paints it back. */
-function dismiss(card) {
-  if (!card) return;
-  const rest = [...card.parentElement.children].filter(c => c !== card);
-  const gone = () => {
-    const was = new Map(rest.map(c => [c, c.getBoundingClientRect()]));
-    card.hidden = true; // not removed: an empty grid shows the loading placeholders
-    if (calm.matches) return;
-    for (const c of rest) {
-      const a = was.get(c), b = c.getBoundingClientRect();
-      if (a.top !== b.top || a.left !== b.left)
-        c.animate([{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px)` }, { transform: 'none' }], { duration: 250, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
-    }
-  };
-  card.inert = true;
-  if (calm.matches) return gone();
-  card.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(0.96)' }], { duration: 150, easing: 'ease-in', fill: 'forwards' }).finished.then(gone, gone);
-}
+// Switches tick as they flip.
+document.addEventListener('click', e => { if (e.target.closest('[role="switch"]')) buzz(); });
 
 /* ---------- Inline icons (stroke = currentColor, sized via CSS) ---------- */
 const svg = body => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
-  play: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.87l12-7.5a1 1 0 0 0 0-1.74l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>`,
-  external: svg('<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
-  terminal: svg('<path d="M4 17l6-5-6-5"/><path d="M12 19h8"/>'),
-  globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/>'),
   back: svg('<path d="M15 6l-6 6 6 6"/>'),
-  chat: svg('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 21 12z"/>'),
   x: svg('<path d="M18 6 6 18"/><path d="M6 6l12 12"/>'),
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>'),
-  trash: svg('<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M18 7l-.8 12a2 2 0 0 1-2 1.9H8.8a2 2 0 0 1-2-1.9L6 7"/>'),
-  spinner: svg('<path d="M12 3a9 9 0 1 0 9 9"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
   system: svg('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
@@ -93,12 +64,14 @@ const ICONS = {
   chevronRight: svg('<path d="M9 6l6 6-6 6"/>'),
   clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   pencil: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>'),
-  pin: svg('<path d="M16 3l5 5-4 1-3 5v3l-7-7h3l5-3zM3 21l6-6"/>'),
   star: svg('<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>'),
   bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
   bellOff: svg('<path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M18.6 13A17 17 0 0 1 18 8a6 6 0 0 0-9.3-5"/><path d="M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M2 2l20 20"/>'),
   cloud: svg('<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>'),
   servers: svg('<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'),
+  search: svg('<path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 20 20"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  lines: svg('<path d="M5 6h14M5 12h14M5 18h9"/>'),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
@@ -166,9 +139,10 @@ const optionsHtml = (entries, value) => entries.map(i =>
   `<li role="option" data-value="${esc(i.value)}" class="${i.value === value ? 'on' : ''}" aria-selected="${i.value === value}">${esc(i.label)}</li>`).join('');
 
 /* One open at a time: closes every open .cb-menu except `keep` (the launcher's,
-   the cards' and the ⋯ menu's all do this to each other), and resets the
+   the past sessions' and the ⋯ menu's all do this to each other), and resets the
    trigger before it — a menu's previousElementSibling — of aria-expanded. */
 function closeOtherMenus(keep) {
+  if (keep !== moreMenu) closeMore();
   document.querySelectorAll('.cb-menu:not([hidden])').forEach(m => {
     if (m !== keep) { m.hidden = true; m.previousElementSibling.setAttribute('aria-expanded', 'false'); }
   });
@@ -206,7 +180,7 @@ function buildDropdown(el, label, items, initial, onChange = () => {}) {
   trigger.addEventListener('click', e => { e.stopPropagation(); isOpen() ? close() : open(); });
   menu.addEventListener('click', e => { const li = e.target.closest('[data-value]'); if (li) pick(li); });
   el.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { if (isOpen()) { close(); trigger.focus(); } return; }
+    if (e.key === 'Escape') { if (isOpen()) { e.preventDefault(); close(); trigger.focus(); } return; }  // the dialog around it stays
     if (e.key === 'ArrowDown') { e.preventDefault(); isOpen() ? setActive(Math.min(opts.length - 1, active + 1)) : open(); return; }
     if (e.key === 'ArrowUp') { e.preventDefault(); if (isOpen()) setActive(Math.max(0, active - 1)); return; }
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!isOpen()) open(); else if (opts[active]) pick(opts[active]); }
@@ -247,8 +221,10 @@ function latestModels(models) {
 }
 let modelChoices = MODELS;
 const modelCatalogs = new Map();
-const modelDD = buildDropdown($('#model'), 'Model', [...MODELS, TERMINAL], 'sonnet', updateEfforts);
-const effortDD = buildDropdown($('#effort'), 'Effort', EFFORTS.map(value => ({ value, label: effortLabel(value) })), 'medium');
+let lastChoice = { model: MODELS[0], effort: 'medium' }; // the user's, also while a project does not offer it
+const modelDD = buildDropdown($('#model'), 'Model', [...MODELS, TERMINAL], 'sonnet', () => { updateEfforts(); choose(); });
+const effortDD = buildDropdown($('#effort'), 'Effort', EFFORTS.map(value => ({ value, label: effortLabel(value) })), 'medium', choose);
+function choose() { lastChoice = { model: modelChoices.find(m => m.value === modelDD.value) || TERMINAL, effort: effortDD.value }; }
 let effortModel = modelDD.value;
 function updateEfforts() {
   const changed = effortModel !== modelDD.value && (effortModel.startsWith('opencode:') || modelDD.value.startsWith('opencode:'));
@@ -260,9 +236,11 @@ function updateEfforts() {
   effortDD.setLabel(isOpenCode ? 'Variant' : 'Effort');
   const choices = isOpenCode ? [{ value: '', label: 'Default' }, ...variants.map(value => ({ value, label: value }))]
     : (model?.efforts || EFFORTS).map(value => ({ value, label: effortLabel(value) }));
-  effortDD.setItems(choices, isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed);
+  const again = modelDD.value === lastChoice.model.value && choices.some(c => c.value === lastChoice.effort);
+  effortDD.setItems(choices, again ? lastChoice.effort : isOpenCode ? model?.defaultVariant || '' : model?.defaultEffort || 'medium', changed || again);
 }
 let modelsGeneration = -1;
+let modelsFailed = false; // told of once, until a list has come again
 async function refreshModels(g, dir = $('#dir').value.trim()) {
   if (g !== gen || (dir && !dir.startsWith('/'))) return;
   if (modelsGeneration !== g) {
@@ -283,12 +261,14 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
       ...latestModels(models.filter(model => model.value.startsWith('codex:'))),
       ...models.filter(model => model.value.startsWith('opencode:')),
     ];
-    modelDD.setItems([...modelChoices, TERMINAL], 'sonnet'); updateEfforts();
+    const items = [...modelChoices, TERMINAL], again = items.find(model => model.value === lastChoice.model.value);
+    if (again) lastChoice.model = again; // with the label and variants of this list
+    modelDD.setItems(items, again ? again.value : 'sonnet', !!again); updateEfforts();
   };
+  // Only OpenCode models belong to a project: Claude versions and Codex carry over while this one loads, and so does the last choice.
+  apply(entry?.models || [...modelChoices.filter(model => !model.value.startsWith('opencode:')), lastChoice.model]);
   if (entry?.loading) return entry.loading;
-  if (entry?.at && Date.now() - entry.at < 60_000) { if (entry.models) apply(entry.models); return; }
-  // Only OpenCode models belong to a project: Claude versions and Codex carry over while this one loads.
-  if (active()) apply(entry?.models || modelChoices.filter(model => !model.value.startsWith('opencode:')));
+  if (entry?.at && Date.now() - entry.at < 60_000) return;
   if (!entry) {
     if (modelCatalogs.size >= 32) modelCatalogs.delete(modelCatalogs.keys().next().value);
     entry = { at: 0, models: null, loading: null }; modelCatalogs.set(key, entry);
@@ -297,12 +277,13 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
     try {
       const models = await api(`/api/models${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`);
       if (g !== gen || modelCatalogs.get(key) !== entry) return;
-      entry.models = models; entry.at = Date.now(); apply(models);
-    } catch (err) {
+      if (!Array.isArray(models)) throw new Error('no list');
+      entry.models = models; entry.at = Date.now(); modelsFailed = false; apply(models);
+    } catch {
       if (g === gen && modelCatalogs.get(key) === entry) {
         entry.at = Date.now();
         if (entry.models) apply(entry.models);
-        else if (active()) toast(`Model discovery failed: ${err.message}`);
+        else if (active() && !modelsFailed) { modelsFailed = true; toast('Could not load the list of models.'); }
       }
     } finally {
       if (modelCatalogs.get(key) === entry) entry.loading = null;
@@ -312,15 +293,20 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
 }
 
 // navigator.clipboard needs a secure context, which a phone on plain-HTTP LAN
-// lacks; execCommand still works there. Last resort: show it for a long-press.
+// lacks; execCommand still works there. Last resort: show it, with a button, whose tap may be what the browser wants.
 async function copyText(text, label = 'Session ID') {
-  try { await navigator.clipboard.writeText(text); toast(`${label} copied`); return; } catch {}
+  if (await tryCopy(text)) toast(`${label} copied`);
+  else toast(`${label}: ${text}`, { label: 'Copy', run: () => copyText(text, label) });
+}
+async function tryCopy(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {}
   const ta = document.createElement('textarea');
+  ta.readOnly = true; // no keyboard
   ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
   document.body.append(ta); ta.select();
   const ok = document.execCommand('copy');
   ta.remove();
-  toast(ok ? `${label} copied` : `${label}: ${text}`);
+  return ok;
 }
 
 // A copy from inside the terminal comes with no tap, and Safari, Firefox and
@@ -331,19 +317,24 @@ async function termCopy(text) {
 }
 
 let toastTimer;
-function toast(msg, action) {
-  const t = $('#toast');
+function toast(msg, action, ms = action ? 10000 : 4000) { // time to reach the button
+  const t = $('#toast'), at = document.activeElement;
   t.textContent = msg; t.classList.add('show');
   if (action) {
     const b = document.createElement('button');
-    b.type = 'button'; b.textContent = action.label; b.onclick = action.run;
-    t.append(b);
+    b.type = 'button'; b.textContent = action.label;
+    b.onclick = () => { t.classList.remove('show'); action.run(); }; // it would cover what it opens
+    t.append(' ', b);
   }
   // Re-enter the top layer, above a dialog opened since the last toast. Browsers without popover keep z-index.
   try { t.hidePopover(); } catch {}
-  try { t.showPopover(); } catch {}
+  try { t.showPopover(action && at !== document.body ? { source: at } : undefined); } catch {} // Tab goes from there to the button
+  const hide = () => {
+    if (action && t.matches(':hover, :focus-within')) toastTimer = setTimeout(hide, 2000);
+    else t.classList.remove('show');
+  };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 10000 : 4000); // time to reach the button
+  toastTimer = setTimeout(hide, ms);
 }
 
 const invoke = (...a) => {
@@ -368,14 +359,14 @@ function sessionLost() {
   toast('The server still refuses after signing in', { label: 'Sign in again', run: () => location.reload() });
 }
 
+const NO_ANSWER = 'The agent did not answer.';  // the browser's own words, and the app's, say nothing to the user
 async function api(path, body, signal) {
   if (pageMode === 'bundled') {
     let res;
     try {
       res = await invoke('api_request', { method: body ? 'POST' : 'GET', path, body });
-    } catch (e) {
-      // invoke rejects with the command's Err(String), not an Error.
-      throw new Error(String(e?.message ?? e));
+    } catch {
+      throw new Error(NO_ANSWER);
     }
     // api_request returns { status, body } without throwing on non-2xx;
     // re-raise as an Error to keep api()'s fetch-style contract.
@@ -389,11 +380,11 @@ async function api(path, body, signal) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
-  const res = await fetch(path, { ...opts, signal });
+  const res = await fetch(path, { ...opts, signal }).catch(() => { throw new Error(NO_ANSWER); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) sessionLost();
-    const err = new Error(data.error || res.statusText);
+    const err = new Error(data.error || res.statusText || NO_ANSWER);  // the relay's own page over HTTP/2 has neither
     err.status = res.status;
     err.data = data;
     throw err;
@@ -401,111 +392,22 @@ async function api(path, body, signal) {
   return data;
 }
 
-const fmtUp = s => s >= 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h` : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`;
-// Three significant figures at most: 410 MB, 13.4 GB, 612 GB, 3.3 TB.
-const fmtKb = k => { const u = k >= 1073741824 ? [1073741824, 'TB'] : k >= 1048576 ? [1048576, 'GB'] : [1024, 'MB']; const v = k / u[0]; return `${v >= 100 || u[1] === 'MB' ? Math.round(v) : +v.toFixed(1)} ${u[1]}`; };
-const fmtReset = iso => { const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
-const fmtTs = t => fmtReset(t < 1e12 ? t * 1000 : t); // history.jsonl timestamps may be seconds or ms
-
-function gitBadge(g) {
-  if (!g?.branch) return '';
-  let s = esc(g.branch);
-  if (g.dirty) s += ` ●${g.dirty}`;
-  if (g.ahead) s += ` ↑${g.ahead}`;
-  if (g.behind) s += ` ↓${g.behind}`;
-  return `<span class="branch" title="${esc(g.branch)}">${s}</span>`;
-}
-
-// `level` colours the meter when fullness is not the worry (a battery is fine at 100%).
-function statTile({ label, value, pct, sub, title, level = pct }) {
-  const cls = level == null ? '' : level >= 90 ? 'crit' : level >= 75 ? 'warn' : '';
-  const meter = pct == null ? ''
-    : `<div class="meter"><div class="meter-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>`;
-  const caption = sub ? `<div class="stat-sub">${esc(sub)}</div>` : '';
-  const tip = title ? ` title="${esc(title)}"` : '';
-  return `<div class="stat"${tip}><div class="stat-top"><span class="stat-label">${label}</span><span class="stat-value">${value}</span></div>${meter}${caption}</div>`;
-}
-
-// The bare session UUID, as `/status` shows it, for handing a session to another agent:
-// press and hold the title to copy it. A just-launched session has no sid until its transcript appears.
-const holdCopy = sid => sid ? ` data-copy="${esc(sid)}" title="Hold to copy the session ID"` : '';
-
-// `remote` false: Remote Control is switched off, so its link and statuses go and the actions fit one row.
-function runningCard(r, remote = true) {
-  // A Codex bridge from before native terminals has no control but its claude.ai session.
-  remote ||= r.provider === 'codex' && !r.nativeTerminal;
-  const status = r.working ? 'working' : 'idle';
-  // The headline doubles as the header of the chat, terminal and browser overlays.
-  const raw = r.displayName || r.dir.split('/').pop();
-  const title = esc(raw);
-  // "[Claude] storefront · otter": the card names the session and lists the tool with its other facts.
-  const [, tool, name] = /^\[([^\]]+)\]\s*(.+)$/.exec(raw) || [, '', raw];
-  // A bare family name reads as a name ("Opus"); a model id is shown as it is written.
-  const facts = [r.model?.replace(/^[a-z]+$/, w => w[0].toUpperCase() + w.slice(1)), r.effort && effortLabel(r.effort), r.variant && `Variant: ${r.variant}`].filter(Boolean);
-  const chipHtml = [tool, ...(facts.length ? facts : [r.external ? 'External' : 'Resumed'])].filter(Boolean)
-    .map(x => `<span class="chip">${esc(x)}</span>`).join('');
-  const peek = r.lastMessage
-    ? `<div class="peek" onclick="this.classList.toggle('open')"><span class="peek-text">${esc(r.lastMessage)}</span></div>` : '';
-  // Chat leads where the agent can serve it; Open in Claude stays beside it.
-  const chatBtn = r.chat
-    ? `<button class="action primary" type="button" data-chat="${esc(r.name)}" data-title="${title}">${ICONS.chat}<span>Chat</span></button>` : '';
-  const rc = !remote || r.provider === 'terminal' ? ''
-    : r.rcLink
-    ? `<a class="${r.chat ? 'action' : 'action primary'}" href="${esc(r.rcLink)}" target="_blank" rel="noopener">${ICONS.external}<span>Open in Claude</span></a>`
-    : r.external
-      ? '<span class="action pending">No Claude link. Run /remote-control in the original terminal.</span>'
-      : r.rcUnavailable
-        ? '<span class="action pending">Claude link unavailable. Use Terminal.</span>'
-        : `<span class="action pending">${ICONS.spinner}<span>Waiting for link…</span></span>`;
-  const kill = r.external ? ''
-    : `<button class="action danger" type="button" data-kill="${esc(r.name)}" ${r.name === armedKill ? 'data-arm="1"' : ''} aria-label="Kill session">${r.name === armedKill ? 'Sure?' : ICONS.x}</button>`;
-  // The session's real TUI. tmux-owned panes only: an external session lives
-  // in another terminal app's PTY, which nothing can attach to.
-  const termBtn = r.external ? ''
-    : r.provider === 'codex' && !r.nativeTerminal
-      ? '<span class="action pending">Terminal available for new or resumed sessions</span>'
-      : `<button class="action" type="button" data-term="${esc(r.name)}" data-title="${title}" title="Terminal">${ICONS.terminal}<span>Terminal</span></button>`;
-  // The session's Chromium tab, shown only while its configured debugging port answers.
-  const browserBtn = r.browser
-    ? `<button class="action" type="button" data-browser="${esc(r.name)}" data-title="${title}" title="Browser">${ICONS.globe}<span>Browser</span></button>` : '';
-  const rename = r.sid
-    ? `<button class="action ghost" type="button" data-rename="${esc(r.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>` : '';
-  const rows = [chatBtn + rc, termBtn + browserBtn + (kill && `<span class="action-icons">${kill}</span>`)];
-  return `
-    <div class="session ${status} ${r.external ? 'external' : ''}">
-      <div class="session-head">
-        <div class="session-headline">
-          <span class="session-title"${holdCopy(r.sid)}>${esc(name)}</span>${rename}
-        </div>
-        ${r.provider === 'terminal' ? '' : `<span class="status ${r.working ? 'on' : 'off'}"><span class="dot"></span>${r.working ? 'Working' : 'Waiting'}</span>`}
-      </div>
-      <div class="session-meta">
-        ${chipHtml}${gitBadge(r.git)}
-        <span class="time">${fmtUp(r.uptimeSec)}</span>
-      </div>
-      ${peek}
-      <div class="actions actions-stack${remote ? '' : ' actions-one'}">${(remote ? rows : [rows.join('')]).filter(Boolean).map(row => `<div class="actions-row">${row}</div>`).join('')}</div>
-    </div>`;
-}
-
-let lastRes = [];
 let listed = false; // a session list has arrived (render sets it; `polled` also counts failures)
-let lastRunning = []; // the last poll's running cards, for the chat header's Claude link
+let lastRunning = []; // the last poll's running sessions, for a tapped notification
 let lastStats = null; // the last poll's stats, for the chat's usage sheet
-let lastPinned = [];
 // A session resumes only with its own provider's models: a Claude transcript and
 // a Codex thread cannot stand in for each other. Everything shown is concrete
 // (the model and effort the session last ran with); there is no "default" entry.
 function pickState(s) {
-  const codex = s.modelId?.startsWith('codex');
-  const isOpenCode = s.modelId?.startsWith('opencode:') || s.sid?.startsWith('ses_');
+  const tool = cdashSessions.tool(s), isOpenCode = tool === 'opencode';
   const projectModels = modelCatalogs.get(s.dir || '')?.models || [];
   const base = isOpenCode ? projectModels.filter(m => m.value.startsWith('opencode:'))
-    : codex ? latestModels(modelChoices.filter(m => m.value.startsWith('codex:')))
+    : tool === 'codex' ? latestModels(modelChoices.filter(m => m.value.startsWith('codex:')))
     : modelChoices.filter(m => !m.value.startsWith('codex:') && !m.value.startsWith('opencode:'));
+  const short = m => ({ ...m, label: m.label.replace(/^(Claude|OpenCode) /, '') }); // the row says which tool it is
   // The session's own model stays selectable even if the catalog no longer lists it.
-  const models = !s.modelId || base.some(m => m.value === s.modelId)
-    ? base : [{ value: s.modelId, label: s.model || s.modelId }, ...base];
+  const models = (!s.modelId || base.some(m => m.value === s.modelId)
+    ? base : [{ value: s.modelId, label: s.model || s.modelId }, ...base]).map(short);
   const p = picks[s.sid] || {};
   const model = p.model ?? s.modelId ?? models[0]?.value ?? '';
   const current = models.find(m => m.value === model);
@@ -533,6 +435,7 @@ const pickDropdown = (s, kind, label, items, value) => `
     <ul class="cb-menu" role="listbox" hidden>${optionsHtml(items, value)}</ul>
   </div>`;
 function pickHtml(s) {
+  picking.set(s.sid, s);
   const { models, model, efforts, effort, variants, variant, isOpenCode } = pickState(s);
   const options = [{ value: '', label: 'Default' }, ...variants.map(value => ({ value, label: value }))];
   if (variant && !options.some(item => item.value === variant)) options.push({ value: variant, label: variant });
@@ -543,196 +446,60 @@ function pickHtml(s) {
     </div>`;
 }
 
-function resumableCard(s, pinned = false) {
-  const raw = s.displayName || s.dir?.split('/').pop() || '?';
-  const [, tool, name] = /^\[([^\]]+)\]\s*(.+)$/.exec(raw) || [, '', raw]; // as on a running card
-  const facts = [tool, s.model?.replace(/^[a-z]+$/, w => w[0].toUpperCase() + w.slice(1)), s.model && s.effort && effortLabel(s.effort), s.model && s.variant && `Variant: ${s.variant}`]
-    .filter(Boolean).map(x => `<span class="chip">${esc(x)}</span>`).join('') + gitBadge({ branch: s.branch });
-  return `
-    <div class="session resumable${pinned ? ' pinned' : ''}">
-      <div class="session-head">
-        <div class="session-headline">
-          <span class="session-title"${holdCopy(s.sid)}>${esc(name)}</span>
-          <button class="action ghost" type="button" data-rename="${esc(s.sid)}" title="Rename session" aria-label="Rename session">${ICONS.pencil}</button>
-        </div>
-        <span class="time">${fmtTs(s.ts)}</span>
-      </div>
-      ${facts ? `<div class="session-meta">${facts}</div>` : ''}
-      ${s.matchLine ? `<div class="match-line">↳ "${esc(s.matchLine)}"</div>`
-        : s.summary ? `<details class="peek summary" data-summary="${esc(s.sid)}"><summary class="peek-text">${esc(s.summary)}</summary></details>` : `<div class="prompts">↳ ${esc(s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available')}</div>`}
-      ${pickHtml(s)}
-      <div class="actions">
-        <button class="action" type="button" data-resume="${esc(s.sid)}">${ICONS.refresh}<span>Resume</span></button>
-        <button class="action pin" type="button" data-pin="${esc(s.sid)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin'}">${ICONS.pin}<span>${pinned ? 'Unpin' : 'Pin'}</span></button>
-        ${s.sid === armedDelete
-          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1">Delete forever?</button>`
-          : s.sid === armedPurge
-          ? `<button class="action danger" type="button" data-purge="${esc(s.sid)}" data-arm="1" aria-label="Sure? Tap again to hide">Sure?</button>`
-          : `<button class="action ghost" type="button" data-purge="${esc(s.sid)}" aria-label="Purge from list" data-forever title="Tap to hide, hold to delete forever">${ICONS.trash}</button>`}
-      </div>
-    </div>`;
-}
-
-function renderResumable() {
-  const focused = document.activeElement?.closest('details[data-summary]')?.dataset.summary;
-  const focusedPin = document.activeElement?.closest('[data-pin]')?.dataset.pin;
-  const expanded = new Set([...$('#pinned').querySelectorAll('details[open]'), ...$('#resumable').querySelectorAll('details[open]')].map(el => el.dataset.summary));
-  const shownPinned = searching ? lastPinned.filter(s => s.matched) : lastPinned;
-  for (const [id, sessions, pinned] of [['#pinned', shownPinned, true], ['#resumable', lastRes, false]]) {
-    const container = $(id);
-    // Pinned conversations are returned in full; only ordinary history has pages.
-    const more = !pinned && sessions.length >= resLimit ? '<button class="action more" type="button" data-more>Show more…</button>' : '';
-    container.innerHTML = (sessions.map(s => resumableCard(s, pinned)).join('') || `<div class="empty">${searching ? 'No matches' : `No ${pinned ? 'pinned' : 'resumable'} sessions`}</div>`) + more;
-    for (const el of container.querySelectorAll('details[data-summary]')) {
-      el.open = expanded.has(el.dataset.summary);
-      if (el.dataset.summary === focused) el.querySelector('summary').focus({ preventScroll: true });
-    }
-  }
-  if (focusedPin) document.querySelector(`[data-pin="${CSS.escape(focusedPin)}"]`)?.focus({ preventScroll: true });
-}
-
 // Setting the query starts a fresh search from the first page; the answer repaints the lists.
 function setQuery(value) {
   value = value.trim();
   if (value === query) return;
-  query = value; resLimit = 20;
+  answered();
+  query = value; findLimit = 20;
   poll();
+}
+let finding = null; // ends the wait of "Show more" of a search
+function answered(err) { finding?.(err); finding = null; }
+// Gives the error when there was one, and then the next poll asks for no more than before.
+// It does not wait for its own poll: another can take the place of that one, and then answers for it.
+async function findMore(most) {
+  if (finding) return; // on its way
+  const before = findLimit;
+  findLimit = most;
+  const err = await new Promise(done => { finding = done; poll(); });
+  if (err) findLimit = before;
+  return err;
 }
 
 function render(d) {
   lastStats = d.stats;
-  searching = Boolean(d.query);
-  // While searching, Running and Pinned show their matches; the complete lists stay in lastRunning and lastPinned.
-  const matches = list => searching ? list.filter(s => s.matched) : list;
-  const running = matches(d.running);
-  $('#nrun').textContent = running.length;
-  $('#npin').textContent = matches(d.pinned || []).length;
-  $('#nres').textContent = d.resumable.length + (searching && d.resumable.length >= resLimit ? '+' : '');
-  $('#res-scope').hidden = !searching;
-  // An agent too old to know q answers with the usual lists.
-  $('#search-note').hidden = !query || searching;
-  $('#search-note').textContent = "This agent can't search yet. Update it to search.";
-
-  const st = d.stats;
-  const hardwareTiles = [
-    ...(Number.isFinite(st.cpuPct) ? [{ label: 'CPU', value: `${st.cpuPct}<span class="unit">%</span>`, pct: st.cpuPct }] : []),
-    { label: 'RAM', value: `${fmtKb(st.ramUsedKb)}<span class="unit"> / ${fmtKb(st.ramTotalKb)}</span>`, pct: st.ramTotalKb ? Math.round(st.ramUsedKb / st.ramTotalKb * 100) : null },
-    ...st.disks.map(x => ({ label: `Disk ${esc(x.mount)}`, value: `${fmtKb(x.freeKb)}<span class="unit"> free</span>`, pct: x.totalKb ? Math.round((x.totalKb - x.freeKb) / x.totalKb * 100) : null })),
-    ...(Number.isFinite(st.battery?.pct) && st.battery.pct >= 0 && st.battery.pct <= 100 && typeof st.battery.plugged === 'boolean' ? [{
-      label: 'Battery', value: `${st.battery.pct}<span class="unit">%</span>`,
-      pct: st.battery.pct,
-      level: st.battery.plugged ? 0 : 100 - st.battery.pct, // only a draining battery warns
-      sub: st.battery.plugged ? 'Plugged in' : 'Unplugged',
-    }] : []),
-  ];
-  // Absent for API-key users and until the first background refresh lands.
-  const usageTiles = [
-    ...(st.claudeUsage || []).map(u => ({ ...u, short: `Claude ${u.short}`, long: `Claude: ${u.long}` })),
-    ...(st.codexUsage || []),
-  ].map(u => ({
-    label: esc(u.short),
-    value: `${u.pct}<span class="unit">% used</span>`,
-    pct: u.pct,
-    sub: u.resetsAt ? `Resets ${fmtReset(u.resetsAt)}` : null,
-    title: u.long,
-  }));
-  $('#stats').innerHTML = [hardwareTiles, usageTiles].filter(row => row.length)
-    .map(row => `<div class="stats-row">${row.map(statTile).join('')}</div>`).join('');
-
-  paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
-  $('#running').innerHTML = running.map(r => runningCard(r, remoteControl)).join('') || `<div class="empty">${searching ? 'No matches' : 'No running sessions. Choose a folder above and press Launch.'}</div>`;
-  markChatCards();
-  const runningSids = new Set(d.running.map(s => s.sid).filter(Boolean));
-  // Remove stale cards even when an unrelated open picker defers the full render.
-  for (const button of document.querySelectorAll('#pinned [data-resume], #resumable [data-resume]')) {
-    if (!runningSids.has(button.dataset.resume)) continue;
-    const card = button.closest('.session'), container = card.parentElement;
-    card.remove();
-    if (!container.querySelector('.session')) container.innerHTML = `<div class="empty">${searching ? 'No matches' : `No ${container.id === 'pinned' ? 'pinned' : 'resumable'} sessions`}</div>`;
-  }
-  lastRes = d.resumable;
+  cdashPanel.stats(d.stats);
   lastRunning = d.running;
-  retitleOverlays();
+  for (const s of d.running) delete picks[s.sid]; // resumed with them, or elsewhere without
   listed = true;
-  lastPinned = d.pinned || [];
-  // Same rule for the pickers: re-rendering would snap an open menu shut.
-  if (!document.activeElement?.closest('.pick-dd') && !$('.pick-dd .cb-menu:not([hidden])')) renderResumable();
+  paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
+  // An agent too old to know q answers with the usual lists: `asked`, but without `query`.
+  cdashHome.update(query ? { ...d, asked: query, limit: findLimit } : d);
 
-  // Search results are a subset of history: folder suggestions come from the usual lists only.
-  if (!searching) {
-    const dirs = [...new Set([...lastPinned, ...lastRes].map(s => s.dir).filter(Boolean))];
+  // Folder suggestions: the projects. An older agent has none, and its search results are only a part of the history.
+  if (!d.query) {
+    const dirs = [...new Set((d.projects || [...(d.pinned || []), ...d.resumable]).map(s => s.dir).filter(Boolean))];
     $('#dirs').innerHTML = dirs.map(x => `<option value="${esc(x)}">`).join('');
   }
 }
 
-document.body.addEventListener('click', async e => {
-  const t = e.target.closest('[data-term]');
-  if (t) { openTerm(t.dataset.term, t.dataset.title); return; }
-  const b = e.target.closest('[data-browser]');
-  if (b) { openBrowser(b.dataset.browser, b.dataset.title); return; }
-  const ch = e.target.closest('[data-chat]');
-  if (ch) { openChat(ch.dataset.chat, ch.dataset.title); return; }
-  const el = e.target.closest('[data-kill],[data-resume],[data-purge],[data-more],[data-pin],[data-rename]');
-  if (!el) return;
-  try {
-    if (el.dataset.more !== undefined) { resLimit += 20; poll(); }
-    else if (el.dataset.kill) {
-      if (armedKill === el.dataset.kill) {
-        armedKill = null; buzz(20);
-        dismiss(el.closest('.session'));
-        await api('/api/kill', { name: el.dataset.kill }); poll();
-      } else {
-        armedKill = el.dataset.kill; el.dataset.arm = '1'; el.textContent = 'Sure?'; buzz();
-        setTimeout(() => { if (armedKill === el.dataset.kill) armedKill = null; delete el.dataset.arm; el.innerHTML = ICONS.x; }, 3000);
-      }
-    } else if (el.dataset.resume) {
-      // Says so at once, and keeps saying it until the poll has moved the session to Running.
-      const label = el.querySelector('span');
-      el.disabled = true; el.ariaBusy = 'true'; label.textContent = 'Resuming…';
-      const selection = resumePayload([...lastPinned, ...lastRes].find(s => s.sid === el.dataset.resume) || { sid: el.dataset.resume });
-      try { await api('/api/resume', selection); delete picks[el.dataset.resume]; await poll(); }
-      finally { el.disabled = false; el.ariaBusy = null; label.textContent = 'Resume'; } // a repainted list has dropped `el`
-    } else if (el.dataset.rename) {
-      openRename(el.dataset.rename);
-    } else if (el.dataset.purge) {
-      if (foreverHeld) return; // the press that just armed the delete ends in a click: not the confirming tap
-      const sid = el.dataset.purge, forever = armedDelete === sid;
-      // A hide outlives restarts (#104), so a tap first asks "Sure?", like Kill.
-      if (!forever && armedPurge !== sid) {
-        armedPurge = sid; renderResumable(); buzz();
-        setTimeout(() => { if (armedPurge === sid) { armedPurge = null; renderResumable(); } }, 3000);
-        return;
-      }
-      armedDelete = armedPurge = null; buzz(20);
-      dismiss(el.closest('.session'));
-      if (lastPinned.some(s => s.sid === sid)) await api('/api/pin', { sid, pinned: false });
-      await api(forever ? '/api/delete' : '/api/purge', { sid }); poll();
-    } else if (el.dataset.pin) {
-      if (el.dataset.busy) return;
-      // Flips at once; the poll then moves the card between Pinned and Resumable.
-      const pinned = el.getAttribute('aria-pressed') !== 'true';
-      el.setAttribute('aria-pressed', pinned); el.title = el.lastElementChild.textContent = pinned ? 'Unpin' : 'Pin';
-      el.dataset.busy = '1';
-      try { await api('/api/pin', { sid: el.dataset.pin, pinned }); poll(); }
-      finally { delete el.dataset.busy; }
-    }
-  } catch (err) { toast(err.message); poll(); } // re-arm even when the action failed
-});
-
-// Resume-card dropdowns: the launcher's look and keys, but delegated, because
-// render() replaces the cards every poll and per-card listeners would pile up.
+// Dropdowns of past sessions: the launcher's look and keys, but delegated, because
+// a repaint replaces the rows and listeners of their own would pile up.
 const ddMenu = dd => dd.querySelector('.cb-menu');
 const ddTrigger = dd => dd.querySelector('.cb-trigger');
 function ddClose(dd) {
   ddMenu(dd).hidden = true; ddTrigger(dd).setAttribute('aria-expanded', 'false');
   ddMenu(dd).querySelectorAll('.active').forEach(li => li.classList.remove('active'));
 }
+// A click that ends a dropdown takes its focus too: while it has that, the list waits with updates.
+function ddEnd(dd) { ddClose(dd); ddTrigger(dd).blur(); }
 function ddActive(dd, li) {
   ddMenu(dd).querySelectorAll('.active').forEach(o => o.classList.remove('active'));
   if (li) { li.classList.add('active'); li.scrollIntoView({ block: 'nearest' }); }
 }
 function ddOpen(dd) {
-  const session = lastRes.find(item => item.sid === dd.dataset.sid);
+  const session = picking.get(dd.dataset.sid);
   if (dd.dataset.pick === 'model' && session?.modelId?.startsWith('opencode:') && session.dir) {
     const g = gen;
     refreshModels(g, session.dir).then(() => {
@@ -744,6 +511,7 @@ function ddOpen(dd) {
   }
   closeOtherMenus(ddMenu(dd));
   ddMenu(dd).hidden = false; ddTrigger(dd).setAttribute('aria-expanded', 'true');
+  ddMenu(dd).scrollIntoView({ block: 'nearest' });
   ddActive(dd, ddMenu(dd).querySelector('li.on'));
 }
 function ddPick(dd, li, refocus) {
@@ -751,17 +519,18 @@ function ddPick(dd, li, refocus) {
   const selected = picks[sid] ||= {};
   if (pick === 'model' && selected.model !== li.dataset.value) delete selected.variant;
   selected[pick] = li.dataset.value;
-  renderResumable();
+  (refocus ? ddClose : ddEnd)(dd);
+  cdashHome.update();
   // Keyboard users keep their place; a mouse click lets the list refresh again.
   if (refocus) document.querySelector(`.pick-dd[data-sid="${CSS.escape(sid)}"][data-pick="${pick}"] .cb-trigger`)?.focus();
 }
 document.addEventListener('click', e => {
   const dd = e.target.closest('.pick-dd');
-  document.querySelectorAll('.pick-dd .cb-menu:not([hidden])').forEach(m => { if (m.parentElement !== dd) ddClose(m.parentElement); });
+  document.querySelectorAll('.pick-dd .cb-menu:not([hidden])').forEach(m => { if (m.parentElement !== dd) ddEnd(m.parentElement); });
   if (!dd) return;
   const li = e.target.closest('li[data-value]');
   if (li) ddPick(dd, li, false);
-  else if (e.target.closest('.cb-trigger')) ddMenu(dd).hidden ? ddOpen(dd) : ddClose(dd);
+  else if (e.target.closest('.cb-trigger')) ddMenu(dd).hidden ? ddOpen(dd) : ddEnd(dd);
 });
 document.addEventListener('keydown', e => {
   const dd = e.target.closest?.('.pick-dd');
@@ -785,35 +554,44 @@ document.addEventListener('keydown', e => {
    or Effort closes it, and it closes them. A row that opens a dialog closes
    it; a switch row leaves it open, so its new state shows. */
 const more = $('#more'), moreMenu = $('#more-menu');
-const closeMore = () => { moreMenu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
+function closeMore() {
+  if (moreMenu.hidden) return;
+  moreMenu.hidden = true;
+  more.setAttribute('aria-expanded', 'false');
+  setTimeout(() => cdashHome.tidy()); // later: the row may open a dialog, with a step on top of this one
+}
 more.onclick = () => {
-  if (!moreMenu.hidden) closeMore();
-  else { closeOtherMenus(moreMenu); moreMenu.hidden = false; more.setAttribute('aria-expanded', 'true'); }
+  if (!moreMenu.hidden) return closeMore();
+  closeOtherMenus(moreMenu);
+  moreMenu.hidden = false;
+  more.setAttribute('aria-expanded', 'true');
+  if (!history.state?.menu) history.pushState({ ...history.state, menu: true }, ''); // Back closes it, and nothing under it
 };
 // Focus goes back to ⋯ first, so the dialog's showModal() records it as where to return (the row is hidden by then).
-for (const sel of ['#server-switch', '#agent-update', '#remote-toggle']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
+for (const sel of ['#server-switch', '#agent-update', '#remote-toggle', '#logs-open']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
 document.addEventListener('click', e => {
   // composedPath, not target: a row's own handler can replace the icon that was clicked (Theme does), which detaches e.target before this runs.
   const path = e.composedPath();
   if (!moreMenu.hidden && !path.includes(more) && !path.includes(moreMenu)) closeMore();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) { closeMore(); more.focus(); } });
+const leaveMore = () => { if (!moreMenu.hidden) { closeMore(); more.focus(); } };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') leaveMore(); });
+addEventListener('popstate', () => { if (!history.state?.menu) leaveMore(); });
 
-// The search box waits for a pause in typing; the clear button does not wait.
-const searchBox = $('#search'), searchClear = $('#search-clear');
+// The search box waits for a pause in typing; closing it (home/home.js) does not wait.
+const searchBox = $('#search');
 let searchTimer = null;
-searchClear.innerHTML = ICONS.x;
+$('#find-open').innerHTML = ICONS.search;
+$('#search-clear').innerHTML = ICONS.x;
 searchBox.addEventListener('input', () => {
-  searchClear.hidden = !searchBox.value;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => setQuery(searchBox.value), 300);
 });
-searchClear.addEventListener('click', () => {
+function endSearch() {
   clearTimeout(searchTimer);
-  searchBox.value = ''; searchClear.hidden = true;
+  searchBox.value = '';
   setQuery('');
-  searchBox.focus();
-});
+}
 
 /* ---------- Terminal: the session's real TUI over a WebSocket ----------
    The agent runs `tmux attach` in a PTY and pipes it here. tmux owns the
@@ -893,7 +671,7 @@ async function termConnect() {
     // A refused upgrade says nothing but 1006, and polling pauses under an overlay: ask over fetch, which 401s into a reload.
     if (!opened) api('/api/hostinfo').catch(() => {});
     t.ws = null;
-    if (e.code === 4000) return termStatus('Session ended', false);
+    if (e.code === 4000) { t.ended = true; paintBars(); return termStatus('This session has ended.', false); }
     if (e.code === 4001) return termStatus('Disconnected', true);
     termStatus(e.reason || (opened ? 'Disconnected' : 'Couldn’t connect'), true);
     // The agent's own refusal, which has a reason, is tried again only when the page is next shown.
@@ -910,6 +688,7 @@ function setCtrl(on) {
 
 function openTerm(name, title) {
   if (term || browserView) return;
+  const opener = document.activeElement;
   $('#term-title').textContent = title;
   $('#term').hidden = false;
   const xterm = new Terminal({
@@ -944,9 +723,10 @@ function openTerm(name, title) {
   for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'], ['spellcheck', 'false']])
     xterm.textarea.setAttribute(k, v);
   fit.fit();
-  term = { name, xterm, fit, ro: null, ws: null, ctrl: false, retry: false };
+  term = { name, opener, xterm, fit, ro: null, ws: null, ctrl: false, retry: false };
   setCtrl(false); // the key bar is shared DOM: clear a highlight left by the last session
   xterm.onData(d => {
+    if (!term) return;  // it is sliding away
     if (term.ctrl) { d = cdashKeys.applyCtrl(d); setCtrl(false); }
     termSend(d);
   });
@@ -956,10 +736,11 @@ function openTerm(name, title) {
   // Rotation and the keyboard opening both resize the container.
   term.ro = new ResizeObserver(() => fit.fit());
   term.ro.observe($('#term-screen'));
-  history.pushState({ term: name }, ''); // Android back closes the overlay
+  history.pushState({ ...history.state, term: name }, ''); // Android back closes the overlay
   term.unwatch = cdashChat.watchFocus(on => {
     if (term?.ws?.readyState === WebSocket.OPEN) term.ws.send(JSON.stringify({ t: 'focus', on }));
   });
+  paintBars();
   termConnect();
   xterm.focus();
 }
@@ -972,13 +753,19 @@ function closeTerm() {
   t.ro.disconnect();
   t.ws?.close();
   // The screen leaves with its last picture: the terminal goes after it is taken.
-  leave(() => { t.xterm.dispose(); if (!term) $('#term').hidden = true; });
+  leave(() => {
+    t.xterm.dispose();
+    if (term) return; // opened again before the last picture was taken
+    $('#term').hidden = true;
+    cdashHome.termClosed(t.opener);
+  });
   poll(); // the poll paused while the overlay was open
 }
 
+$('#term-more').onclick = () => { if (term) cdashHome.menu($('#term-more'), term.name); };
 $('#term-close').innerHTML = ICONS.x;
 $('#term-close').addEventListener('click', () => history.back()); // popstate closes it
-addEventListener('popstate', closeTerm);
+addEventListener('popstate', () => { if (!history.state?.term) closeTerm(); }); // not when only something on top of it has closed
 $('#term-reconnect').addEventListener('click', () => { if (term && !term.ws) termConnect(); });
 // Act on pointerdown and cancel it, so a tap neither moves focus nor closes
 // the phone keyboard; mousedown is cancelled too for browsers that still
@@ -1324,7 +1111,7 @@ async function browserConnect() {
 }
 
 function openBrowser(name, title) {
-  if (browserView || term) return; // one overlay at a time; each covers the cards
+  if (browserView || term) return; // one overlay at a time; each covers the page
   browserView = {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
@@ -1334,7 +1121,7 @@ function openBrowser(name, title) {
   browserDrag(browserView, false);
   $('#browser-title').textContent = `Browser · ${title}`;
   $('#browser').hidden = false;
-  history.pushState({ browser: name }, ''); // Android back closes the overlay
+  history.pushState({ ...history.state, browser: name }, ''); // Android back closes the overlay
   browserConnect();
 }
 
@@ -1499,7 +1286,7 @@ $('#browser-close').innerHTML = ICONS.x;
 $('#browser-back').innerHTML = ICONS.back;
 $('#browser-reload').innerHTML = ICONS.refresh;
 $('#browser-close').addEventListener('click', () => history.back()); // popstate closes it
-addEventListener('popstate', closeBrowser);
+addEventListener('popstate', () => { if (!history.state?.browser) closeBrowser(); });
 $('#browser-back').addEventListener('click', () => browserSend({ nav: 'back' }, false));
 $('#browser-reload').addEventListener('click', () => browserSend({ nav: 'reload' }, false));
 $('#browser-reconnect').addEventListener('click', () => { if (browserView && !browserView.ws) browserConnect(); });
@@ -1530,77 +1317,51 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- Chat: the session's conversation, through the agent only ----------
-   Full screen on narrow windows (polling pauses, as under Terminal); beside the
-   dashboard's narrow column on wide ones (polling continues). */
-const wide = matchMedia('(min-width: 900px)');
-// Wide chat starts under the header (style.css), whose height varies.
-new ResizeObserver(() => document.body.style.setProperty('--topbar-h', $('.topbar').offsetHeight + 'px'))
-  .observe($('.topbar'), { box: 'border-box' }); // the header's padding changes when chat opens
-let chatFull = false;
-let chatOpenName = null; // the session whose chat overlay is open; its running card is highlighted
+   Full screen on a phone, beside the main screen from 720 px on (home/home.css).
+   Polling goes on under both. */
+let chatOpenName = null; // the session whose chat overlay is open; its row is highlighted
 
-// render() repaints the grid on every poll, so the highlight rides along there;
-// opening and closing apply it immediately, as polling pauses full-screen.
-// A rename lands on the next poll; overlays already open take the new headline too.
-function retitleOverlays() {
-  const title = name => { const r = lastRunning.find(r => r.name === name); return r && (r.displayName || r.dir.split('/').pop()); };
-  const chat = chatOpenName && title(chatOpenName);
-  if (chat) cdashChat.retitle(chat);
-  const t = term && title(term.name);
-  if (t) $('#term-title').textContent = t;
-  const b = browserView && title(browserView.name);
-  if (b) $('#browser-title').textContent = `Browser · ${b}`;
+const headline = name => cdashHome.about(name)?.row.title;
+// The bars of what is open say what the newest list says. Called by home/home.js after every update and every change made here.
+function paintBars() {
+  if (chatOpenName) { const at = cdashHome.about(chatOpenName); cdashChat.row(at?.row ?? null, at ?? {}); }
+  if (!term) return;
+  const r = cdashHome.about(term.name)?.row;
+  if (r) $('#term-title').textContent = headline(term.name);
+  $('#term-more').hidden = r?.opens !== 'term' || !!term.ended;  // one with a chat has its menu there
 }
 
-function markChatCards() {
-  for (const b of document.querySelectorAll('#running [data-chat]'))
-    b.closest('.session')?.classList?.toggle('chat-active', b.dataset.chat === chatOpenName);
-}
-
-function openChat(name, title) {
+// Called by home/home.js, which keeps the history and the layout.
+function openChat(name) {
   chatOpenName = name;
-  const already = cdashChat.isOpen();
   cdashChat.open({
-    name, title, wsUrl, toast,
-    rcLink: remoteControl && lastRunning.find(r => r.name === name)?.rcLink || null,
-    openTerm: (n, t) => openTerm(n, t),
+    name, wsUrl, toast, showSheet,
+    openTerm: () => openTerm(name, headline(name) || name),
+    openBrowser: () => openBrowser(name, cdashHome.about(name)?.project),
+    menu: (button, more) => cdashHome.menu(button, name, more),
+    end: () => cdashHome.end(name),
     store,
     copy: text => copyText(text, 'Text'),
     api,
     limits: () => ({ claude: lastStats?.claudeUsage || [], codex: lastStats?.codexUsage || [] }),
   });
-  document.body.classList.add('chat-open');
-  chatFull = !wide.matches;
-  // Switching cards replaces the entry, so back always leaves chat in one step.
-  history[already ? 'replaceState' : 'pushState']({ chat: name }, '');
+  paintBars();
   // Opening the chat answers the notification: clear it, ignoring failures.
   if (pageMode !== 'web') { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
   else if ('serviceWorker' in navigator) navigator.serviceWorker.ready
     .then(r => r.getNotifications({ tag: name })).then(ns => ns.forEach(n => n.close())).catch(() => {});
-  markChatCards();
 }
 
 function closeChat() {
   if (!cdashChat.isOpen()) return;
-  chatFull = false;
   chatOpenName = null;
   leave(() => {
     if (chatOpenName) return; // another session's chat replaced this one meanwhile
     cdashChat.close();
-    document.body.classList.remove('chat-open');
-    markChatCards();
+    cdashHome.chatClosed();
   });
-  poll(); // the poll paused while a full-screen chat was open
+  poll(); // an older agent does not tell of what the chat changed
 }
-
-$('#chat-close').innerHTML = ICONS.x;
-$('#chat-close').addEventListener('click', () => history.back()); // popstate closes it
-addEventListener('popstate', () => { if (!history.state?.chat) closeChat(); });
-wide.addEventListener('change', () => {
-  if (!cdashChat.isOpen()) return;
-  chatFull = !wide.matches;
-  if (!chatFull) poll();
-});
 
 /* Remote access: the dialog lives in remote.js and talks through api(). In the app a computer's page reaches it through the Servers button. */
 cdashRemote.api = api;
@@ -1655,10 +1416,6 @@ function notifyBlocked({ tauri, secure, push, permission }) {
   if (permission === 'denied') return 'notifications are blocked for this site';
   return '';
 }
-function chatFromQuery(search) {
-  const q = new URLSearchParams(search), s = q.get('chat');
-  return s ? { s, p: q.get('title') || s } : null;
-}
 function b64urlBytes(s) {
   return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 }
@@ -1676,14 +1433,14 @@ async function syncPush(pm, key, post) {
 }
 // A tap before the first session list is held; after it, the list says whether the session still runs.
 let pendingOpen = null;
-function noteOpen(s, p) {
-  if (!listed) { pendingOpen = [s, p]; return; }
-  if (lastRunning.some(r => r.name === s && r.chat)) openChat(s, lastRunning.find(r => r.name === s)?.displayName || p || s);
-  else toast('That session has ended');
+function noteOpen(s) {
+  if (!listed) { pendingOpen = s; return; }
+  if (lastRunning.some(r => r.name === s && r.chat)) cdashHome.go({ chat: s });
+  else toast('This session has ended.');
 }
 function flushOpen() {
-  const o = pendingOpen;
-  if (o && listed) { pendingOpen = null; noteOpen(...o); }
+  const s = pendingOpen;
+  if (s && listed) { pendingOpen = null; noteOpen(s); }
 }
 /* notify wiring */
 window.cdashOpenChat = noteOpen;
@@ -1707,7 +1464,7 @@ window.cdashOpenChat = noteOpen;
       btn.addEventListener('click', () => set(btn.getAttribute('aria-checked') !== 'true').catch(e => toast(String(e?.message ?? e))));
       // The app keeps the switch for every server's page; until it has one, this page's own from before.
       invoke('notify_get').then(on => { if (on ?? store.get(KEY) === '1') { paint(true); set(true).catch(() => {}); } }).catch(() => {});
-      try { invoke('notify_take_open').then(o => { if (o) noteOpen(o.s, o.p); }).catch(() => {}); } catch {}
+      try { invoke('notify_take_open').then(o => { if (o) noteOpen(o.s); }).catch(() => {}); } catch {}
     } else {
       const toggle = async () => {
         const pm = (await reg()).pushManager, sub = await pm.getSubscription();
@@ -1723,62 +1480,129 @@ window.cdashOpenChat = noteOpen;
       };
       btn.addEventListener('click', () => toggle().catch(e => toast(String(e?.message ?? e))));
       reg().then(async r => paint(await syncPush(r.pushManager, (await api('/api/push/key')).key, post))).catch(() => {});
-      navigator.serviceWorker.addEventListener('message', e => { if (e.data?.t === 'open-chat') noteOpen(e.data.s, e.data.p); });
+      navigator.serviceWorker.addEventListener('message', e => { if (e.data?.t === 'open-chat') noteOpen(e.data.s); });
     }
   }
-  const tapped = chatFromQuery(location.search);
-  if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped.s, tapped.p); }
+  const tapped = new URLSearchParams(location.search).get('chat');
+  if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
+
+/* ---------- Dialogs that a tap beside them closes ---------- */
+function closeBeside(dlg) {
+  let down; // where the press began: text selected past the edge of a field also ends in a click out there
+  dlg.addEventListener('pointerdown', e => { down = e.target; });
+  dlg.addEventListener('click', e => {
+    if (e.target === dlg && down === dlg && e.detail < 2) dlg.close(); // nor the second click of the two that opened it
+  });
+}
+
+/* Dialogs with a step in the history: Back closes them, as it does the Terminal, and not what is under them. Returns what opens the dialog. */
+const dialogs = { settings: $('#chat-settings'), viewer: $('#chat-viewer') }; // by the key of their step
+function stepped(dlg, key) {
+  dialogs[key] = dlg;
+  dlg.addEventListener('close', () => cdashHome.tidy()); // not history.back(): a menu's timer may just have done that
+  addEventListener('popstate', () => { if (dlg.open && !history.state?.[key]) dlg.close(); });
+  return () => { dlg.showModal(); history.pushState({ ...history.state, [key]: true }, ''); };
+}
+
+$('#logs-open').innerHTML = ICONS.lines;
+for (const id of ['#logs-dialog', '#new', '#picker', '#rename']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
+const showSheet = stepped($('#chat-sheet'), 'sheet'), showLogs = stepped($('#logs-dialog'), 'logs');
+cdashRemote.show = stepped($('#remote'), 'remote');
+$('#logs-open').onclick = () => { showLogs(); poll(); };
+$('#logs-close').innerHTML = ICONS.x;
+$('#logs-close').onclick = () => $('#logs-dialog').close();
+
+/* ---------- New session ---------- */
+const newDlg = $('#new'), showNew = stepped(newDlg, 'new');
+let form = { dir: '' }; // one for each time the dialog opens: the folder it came with, when that was, whether it is being launched, and when a launch closed it
+const typed = () => newDlg.open && $('#dir').value.trim() !== form.dir;
+function paintLaunch() {
+  $('#launch').textContent = form.busy ? 'Launching…' : 'Launch';
+  $('#launch').disabled = form.busy || !$('#dir').value.trim();
+}
+
+function openNew(dir) {
+  if (performance.now() - form.launched < 500) return; // the second tap of two on Launch, see there
+  form = { dir: dir || '', at: performance.now(), busy: false };
+  $('#dir').value = form.dir;
+  $('#launch-error').textContent = '';
+  paintLaunch();
+  refreshModels(gen);
+  closeOtherMenus();
+  // On a touch screen the title has the focus: the field would bring up the keyboard.
+  $('#dir').toggleAttribute('autofocus', !root.classList.contains('touch'));
+  showNew();
+  showEnd();
+}
+// Of a long path the end tells which project it is.
+const showEnd = () => { $('#dir').scrollLeft = $('#dir').scrollWidth; };
 
 let modelDirTimer;
 $('#dir').addEventListener('input', () => {
+  paintLaunch();
   clearTimeout(modelDirTimer);
   modelDirTimer = setTimeout(() => refreshModels(gen), 250);
 });
-
-// Launch: submitting the command bar (button or Enter in the directory field).
+$('#new-fab').innerHTML = ICONS.plus;
+$('#new-cancel').onclick = () => newDlg.close();
+newDlg.addEventListener('close', () => { if (!newDlg.open) $('#dir').value = ''; }); // or each poll would ask for the models of that folder
+// On a phone Launch and the plus lie in the same place, so the second tap of two on one lands on the other. Its detail is 2, except
+// perhaps on iOS: there only the time tells. Enter is meant, however fast: its click has the detail 0.
+$('#launch').addEventListener('click', e => { if (e.detail > 1 || (e.detail && e.timeStamp - form.at < 500)) e.preventDefault(); });
+// Launch closes the dialog and the plus has the focus again: a held Enter would go round and launch each time.
+for (const el of [newDlg, $('#new-fab')]) el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
 $('#launcher').addEventListener('submit', async e => {
   e.preventDefault();
-  const btn = $('#launch');
-  const dir = $('#dir').value.trim();
-  if (!dir) { toast('Enter a project directory first'); $('#dir').focus(); return; }
-  const model = modelDD.value;
+  refreshModels(gen); // Enter can be faster than the pause after typing: the model chosen last, if this folder may have it
+  const dir = $('#dir').value.trim().replace(/(.)\/+$/, '$1'), model = modelDD.value;
   const selection = model.startsWith('opencode:') ? { model, variant: effortDD.value } : { model, effort: effortDD.value };
-  btn.disabled = true; btn.innerHTML = `${ICONS.play}<span>Launching…</span>`;
-  try { await api('/api/launch', { dir, ...selection }); $('#dir').value = ''; poll(); }
-  catch (err) { toast(err.message); poll(); } // re-arm even when the launch failed
-  finally { btn.disabled = false; btn.innerHTML = `${ICONS.play}<span>Launch</span>`; }
+  const mine = form, shown = () => form === mine && newDlg.open;
+  mine.busy = true;
+  $('#launch-error').textContent = '';
+  paintLaunch();
+  try {
+    const { name } = await api('/api/launch', { dir, ...selection });
+    const stay = !shown();
+    if (!stay) mine.launched = performance.now();
+    mine.dir = $('#dir').value.trim(); // launched, so nothing typed is lost now
+    cdashHome.started({ name, dir, stay }); // opening the project closes the dialog, and until then the button stays off
+  } catch (err) {
+    mine.busy = false;
+    paintLaunch();
+    if (!shown()) toast(err.message);
+    else {
+      $('#launch-error').textContent = err.message;
+      if (document.activeElement === document.body) $('#launch').focus(); // switched off, it had lost the focus
+    }
+  }
+  poll(); // also after a refusal: it ends a halt
 });
 
 /* ---------- Rename dialog ----------
    window.prompt is unreliable in the Android webview, hence a <dialog>. */
-// Which name store a rename writes. History rows mark their tool like pickState does.
-function renameTarget(sid) {
-  const live = lastRunning.find(r => r.sid === sid);
-  if (live) return { sid, tool: live.provider || 'claude', dir: live.dir, name: live.displayName || '' };
-  const s = [...lastPinned, ...lastRes].find(r => r.sid === sid) || {};
-  const tool = s.modelId?.startsWith('opencode:') || sid.startsWith('ses_') ? 'opencode'
-    : s.modelId?.startsWith('codex') ? 'codex' : 'claude';
-  return { sid, tool, dir: s.dir || '', name: s.displayName || '' };
-}
-const renameDlg = $('#rename');
-let renaming = null;
-function openRename(sid) {
-  renaming = renameTarget(sid);
+const renameDlg = $('#rename'), showRename = stepped(renameDlg, 'rename');
+let renaming = null; // the session, with its tool: that says which name store a rename writes
+function openRename(session) {
+  renaming = session;
   $('#rename-name').value = renaming.name;
-  renameDlg.showModal();
+  showRename();
 }
 $('#rename-close').innerHTML = ICONS.x;
 $('#rename-close').onclick = $('#rename-cancel').onclick = () => renameDlg.close();
-renameDlg.addEventListener('click', e => { if (e.target === renameDlg) renameDlg.close(); }); // backdrop
 $('#rename-form').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#rename-name').value.trim();
+  if (name && name === renaming.name) return renameDlg.close();
   if (!name || [...name].length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     toast('Name must be 1–120 characters, no control characters'); return;
   }
-  try { await api('/api/rename', { ...renaming, name }); renameDlg.close(); poll(); }
-  catch (err) { toast(err.message); }
+  const mine = renaming;
+  try {
+    await api('/api/rename', { ...mine, name });
+    if (renaming === mine) renameDlg.close();  // or another one was opened meanwhile
+    cdashHome.changed(mine.sid, name);
+  } catch (err) { toast(err.message); }
 });
 
 /* ---------- Folder picker ----------
@@ -1788,7 +1612,7 @@ $('#rename-form').addEventListener('submit', async e => {
 $('#browse').innerHTML = ICONS.folder;
 $('#picker-close').innerHTML = ICONS.x;
 
-const picker = $('#picker');
+const picker = $('#picker'), showPicker = stepped(picker, 'picker');
 const pkList = $('#picker-list');
 const pkCrumbs = $('#picker-crumbs');
 const pkFoot = document.querySelector('.picker-foot');
@@ -1796,25 +1620,36 @@ const pkHiddenInput = $('#picker-hidden');
 let pkTab = 'browse';
 let pkPath = null;      // current browse directory
 let favorites = [];     // cached from /api/places, for the star state
+let pkFrom = 0;         // the side the list of a newly chosen tab comes in from, -1 or 1
+let pkAsked = 0;        // only the answer to the last request is shown
 
-function openPicker() {
+function openPicker(tab) {
   const typed = $('#dir').value.trim();
   pkPath = typed.startsWith('/') ? typed : null; // seed from field, else server default (home)
-  api('/api/places').then(p => { favorites = p.favorites; }).catch(() => {}).finally(() => setTab('browse'));
-  picker.showModal();
+  if (tab === 'browse') api('/api/places').then(p => { favorites = p.favorites; refreshStars(); }).catch(() => {});
+  setTab(tab);
+  showPicker();
+}
+// Held, the plus leads on to the favorite folders. A pick there leaves New session with its models.
+function openFavorites() {
+  $('#new-fab').focus(); // as after its click
+  openNew(cdashHome.where().tab);
+  if (newDlg.open) openPicker('favorites');
 }
 function closePicker() { if (picker.open) picker.close(); }
 
-$('#browse').onclick = openPicker;
+$('#browse').onclick = () => openPicker('browse');
 $('#picker-close').onclick = closePicker;
-picker.addEventListener('click', e => { if (e.target === picker) closePicker(); }); // backdrop
 pkHiddenInput.addEventListener('change', () => { if (pkTab === 'browse') browseTo(pkPath); });
 $('#picker-select').onclick = () => { if (pkPath) selectFolder(pkPath); };
 $('#picker-tabs').addEventListener('click', e => { const t = e.target.dataset.tab; if (t) setTab(t); });
 
 function setTab(tab) {
+  const tabs = [...$('#picker-tabs').children], at = name => tabs.findIndex(b => b.dataset.tab === name);
+  pkFrom = picker.open ? Math.sign(at(tab) - at(pkTab)) : 0;
   pkTab = tab;
-  [...$('#picker-tabs').children].forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  tabs.forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', String(b.dataset.tab === tab)); });
+  $('#picker-tabs').style.setProperty('--at', at(tab));
   const browse = tab === 'browse';
   pkCrumbs.hidden = !browse;
   pkFoot.hidden = !browse;
@@ -1841,36 +1676,47 @@ function placeRow(path, icon) {
     </button>${starBtn(path)}</div>`;
 }
 
+function fillPicker(html) {
+  pkList.innerHTML = html;
+  if (pkFrom && !calm.matches) pkList.animate([{ opacity: 0, translate: `${pkFrom * 32}px` }, { opacity: 1, translate: '0px' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  pkFrom = 0;
+}
+
 async function browseTo(path) {
-  pkList.innerHTML = '<div class="picker-empty">Loading…</div>';
+  const mine = ++pkAsked;
+  pkList.innerHTML = '<div class="picker-empty wait">Loading…</div>';
   try {
     const q = new URLSearchParams();
     if (path) q.set('path', path);
     if (pkHiddenInput.checked) q.set('hidden', '1');
     const d = await api('/api/browse?' + q);
+    if (mine !== pkAsked) return;
     pkPath = d.path;
     $('#picker-current').textContent = d.path;
     renderCrumbs(d.path);
-    pkList.innerHTML = d.entries.length
+    fillPicker(d.entries.length
       ? d.entries.map(e => folderRow(e.name, e.path)).join('') + (d.truncated ? '<div class="picker-empty">…more folders not shown</div>' : '')
-      : '<div class="picker-empty">No subfolders here — use “Use this folder” to pick it.</div>';
+      : '<div class="picker-empty">No subfolders here — use “Use this folder” to pick it.</div>');
   } catch (err) {
+    if (mine !== pkAsked) return;
     if (path) { pkPath = null; return browseTo(null); } // dead-end guard: fall back to home
-    pkList.innerHTML = `<div class="picker-empty">${esc(err.message)}</div>`;
+    fillPicker(`<div class="picker-empty">${esc(err.message)}</div>`);
   }
 }
 
 async function renderPlaces(tab) {
-  pkList.innerHTML = '<div class="picker-empty">Loading…</div>';
+  const mine = ++pkAsked;
+  pkList.innerHTML = '<div class="picker-empty wait">Loading…</div>';
   try {
     const p = await api('/api/places');
     favorites = p.favorites;
+    if (mine !== pkAsked) return refreshStars(); // of the list that is shown instead
     const list = tab === 'recents' ? p.recents : p.favorites;
     const icon = tab === 'recents' ? ICONS.clock : ICONS.starFilled;
-    pkList.innerHTML = list.length
+    fillPicker(list.length
       ? list.map(path => placeRow(path, icon)).join('')
-      : `<div class="picker-empty">No ${tab} yet</div>`;
-  } catch (err) { pkList.innerHTML = `<div class="picker-empty">${esc(err.message)}</div>`; }
+      : `<div class="picker-empty">No ${tab} yet${tab === 'favorites' ? '. The star beside a folder in Browse adds it here.' : ''}</div>`);
+  } catch (err) { if (mine === pkAsked) fillPicker(`<div class="picker-empty">${esc(err.message)}</div>`); }
 }
 
 function renderCrumbs(path) {
@@ -1897,7 +1743,7 @@ async function toggleFav(path) {
     if (pkTab === 'favorites') renderPlaces('favorites'); else refreshStars();
   } catch (err) { toast(err.message); }
 }
-function selectFolder(path) { $('#dir').value = path; closePicker(); $('#dir').focus(); refreshModels(gen, path); }
+function selectFolder(path) { $('#dir').value = path; paintLaunch(); closePicker(); $('#launch').focus(); showEnd(); refreshModels(gen, path); }
 
 pkList.addEventListener('click', e => {
   const fav = e.target.closest('[data-fav]');
@@ -1913,17 +1759,39 @@ let bk = cdashBackoff.initial();
 let timer = null;
 let gen = 0; // stale-tick guard: a superseded tick's result is dropped
 let polled = false; // has any tick actually run to completion?
+let ticking = null; // the newest tick, done or not
+let overtake = () => {}; // ends a refresh's wait: poll()'s own request replaces it
+let live = null; // the agent's word that something changed; an older agent has none
+let gone = false; // the last request failed, or its answer is late
+let updated = 0; // when the last list came
+let late = null;
+const OLD = 90000; // a poll was missed
+// Whether the times in the list stand still. An old list may not look live, also before the page says that it is old.
+const stale = () => gone || Date.now() - updated > OLD;
+// For the styles. Not on #health, where a script error is told too.
+function setGone(on) { gone = on; document.body.classList.toggle('gone', on); }
+
+// The list stays when the agent is gone, so the title line says how old it is.
+function sayGone() {
+  setGone(true);
+  const ago = cdashSessions.ago(updated, Date.now());
+  $('#health').className = 'dot bad';
+  // The title is the label's tooltip where it is cut. "Updated just now" would read as good news.
+  $('#health-label').textContent = $('.health').title = !ago || ago === 'now' ? 'Disconnected' : `Updated ${ago} ago`;
+}
+setInterval(() => { if (gone && !$('#health-label').textContent.startsWith('Error: ')) sayGone(); }, 10000); // not over a script error
 
 function arm(delay = cdashBackoff.delay(bk)) {
   clearTimeout(timer);
-  timer = setTimeout(tick, delay);
+  timer = setTimeout(() => ticking = tick(), delay);
 }
 
 // A request left over from before a sleep may never be answered, and the next poll waits for this one.
 const pollSignal = () => AbortSignal.timeout?.(30000);
 
 async function tick() {
-  if (term || browserView || chatFull) return; // closing a full-screen overlay restarts polling
+  clearTimeout(late);
+  if (term || browserView) return; // closing the overlay restarts polling
   const g = gen;
   // Skip background polls, but never the first one. An Android WebView is
   // hidden until its activity resumes, and `visibilitychange` can fire before
@@ -1931,14 +1799,21 @@ async function tick() {
   // "Connecting…", with no request ever sent.
   if (document.hidden && polled) { arm(); return; }
   let outcome, waitingForLink = false;
+  // A request can hang for its 30 s. Not at once: after a pause an answer in time must not flash it.
+  if (updated) late = setTimeout(sayGone, Math.max(1000, updated + OLD - Date.now()));
   try {
-    const data = await api(`/api/sessions?resumable=${resLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
+    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
-    render(data);
-    flushOpen();
-    $('#health').className = 'dot ok';
-    // The title is the label's tooltip where the phone width hides the label.
+    clearTimeout(late);
+    setGone(false);
+    $('#health').className = 'dot ok'; // before the list, whose marks turn again from here
     $('#health-label').textContent = $('.health').title = 'Connected';
+    render(data);
+    updated = Date.now();
+    answered();
+    if (!data.query) paged = Boolean(data.projects);
+    flushOpen();
+    if (data.projects && !live) listen();
     markConnected();
     refreshModels(g);
     checkAgent();
@@ -1946,19 +1821,21 @@ async function tick() {
     waitingForLink = data.running.some(s => !s.external && !s.rcLink && !s.rcUnavailable);
   } catch (err) {
     if (g !== gen) return;
+    clearTimeout(late);
     // Only transport errors and 401/403 reach here as distinct things;
     // everything non-auth backs off. A halt is cleared only by poll(),
     // which is user-initiated.
+    answered(err);
     outcome = cdashBackoff.outcomeFor(err.status);
-    $('#health').className = 'dot bad';
-    $('#health-label').textContent = $('.health').title = 'Disconnected';
+    sayGone();
     // Only the thin clients have a story the user can act on from here; on
     // every other platform the agent is in-process and already running.
-    if (pageMode === 'bundled') cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
+    // One that answered before may be restarting: only the second failure in a row counts, unless none will follow.
+    if (pageMode === 'bundled' && (!live || bk.i || outcome === 'auth')) cdashServers.dashboardShown().then(on => on && hostPlatform().then(p => { if (SHELL[p]) showSetup(); }));
   }
   // Logs are secondary: their failure must not flip the indicator or
   // advance the ladder once sessions have rendered.
-  if ($('#logbox').open && outcome === 'ok') {
+  if ($('#logs-dialog').open && outcome === 'ok') {
     try { $('#logs').textContent = (await api('/api/logs', undefined, pollSignal())).lines.join('\n'); } catch {}
   }
   if (g !== gen) return;
@@ -1967,16 +1844,37 @@ async function tick() {
   if (!bk.halted) arm(waitingForLink ? 2000 : cdashBackoff.delay(bk));
 }
 
-// Any user-initiated action (launch, kill, resume, purge) calls poll():
+// Any user-initiated action (launch, end, resume, hide) calls poll():
 // reset the ladder and try immediately.
 function poll() {
   clearTimeout(timer);
   gen++;
   bk = cdashBackoff.initial();
-  return tick(); // awaited where a button waits for the repaint
+  overtake();
+  ticking = tick();
 }
-addEventListener('online', poll);
+// A socket that died with the network can look open for minutes, so it is dialled anew.
+addEventListener('online', () => { poll(); live?.stop(); live?.sync(); });
+addEventListener('offline', () => poll()); // an agent on this device answers all the same
 
+// The agent says something changed. Unlike poll(), this drops no answer and ends no halt.
+async function refresh() {
+  const g = gen, overtaken = new Promise(done => { overtake = done; });
+  await Promise.race([ticking, overtaken]); // that answer may be older than the change
+  if (g !== gen || bk.halted) return;
+  clearTimeout(timer);
+  ticking = tick();
+  return Promise.race([ticking, overtaken]);
+}
+
+function listen() {
+  live = cdashLive.start({ url: () => wsUrl('/api/live'), dial, onChange: cdashLive.batch(refresh), visible: () => !document.hidden });
+  live.sync();
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) poll();
+  live?.sync();
+});
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
    These builds carry their own UI, so — unlike the PWA, which the agent itself
@@ -2112,10 +2010,13 @@ function showSetupScript() {
 }
 
 /// `mode` is 'down' (no agent answering) or 'update' (one answers, but not the
-/// one this app carries); `status` is the update dialog's first line.
-async function showSetup(mode = 'down', status = '') {
+/// one this app carries); `status` is the update dialog's first line. Unless
+/// the user `asked`, it never opens over a chat, which shows its own connection
+/// state; preparing it takes a while, so that is checked again at the end.
+async function showSetup(mode = 'down', status = '', asked = false) {
   const dlg = $('#setup');
-  if (dlg.open || (mode === 'down' && setupDismissed)) return;
+  const blocked = () => dlg.open || (chatOpenName && !asked);
+  if (blocked() || (mode === 'down' && setupDismissed)) return;
   dlg.dataset.mode = mode;
   $('#setup-title').textContent = mode === 'update' ? 'Update the agent' : 'Can’t reach the agent';
   $('#setup-status').textContent = status;
@@ -2134,7 +2035,7 @@ async function showSetup(mode = 'down', status = '') {
     $('#setup-script').textContent = String(e?.message ?? e);
   }
   $('#setup-tools').hidden = handoff?.kind !== 'curl'; // these are Termux packages
-  if (!dlg.open) dlg.showModal();
+  if (!blocked()) dlg.showModal();
 }
 
 /* ---------- Is the agent the one this app carries? ----------
@@ -2158,15 +2059,17 @@ async function agentBuilds() {
 let agentChecked = false;
 /// Once per launch, after the first good poll. Anything that stops the check
 /// from finishing is "can't tell", which is not "out of date" — stay quiet.
+/// A dialog held back by a chat comes with the first good poll after it.
 async function checkAgent() {
-  if (agentChecked) return;
+  if (agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
   agentChecked = true;
   try {
     if (!SHELL[await hostPlatform()]) return; // the agent runs in process here
     const { bundled, running } = await agentBuilds();
     if (running !== bundled) {
       $('#more').classList.add('has-update');
-      showSetup('update', `The agent running in ${SHELL[host]} (${shortBuild(running)}) is not the one this app carries (${shortBuild(bundled)}). Paste the command below to replace it.`);
+      await showSetup('update', `The agent running in ${SHELL[host]} (${shortBuild(running)}) is not the one this app carries (${shortBuild(bundled)}). Paste the command below to replace it.`);
+      agentChecked = $('#setup').open;
     }
   } catch {}
 }
@@ -2185,7 +2088,7 @@ $('#agent-update').onclick = async () => {
     $('#more').classList.toggle('has-update', running !== bundled);
     status = `Running ${shortBuild(running)}; this app carries ${shortBuild(bundled)}${running === bundled ? ' — already up to date' : ''}. ${status}`;
   } catch {}
-  showSetup('update', status);
+  showSetup('update', status, true);
 };
 if (pageMode === 'bundled') hostPlatform().then(p => { if (SHELL[p]) $('#agent-update').hidden = false; });
 
@@ -2218,24 +2121,40 @@ $('#setup-copy').onclick = async () => {
   }
 };
 
-// Give the launch button its resting icon + label.
-$('#launch').innerHTML = `${ICONS.play}<span>Launch</span>`;
-
+// Whether that is open which has this key in the history.
+const over = key => ({ term, browser: browserView, menu: !moreMenu.hidden || !$('#popup').hidden, panel: $('#panel.on') })[key] ?? dialogs[key]?.open;
+// What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, a pairing code, a new name, and a folder typed for a new session.
+const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim())
+  || ($('#remote').open && !!$('#remote-body input')?.value.trim()) || (renameDlg.open && $('#rename-name').value.trim() !== renaming.name);
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
-// Press and hold a session's title to copy its ID; a tap on it does nothing.
-// Delegated like the clicks: render() replaces the cards every poll.
-let holdTimer;
+// Press and hold: a session, in the list or as the title of its chat, gives its ID, and the plus the favorite folders.
+let holdTimer, heldLong = false, lifted = () => {}, rolled = -Infinity;
+const HOLDS = '[data-copy], #new-fab';
+// Many browsers let only a tap copy, and a finger makes one when it leaves the glass: a refused copy is tried again then.
+async function copyHeld(text) {
+  const lift = new Promise(done => { lifted = done; });
+  if (await tryCopy(text)) return toast('Session ID copied');
+  await lift;
+  copyText(text);
+}
+for (const type of ['touchend', 'touchcancel']) document.addEventListener(type, () => lifted());
+$('#home').addEventListener('scroll', () => { rolled = performance.now(); }, { passive: true });
 document.body.addEventListener('pointerdown', e => {
   clearTimeout(holdTimer);
-  const t = e.button === 0 && e.target.closest('[data-copy]');
-  if (t) holdTimer = setTimeout(() => copyText(t.dataset.copy), 500);
+  heldLong = false;
+  const t = e.button === 0 && performance.now() - rolled > 150 && e.target.closest(HOLDS); // not the finger that stops a moving list
+  if (t) holdTimer = setTimeout(() => { heldLong = true; if (t.dataset.copy) copyHeld(t.dataset.copy); else openFavorites(); }, 500);
 });
+// A tap there opens something, the end of a hold does not.
+document.body.addEventListener('click', e => { if (heldLong && e.detail) e.stopPropagation(); heldLong = false; }, true);
 // A scroll ends in pointercancel, so scrolling past a title never copies.
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => clearTimeout(holdTimer));
+document.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') lifted(); });
+document.addEventListener('pointerout', e => { if (e.target.closest?.(HOLDS) !== e.relatedTarget?.closest?.(HOLDS)) clearTimeout(holdTimer); }); // the mouse slid off it
 // Touch browsers open a menu or select the word on a long press.
-document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-copy]')) e.preventDefault(); });
+document.body.addEventListener('contextmenu', e => { if (e.target.closest(HOLDS)) e.preventDefault(); });
 
 // Registration lives here, not in an inline script, so it shares one pageMode.
 // Both of sw.js's assumptions (same-origin /api/, http-cache semantics) break
@@ -2261,26 +2180,4 @@ if (pageMode !== 'web') document.body.addEventListener('click', e => {
   }
 });
 
-// Press and hold a Claude card's trash button to arm "Delete forever?"; the next tap on it deletes for good.
-// A plain tap still only hides the card. Delegated like the clicks: render() replaces the cards every poll.
-let foreverTimer;
-document.body.addEventListener('pointerdown', e => {
-  clearTimeout(foreverTimer);
-  const t = e.button === 0 && e.target.closest('[data-forever]');
-  if (!t) return;
-  foreverTimer = setTimeout(() => {
-    foreverHeld = true;
-    const sid = armedDelete = t.dataset.purge;
-    renderResumable();
-    // Like Kill's "Sure?": walking away disarms it.
-    setTimeout(() => { if (armedDelete === sid) { armedDelete = null; renderResumable(); } }, 3000);
-  }, 600);
-});
-// A scroll ends in pointercancel, so scrolling past the button never arms it. The click that ends a
-// press comes right after pointerup, so the flag only needs to outlive that.
-for (const type of ['pointerup', 'pointercancel']) {
-  document.addEventListener(type, () => { clearTimeout(foreverTimer); setTimeout(() => { foreverHeld = false; }); });
-}
-// Touch browsers open a menu on a long press.
-document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-forever]')) e.preventDefault(); });
 })();

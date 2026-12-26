@@ -1,6 +1,6 @@
 use super::ctx::{Ctx, Meta};
 use super::external::{claude_tail, external_sessions, Session};
-use super::lookup::{session_file_for, transcript_for};
+use super::lookup::{conversation_file, custom_title, session_file_for, title_beside, transcript_for};
 use super::past::{past_sessions, Found, Want};
 use super::search::folder;
 use super::state::{judge_bridge, judge_claude, Facts, Status};
@@ -116,7 +116,7 @@ pub(crate) fn transcript_file(ctx: &Ctx, g: &HistoryGroup) -> PathBuf {
 
 /// A manual rename, else the animal name.
 pub(crate) async fn claude_name(ctx: &Ctx, g: &HistoryGroup) -> String {
-    super::lookup::custom_title(&ctx.claude_dir, g.cwd.as_deref().unwrap_or(""), &g.sid)
+    custom_title(&ctx.claude_dir, g.cwd.as_deref().unwrap_or(""), &g.sid)
         .await
         .unwrap_or_else(|| super::names::session_name("Claude", g.cwd.as_deref().unwrap_or("?"), &g.sid))
 }
@@ -161,7 +161,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 provider: Some("terminal".into()), native_terminal: None, browser: false,
                 rc_link: None, rc_unavailable: true,
                 git: git.as_deref().map(parse_git_status), working: false, last_message: None, sid: None,
-                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false, matched: false,
+                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false, matched: false, pinned: false,
                 status: Status { since: launched, ..Default::default() },
             }));
             continue;
@@ -187,7 +187,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 provider: Some("opencode".into()), native_terminal: Some(s.native_terminal), browser: false,
                 rc_link: super::opencode::link(ctx, &p.name).await, rc_unavailable: s.rc_unavailable,
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0, last_message: s.last_message, sid: s.sid,
-                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(), matched: false,
+                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(), matched: false, pinned: false,
                 status,
             }));
             continue;
@@ -216,7 +216,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0,
                 last_message: s.last_message, sid: s.sid,
                 cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms,
-                external: false, chat: s.native_terminal && s.chat_sock.is_some(), matched: false,
+                external: false, chat: s.native_terminal && s.chat_sock.is_some(), matched: false, pinned: false,
                 status,
             }));
             continue;
@@ -235,40 +235,29 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
             ctx.meta_set(&p.name, Meta { rc_link: rc_link.clone(), ..meta.clone() });
         }
 
-        // Prefer the pane's own session id; only guess from mtime when the
+        // The pane's own session id, also while it has no transcript; only guess from mtime when the
         // session file has no id yet — several panes can share one cwd.
-        let mut tr: Option<(PathBuf, f64)> = None;
-        if let Some(sid) = sess.as_ref().and_then(|s| s.session_id.clone()) {
-            let cwd = sess
-                .as_ref()
-                .and_then(|s| s.cwd.clone())
-                .unwrap_or_else(|| p.path.clone());
-            let file = ctx
-                .claude_dir
-                .join("projects")
-                .join(project_dir_name(&cwd))
-                .join(format!("{sid}.jsonl"));
-            if let Ok(md) = tokio::fs::metadata(&file).await {
-                tr = Some((file, super::cache::mtime_ms(&md)));
-            }
-        }
-        if tr.is_none() {
-            tr = transcript_for(&ctx.claude_dir, &p.path, p.created).await;
-        }
+        let own = sess.as_ref().and_then(|s| s.session_id.clone());
+        let cwd = sess.as_ref().and_then(|s| s.cwd.as_deref()).unwrap_or(&p.path);
+        let tr = match &own {
+            Some(sid) => conversation_file(ctx, sid, &[cwd, &p.path]).await,
+            None => transcript_for(&ctx.claude_dir, &p.path, p.created).await,
+        };
+        let guessed = own.is_none();
+        let sid = own.or_else(|| tr.as_ref()?.0.file_stem().map(|s| s.to_string_lossy().into_owned()));
 
         let status = sess.as_ref().and_then(|s| s.status.as_deref());
         let written = tr.as_ref().map(|(file, mtime)| (file.as_path(), *mtime));
         let working = super::external::claude_working(status, written, &rows, p.pid, now).await;
         let hub = hubs.get(&p.name).cloned();
         let busy = hub.as_ref().map_or_else(|| sess.as_ref().map_or(working, |s| s.busy(working)), |h| h.busy);
-        let (mut last_message, mut sid, mut last_ts, mut turn) = (None, None, None, Turn::default());
+        let (mut last_message, mut last_ts, mut turn) = (None, None, Turn::default());
         if let Some((file, _)) = &tr {
-            sid = file.file_stem().map(|s| s.to_string_lossy().into_owned());
             if let Some((txt, parsed)) = claude_tail(file, busy).await {
                 last_message = parsed.last_assistant_text;
                 last_ts = parsed.last_ts_ms;
-                // Until the session writes its own transcript, `tr` is another session's.
-                if hub.is_none() && sess.as_ref().is_some_and(|s| s.session_id == sid) {
+                // A guess may be another session's.
+                if hub.is_none() && !guessed {
                     turn = of_transcript(&txt);
                 }
             }
@@ -285,16 +274,14 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         let git_out =
             Arc::clone(&ctx.git).status_for(Arc::clone(&ctx.runner), &p.path, now as u64);
 
-        let name_sid = sess.as_ref().and_then(|s| s.session_id.as_deref()).or(sid.as_deref());
-        let name_cwd = sess.as_ref().and_then(|s| s.cwd.as_deref()).unwrap_or(&p.path);
-        let display_name = match name_sid {
+        let display_name = match &sid {
             Some(sid) => {
-                let name = super::lookup::custom_title(&ctx.claude_dir, name_cwd, sid)
-                    .await
-                    .unwrap_or_else(|| super::names::session_name("Claude", name_cwd, sid));
-                // Until the session writes its own transcript, `tr` is an mtime guess: another session's.
-                let source = tr.as_ref().map(|(file, _)| file.as_path()).filter(|f| f.file_stem().is_some_and(|stem| stem == sid));
-                Some(super::summaries::SummaryCache::titled(ctx, name, source).await)
+                let title = match &tr {
+                    Some((file, _)) => title_beside(file).await,
+                    None => custom_title(&ctx.claude_dir, cwd, sid).await,
+                };
+                let name = title.unwrap_or_else(|| super::names::session_name("Claude", cwd, sid));
+                Some(super::summaries::SummaryCache::titled(ctx, name, tr.as_ref().map(|(file, _)| file.as_path())).await)
             }
             None => None,
         };
@@ -335,6 +322,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
             external: false,
             chat: true,
             matched: false,
+            pinned: false,
             status,
         }));
     }
@@ -370,9 +358,13 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         }
     }
 
-    let running_sids = running.iter().filter_map(|r| r.sid.clone()).collect();
+    let running_sids: HashSet<_> = running.iter().filter_map(|r| r.sid.clone()).collect();
+    ctx.elsewhere.lock().unwrap_or_else(|e| e.into_inner()).retain(|sid, _| running_sids.contains(sid));
     *ctx.running_sids.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), running_sids));
-    let Found { pinned, resumable, refs } = past_sessions(ctx, &Want { limit, query, dir: None, before: None }).await;
+    let Found { pinned, resumable, refs, pins } = past_sessions(ctx, &Want { limit, query, dir: None, before: None, page: false }).await;
+    for row in &mut running {
+        row.pinned = row.sid.as_ref().is_some_and(|sid| pins.contains(sid));
+    }
     let projects = super::projects::projects(ctx, refs, &running);
 
     let machine = {
@@ -511,6 +503,57 @@ pub(crate) mod tests {
         assert_eq!(r["running"], serde_json::json!([]));
         assert_eq!(r["pinned"][0]["sid"], "aaa");
         assert_eq!(r["resumable"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_running_session_can_be_pinned_and_stays_so_when_it_ends() {
+        use crate::collect::{past::page, pins::set_pin};
+        const SID: &str = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        let d = tempdir("pin-running");
+        std::fs::write(d.join("history.jsonl"), seed(&d, SID, "/proj", 300, 1)).unwrap();
+        std::fs::write(d.join("sessions/4242.json"), format!(r#"{{"sessionId":"{SID}","cwd":"/proj"}}"#)).unwrap();
+        let ctx = quiet(d.clone(), "cdash-a|4242|1785050000||/proj");
+        let list = || async { serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap() };
+        let none = serde_json::json!([]);
+        assert!(list().await["running"][0].get("pinned").is_none());
+        set_pin(&ctx, SID, true).await.unwrap();
+        let r = list().await;
+        assert_eq!((&r["running"][0]["pinned"], &r["pinned"]), (&serde_json::json!(true), &none));
+
+        fake_tmux(&d, "");
+        let r = list().await;
+        assert_eq!((&r["running"], &r["pinned"][0]["sid"], &r["projects"][0]["dir"]), (&none, &SID.into(), &"/proj".into()));
+        for dir in [None, Some("/proj")] {
+            let p = page(&ctx, dir, None).await;
+            assert_eq!((p.pinned.len(), p.sessions.len()), (1, 0), "{dir:?}, with one reply");
+        }
+
+        set_pin(&ctx, SID, false).await.unwrap();
+        let mut changes = ctx.changes.subscribe();
+        let r = list().await;
+        assert_eq!((&r["pinned"], &r["resumable"]), (&none, &none));
+        let p = page(&ctx, None, None).await;
+        assert!(p.pinned.is_empty() && p.sessions.is_empty());
+        tokio::time::timeout(Duration::from_secs(30), changes.changed()).await.expect("its folder is checked").unwrap();
+        assert_eq!(list().await["projects"], none);
+    }
+
+    #[tokio::test]
+    async fn codex_and_opencode_rows_say_they_are_pinned_and_a_terminal_has_no_such_field() {
+        let d = tempdir("pin-tools");
+        std::fs::write(d.join("history.jsonl"), "").unwrap();
+        for (tool, name, pid, sid) in [("codex", "cdash-c", 4242, "codex-1"), ("opencode", "cdash-o", 4343, "ses_1")] {
+            let root = d.join(format!("cdash-{tool}"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(format!("{name}.json")), serde_json::json!({"sid": sid, "dir": "/proj", "pid": pid}).to_string()).unwrap();
+        }
+        let ctx = quiet(d.clone(), "cdash-c|4242|1785050000||/proj\ncdash-o|4343|1785050000||/proj\ncdash-t|4444|1785050000|terminal|/proj");
+        for (pins, want) in [("[]", [None, None, None]), (r#"["codex-1","ses_1"]"#, [Some(true), Some(true), None])] {
+            std::fs::write(d.join("cdash-pins.json"), pins).unwrap();
+            let r = serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap();
+            let pinned = |name: &str| r["running"].as_array().unwrap().iter().find(|s| s["name"] == name).unwrap().get("pinned").and_then(|p| p.as_bool());
+            assert_eq!(["cdash-c", "cdash-o", "cdash-t"].map(pinned), want);
+        }
     }
 
     #[tokio::test]
@@ -860,6 +903,109 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_in_a_conversation_that_is_only_a_guess_needs_nobody() {
+        let d = tempdir("state-guess");
+        card(&d, r#","status":"idle""#, "Merge it?").await;
+        std::fs::write(d.join("sessions/4242.json"), r#"{"cwd":"/proj","status":"idle"}"#).unwrap(); // it reports no id
+        let path = fake_tmux(&d, "cdash-b|4242|1785050000||/proj");
+        let r = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((&r["sid"], &r["state"]), (&"s-9".into(), &"seen".into()));
+    }
+
+    #[tokio::test]
+    async fn a_new_session_shows_no_message_and_no_work_of_its_neighbour() {
+        let d = tempdir("row-neighbour");
+        card(&d, "", "Merge it?").await; // the neighbour, s-9, which wrote just now
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"new","cwd":"/proj"}"#).unwrap(); // an older Claude: no status
+        let path = fake_tmux(&d, "cdash-b|4242|1785050000||/proj");
+        let r = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((&r["sid"], &r["lastMessage"], &r["working"]), (&"new".into(), &serde_json::Value::Null, &false.into()));
+        assert_eq!((r["state"].as_str(), r["since"].as_f64()), (Some("seen"), Some(1_785_050_000_000.0)));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_moved_to_another_folder_keeps_its_own_last_message() {
+        let d = tempdir("row-moved");
+        card(&d, "", "Mine.").await; // s-9 in /proj
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"s-9","cwd":"/moved"}"#).unwrap();
+        let newer = d.join("projects/-proj/newer.jsonl");
+        std::fs::write(&newer, TURN.replace("SAID", "Not mine.")).unwrap();
+        crate::collect::cache::tests::filetime_set(&newer, std::time::SystemTime::now() + Duration::from_secs(60));
+        let path = fake_tmux(&d, "cdash-a|4242|1785050000||/proj");
+        let r = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((&r["sid"], &r["lastMessage"]), (&"s-9".into(), &"Mine.".into()));
+    }
+
+    /// Session s-9 now works in /moved, and so does its pane; what it said is still under /proj.
+    fn moved(d: &Path, tmux: &str) -> Arc<Ctx> {
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"s-9","cwd":"/moved","status":"idle"}"#).unwrap();
+        ctx_with_path(d.to_path_buf(), crate::chat::tmux_io::tests::install_stub(d, "tmux", tmux))
+    }
+    const MOVED: &str = "#!/bin/sh\ncase \"$1\" in\nlist-panes) echo 'cdash-a|4242|1785050000||/moved';;\ndisplay-message) echo '4242|';;\nesac\nexit 0\n";
+
+    #[tokio::test]
+    async fn a_session_that_moved_still_needs_its_user_with_and_without_a_hub() {
+        let d = tempdir("row-moved-asks");
+        card(&d, "", "Done. Merge it?").await;
+        std::fs::create_dir_all(d.join("projects/-proj/s-9")).unwrap();
+        std::fs::write(d.join("projects/-proj/s-9/custom-title.json"), r#"{"customTitle":"Release"}"#).unwrap();
+        let ctx = moved(&d, MOVED);
+        let row = || async {
+            let r = serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+            ["state", "need", "needText", "lastMessage", "displayName"].map(|k| r[k].as_str().unwrap_or("none").to_owned())
+        };
+        let want = ["needs", "reply", "Merge it?", "Done. Merge it?", "Release"];
+        assert_eq!(row().await, want);
+        let hub = crate::chat::hub_for(&ctx, "cdash-a").await.unwrap();
+        eventually("the hub read the history", || hub.now().is_some()).await;
+        assert_eq!(row().await, want, "with a hub");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_nobody_has_yet_is_not_looked_for_with_every_list() {
+        use std::time::Instant;
+        let d = tempdir("row-no-file");
+        card(&d, "", "Mine.").await;
+        let projects = d.join("projects");
+        std::fs::rename(projects.join("-proj"), d.join("aside")).unwrap();
+        let ctx = moved(&d, MOVED);
+        let said = || async { collect_sessions(&ctx, RESUMABLE_MAX, None).await.running.remove(0).last_message };
+        let looked = |at: Instant| ctx.elsewhere.lock().unwrap().get_mut("s-9").unwrap().0 = at;
+        assert_eq!(said().await, None);
+        looked(Instant::now() + Duration::from_secs(3600)); // so no slow machine makes it due
+        std::fs::rename(d.join("aside"), projects.join("-before")).unwrap();
+        assert_eq!(said().await, None, "looked for already");
+        std::fs::rename(projects.join("-before"), projects.join("-moved")).unwrap();
+        assert_eq!(said().await.as_deref(), Some("Mine."), "where it is expected it is found at once");
+        std::fs::rename(projects.join("-moved"), projects.join("-before")).unwrap();
+        looked(Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
+        assert_eq!(said().await.as_deref(), Some("Mine."), "looked for again");
+        fake_tmux(&d, "");
+        collect_sessions(&ctx, RESUMABLE_MAX, None).await;
+        assert!(ctx.elsewhere.lock().unwrap().is_empty(), "nothing is kept of a session that ended");
+    }
+
+    #[tokio::test]
+    async fn a_new_session_neither_shows_nor_changes_its_neighbours_pin() {
+        use crate::collect::{past::page, pins::{read_pins, set_pin}};
+        const PAST: &str = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
+        const NEW: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+        let d = tempdir("pin-neighbour");
+        std::fs::write(d.join("history.jsonl"), seed(&d, PAST, "/proj", 300, 3)).unwrap();
+        std::fs::write(d.join("sessions/4242.json"), format!(r#"{{"sessionId":"{NEW}","cwd":"/proj"}}"#)).unwrap();
+        let ctx = quiet(d, "cdash-b|4242|1785050000||/proj");
+        set_pin(&ctx, PAST, true).await.unwrap();
+        let r = serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap();
+        assert!(r["running"][0].get("pinned").is_none());
+        assert_eq!(r["pinned"][0]["sid"], PAST);
+        for dir in [None, Some("/proj")] {
+            assert_eq!(page(&ctx, dir, None).await.pinned.iter().map(|s| s.sid.as_str()).collect::<Vec<_>>(), [PAST], "{dir:?}");
+        }
+        set_pin(&ctx, r["running"][0]["sid"].as_str().unwrap(), false).await.unwrap();
+        assert!(read_pins(&ctx).await.unwrap().contains(PAST));
+    }
+
+    #[tokio::test]
     async fn codex_and_opencode_without_a_hub_work_finish_and_ask() {
         for tool in ["codex", "opencode"] {
             let d = tempdir(&format!("state-{tool}"));
@@ -1198,7 +1344,7 @@ pub(crate) mod tests {
             name: "x".into(), dir: "/x".into(), pid: 1, uptime_sec: 0,
             model: None, effort: None, variant: None, provider: None, native_terminal: None, browser: false, rc_link: None, rc_unavailable: false, git: None, working: false,
             last_message: None, sid: None, cpu: None, rss_kb: 0,
-            cpu_sample_age_ms: 0, external: false, chat: false, matched: false, status: Default::default(),
+            cpu_sample_age_ms: 0, external: false, chat: false, matched: false, pinned: false, status: Default::default(),
         };
         let j = serde_json::to_string(&s).unwrap();
         assert!(!j.contains("external"));
@@ -1250,6 +1396,16 @@ pub(crate) mod tests {
         assert_eq!(r["resumable"][0]["sid"], "s000");
         assert_eq!(r["resumable"][0]["matched"], true);
         assert_eq!(r["resumable"][0]["matchLine"], "make the codec fall back to H.264");
+    }
+
+    #[tokio::test]
+    async fn a_search_finds_what_lies_behind_many_short_sessions() {
+        let d = tempdir("search-short");
+        let mut hist = String::new();
+        for i in 0..70 { hist.push_str(&seed(&d, &format!("short{i}"), "/p", 1000 + i, 1)); }
+        for i in 0..30 { hist.push_str(&seed(&d, &format!("long{i}"), "/p", i, 3)); }
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        assert_eq!(found(&ctx_for(d), Some("thing")).await["resumable"].as_array().unwrap().len(), 20, "a full page: there is more");
     }
 
     #[tokio::test]

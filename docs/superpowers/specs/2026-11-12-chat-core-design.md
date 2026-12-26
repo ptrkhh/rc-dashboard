@@ -378,7 +378,8 @@ credentials crossing into tool environments.
 - Session state the chat needs (working, waiting for an answer, ended,
   conversation changed) and the list of held messages are pushed on the same
   connection, so every device sees the same queue and any of them can use
-  Send now, Edit or Remove.
+  Send now, Edit or Remove. A held message is listed with the client ID (`cid`)
+  it was sent with, so its sender knows it also when the reply was lost.
 - The agent logs chat open, close and send events without message text,
   matching how the Terminal logs open and close but not typed input.
 
@@ -387,7 +388,10 @@ credentials crossing into tool environments.
 - A send is confirmed when the session's own record shows the prompt.
 - **Claude Code sends are never retried automatically.** A paste cannot be
   made idempotent, so a blind retry risks a duplicate prompt. An unconfirmed
-  message is shown as such, with a manual "send again".
+  message is shown as such, with a manual "send again". The reply to a send goes
+  only to the connection it came by. If that is lost, the client shows the
+  message as unconfirmed when neither an event nor the state has shown it 10 s
+  after the next `hello`; a later event with its `cid` still makes it sent.
 - OpenCode and Codex sends can be retried safely where their APIs take a
   client message ID (`submitPrompt` in `opencode-remote.mjs`,
   `clientUserMessageId` for Codex).

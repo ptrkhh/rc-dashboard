@@ -20,6 +20,7 @@
 </script>
 <link rel="preload" href="vendor/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="home/home.css">
 <link rel="stylesheet" href="vendor/xterm.css">
 <link id="favicon-png" rel="icon" href="icon-32.png" sizes="32x32" type="image/png">
 <link id="favicon" rel="icon" href="icon.svg" type="image/svg+xml">
@@ -30,20 +31,33 @@
 <body>
 <div class="app">
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <img class="brand-light" src="icon-light.svg" width="34" height="34" alt="">
-        <img class="brand-dark" src="icon.svg" width="34" height="34" alt="">
-      </span>
-      <span class="brand-text">
-        <span class="brand-name">RC Dashboard</span>
-        <span class="brand-sub">One remote for Claude Code, Codex and OpenCode</span>
-      </span>
+    <h1 id="title">
+      <img class="brand-light" src="icon-light.svg" width="28" height="28" alt="">
+      <img class="brand-dark" src="icon.svg" width="28" height="28" alt="">
+      <span>RC Dashboard</span>
+      <button id="server" type="button" aria-expanded="false" aria-controls="panel" hidden><span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    </h1>
+    <!-- After the name, so that Tab goes from it into the panel (home/panel.js). -->
+    <div id="panel">
+      <div id="panel-veil"></div>
+      <div class="p-fold">
+        <div class="p-in">
+          <nav id="panel-servers" aria-label="Servers" hidden><h2>Servers</h2><div></div></nav>
+          <div id="panel-usage"></div>
+        </div>
+        <button class="p-grab" type="button" aria-label="Close"></button>
+      </div>
+    </div>
+    <div class="tabs-wrap"><div id="tabs" role="tablist" aria-label="Projects"></div><div id="edges"></div></div>
+    <div id="find" role="search" hidden>
+      <input type="search" id="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off">
+      <button id="search-clear" class="icon-btn" type="button" aria-label="Close search" title="Close search"></button>
     </div>
     <div class="topbar-actions">
       <span class="health"><span id="health" class="dot"></span><span id="health-label">Connecting…</span></span>
-      <!-- A failed open shows this in place of .health while the header stays up: polls behind the error keep updating .health (style.css). -->
-      <span class="health-fail" title="Disconnected"><span class="dot bad"></span><span id="health-fail-label">Disconnected</span></span>
+      <!-- A failed open shows this in place of .health while the header stays up: polls behind the error keep updating .health (home.css). -->
+      <span class="health-fail" title="Disconnected"><span class="dot bad"></span><span>Disconnected</span></span>
+      <button id="find-open" class="icon-btn" type="button" aria-label="Search" title="Search"></button>
       <button id="more" class="icon-btn" type="button" aria-label="More" aria-expanded="false" aria-controls="more-menu"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
       <div id="more-menu" class="cb-menu more-menu" hidden>
         <label class="more-row"><button id="server-switch" class="icon-btn" type="button" aria-label="Servers" title="Servers" hidden></button>Servers</label>
@@ -53,11 +67,12 @@
         <label class="more-row"><button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>Remote access</label>
         <label class="more-row"><button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>Notifications</label>
         <label class="more-row"><button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>Theme</label>
+        <label class="more-row"><button id="logs-open" class="icon-btn" type="button" aria-label="Logs"></button>Logs</label>
       </div>
     </div>
   </header>
 
-  <!-- Sits in the flow when open non-modally, so the tab strip above stays usable and the dashboard below hides (style.css). -->
+  <!-- Sits in the flow when open non-modally, so the tab strip above stays usable and the dashboard below hides (home.css). -->
   <dialog id="servers" class="dialog" aria-label="Servers">
     <div class="dialog-body">
       <div class="dialog-head">
@@ -68,40 +83,42 @@
     </div>
   </dialog>
 
-  <form class="command-bar" id="launcher">
-    <div class="cb-dir-wrap">
-      <input id="dir" class="cb-dir" list="dirs" placeholder="/path/to/project" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Project directory">
-      <button id="browse" class="cb-browse" type="button" aria-label="Browse folders"></button>
-    </div>
-    <datalist id="dirs"></datalist>
-    <div class="cb-select" id="model"></div>
-    <div class="cb-select" id="effort"></div>
-    <button id="launch" class="btn btn-primary btn-lg cb-launch" type="submit"></button>
-  </form>
-
-  <div id="stats" class="stats-strip"></div>
-
-  <main class="content">
-    <div class="search">
-      <input type="search" id="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off">
-      <button id="search-clear" class="icon-btn" type="button" aria-label="Clear search" hidden></button>
-    </div>
-    <p id="search-note" role="status" hidden></p>
-    <section class="section">
-      <div class="section-head"><h2>Running</h2><span id="nrun" class="count">0</span></div>
-      <div id="running" class="grid"></div>
-    </section>
-    <section class="section">
-      <div class="section-head"><h2>Pinned</h2><span id="npin" class="count">0</span></div>
-      <div id="pinned" class="grid"></div>
-    </section>
-    <section class="section">
-      <div class="section-head"><h2>Resumable</h2><span id="nres" class="count">0</span><span id="res-scope" class="count" hidden>in all history</span></div>
-      <div id="resumable" class="grid"></div>
-    </section>
-    <details id="logbox" class="logs"><summary>Dashboard logs</summary><pre id="logs"></pre></details>
-  </main>
+  <main id="home"></main>
+  <button id="new-fab" type="button" aria-label="New session" title="New session. Hold for your favorite folders."></button>
 </div>
+
+<dialog id="new" class="dialog" aria-labelledby="new-title">
+  <form id="launcher" class="dialog-body">
+    <h2 id="new-title" tabindex="-1">New session</h2>
+    <div>
+      <label for="dir">Folder</label>
+      <div class="cb-dir-wrap">
+        <input id="dir" class="cb-dir" list="dirs" placeholder="/path/to/project" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button id="browse" class="cb-browse" type="button" aria-label="Browse folders"></button>
+      </div>
+      <datalist id="dirs"></datalist>
+    </div>
+    <div class="new-picks">
+      <div class="cb-select" id="model"></div>
+      <div class="cb-select" id="effort"></div>
+    </div>
+    <p id="launch-error" role="alert"></p>
+    <div class="new-foot">
+      <button id="new-cancel" class="btn" type="button">Cancel</button>
+      <button id="launch" class="btn btn-primary" type="submit">Launch</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="logs-dialog" class="dialog" aria-label="Logs">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 class="dialog-title">Logs</h2>
+      <button id="logs-close" class="icon-btn" type="button" aria-label="Close"></button>
+    </div>
+    <pre id="logs" tabindex="0"></pre>
+  </div>
+</dialog>
 
 <dialog id="picker" class="dialog" aria-label="Choose project folder">
   <div class="dialog-body">
@@ -110,7 +127,7 @@
       <button id="picker-close" class="icon-btn" type="button" aria-label="Close"></button>
     </div>
     <div class="picker-tabs" id="picker-tabs" role="tablist">
-      <button type="button" data-tab="browse" class="on" role="tab">Browse</button>
+      <button type="button" data-tab="browse" class="on" role="tab" aria-selected="true">Browse</button>
       <button type="button" data-tab="recents" role="tab">Recents</button>
       <button type="button" data-tab="favorites" role="tab">Favorites</button>
     </div>
@@ -157,7 +174,7 @@
       <button id="setup-close" class="icon-btn" type="button" aria-label="Close"></button>
     </div>
     <div class="setup-body">
-      <p class="setup-lede when-down">cdash-agent isn’t answering on <code id="setup-addr">the agent's port</code>.</p>
+      <p class="setup-lede when-down">cdash-agent isn’t answering on <code id="setup-addr">the agent’s port</code>.</p>
       <p id="setup-status" class="setup-lede when-update"></p>
       <ul class="setup-cases when-down">
         <li><b>First time here?</b> Paste the command below into <span class="shell-name">your shell</span>.</li>
@@ -188,6 +205,7 @@
     <span id="term-title" class="term-title"></span>
     <span id="term-status" class="term-status" role="status" aria-live="polite"></span>
     <button id="term-reconnect" class="btn btn-sm term-reconnect" type="button" hidden>Reconnect</button>
+    <button id="term-more" class="icon-btn" type="button" aria-label="More" title="More" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
     <button id="term-close" class="icon-btn" type="button" aria-label="Close terminal"></button>
   </div>
   <div id="term-screen" class="term-screen"></div>
@@ -233,31 +251,37 @@
 </div>
 <div id="chat" class="chat" hidden>
   <div class="chat-bar">
-    <button id="chat-close" class="icon-btn" type="button" aria-label="Close chat"></button>
+    <!-- An arrow over the main screen, with how many others wait; an × beside it. Only CSS knows which. -->
+    <button id="chat-close" class="icon-btn" type="button" title="Close chat"><span class="chat-back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span class="sr-only">Back</span> <span id="chat-others" class="h-count" role="img" hidden></span></span><span class="chat-x"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg><span class="sr-only">Close chat</span></span></button>
     <div class="chat-heading">
       <span id="chat-title" class="chat-title"></span>
-      <span class="chat-sub"><span id="chat-state" class="chat-state" role="status" aria-live="polite"></span><button id="chat-chip" class="chat-chip" type="button" title="Session settings" hidden></button></span>
+      <span class="chat-sub"><span class="chat-where"><span id="chat-project" class="chat-project"></span><span id="chat-state" class="chat-state"></span></span><button id="chat-chip" class="chat-chip" type="button" title="Session settings" hidden></button></span>
     </div>
-    <button id="chat-running" class="chat-bar-btn chat-running" type="button" hidden></button>
-    <button id="chat-changes" class="chat-bar-btn" type="button" aria-label="Changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M12 9v6M9 12h6M9 18h6"/></svg><span class="chat-bar-label">Changes</span></button>
-    <button id="chat-term" class="chat-bar-btn" type="button" aria-label="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg><span class="chat-bar-label">Terminal</span></button>
-    <a id="chat-rc" class="chat-bar-btn" target="_blank" rel="noopener noreferrer" aria-label="Open in Claude" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg><span class="chat-bar-label">Open in Claude</span></a>
+    <button id="chat-running" class="chat-bar-btn" type="button" hidden></button>
+    <button id="chat-changes" class="chat-bar-btn" type="button" aria-label="Changes" title="Changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM9 12h6M12 9v6M9 17.5h6"/></svg><span class="chat-bar-label">Changes</span></button>
+    <button id="chat-browser" class="chat-bar-btn" type="button" aria-label="Browser" title="Browser" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9.5h17M3.5 14.5h17M12 3c-5 5.5-5 12.5 0 18M12 3c5 5.5 5 12.5 0 18"/></svg><span class="chat-bar-label">Browser</span></button>
+    <button id="chat-term" class="chat-bar-btn" type="button" aria-label="Terminal" title="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8"/></svg><span class="chat-bar-label">Terminal</span></button>
+    <button id="chat-more" class="icon-btn" type="button" aria-label="More" title="More" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
   </div>
+  <div id="chat-said" class="sr-only" role="status"></div>
   <div id="chat-banner" class="chat-banner" role="status" hidden></div>
   <div id="chat-todo" class="chat-todo" hidden></div>
   <div id="chat-log" class="chat-log" aria-live="polite"></div>
   <button id="chat-jump" class="btn btn-sm chat-jump" type="button" hidden>Jump to latest</button>
-  <div id="chat-cards" class="chat-cards"></div>
+  <div id="chat-cards" class="chat-cards" tabindex="-1" role="group" aria-label="Needs your answer"></div>
+  <div id="chat-wait" class="chat-cards" hidden><div class="chat-card chat-wait"><p id="chat-wait-text" class="chat-card-text"></p><button class="btn btn-you" type="button" data-open-term>Open Terminal</button></div></div>
   <div id="chat-held" class="chat-held"></div>
-  <div id="chat-menu" class="chat-menu" role="listbox" hidden></div>
-  <div id="chat-atts" class="chat-atts" hidden></div>
-  <div id="chat-hint" class="chat-hint" role="status" hidden></div>
-  <form id="chat-form" class="chat-form">
-    <button id="chat-attach" class="btn btn-quiet btn-icon btn-lg chat-attach" type="button" aria-label="Attach files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-    <input id="chat-file" type="file" multiple hidden>
-    <textarea id="chat-input" aria-controls="chat-menu" aria-expanded="false" rows="1" placeholder="Message…" aria-label="Message"></textarea>
-    <button id="chat-go" class="btn btn-primary btn-lg chat-go" type="submit">Send</button>
-  </form>
+  <div id="chat-foot">
+    <div id="chat-menu" class="chat-menu" role="listbox" hidden></div>
+    <div id="chat-atts" class="chat-atts" hidden></div>
+    <div id="chat-hint" class="chat-hint" role="status" hidden></div>
+    <form id="chat-form" class="chat-form">
+      <button id="chat-attach" class="btn btn-quiet btn-icon btn-lg chat-attach" type="button" aria-label="Attach files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+      <input id="chat-file" type="file" multiple hidden>
+      <textarea id="chat-input" aria-controls="chat-menu" aria-expanded="false" rows="1" placeholder="Message…" aria-label="Message"></textarea>
+      <button id="chat-go" class="btn btn-primary btn-lg chat-go" type="submit">Send</button>
+    </form>
+  </div>
 </div>
 <dialog id="chat-settings" class="dialog" aria-label="Session settings">
   <div class="dialog-body">
@@ -304,6 +328,9 @@
 <dialog id="chat-viewer" class="chat-viewer" aria-label="Image"><img id="chat-viewer-img" alt=""></dialog>
 
 <div id="toast" role="status" aria-live="polite" popover="manual"></div>
+<div id="popup-veil" hidden></div>
+<div id="say" class="sr-only" role="status"></div>
+<div id="popup" role="menu" tabindex="-1" hidden></div>
 <!-- Before app.js, deliberately: an error thrown while app.js is still loading
      leaves a dead shell reading "Connecting…", and a phone has no console to
      ask. Registered here, the header reports it instead. -->
@@ -324,7 +351,7 @@
       var label = document.getElementById('health-label');
       if (dot) dot.className = 'dot bad';
       if (label) {
-        label.textContent = 'Error: ' + first + (seen > 1 ? ' (+' + (seen - 1) + ' more)' : '');
+        label.textContent = label.parentNode.title = 'Error: ' + first + (seen > 1 ? ' (+' + (seen - 1) + ' more)' : '');
       }
     });
   })();
@@ -342,6 +369,12 @@
 <script src="chat/sheets.js"></script>
 <script src="chat/attach.js"></script>
 <script src="chat/view.js"></script>
+<script src="home/sessions.js"></script>
+<script src="home/html.js"></script>
+<script src="home/live.js"></script>
+<script src="home/popup.js"></script>
+<script src="home/panel.js"></script>
+<script src="home/home.js"></script>
 <script src="remote.js"></script>
 <script src="servers.js"></script>
 <script src="app.js"></script>

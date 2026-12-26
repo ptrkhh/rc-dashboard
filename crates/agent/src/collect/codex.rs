@@ -346,12 +346,7 @@ pub async fn launch(
     write_atomic(&state, &serde_json::to_string(&initial).unwrap(), ".tmp")
         .await
         .map_err(|e| Refused::Failed(e.to_string()))?;
-    super::spawn::trust_dir(
-        &super::spawn::claude_json_path(&ctx.claude_dir),
-        &control.to_string_lossy(),
-    )
-    .await
-    .map_err(|e| Refused::Failed(format!("Codex runner trust write: {e}")))?;
+    super::spawn::trust(ctx, &control.to_string_lossy()).await;
     let agent = std::env::current_exe().map_err(|e| Refused::Failed(format!("agent executable: {e}")))?;
     let agent_env = format!("CDASH_CODEX_AGENT={}", agent.display());
     let media_env = format!("CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display());
@@ -755,6 +750,16 @@ mod tests {
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         assert!(args.contains("CDASH_CODEX_AGENT="));
         assert!(args.contains(&format!("-e CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display())));
+    }
+
+    #[tokio::test]
+    async fn a_claude_configuration_that_cannot_be_read_stops_no_codex_session() {
+        let (dir, ctx) = codex_ctx("trust-broken");
+        std::fs::create_dir_all(&ctx.claude_dir).unwrap();
+        std::fs::write(ctx.claude_dir.join(".claude.json"), "{,}").unwrap();
+        resume(&ctx, SID, None, None).await.unwrap();
+        assert!(std::fs::read_to_string(dir.join("tmux-args")).unwrap().contains("new-session"));
+        assert_eq!(std::fs::read_to_string(ctx.claude_dir.join(".claude.json")).unwrap(), "{,}");
     }
 
     #[tokio::test]

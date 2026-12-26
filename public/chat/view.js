@@ -6,6 +6,11 @@
   const $ = s => document.querySelector(s);
   const RETRY = [1000, 2000, 5000, 10000];
   const NEAR = 80; // px from the bottom that still counts as following
+  const CONFIRM = 10000; // ms after which the agent itself says that a message is not confirmed
+  // The answers that only the socket that asked gets.
+  const REPLY = { send: 'ack', answer: 'answered', set: 'set', menu: 'menu', rewind: 'rewound', rewind_undo: 'rewound', aside: 'aside', upload: 'uploaded' };
+  const owed = (kind, f) => kind + ' ' + (f.cid ?? f.ref ?? f.id ?? '');
+  const TWICE = 600; // ms in which the second tap of two may come down on what took the place of the first
   let c = null;    // the open chat
   let wired = false;
 
@@ -19,8 +24,32 @@
   const stopOffered = (mode, text, u) => mode === 'stop' && !text && u.items.every(i => i.error);
   const pending = s => s.mine.some(m => m.seq == null && (m.status === 'sending' || m.status === 'sent'));
 
-  // The headline without its "[Claude] " tool tag, as the card shows it: the bar is narrow on a phone.
-  const bare = t => String(t).replace(/^\[[^\]]+\]\s*/, '');
+  const busy = s => s.working || s.waiting || s.asks.length > 0 || pending(s);
+  const replied = s => cdashChatStore.rows(s).some(r => r.kind === 'text');
+  // It waits, and no card says for what: only its Terminal can answer.
+  const inTerminal = (s, now) => cdashChatStore.needsTerminal(s, now - (s.waitSince || 0));
+
+  // Where the session stands, the first that fits. `row` is the session in the last list; an older agent gives it no `state`.
+  function statusText(s, row, now) {
+    const { state, need, since, background } = row || {}, ago = g.cdashSessions.ago(since, now);
+    const past = comma => !ago ? '' : ago === 'now' ? ' just now' : comma + ' ' + ago + ' ago';
+    const say = (text, kind = '') => ({ text, kind });
+    if (s.ended) return say('Ended');
+    if (s.asks.length) return say('Needs your answer', 'you');
+    if (inTerminal(s, now)) return say('Waiting in Terminal', 'you');
+    if (s.working) return say(state === 'working' && ago && ago !== 'now' ? 'Working, ' + ago : 'Working', 'work');
+    if (need === 'reply') return say('Asked you' + past(','), 'you');
+    if (need === 'error') return say('Stopped with an error' + past(','), 'you');
+    if ((state === 'finished' || state === 'seen') && replied(s)) return say('Finished' + past('') + (background ? ', still running in background' : ''));
+    return say('');
+  }
+
+  // The paragraph that asks: the last one with the agent's `text`, or else with a question mark. Only the plain text of both counts.
+  const plain = t => t.replace(/[`*_~]/g, '').replace(/\s+/g, ' ').trim();
+  function asking(paragraphs, text) {
+    const want = plain(text || ''), has = part => paragraphs.filter(p => plain(p.textContent).includes(part)).pop();
+    return want && has(want) || has('?') || null;
+  }
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -33,6 +62,15 @@
     if (wired) return;
     wired = true;
     const log = $('#chat-log');
+    // A card or the keyboard of a phone takes some of the height: the end of the log stays in sight, and so does the field in a card that is being typed in.
+    new ResizeObserver(() => { if (c?.follow) log.scrollTop = log.scrollHeight; }).observe(log);
+    addEventListener('resize', () => { const at = document.activeElement; if (at?.closest('#chat-cards')) at.scrollIntoView({ block: 'nearest' }); });
+    // `detail` is 0 for a click by a key or a script.
+    $('#chat').addEventListener('click', e => {
+      if (!e.detail || ![...came].some(([el, at]) => el.contains(e.target) && performance.now() - at < TWICE)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
     log.addEventListener('scroll', () => {
       if (!c) return;
       c.follow = log.scrollHeight - log.scrollTop - log.clientHeight < NEAR;
@@ -78,6 +116,13 @@
     $('#chat-changes').addEventListener('click', () => { if (c) cdashSheets.openDiff(c); });
     $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
     $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c); });
+    $('#chat-browser').addEventListener('click', () => c?.opts.openBrowser());
+    $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
+    // Only CSS knows what the bar has room for. The rest is in the menu.
+    $('#chat-more').addEventListener('click', () => {
+      const x = c, rest = [['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
+      x?.opts.menu($('#chat-more'), rest.map(([b, run]) => ({ label: b.textContent, run: () => { if (c === x) run(x); } })));
+    });
     log.addEventListener('click', e => {
       const b = e.target.closest('[data-edit],[data-again],[data-dismiss]');
       if (!b || !c) return;
@@ -98,9 +143,7 @@
       if (!h || !sendFrame({ t: 'held', op: b.dataset.op === 'now' ? 'now' : 'remove', id: h.id })) return;
       if (b.dataset.op === 'edit') { toBox(h.text); c.uploads.restore(h.files); }
     });
-    $('#chat-banner').addEventListener('click', e => {
-      if (e.target.closest('[data-open-term]') && c) c.opts.openTerm(c.opts.name, c.opts.title);
-    });
+    for (const id of ['#chat-banner', '#chat-wait']) $(id).addEventListener('click', e => { if (e.target.closest('[data-open-term]')) c?.opts.openTerm(); });
     const input = $('#chat-input');
     $('#chat-form').addEventListener('submit', e => {
       e.preventDefault();
@@ -142,42 +185,75 @@
     input.addEventListener('input', () => { grow(); if (c) { saveDraft(); renderComposer(); } });
     cdashAttach.wire(() => c?.uploads ?? null, schedule);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && c && !c.ws && !c.done) { clearTimeout(c.retryTimer); connect(); }
+      if (!c || c.done) return;
+      if (document.hidden) { c.hid = Date.now(); return; }
+      const x = c, slept = Date.now() - x.hid > 60000;  // long enough for its socket to have died with nobody to say so
+      if (!slept && (!x.link || x.next || x.ws?.readyState === 0)) return;
+      if (slept) {
+        x.checking = true;
+        setTimeout(() => { if (c === x && x.checking) away(x); }, 1000);
+      }
+      connect();
     });
-    addEventListener('online', () => { if (c && !c.ws && !c.done) { clearTimeout(c.retryTimer); connect(); } });
-    addEventListener('offline', () => { if (c) { c.link = 'Offline'; schedule(); } });
+    // A socket that died with the network can look open for minutes, so a new one is dialled. Also when the browser goes offline: an agent on this device answers all the same.
+    for (const type of ['online', 'offline']) addEventListener(type, () => {
+      if (!c || c.done) return;
+      away(c);
+      connect();
+    });
   }
 
   function open(opts) {
     if (c) close();
     wireOnce();
     c = {
-      opts, state: cdashChatStore.initial(), ws: null, nodes: new Map(), raf: 0,
+      opts, state: cdashChatStore.initial(), nodes: new Map(), raf: 0,
+      ws: null, next: null,  // the socket in use, and the one that is dialled beside it
+      sockets: new Set(),    // these two, and those that are out of use and owe an answer
+      turn: null,            // the last dial: only that one counts
+      carrier: null,         // the socket that the file on its way goes by
+      hid: Date.now(), checking: false,  // when the page was hidden, and whether the chat is asked if it is still there
       attempt: 0, retryTimer: 0, done: false, follow: true, paging: false, paged: false,
-      link: 'Connecting…', since: 0, clock: 0,
+      link: 'Connecting…', clock: 0,
+      now: Date.now(),  // stands still while the connection is gone or in doubt, and with it every time that counts
       acted: null, opened: new Set(), todoOpen: false, todoSig: null, hint: '',  // row with its action line, open Thinking rows
       rewinding: null,  // the button whose rewind or undo awaits its `rewound`
+      row: null, project: '', others: 0,  // what the last list says, see row()
+      end: el('button', 'chat-end'), endAs: '',  // "End session" under the last reply, and its second step
+      asked: {},  // the paragraph that asks, in which reply
+      cards: '',  // the IDs of the open ones
     };
-    $('#chat-title').textContent = bare(opts.title || opts.name);
-    const rc = $('#chat-rc');
-    rc.hidden = !opts.rcLink;
-    if (opts.rcLink) rc.href = opts.rcLink;
-    $('#chat-term').onclick = () => opts.openTerm(opts.name, opts.title);
+    c.end.type = 'button';
+    c.end.hidden = true;
+    c.end.setAttribute('aria-live', 'off');  // it is no message
+    came.clear();
+    cdashCards.open(opts.name);
+    $('#chat-title').textContent = opts.name;
+    $('#chat-project').textContent = '';
+    delete $('.chat-heading').dataset.copy;
+    $('#chat-foot').hidden = false;
+    $('#chat-more').hidden = true;  // closes the menu of the session before
     $('#chat-log').textContent = '';
     $('#chat-jump').hidden = true;
     $('#chat').hidden = false;
     $('#chat-input').value = opts.store.get(draftKey()) || '';
     grow();
-    c.clock = setInterval(() => { if (!c) return; if (c.state.working) renderStatus(); cdashSheets.refresh(c); }, 1000);
+    c.clock = setInterval(() => { if (!c || still(c)) return; renderStatus(); cdashSheets.refresh(c); }, 1000);
     const x = c;
     x.send = f => c === x && sendFrame(f);  // for the sheets: never onto a later chat's socket
-    // Read the socket per call: a reconnect replaces x.ws.
     x.uploads = new cdashAttach.Uploads({
-      send: d => { if (x.ws?.readyState !== WebSocket.OPEN) return false; x.ws.send(d); return true; },
-      buffered: () => x.ws?.bufferedAmount ?? 0,
+      // A file begins with a frame of text, on the socket in use by then, and all of it goes by that one.
+      send: d => {
+        if (typeof d === 'string') return post(x.carrier = x.ws, JSON.parse(d));
+        if (x.carrier?.readyState !== WebSocket.OPEN) return false;
+        x.carrier.send(d);
+        settle(x, x.carrier);
+        return true;
+      },
+      buffered: () => x.carrier?.bufferedAmount ?? 0,
       onChange: () => { if (c === x) schedule(); },
     });
-    x.unwatch = watchFocus(on => { if (x.ws?.readyState === 1) x.ws.send(JSON.stringify({ t: 'focus', on })); });
+    x.unwatch = watchFocus(on => { for (const ws of x.sockets) post(ws, { t: 'focus', on }); });
     schedule();
     connect();
   }
@@ -191,7 +267,7 @@
     x.unwatch?.();
     x.uploads.clear();
     if (x.raf) cancelAnimationFrame(x.raf);
-    x.ws?.close();
+    for (const ws of x.sockets) ws.close();
     $('#chat').hidden = true;
     $('#chat-log').textContent = '';
     $('#chat-held').textContent = '';
@@ -202,52 +278,106 @@
     cdashMenu.reset();
   }
 
+  // The socket in use stays so until the new one has said `hello`.
   async function connect() {
-    const x = c;
+    const x = c, turn = x.turn = {}, { next } = x;
     const s = x.state;
+    clearTimeout(x.retryTimer);
+    x.next = null;
+    if (next) drop(x, next);
     const q = '/api/chat?name=' + encodeURIComponent(x.opts.name)
       + (s.epoch ? '&after=' + s.head + '&epoch=' + encodeURIComponent(s.epoch) : '');
     let url;
     try { url = await x.opts.wsUrl(q); }
-    catch { if (c === x) retry(x); return; }
-    if (c !== x || x.ws) return; // closed, or another attempt won, while resolving the URL
-    x.base = httpBase(url);
+    catch { if (c === x && x.turn === turn) retry(x); return; }
+    if (c !== x || x.turn !== turn) return; // closed, ended or dialled again while resolving the URL
+    clearTimeout(x.retryTimer);  // the one in use may have gone meanwhile
     const ws = new WebSocket(url);
-    x.ws = ws;
-    setTimeout(() => { if (ws.readyState === 0) ws.close(); }, 15000); // an unanswered dial, as in app.js: onclose retries
+    ws.owes = new Set();
+    x.sockets.add(ws);
+    if (x.ws) x.next = ws; else x.ws = ws;
+    const late = setTimeout(() => ws.onclose({}), 15000);  // never dialled through, or silent since: a dead one takes long to say that it closed
     let opened = false;
     ws.onopen = () => { opened = true; };
     ws.onmessage = e => {
-      if (c !== x || x.ws !== ws) return;
+      if (c !== x || !x.sockets.has(ws)) return;
       let f;
       try { f = JSON.parse(e.data); } catch { return; }
+      if (f.t === 'hello') {
+        clearTimeout(late);
+        if (ws === x.next) {
+          const old = x.ws;
+          Object.assign(x, { ws, next: null, paging: false });
+          settle(x, old);
+        }
+        if (!x.next) { clearTimeout(x.retryTimer); Object.assign(x, { attempt: 0, link: '', checking: false }); }
+        x.base = httpBase(url);
+        post(ws, { t: 'focus', on: focusNow() });
+        cdashChatStore.doubt(x.state);
+        setTimeout(() => { if (c === x && x.ws === ws) { cdashChatStore.giveUp(x.state); schedule(); } }, CONFIRM);
+      }
+      const reply = owed(f.t, f), mine = ws.owes.has(reply);
+      if (f.t !== 'aside' || f.done) ws.owes.delete(reply);
+      if (ws !== x.ws) {
+        if (!mine) return;  // the one in use says it too
+        settle(x, ws);
+      }
       if (f.t === 'uploaded') { x.uploads.onFrame(f); return; }
       if (f.t === 'rewound') { rewound(f); return; }
       if (f.t === 'aside') { cdashSheets.onFrame(x, f); return; }
-      if (f.t === 'hello') { x.attempt = 0; x.link = ''; ws.send(JSON.stringify({ t: 'focus', on: focusNow() })); }
       if (f.t === 'page') { x.paging = false; x.paged = true; }
-      const wasWorking = x.state.working;
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
       cdashChatStore.apply(x.state, f);
-      if (x.state.working && !wasWorking) x.since = Date.now();
       const hadAsks = prevAsks > 0 && x.state.asks.length === 0;
-      if (x.state.waiting && (!wasWaiting || hadAsks)) { x.waitSince = Date.now(); setTimeout(() => { if (c === x) schedule(); }, 550); } // the banner waits 500 ms for an ask
+      if (x.state.waiting && (!wasWaiting || hadAsks)) { x.state.waitSince = Date.now(); setTimeout(() => { if (c === x) schedule(); }, 550); } // "Answer in Terminal" waits 500 ms for a card
       schedule();
     };
     ws.onclose = e => {
-      if (c !== x || x.ws !== ws) return; // the UI closed it, or a newer socket replaced it
-      x.ws = null;
-      x.paging = false;
-      x.uploads.lost();
-      if (x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }  // the reply went with the socket
-      cdashSheets.lost(x);
-      cdashMenu.lost();
-      if (e.code === 4000) { x.done = true; x.link = ''; schedule(); return; }
+      if (c !== x || !x.sockets.has(ws)) return; // the page closed it
+      const { next } = x, used = ws === x.ws;
+      drop(x, ws);
+      if (!used && ws !== next) return;
+      if (e.code === 4000) {
+        for (const other of x.sockets) drop(x, other);
+        Object.assign(x, { ws: null, next: null, turn: null, done: true, link: '', checking: false });
+        Object.assign(x.state, { ended: true, asks: [] });
+        cdashChatStore.doubt(x.state);
+        cdashChatStore.giveUp(x.state);  // nobody is left to say more
+        schedule();
+        return;
+      }
+      x.next = null;
+      if (used) Object.assign(x, { ws: next, paging: false });
+      if (used && next) { away(x); return; }  // a new one is on its way
       if (e.code === 4002) { connect(); return; } // fell behind: catch up from the last position now
       if (!opened) x.opts.api?.('/api/hostinfo')?.catch(() => {}); // a refused upgrade says only 1006: ask over fetch, which 401s into a reload
       retry(x);
     };
+  }
+
+  // Closed for good: what waited for its answers will not get them.
+  function drop(x, ws) {
+    clearTimeout(ws.idle);
+    x.sockets.delete(ws);
+    ws.close();
+    if (c !== x) return;
+    const owes = kind => [...ws.owes].some(k => k.startsWith(kind + ' '));
+    if (owes('uploaded')) x.uploads.lost();
+    if (owes('rewound') && x.rewinding) { x.rewinding.disabled = false; x.rewinding = null; }
+    if (owes('aside')) cdashSheets.lost(x);
+    if (owes('set')) cdashMenu.lost();
+    if (owes('answered')) cdashCards.lost();
+    schedule();
+  }
+
+  // A socket out of use lives on for the answers it owes.
+  function settle(x, ws) {
+    clearTimeout(ws.idle);
+    if (ws === x.ws || ws === x.next || !x.sockets.has(ws)) return;
+    if (!ws.owes.size) { drop(x, ws); return; }
+    // shortcut: a side question, a file or a rewind that is silent for a minute counts as lost, wait longer if slow ones get cut off
+    ws.idle = setTimeout(() => drop(x, ws), [...ws.owes].some(k => /^(aside|uploaded|rewound) /.test(k)) ? 60000 : CONFIRM);
   }
 
   // Older history is wanted at the top, or whenever the list is too short to scroll.
@@ -256,9 +386,8 @@
   }
 
   function askPage(log) {
-    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight) || c.ws?.readyState !== WebSocket.OPEN) return;
-    c.paging = true;
-    c.ws.send(JSON.stringify({ t: 'page', before: c.state.first }));
+    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight)) return;
+    c.paging = post(c.ws, { t: 'page', before: c.state.first });
   }
 
   // Thumbnails load over http(s) from the agent the socket reached: in the apps that is not the page's origin.
@@ -273,9 +402,20 @@
     return true;
   }
 
+  function post(ws, f) {
+    if (ws?.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(f));
+    if (REPLY[f.t]) ws.owes.add(owed(REPLY[f.t], f));
+    return true;
+  }
+
   function sendFrame(f) {
-    if (c?.ws?.readyState !== WebSocket.OPEN) { c?.opts.toast?.('Offline'); return false; }
-    c.ws.send(JSON.stringify(f));
+    if (!c) return false;
+    // A side question is cancelled where it was asked.
+    const cancels = f.t === 'aside_cancel', asked = cancels && [...c.sockets].find(ws => ws.owes.delete(owed('aside', f))), ws = asked || c.ws;
+    // While the chat says that it has no connection, a socket that looks open can be dead.
+    if (c.link && !cancels || !post(ws, f)) { c.opts.toast?.('Offline'); return false; }
+    settle(c, ws);
     return true;
   }
 
@@ -347,7 +487,7 @@
     go.onclick = () => { if (!c.rewinding && sendFrame({ t: 'rewind', uuid: row.uuid, files: !!files?.checked })) { go.disabled = true; c.rewinding = go; } };
     bar.append(cancel, go);
     body.append(bar);
-    sheet.showModal();
+    c.opts.showSheet();
   }
 
   function grow() {
@@ -356,10 +496,15 @@
     input.style.height = Math.min(input.scrollHeight, innerHeight * 0.4) + 'px';
   }
 
-  function retry(x) {
+  const still = x => x.link || x.checking || document.hidden;
+  function away(x) {
     x.link = navigator.onLine === false ? 'Offline' : 'Reconnecting…';
     schedule();
-    x.retryTimer = setTimeout(() => { if (c === x && !x.ws) connect(); }, RETRY[Math.min(x.attempt++, RETRY.length - 1)]);
+  }
+  function retry(x) {
+    away(x);
+    clearTimeout(x.retryTimer);
+    x.retryTimer = setTimeout(() => { if (c === x) connect(); }, RETRY[Math.min(x.attempt++, RETRY.length - 1)]);
   }
 
   function schedule() {
@@ -389,7 +534,7 @@
       }
       return n;
     }
-    if (r.kind === 'day') return el('div', 'chat-note chat-day', new Date(r.ts).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }));
+    if (r.kind === 'day') return el('div', 'chat-note', new Date(r.ts).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }));
     if (r.kind === 'staged') {
       const n = el('div', 'chat-note chat-staged');
       const undo = el('button', '', 'Undo');
@@ -533,17 +678,20 @@
     // A cut reuses seqs, so a key that left must not come back opened.
     if (!keep.has(x.acted)) x.acted = null;
     for (const k of x.opened) if (!keep.has(k)) x.opened.delete(k);
-    renderStatus();
+    renderEnd(log);
+    renderAsked(rows);
+    renderBar();
     renderBanner();
     renderTodo();
     cdashSheets.refresh(x);
     const hint = $('#chat-hint');
     hint.textContent = x.hint;
     hint.hidden = !x.hint;
-    cdashCards.render($('#chat-cards'), x.state, sendFrame);
+    const back = renderCards();
     cdashMenu.render(x.state);
     renderHeld();
     renderComposer();
+    if (back) $('#chat-input').focus({ preventScroll: true });
     // Last: the held list and composer above change how tall the log is.
     if (x.paged) {
       x.paged = false;
@@ -596,7 +744,7 @@
 
   function renderHeld() {
     const box = $('#chat-held');
-    const off = c.done || composerMode(c.state, false) === 'off';
+    const off = composerMode(c.state, false) === 'off';
     box.textContent = '';
     if (c.state.held.length) box.append(el('div', 'chat-held-title', 'Held'));
     for (const h of c.state.held) {
@@ -619,40 +767,111 @@
     const s = c.state;
     const input = $('#chat-input');
     const go = $('#chat-go');
-    const mode = c.done ? 'off' : composerMode(s, pending(s));
+    const mode = composerMode(s, pending(s));
     const u = c.uploads;
     const stop = stopOffered(mode, input.value.trim(), u);
     input.disabled = $('#chat-attach').disabled = mode === 'off';
     go.disabled = mode === 'off' || (!stop && u.pending());
-    input.placeholder = s.ended || c.done ? 'Session ended'
+    input.placeholder = s.ended ? 'Session ended'
       : s.unreadable ? 'Use Terminal for this session'
-      : s.waiting ? (s.asks.length ? 'Answer the card first' : 'Answer in Terminal first')
-      : s.working ? 'Queue a message…' : 'Message…';
+      : s.waiting ? 'Waiting for your answer'  // until the card is there
+      : s.working ? 'Queue a message…'
+      : c.row?.need === 'reply' && !pending(s) ? 'Reply…' : 'Message…';
     go.textContent = stop ? 'Stop'
       : u.items.some(i => i.state === 'uploading' || i.state === 'queued') ? 'Uploading…'
       : u.items.some(i => i.error) ? 'Remove failed files' : 'Send';
+    if (stop && !go.classList.contains('stop')) came.set(go, performance.now());
     go.classList.toggle('stop', stop);
     cdashAttach.renderChips(u);
   }
 
+  const write = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+
+  // What came into reach a moment ago, and when: the second tap of two was meant for what was there before.
+  const came = new Map();
+  function show(node, on) {
+    if (on && node.hidden) came.set(node, performance.now());
+    node.hidden = !on;
+  }
+
+  // From app.js, on opening and after every update: the session in the last list or null, its project's name, and how many other sessions wait.
+  function row(r, { project = '', others = 0 } = {}) {
+    if (!c) return;
+    Object.assign(c, { row: r, project, others });
+    schedule();
+  }
+
   function renderStatus() {
-    const s = c.state;
-    const state = $('#chat-state');
-    state.textContent = s.ended || c.done ? 'Ended'
-      : s.waiting ? 'Needs an answer'
-      : s.working ? 'Working… ' + Math.max(0, Math.round((Date.now() - c.since) / 1000)) + 's'
-      : '';
-    state.classList.toggle('working', s.working && !s.waiting && !s.ended && !c.done);
+    if (!still(c)) c.now = Date.now();
+    const { state: s, row: r, now } = c, { text, kind } = statusText(s, r, now);
+    write('#chat-state', text);
+    $('#chat-state').className = 'chat-state ' + kind;
+    write('#chat-said', statusText(s, r && { ...r, since: 0 }, now).text);  // read out without the time, or a screen reader would say it again every minute
+  }
+
+  function renderBar() {
+    const { row: r, others } = c, count = $('#chat-others');
+    if (r) {
+      write('#chat-title', r.title);
+      write('#chat-project', c.project);
+      $('#chat-title').title = r.sid ? 'Hold to copy the session ID' : '';
+      if (r.sid) $('.chat-heading').dataset.copy = r.sid; else delete $('.chat-heading').dataset.copy;
+    }
+    renderStatus();
+    write('#chat-others', String(others));
+    count.setAttribute('aria-label', others + (others === 1 ? ' other needs you' : ' others need you'));
+    count.hidden = !others;
+    $('#chat-browser').hidden = !r?.browser;
+    $('#chat-more').hidden = !r || c.state.ended;  // an open menu closes with its button
+  }
+
+  // Under the last reply of a session that rests. Not under a question: there it would read as an answer.
+  function renderEnd(log) {
+    const x = c, { state: s, row: r, end } = x;
+    if (log.lastChild !== end) log.append(end);
+    const on = !!r && s.heard && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && replied(s);
+    const confirm = r?.background ? 'End it, and what still runs?' : 'End it?';
+    if (x.endAs !== confirm) g.cdashPopup.sure(end, { label: 'End session', confirm, run: () => x.opts.end() });
+    x.endAs = confirm;
+    if (!on && !end.hidden) end.onblur();  // the first tap is over
+    show(end, on);
+  }
+
+  // The question of the last reply stands out until the user has sent something. Nothing but a class is set.
+  function renderAsked(rows) {
+    const { state: s, row: r, asked } = c, last = rows.filter(x => x.kind === 'text' || x.kind === 'user').pop();
+    const node = r?.need === 'reply' && !busy(s) && last?.kind === 'text' ? c.nodes.get(last.key).el : null, text = r?.needText;
+    if (asked.node === node && (!node || asked.text === text)) return;
+    asked.p?.classList.remove('chat-asks');
+    const p = node && asking([...node.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')], text);
+    p?.classList.add('chat-asks');
+    c.asked = { node, text, p };
+  }
+
+  // A card stands in the place of the message field, which keeps what was typed. Says whether the field is back.
+  function renderCards() {
+    const s = c.state, box = $('#chat-cards'), foot = $('#chat-foot'), had = c.cards, term = !s.ended && inTerminal(s, Date.now());
+    cdashCards.render(box, s, sendFrame);
+    c.cards = s.asks.map(a => a.id).join();
+    if (c.cards && c.cards !== had) came.set(box, performance.now());
+    write('#chat-wait-text', (s.waiting_for === 'permission prompt' ? 'It wants your permission. ' : '') + 'Answer in Terminal to continue.' + (s.hooks ? '' : ' Restart the session to answer from chat.'));
+    show($('#chat-wait'), term);
+    const away = foot.hidden;
+    show(foot, !c.cards && !term);
+    // The focus goes from the field to the card, and back when the caller has switched the field on. Not with a finger: that brings up the keyboard.
+    const at = document.activeElement, lost = !at || at === document.body || !at.getClientRects().length;
+    if (!lost || document.documentElement.classList.contains('touch')) return false;
+    if (c.cards && !had) box.focus({ preventScroll: true });
+    return away && !foot.hidden;
   }
 
   function renderBanner() {
     const b = $('#chat-banner');
     const s = c.state;
+    $('#chat').classList.toggle('away', Boolean(c.link));
     const [text, term] = c.link ? [c.link, false]
-      : s.ended || c.done ? ['Session ended.', false]
+      : s.ended ? ['This session has ended.', false]
       : s.unreadable ? ['Chat can’t read this session.', true]
-      : s.waiting && cdashChatStore.needsTerminal(s, Date.now() - (c.waitSince || 0))
-        ? ['Answer in Terminal to continue.' + (s.hooks ? '' : ' Restart the session to answer from chat.'), true]
       : ['', false];
     const sig = text + term;
     if (b.dataset.sig === sig) return;
@@ -688,12 +907,12 @@
       sec.append(labelled(el('h3', 'chat-call-name'), cdashChatStore.toolLabel(call.name, input, call.done)));
       const d = cdashChatStore.editDiff(call);
       if (d) sec.append(editLines(d));
-      else sec.append(el('pre', 'chat-call-input', shown));
+      else sec.append(el('pre', '', shown));
       if (call.done) sec.append(el('pre', 'chat-call-result' + (call.error ? ' error' : ''), call.result || '(no output)'));
       else sec.append(el('p', 'chat-call-wait', 'Running…'));
       body.append(sec);
     }
-    $('#chat-sheet').showModal();
+    c.opts.showSheet();
   }
 
   // An edit as a diff: per file "path +A −D", then its lines as text.
@@ -748,8 +967,10 @@
     open,
     close,
     isOpen: () => !!c,
-    // opts is shared with the Terminal button's handler, so it picks the new title up too.
-    retitle: title => { if (c) { c.opts.title = title; $('#chat-title').textContent = bare(title); } },
-    name: () => c?.opts.name ?? null,
+    row,
+    statusText,
+    asking,
+    // Whether the agent will not list this session under Earlier: a conversation of Claude's needs three replies for that.
+    tooShort: name => !!c && c.opts.name === name && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant').length < 3,
   };
 })(typeof globalThis === 'undefined' ? this : globalThis);

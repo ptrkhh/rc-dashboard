@@ -1,10 +1,21 @@
 # Projects first: redesigning the main screen
 
-**Decided by the user** (conversation of 2026-12-22 and 23):
+**Decided by the user** (conversation of 2026-12-22 to 24):
 
-- Desktop and tablet: project list on the left, one project or chat on the
-  right. Phone: "Needs you" on top, then running sessions under their project.
-- The tabs are the projects, on the phone and on desktop.
+- One main screen for every size: "Needs you" on top, then running sessions
+  under their project. It fills the window until a chat is open. On the phone
+  the chat opens over it; on desktop and tablet beside it, and can be closed
+  again. (24 December; before that desktop had a list of its own on the left
+  and the open project on the right.)
+- Every session has a shortcut to "Open in Claude", for people who use the
+  dashboard only as the front page of Claude Remote Control.
+- The streamed browser belongs to the folder, so its button is on the project,
+  and in the chat's bar.
+- All past sessions, whatever their project, can be scrolled through in one
+  list. Each shows its summary below its title. It has no page of its own: it
+  opens where it stands.
+- The tabs are the projects, on the phone and on desktop, where they run along
+  the top of the whole window. "All" scrolls with the others.
 - New things move to the left and what is left alone drifts to the right, plus
   a pointer at the edge for waiting ones off-screen. This replaces parking
   projects, which they had asked for earlier and then dropped. Reordering is
@@ -43,7 +54,8 @@ items on screen". Today's page is one stream sorted by last activity:
 
 - One look tells what needs the user, what is working, and which project each
   belongs to.
-- Few things on screen: a session is one row, its actions live inside it.
+- Few things on screen: a session is one row with one shortcut, "Open in
+  Claude". Its other actions live inside it.
 - A project the user is deliberately leaving (personal ones in working hours,
   and the reverse) gets out of the way by itself, with nothing to set.
 - "Needs you" is right within seconds, not a minute.
@@ -64,8 +76,9 @@ items on screen". Today's page is one stream sorted by last activity:
 ## Anti-goals
 
 - Something the user is ignoring in front of something that just happened.
-- Sessions of different projects mixed in one list. The only exception is
-  "Needs you", which spans projects on purpose.
+- Sessions of different projects mixed in one list. The only exceptions are
+  "Needs you" and, at the foot of All, Earlier: both span projects on purpose,
+  and each row names its project.
 - A tab or row that slides away under the finger.
 - Orange used for anything that is not waiting for the user.
 - A feature of today's page that is silently gone (see "Where everything
@@ -79,9 +92,10 @@ items on screen". Today's page is one stream sorted by last activity:
   spread down the page.
 - What each session wants from the user. Fastest answer to "what needs me",
   but projects are only a label again.
-- **A project list with one project open. Chosen for desktop and tablet.**
-- **On the phone: what needs the user, then running sessions under their
-  project. Chosen.** It combines the first and third.
+- A project list with one project open. Chosen first for desktop and tablet,
+  then dropped by the user: a second screen with rules of its own.
+- **What needs the user, then running sessions under their project, and a tab
+  for each project. Chosen, for every size.** It combines the others.
 
 **Leaving things for later**
 
@@ -231,11 +245,26 @@ user is looking at its chat goes straight to Seen.
 1. **Needs you**, newest first, across projects. Title is the project, second
    line the text above (up to three lines). Hidden when empty.
 2. **Projects with something running**, each with its sessions that do not
-   need the user. One line per session: mark, title, time. The project name
-   opens its tab. A project whose only sessions need the user is not repeated
-   here; it has its tab.
+   need the user: mark, title and time, and the last message below, as in the
+   project's tab but without the branch. The project name opens its tab. A
+   project whose only sessions need the user is not repeated here; it has its
+   tab.
 3. **Quiet projects**: the three used last, then "All projects", which
-   expands the list in place.
+   expands the list in place. What expands a list or fetches more of it is an
+   outlined button with an arrow, so that it does not pass for another row.
+4. **Earlier**: the past sessions of all projects, newest first with pinned
+   ones on top. The second line is the project. This part stands below everything
+   else, so it is in nobody's way **(my call on the place)**.
+
+**Open in Claude.** At the right end of every row and card whose session has a
+claude.ai link stands a small arrow icon. A tap opens the link and leaves the
+dashboard as it is. While the link is still being made the icon is faint and
+does nothing ("Waiting for link…"). With Remote Control off there are none
+**(my call: an icon with a tooltip, because a label cuts the titles)**.
+
+**The browser.** A project whose folder has a streamed browser shows a globe
+beside its name, and "Browser" beside its path in its tab. As today that needs
+a running session in the folder, and several folders can share one browser.
 
 **Project tabs**
 
@@ -250,80 +279,109 @@ user is looking at its chat goes straight to Seen.
   worked in. A new question is the newest thing anyway, so it lands on the
   left by itself.
 - **Nothing slides away under the finger.** The tab the user is in keeps its
-  place until they leave it, also after answering. While the pointer or a
-  finger is on the tabs or the list, the order waits. Tabs slide to their new
-  place in 260 ms, or jump with reduced motion **(my call)**.
+  place on screen until they leave it, also after answering, as far as the tabs
+  can scroll; where all of them fit it keeps its number in the row. While a finger is
+  on the tabs or the list, or a mouse moved over them in the last 5 s, nothing
+  in them changes; what came in meanwhile lands right after. A mouse left lying
+  there for longer holds nothing up. Tabs slide to their new place in 260 ms,
+  or jump with reduced motion **(my call)**.
 - An orange dot marks a project that needs the user.
-- **All** is pinned at the left and shows how many sessions need the user.
+- **All** shows how many sessions need the user. It scrolls with the others.
 - **Pointer:** when a waiting project's dot is off-screen, an orange pointer at
   that edge shows how many waiting sessions are hidden there. Tapping it
   scrolls to the nearest one without opening it. Both edges can have one.
 - **Numbers match:** All and the pointers both count sessions, not projects.
-- The open tab is centred in the space between All and the right edge, so a
-  pointer does not cover its name.
+- The open tab is scrolled to the middle, so a pointer does not cover its name.
+- A tap on the open tab scrolls its list to the top; a swipe or a hold does not
+  **(my call)**.
 
 **A project's tab**: its folder path; its running sessions,
-those that need the user first, then newest; then **Earlier**, its past
-sessions, newest first with pinned ones on top, and "Show more". Rows here
-have a second line.
+those that need the user first, then pinned ones, then newest; then **Earlier**, its past
+sessions, newest first with pinned ones on top. Running sessions here
+have their branch too.
+
+**Pins.** A running session can be pinned like a past one. The pin belongs to the
+conversation: when the session ends it stands among the pinned ones in Earlier,
+also if it is a short one, and when it is resumed it is still pinned. A
+small pin stands before the time. Among its project's running sessions a pinned
+one comes after those that need the user and before the rest; tabs, projects and
+"Needs you" keep their order **(my call)**. A plain terminal has no conversation
+and cannot be pinned.
+
+**A past session** in Earlier, on All and in a project's tab: title and time, on
+All its project, then its summary. Four lines of it show, which is its first
+sentence even on a phone: what the session was about **(my call; today's cards
+show two)**. Without a summary the prompts stand there, as today, in up to two
+lines. A summary written while the list is on screen appears by itself.
+
+**It has no page of its own.** A tap opens it where it stands and another
+closes it; the list stays where it is and only scrolls as far as needed to show
+all of it. It opens and closes in 300 ms, or at once with reduced motion. Open, it is raised and has the whole title and summary, the tool and
+branch, Model and Effort (or Variant), **Resume** and a ⋯ menu. Several can be
+open at once, and they stay open through refreshes and other tabs. An open chat
+stays beside the list.
+
+**Earlier goes on while the user scrolls**, on All and in a project's tab: the
+next 20 are fetched before the end is reached, down to the oldest session. A
+"Show more" button at the end does the same for keyboards, and again after a
+failed attempt.
 
 **New session** is a round-cornered 52 px button with a plus, on every tab.
+Held for half a second it goes straight on to the favorite folders; a pick there
+leads back to the dialog, for the model and Launch. The folder picker has one
+height for all three of its tabs, and their mark and list slide when changing.
 
 Chat, Terminal and Browser stay full-screen and slide in as today.
 
-**Back** from a chat or past session returns to the tab and scroll position it
+**Back** from a chat returns to the tab and scroll position it
 was opened from, so several questions can be answered in a row from All. While
 other sessions wait, their number stands beside the arrow.
 
 ## Desktop and tablet (720 px and up)
 
 ```
- ┌─ 🦀 Desktop ⌄       +  ⋯ ──┬─ mobile-app •  [storefront]  docs-api ────────┐
- │ ⌕ Search                   ├──────────────────────────────────────────────┤
- │ Needs you                  │ Checkout v2                 Changes ⌂ >_  ⋯  │
- │ ● mobile-app            4m │ storefront · Working, 12m · Opus · High      │
- │   Where should offline…    │                                              │
- │ Projects                   │   (the chat, 720 px column)                  │
- │ storefront                 │                                              │
- │   ◌ Checkout v2            │                                              │
- │   ✓ Missing binaries       │                                              │
- │ docs-api                   │                                              │
- │   ◌ Search page            │                                              │
- │ ────────────────────────── │                                              │
- │ docs-site               7d │                                              │
- │ All projects               │  [ Message…                         ] [Send] │
- └────────────────────────────┴──────────────────────────────────────────────┘
+ ┌─ 🦀 Desktop ⌄   [All 3]  mobile-app •  storefront  docs-api ──── ⌕  ⋯ ─┐
+ ├────────────────────────────┬───────────────────────────────────────────┤
+ │ Needs you                  │ Checkout v2          Changes ⌂ >_  ⋯  ×   │
+ │ ● mobile-app            4m │ storefront · Working, 12m · Opus · High   │
+ │   Where should offline…    │                                           │
+ │ storefront ›               │   (the chat, 720 px column)               │
+ │   ◌ Checkout v2        12m │                                           │
+ │   ✓ Missing binaries    2h │                                           │
+ │ docs-api ›                 │                                           │
+ │   ◌ Search page        26m │                                           │
+ │ ────────────────────────── │                                           │
+ │ docs-site               7d │                                           │
+ │ All projects         [ + ] │  [ Message…                      ] [Send] │
+ └────────────────────────────┴───────────────────────────────────────────┘
 ```
 
-- **Left:** a list that never goes away: Needs you, Projects, then quiet
-  projects, as on the phone's All screen. It is 304 px wide at every size,
-  because a narrower one cuts project names **(my call)**. It scrolls on its
-  own.
-- **Project tabs** run along the top of the right side, level with the title
-  line. They follow the phone's rules: order, "keeps its place", orange dot and
-  pointer. There is no All tab, because the list on the left is that screen
-  **(my call)**.
-- The selected tab is raised, like the selected row in the list, not dark as
-  on the phone: it stays in view all day **(my call)**.
-- **A tab remembers** what was open in it. Going to another project and back
-  returns to the same chat. Clicking the tab that is already open, or the
-  project's name in the list, shows the project's page **(my call)**.
-- The list shows the projects that have Working or Finished sessions, with those
-  sessions, one line each. Seen and Terminal sessions show only in the open
-  project. A project with nothing else to show is found by its tab.
-- A session that needs the user is listed once, under Needs you. Its project's
-  tab has the orange dot; the list does not repeat it. The open one has an
-  orange ring.
-- The list has the same order as the tabs.
-- **Right:** either a project's page (as the phone's project tab, with a large
-  title, path and New session) or a chat. Clicking a project shows its
-  page, clicking a session or a "Needs you" item shows its chat.
-- The chat takes the whole right side. Today's 400 px squeezed dashboard
-  beside the chat goes away.
+- **It is the phone's main screen**: the same elements, sizes and rules, not a
+  second version of them. The tabs choose what it shows: All, or one project
+  with its Earlier. New session sits in its lower right corner, and search
+  opens in place of the tabs.
+- **With nothing open it fills the window.** "Needs you", the projects, the
+  quiet ones and Earlier each run in columns of at least 340 px, left to right in
+  their usual order. A project's tab has its running sessions and Earlier side
+  by side **(my call on the columns)**.
+- **Opening a chat** puts it on the right and the main screen
+  on the left in one column: 29% of the window, at least 304 px, because a
+  narrower one cuts project names, and at most 380 px **(my call)**. Nothing
+  opens there by itself.
+- **An × at the right end of the chat's bar closes it**, as does Back. The main
+  screen fills the window again, at the place it was scrolled to.
+- Another tab changes only the main screen: the chat stays open.
+- Changes, Browser and Terminal have their names beside the icons. On the
+  phone, and in a chat up to 720 px wide, they are icons only, so the title
+  keeps its room **(my call on the width)**.
+- Where the chat's second line is too narrow, the project gives way before the
+  status **(my call)**.
+- Beside an open chat the rows have no Claude icon: titles need the room, and
+  the chat's ⋯ menu has the same entry **(my call)**.
+- **The title line and the tabs share one line across the whole window**; on
+  the phone the tabs have the line below **(my call)**.
+- The row of the open session is raised; a "Needs you" card has an orange ring.
 - Terminal and Browser stay full-screen overlays **(my call)**.
-- On first open the right side shows the project opened last on this device,
-  or the first in the list. With nothing running and no project open it says
-  "Nothing is running" with a New session button **(my call)**.
 - Today two panes start at 900 px; this lowers it to 720 px so a tablet held
   upright gets them **(my call)**.
 
@@ -334,10 +392,18 @@ other sessions wait, their number stands beside the arrow.
 | has a chat | its chat; a waiting one at its card |
 | plain terminal | its Terminal |
 | started outside the dashboard | its claude.ai page; without a link, today's hint about `/remote-control` as a toast |
-| past | its page: facts, summary, Model and Effort (or Variant), **Resume**, and a ⋯ menu |
+| past | nothing: it unfolds in the list |
 
-After Resume or Launch the project's page shows the session at the top as
-"Starting…" until it reports; the chat does not open by itself **(my call)**.
+After Launch the project's tab shows the session at the top as "Starting…" until
+it reports. After Resume the list stays where it is: the session leaves Earlier,
+stands in its project as "Starting…", and a toast says it is running, with
+**Open** for its chat. Neither opens the chat by itself **(my call)**.
+
+A session started outside the dashboard has no ⋯ while it runs: that is in the
+bar of a chat or a Terminal, and it has neither here **(my call)**.
+
+A second tap within 600 ms near the first does nothing when the first one
+closed or changed what was under the finger **(my call)**.
 
 ## Where everything goes
 
@@ -346,15 +412,16 @@ Nothing on today's page is dropped.
 | Today | New place |
 |---|---|
 | Launcher (folder, model, effort, Launch) | **New session** dialog, folder filled with the open project; empty on All |
-| Chat, Terminal, Browser buttons | tap the row; Terminal and Browser are in the chat's bar. Browser shows only while the session has one |
-| Open in Claude | chat's ⋯ menu |
+| Chat, Terminal, Browser buttons | tap the row; Terminal is in the chat's bar. Browser is on the project, and in the chat's bar too; it shows only while the folder has one |
+| Open in Claude | the arrow icon on the row, and the chat's ⋯ menu |
 | Rename, Kill | chat's ⋯ menu; for sessions without a chat, a ⋯ in the Terminal's bar. Kill is called "End session", is also below the last reply, and keeps its "Sure?" |
-| Hold the title to copy the session ID | stays, on the chat's title; also "Copy session ID" in ⋯ |
+| Hold the title to copy the session ID | stays, on the chat's title and on every session in the list; also "Copy session ID" in ⋯ |
 | Branch, changes, tool, model, effort, uptime | tool, model and effort in the chat's sub-line; branch and its counts on the project page's rows, left out for the default branch with no changes; uptime in ⋯ **(my call)** |
-| Pinned section | pinned ones first under Earlier in their project |
+| Pinned section | pinned ones first under Earlier, on All and in their project |
+| Pin (running, new) | the chat's ⋯ menu, or the Terminal's for sessions without a chat |
 | Pin, Rename, hide, delete forever (past) | the past session's ⋯ menu, each with today's confirmation |
-| Resumable section | Earlier, per project |
-| Search box | top of the list on desktop, a magnifier in the top line on the phone. Covers everything; results are grouped by project |
+| Resumable section | Earlier, on All for every project and in each project's tab |
+| Search box | a magnifier in the title line; the field opens in place of the tabs. Covers everything; results are grouped by project |
 | Server tabs (app) | the panel under the title |
 | CPU, RAM, disk, battery | the panel under the title |
 | Logs | main ⋯ menu |
@@ -395,8 +462,6 @@ Dashboard". Only projects look like tabs.
 - Usage and hardware are those of the server on screen. A value the agent does
   not report is left out, as today. Bars are grey and turn red at 90%, for a
   battery only when it is draining.
-- Usage leaves the foot of the desktop list, so the list gets the room
-  **(my call)**.
 - Every bar and its number mean the same thing: how much is used (for a
   battery, how much is left).
 - If it does not fit, the panel scrolls.
@@ -418,7 +483,7 @@ means the user, and nothing else is orange.**
 | | Light | Dark |
 |---|---|---|
 | page | `#f2f0e9` | `#1a1917` |
-| list on desktop | `#e9e6db` | `#141312` |
+| title line and main screen on desktop | `#e9e6db` | `#141312` |
 | raised (selected row, field) | `#ffffff` | `#262522` |
 | line | `#ddd8c9` | `#33312d` |
 | text / muted / faint | `#1f1e1d` / `#66645b` / `#85827a` | `#f4f2ec` / `#aaa79d` / `#7f7c74` |
@@ -445,17 +510,15 @@ What the rule changes:
 Other rules:
 
 - Inter throughout. The serif wordmark goes **(my call)**. Four weights only:
-  400, 560, 600, 650. Project names 17 px on the phone, 16 px in the desktop
-  list, 27 px on the desktop project page, all 650; session titles 15 px,
+  400, 560, 600, 650. Project names 17 px and 650; session titles 15 px,
   Finished ones 560; second lines 14 px; times 13 px in tabular figures.
 - Rows have no borders or shadows. Separation comes from space, weight and the
   one wash. The gap above a project's name is clearly larger than between its
-  sessions: 28 px on the phone, 12 px in the denser desktop list. A single line
-  sits above quiet projects and below the tabs.
+  sessions: 28 px. A single line sits above quiet projects and below the tabs.
 - Corners: 11 px on rows and buttons, 16 px on the message field and cards.
-- Touch targets at least 44 px on the phone, menus and fields included.
-- Marks, titles and times line up across cards and rows. The project page and
-  the chat share one text column, 720 px.
+- Touch targets at least 44 px, menus and fields included.
+- Marks, titles and times line up across cards and rows. The chat's text column
+  is 720 px.
 - The working mark is a green arc on a faint full ring, one turn in 2.4 s, all
   in step.
 - A question asked in plain text sits on the orange wash in the chat, so it is
@@ -532,7 +595,7 @@ sessions and when it was last used, from the histories it already reads. It
 must not open conversation files for this during a refresh. A folder whose
 sessions were all hidden or deleted is not returned.
 
-A past session counts only with three or more replies (`collect/sessions.rs`),
+A past session counts only when it is pinned or has three or more replies (`collect/sessions.rs`),
 which only its conversation file tells, so some folders would open empty.
 Folders are checked in the background, again when their history changes or
 after a day (Claude deletes conversations after 30 idle days and leaves the
@@ -549,8 +612,8 @@ One folder is one project, so a session is started in the real folder, also
 when a symlink or a trailing slash was typed. Sessions started before that
 keep the path they have.
 
-**Past sessions of one project.** The page can ask for one folder's past
-sessions, pinned first, in pages. The same rules as today decide what counts
+**Past sessions.** The page can ask for the past sessions of one folder, or of
+all, pinned first, in pages. The same rules as today decide what counts
 as a past session.
 
 **Changes arrive at once.** While a page is on screen it holds a live
@@ -572,7 +635,14 @@ Target: a question shows within 2 s of its card existing, a permission prompt
 within 2 s of the 5 s rule.
 
 **Connection lost.** The page keeps the last list, stops the working marks and
-shows "Updated 3m ago", so old states do not look live.
+shows "Updated 3m ago", so old states do not look live; in the first minute it
+says "Disconnected", as "Updated just now" reads as good news **(my call)**. The
+times on the rows stand still too, and in a chat without its connection the
+spinner, the caret and the time beside its status **(my call)**. An answer that takes longer than a
+second counts as lost once the list is older than 90 s **(my call)**. A chat
+checks its connection when the network comes or goes and after more than a
+minute in the background: it opens a second one, and the first stays in use
+until the second has answered.
 
 **Names.** A project is called by the last part of its folder. If two listed
 folders share it, both show their parent too: `work/api`, `old/api`. A session
@@ -594,8 +664,8 @@ Each is its own pull request, works alone and leaves nothing half-done.
    only changes the user meets are that Codex's plan and mid-work questions, and
    replies that ask something, notify as "needs an answer", and that a plain
    terminal's card keeps the folder it was started in.
-2. **Main screen.** Phone and desktop as above, the chat beside the list, the
-   New session dialog, the past session's page, search, the panel under the
+2. **Main screen.** One screen for every size, the chat beside or over it, the
+   New session dialog, past sessions that open in the list, search, the panel under the
    title (with its part in the app), the new colours.
 3. **Everything else.** Terminal, Browser, folder picker, session settings,
    servers and remote-access dialogs get the same look; README screenshots are

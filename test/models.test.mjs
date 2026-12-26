@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
+await import('../public/home/sessions.js');
 const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 function picker(catalog = []) {
-  const context = { picks: {}, EFFORTS: ['low', 'medium', 'high'], modelCatalogs: new Map() };
+  const context = { picks: {}, EFFORTS: ['low', 'medium', 'high'], modelCatalogs: new Map(), cdashSessions: globalThis.cdashSessions };
   const models = src.slice(src.indexOf('const MODELS ='), src.indexOf('const EFFORTS ='));
   const filter = src.includes('function latestModels(')
     ? src.slice(src.indexOf('function latestModels('), src.indexOf('let modelChoices =')) : '';
@@ -34,7 +35,7 @@ test('picker retains unknown models and distinct model variants', () => {
 test('resume uses versioned Claude labels from discovery and stays within its provider', () => {
   const p = picker([{ value: 'opus', model: 'claude-opus-5-5', label: 'Claude Opus 5.5' }, choice('gpt-6-astra')]);
   const state = p.pick({ sid: 'claude', modelId: 'opus' });
-  assert.equal(state.models.find(m => m.value === 'opus').label, 'Claude Opus 5.5');
+  assert.equal(state.models.find(m => m.value === 'opus').label, 'Opus 5.5', 'the row says that it is Claude');
   assert.ok(state.models.every(m => !m.value.startsWith('codex:') && m.value !== 'terminal'));
 });
 

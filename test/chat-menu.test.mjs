@@ -41,6 +41,7 @@ function page() {
   globalThis.document = { querySelector: $, addEventListener() {} };
   globalThis.addEventListener = (t, f) => { if (t === 'popstate') popstate.push(f); };
   globalThis.history = { state: { chat: 'c' }, pushState(s) { this.state = s; }, back() { this.state = { chat: 'c' }; } };
+  globalThis.cdashHome = { tidy: () => { if (history.state.settings && !$('#chat-settings').open) history.back(); } };
   globalThis.cdashCards = { el: (tag, cls, text) => ({ tag, className: cls, textContent: text }) };
   globalThis.cdashChatStore = { chipText: () => '' };
   globalThis.cdashDropdown = { effortLabel: v => v, build: (el, label, items, value, onChange) => (dds[label] = { onChange, setItems(i, v) { this.value = v; }, setLabel() {} }) };

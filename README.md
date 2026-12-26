@@ -27,10 +27,10 @@
 
 Coding agents do their best work while you are away from the keyboard, until they stop to ask you something. RC Dashboard puts every session in your pocket, so one question never stalls an afternoon of work.
 
-- **Launch from anywhere.** Pick a project, choose Claude Code, Codex or OpenCode with the model and effort you want, and tap **Launch**. Or resume an earlier session in one tap, with a summary of where it left off.
+- **Launch from anywhere.** Tap **+**, pick a project, choose Claude Code, Codex or OpenCode with the model and effort you want, and tap **Launch**. Or resume an earlier session, with a summary of where it left off.
 - **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
-- **Know what needs you.** Every card says Working or Waiting. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
+- **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
 - **See what your agent sees.** Watch the Chromium tab your agent is testing in, and click, drag, type and scroll in it yourself.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. Use it directly without a dashboard account, or [link a computer to the relay](#open-it-from-anywhere) to reach it without opening a port.
 
@@ -57,7 +57,7 @@ Coding agents do their best work while you are away from the keyboard, until the
   </tr>
 </table>
 
-**Pick up where you left off.** Use **Search sessions** to find a past conversation by title, folder, branch, summary or something you typed. Resumable cards can include an AI summary of the work so far, written by GPT-6 Luna or Claude Haiku on the subscription you already use. Choose the model and effort, then tap **Resume**.
+**Pick up where you left off.** Use **Search sessions** to find a past conversation by title, folder, branch, summary or something you typed. Past sessions are listed under **Earlier**, for all projects or for one, and can include an AI summary of the work so far, written by GPT-6 Luna or Claude Haiku on the subscription you already use. Tap one, choose the model and effort, then tap **Resume**.
 
 <p align="center"><img src="docs/screenshots/resumable.png" alt="Resumable sessions from Claude Code, Codex and OpenCode, each card showing a four-sentence summary of the goal, work, status and next step" width="880"></p>
 
@@ -91,9 +91,9 @@ To reach a host from outside your network, [link it to the relay](#open-it-from-
    - **macOS** says the app *is damaged* or *cannot be verified*: move it to Applications, run `xattr -dr com.apple.quarantine "/Applications/RC Dashboard.app"` in Terminal once, and open it again.
    - **Android** can upgrade in place from v0.12.1 or later, and from v0.9.0 or earlier. To upgrade from v0.9.1 through v0.12.0, uninstall the old app first. This removes its app data.
 3. Open it. On Linux and macOS the agent starts with the app. On Windows (WSL 2) and Android (F-Droid Termux), the app shows a setup command to paste once.
-4. Pick a project and tap **Launch**, or tap **Resume** on an earlier session. Then open it with **Chat**, **Terminal** or **Open in Claude**.
+4. Tap **+**, pick a project and tap **Launch**, or tap a session under **Earlier** and then **Resume**. Tap the running session to open its chat, which also leads to **Terminal** and **Open in Claude**.
 
-To sign in to an agent on the host, choose **Terminal** in the Model menu and tap **Launch**: you get a plain shell there.
+To sign in to an agent on the host, tap **+**, choose **Terminal** in the Model menu and tap **Launch**: you get a plain shell there.
 
 **Open in Claude** needs a Claude account [set up for Remote Control](https://code.claude.com/docs/en/remote-control#requirements). Chat and Terminal work without one.
 
@@ -112,7 +112,7 @@ Run the agent on a VPS, a home server or a container. Sessions keep running whil
    docker compose up -d
    ```
 
-4. Sign in once. Choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. In the new card's **Terminal**, sign in to your agents, for example by running `claude`.
+4. Sign in once. Tap **+**, choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. Tap the new session to open its terminal and sign in to your agents there, for example by running `claude`.
 
 Keep port 23274 unpublished so direct access goes through Cloudflare Access. The published image is `linux/amd64` only. For arm64, see the Docker build instructions under [More details](#more-details).
 
@@ -269,7 +269,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 <details>
 <summary><b>Chat</b>: what it does and where it stops</summary>
 
-**Chat** opens a running session's conversation inside the dashboard and works without Claude Remote Control. It is available for Claude Code, Codex and OpenCode sessions the dashboard started. You can use Chat alongside **Terminal** and, for Claude Code, **Open in Claude**. Prompts typed through any of these appear in the same session.
+**Chat** is a running session's conversation inside the dashboard: tap the session to open it. It works without Claude Remote Control. It is available for Claude Code, Codex and OpenCode sessions the dashboard started. You can use Chat alongside **Terminal** and, for Claude Code, **Open in Claude**. Prompts typed through any of these appear in the same session.
 
 - Claude Code replies arrive one finished block at a time, not word by word. Codex streams text while it is written.
 - Each tool call is one line; tap it for the command, input, output and any error.
@@ -280,7 +280,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 - Attach images and files with the paperclip, by pasting into the message box or by dropping them on the chat (20 MB per file, 10 per message). Images in the conversation show as thumbnails; tap one to see it full screen. Claude Code gets images as pasted attachments, Codex gets images and OpenCode images and PDFs as their own attachments, and every other file goes to the tool as a path it reads itself.
 - Uploads stay on the host in `~/.cache/cdash/uploads/<session>` (or under `$XDG_CACHE_HOME`), readable only by you, and are deleted when the session ends and after 7 days. Images seen in history are kept in `~/.cache/cdash/media` and removed after 7 days unused. Codex and OpenCode sessions started before upgrading need a restart to show images.
 - Chat reconnects on its own and catches up without gaps or repeats. Held messages live in the agent's memory; if the agent restarts, the device that wrote them shows them as not sent.
-- Codex and OpenCode sessions started before upgrading need a restart before **Chat** appears on their cards.
+- Codex and OpenCode sessions started before upgrading need a restart before they have a chat.
 
 </details>
 
@@ -323,19 +323,19 @@ Windows and Android notification behaviour is not yet checked on real devices.
 <details>
 <summary><b>Sessions, Terminal and Open in Claude</b></summary>
 
-**Sessions** run in tmux. Launching or resuming a session prepares its Remote Control link for **Open in Claude**. Closing the dashboard leaves sessions running.
+**Sessions** run in tmux. Launching or resuming a session prepares its Remote Control link for **Open in Claude**. Closing the dashboard leaves sessions running. **End session**, in the **⋯** menu of a chat or a terminal, stops one.
 
 **Terminal** opens the session's live CLI. Closing the view detaches without stopping the session. External sessions that are not in tmux do not have this control. The browser terminal sends input to the CLI, so anyone who can reach it can control that session. Terminal connections check the page origin, and session APIs use the configured authentication guards. The log records terminal open and close events, not typed input.
 
 What Claude Code, Codex or OpenCode copies while Terminal is open goes to the clipboard of the device showing it. If the browser blocks that, the notice that appears has a **Copy** button. So that OpenCode's copies get through, opening Terminal turns on tmux's `allow-passthrough` for that session's window, and it stays on: programs in that window can then send escape sequences straight to any terminal attached to it. Terminal never answers a request to read the clipboard.
 
-**Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. Your code, tools and environment stay on the host; keep it on and reachable while you work remotely. A Claude Code card whose Remote Control link has not arrived 30 seconds after launch says the link is unavailable instead of waiting; Chat and Terminal still work. External sessions without a Claude link show instructions instead: run `/remote-control` in that session's original terminal, and the card shows **Open in Claude** once the CLI publishes its link.
+**Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. Your code, tools and environment stay on the host; keep it on and reachable while you work remotely. It is the arrow icon on the session's row and an entry in its chat's **⋯** menu. When a Claude Code session's Remote Control link has not arrived 30 seconds after launch, the icon goes away and the menu says **Claude link unavailable**; Chat and Terminal still work. A session started outside the dashboard opens in Claude when you tap it. If it has no link yet, run `/remote-control` in its original terminal first.
 
-The cloud button in the **⋯** menu turns Remote Control off for the host, on every device: new and resumed sessions are then not registered with claude.ai, and **Open in Claude** and its link notices are hidden. Sessions already running stay registered until they are restarted. A Codex session started before Terminal was available for Codex keeps its link, because it has no other control. While Claude Code is not installed or not signed in on the host, the button shows off and says why.
+The cloud button in the main **⋯** menu turns Remote Control off for the host, on every device: new and resumed sessions are then not registered with claude.ai, and **Open in Claude** and its link notices are hidden. Sessions already running stay registered until they are restarted. A Codex session started before Terminal was available for Codex keeps its link, because it has no other control. While Claude Code is not installed or not signed in on the host, the button shows off and says why.
 
 **Claude Code sessions.** Choose a model and effort level when launching or resuming. When the Claude account supports usage lookup, meters use the same undocumented OAuth endpoint as the CLI; that endpoint may change. Missing credentials hide usage meters without blocking session controls.
 
-**Summaries.** Resumable cards can show conversation summaries. The agent reuses a suitable existing summary or generates one with the available supported subscription login: GPT-6 Luna through Codex first, then Claude Haiku. Summaries can omit or misstate details; the original session remains the source of truth. The selected conversation text is sent to the provider for summary generation. Tool payloads and thinking are omitted.
+**Summaries.** Sessions under **Earlier** can show conversation summaries. The agent reuses a suitable existing summary or generates one with the available supported subscription login: GPT-6 Luna through Codex first, then Claude Haiku. Summaries can omit or misstate details; the original session remains the source of truth. The selected conversation text is sent to the provider for summary generation. Tool payloads and thinking are omitted.
 
 </details>
 

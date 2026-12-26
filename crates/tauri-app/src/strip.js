@@ -1,8 +1,8 @@
 /* The server tabs, so there is always a way between the person's computers:
-   in a dashboard's header (.topbar-actions) when the page has one, else a dark
-   "‹ Servers" bar on top of the page. The app runs it after each page load,
-   with the placeholder on the last line replaced by the strip's data as a
-   JSON string. */
+   in the panel under the dashboard's title (public/home/panel.js), in the
+   header (.topbar-actions) of an older dashboard, else in a dark "‹ Servers"
+   bar on top of the page. The app runs it after each page load, with the
+   placeholder on the last line replaced by the strip's data as a JSON string. */
 (function (cdash) {
   const bundled = cdash.bundled;
 
@@ -20,10 +20,10 @@
     return a;
   }
 
-  /* The look approved in the mock: the dashboard's .picker-tabs (style.css:550-561), a little shorter. */
+  /* The look approved in the mock: the dashboard's .picker-tabs (style.css), a little shorter. */
   const HOST =
     ':host{display:flex;flex:1 1 0;min-width:0;justify-content:flex-end}' +
-    /* On a phone the tabs take their own row under the logo and ⋯ (.topbar wraps: style.css:205). */
+    /* On a phone the tabs take their own row under the logo and ⋯ (.topbar wraps: home/home.css). */
     '@media (max-width:560px){:host{order:1;flex-basis:100%;justify-content:flex-start}}';
   const TABS =
     '.tabs{display:flex;gap:2px;width:fit-content;max-width:100%;box-sizing:border-box;padding:3px;' +
@@ -42,6 +42,7 @@
     'background:#1f2937;color:#e5e7eb}a{color:#93c5fd;text-decoration:none}a:focus-visible{outline:2px solid #93c5fd}';
 
   function add() {
+    if (globalThis.cdashPanel) return globalThis.cdashPanel.servers(cdash);
     if (document.getElementById('cdash-strip')) return;
     const actions = document.querySelector('header.topbar')?.querySelector(':scope > .topbar-actions');
     if (actions && !cdash.tabs.length) return; // a dashboard with no tabs gets nothing, as today

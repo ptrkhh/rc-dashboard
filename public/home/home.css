@@ -1,0 +1,347 @@
+/* The main screen: title line, tabs, cards and rows. The same elements at every size; only this file
+   knows the width. From 720 px an open chat (.app.open) stands beside it. */
+
+.app { height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); background: var(--bg); }
+
+/* ---------- Title line ---------- */
+.topbar {
+  display: flex; flex-wrap: wrap; align-items: center; background: var(--bg); border-bottom: 1px solid var(--border);
+  font-size: 15px; line-height: 1.45; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+#title { flex: 1 1 28px; display: flex; align-items: center; gap: 16px; min-width: calc(28px + var(--name, 0px)); margin: 0 8px 0 18px; font-size: 18px; font-weight: 650; letter-spacing: -0.014em; }
+@media (max-width: 340px) { #title { margin: 0 0 0 14px; } }
+#title img { flex: none; }
+#title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-dark, [data-theme="dark"] .brand-light { display: none; }
+[data-theme="dark"] .brand-dark { display: block; }
+.topbar-actions { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 54px - var(--name, 0px)); padding: 6px 10px 6px 0; }
+.topbar-actions > .icon-btn { flex: none; min-width: 44px; min-height: 44px; }
+
+/* Only while something is wrong. On a narrow phone the name gives way to it. */
+.health, .health-fail { flex: 0 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 260px; margin: 0 8px; font-size: 13px; color: var(--text-muted); }
+:is(.health, .health-fail) span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.health:has(.dot.ok), .health-fail { display: none; }
+@media (min-width: 720px) and (max-width: 1000px) { .health { max-width: 140px; } }  /* beside the tabs */
+@media (max-width: 340px) { .topbar-actions { max-width: calc(100% - 42px - var(--name, 0px)); } .health { gap: 5px; margin: 0; font-size: 12px; } }
+@media (max-width: 420px) { .app:has(#health:not(.ok), > #servers[open]:not(:modal)) #title span { font-size: 0; } }
+
+/* The name opens the panel. It is there only when that has something to show, and then never narrower than its arrow. */
+.topbar:has(#server:not([hidden])) { --name: 52px; }
+#server {
+  display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 44px; min-height: 44px; margin-left: -8px; padding: 0 8px;
+  font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; border-radius: var(--r-md); cursor: pointer;
+}
+#server svg { flex: none; color: var(--text-muted); transition: rotate 200ms; }
+#server[aria-expanded="true"] svg { rotate: 180deg; }
+
+/* An older app draws its server tabs here (tauri-app/src/strip.js). Up to 560 px it gives them a line of their own. */
+#cdash-strip { margin: 0 14px; }
+@media (max-width: 560px) { #cdash-strip { margin-bottom: 9px; } }
+
+/* On a phone the tabs and the search field have a line of their own. */
+.tabs-wrap, #find { order: 1; flex: 1 0 100%; min-width: 0; }
+/* The pointers lie over the tabs, and scroll them when a swipe starts there. */
+.tabs-wrap { position: relative; display: grid; margin-top: -2px; overflow-x: auto; scrollbar-width: none; }
+#tabs, #edges button { grid-area: 1 / 1; }
+#tabs { display: flex; gap: 3px; padding: 4px 14px 9px; }
+#tabs button {
+  flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 13px;
+  font-weight: 560; color: var(--text-muted); background: none; border: 0; border-radius: var(--r-md); cursor: pointer;
+}
+#tabs button > span:first-child:not(.h-count) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tabs [aria-selected="true"] { font-weight: 600; background: var(--text); color: var(--bg); }
+.h-count {
+  display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
+  font-size: 12px; font-weight: 650; background: var(--you-fill); color: var(--you-on);
+}
+/* A pointer at either end of the tabs. A dot counts as hidden behind its box, which reaches halfway into the fade. */
+#edges { --under: var(--bg); display: contents; }
+#edges button {
+  position: sticky; right: 0; justify-self: end; display: flex; align-items: center; justify-content: flex-end; width: 72px; height: 44px; margin-top: 4px; padding: 0 12px;
+  background: none; border: 0; border-radius: var(--r-md); outline-offset: -2px; isolation: isolate; cursor: pointer;
+}
+#edges button::before { content: ""; position: absolute; inset: -4px 0 -4px -16px; z-index: -1; background: linear-gradient(90deg, transparent, var(--under) 32px); pointer-events: none; }
+#edges button[data-edge="left"] { left: 0; justify-self: start; justify-content: flex-start; }
+#edges button[data-edge="left"]::before { inset: -4px -16px -4px 0; background: linear-gradient(270deg, transparent, var(--under) 32px); }
+#edges [data-edge="left"] svg { rotate: 180deg; }
+#edges span { display: flex; align-items: center; gap: 3px; height: 28px; padding: 0 9px; border-radius: 14px; font-size: 13px; font-weight: 650; color: var(--you-on); background: var(--you-fill); pointer-events: none; }
+.h-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--you-fill); }
+
+#find { position: relative; padding: 2px 14px 9px; }
+#search {
+  width: 100%; height: 44px; padding: 0 48px 0 14px; appearance: none; font-size: 15px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md);
+}
+@media (pointer: coarse) { #search { font-size: 16px; } }  /* iOS zooms into a smaller field */
+#search::placeholder { color: var(--text-faint); }
+#search::-webkit-search-cancel-button { display: none; }
+#search:focus { outline: 2px solid var(--text); outline-offset: -1px; }
+#search-clear { position: absolute; top: 2px; right: 14px; min-width: 44px; min-height: 44px; }
+
+/* ---------- The panel under the title ----------
+   Its box unfolds to the height of what is in it, or to where the finger is. The title line stays above it. */
+/* --line: where the tabs begin on a phone. Without the overscroll, pulling the title line down does not load the page again. */
+:root { --line: calc(54px + env(safe-area-inset-top)); overscroll-behavior: none; }
+.topbar { position: relative; z-index: 2; }
+#title, .topbar-actions, #panel-veil, .p-grab { touch-action: none; }
+#panel-veil {
+  position: fixed; inset: var(--line) 0 0; z-index: 1; background: rgba(10, 9, 8, 0.5); opacity: 0; visibility: hidden;
+  pointer-events: none; transition: opacity 240ms, visibility 0s 240ms;  /* while it fades, a tap is for what is under it */
+}
+#panel:is(.on, .drag) > #panel-veil { visibility: visible; pointer-events: auto; transition-delay: 0s; }
+#panel.on > #panel-veil { opacity: 1; }
+#panel.drag > #panel-veil { transition: none; }
+#panel:is(.on, .drag)::before { content: ""; position: absolute; inset: 0 0 auto; z-index: -1; height: var(--line); background: var(--surface); }
+.p-fold { position: fixed; inset: var(--line) 0 auto; z-index: 1; overflow: hidden; background: var(--surface); border-radius: 0 0 26px 26px; }
+#panel:not(.on, .drag) > .p-fold { height: 0; visibility: hidden; }
+.p-in {
+  max-height: calc(100dvh - var(--line) - 60px); margin-bottom: 36px; overflow: hidden auto; overscroll-behavior: none;
+  padding: 0 max(10px, env(safe-area-inset-right)) 12px max(10px, env(safe-area-inset-left));
+}
+.whole > .p-in { touch-action: none; }  /* nothing to scroll: every push is ours */
+.p-grab { position: absolute; inset: auto 0 0; display: grid; place-items: center; width: 100%; height: 44px; padding: 0; background: var(--surface); border: 0; cursor: pointer; }
+.more > .p-grab { box-shadow: 0 -4px 8px var(--surface); }  /* a fade, while there is something below */
+.p-grab::before { content: ""; width: 38px; height: 5px; border-radius: 3px; background: var(--text-faint); opacity: 0.6; }
+#panel h2 { padding: 14px 12px 6px; font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; }
+#panel a {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 9px 12px;
+  font-size: 16px; text-decoration: none; overflow-wrap: anywhere; border-radius: var(--r-md);
+}
+#panel a > span { min-width: 0; }
+#panel a[aria-current] { font-weight: 650; background: var(--bg); }
+#panel a svg { flex: none; }
+#panel a:not([aria-current]) svg { display: none; }
+#panel :is(a, .p-grab):focus-visible { outline-offset: -2px; }
+.p-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 22px; padding: 0 12px; }
+.p-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 4px 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.p-meter span { overflow-wrap: anywhere; }
+.p-meter b { font-weight: 560; }
+.p-meter i { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.p-meter u { display: block; height: 100%; border-radius: 2px; background: var(--text-muted); }
+.p-meter.bad u { background: var(--danger); }
+.p-meter small { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); }
+.p-meter small:empty { display: none; }
+
+/* ---------- The list ---------- */
+#home {
+  grid-area: 2 / 1; overflow: hidden auto; font-size: 15px; line-height: 1.45;
+  padding: 8px max(14px, env(safe-area-inset-right)) calc(100px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  scroll-padding: 12px 0 calc(84px + env(safe-area-inset-bottom));  /* nothing is revealed under the plus */
+  overflow-anchor: none;  /* home.js keeps what is on screen in its place, in every browser */
+}
+/* The agent never answered. */
+body.gone #home:is(:empty, :has(> .h-body[hidden]))::before { content: "Can’t reach the agent. Retrying…"; display: block; padding: 10px 12px; color: var(--text-muted); }
+
+.h-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 0 26px; align-items: start; }
+.h-cols > * { min-width: 0; }
+/* A project's tab: running and Earlier beside each other. */
+.h-cols.fit { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+.h-cols.fit > * { max-width: 760px; }
+
+:where(#home) button { padding: 0; font: inherit; color: inherit; text-align: left; background: none; border: 0; border-radius: var(--r-md); cursor: pointer; }
+#home :focus-visible { outline-offset: 0; }
+html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visible) { outline: none; }
+
+.h-label { padding: 16px 12px 7px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+.h-label.you { padding-top: 8px; color: var(--you); }
+.fit .h-label { padding-top: 22px; }
+:is(.h-none, .h-said) { padding: 10px 12px 2px; font-size: 14px; color: var(--text-muted); }
+.h-said:empty { padding: 0; }  /* not hidden, or a screen reader may miss its first words */
+
+/* A row and a card share one grid, so marks, titles and times line up. */
+.h-item { position: relative; }
+#home :is(.h-row, .h-card) { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 11px; row-gap: 1px; width: 100%; padding: 11px 12px; }
+/* Where one row has the Claude icon, all leave room for it: the times stay in one line. */
+#home:has(.h-claude) :is(.h-item > button, .h-quiet) { padding-right: 46px; }
+.h-title, .h-name, .h-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-title { grid-column: 2; }
+.h-time { grid-column: 3; align-self: start; display: flex; align-items: center; gap: 7px; font-size: 13px; line-height: 22px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.h-pin { display: grid; }
+.h-name, .h-line, .h-branch, .h-ask, .h-about { grid-column: 2 / -1; font-size: 14px; color: var(--text-muted); }
+.h-branch { font-size: 13px; overflow-wrap: anywhere; }
+.h-ask, .h-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+
+.h-row.finished .h-title { font-weight: 560; }
+.h-row.seen .h-title { color: var(--text-muted); }
+.h-row[aria-current] { background: var(--surface); }
+.h-row[aria-current] .h-title { color: var(--text); }
+
+#home .h-card { padding-bottom: 12px; margin-bottom: 6px; background: var(--wash); }
+.h-card .h-title { font-weight: 650; }
+.h-card :is(.h-time, .h-name, .h-ask), .h-card ~ .h-claude { color: var(--you-ink); }
+.h-card .h-name { font-weight: 560; }
+.h-card[aria-current] { box-shadow: inset 0 0 0 2px var(--you-fill); }
+/* More than four: a line each. */
+.short { --lift: -4px; }
+#home .short .h-card { padding-block: 7px 8px; margin-bottom: 4px; }
+.short .h-ask { -webkit-line-clamp: 1; }
+
+/* ---------- Marks ---------- */
+.h-mark { display: grid; place-items: center; height: 22px; color: var(--text); }
+.h-mark:is(.needs, .seen)::before { content: ""; border-radius: 50%; }
+.h-mark.needs::before { width: 11px; height: 11px; background: var(--you-fill); }
+.h-mark.seen::before { width: 6px; height: 6px; background: var(--text-faint); }
+.h-mark:is(.working, .starting) { color: var(--work); }
+.h-mark.terminal { color: var(--text-muted); }
+@media (prefers-reduced-motion: no-preference) { body:not(.gone) .h-mark:is(.working, .starting) svg { animation: h-turn 2.4s linear infinite; } }
+@keyframes h-turn { to { transform: rotate(360deg); } }
+
+.h-claude { position: absolute; top: var(--lift, 0); right: 1px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--r-md); color: var(--text-muted); }
+.h-claude.wait { color: var(--text-faint); opacity: 0.55; }
+
+/* ---------- Projects ---------- */
+.h-head { display: flex; align-items: flex-end; }
+.h-project { flex: 1; min-width: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.012em; }
+#home .h-project button { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 28px 12px 0; }
+.h-project span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-project svg { flex: none; color: var(--text-faint); }
+#home .h-web { flex: none; display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 44px; min-height: 44px; color: var(--text-muted); }
+.h-head .h-web { margin: 0 1px -10px 0; }
+
+.h-rest { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+#home .h-quiet { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 12px; color: var(--text-muted); }
+/* What unfolds a list or fetches more of it is a button below it, and no row of it. Its target is higher than its outline. */
+#home .h-more {
+  grid-column: 1 / -1; justify-self: start; position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; margin: 6px 12px 4px; padding: 0 12px 0 15px;
+  font-size: 14px; font-weight: 560; color: var(--text); border: 1px solid var(--border-strong); border-radius: 18px;
+}
+.h-more::after { content: ""; position: absolute; inset: -5px; }
+.h-more svg { flex: none; width: 13px; height: 13px; rotate: 90deg; }
+.h-more[aria-expanded="true"] svg { rotate: -90deg; }
+#home .h-more[data-more="needs"] { color: var(--you); border-color: color-mix(in srgb, currentColor 45%, transparent); }
+
+:is(.h-top, .h-now):empty, .h-earlier[hidden] { display: none; }
+.h-top { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 6px 2px 8px 12px; }
+.h-path { flex: 1; min-width: 0; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
+#home .h-top .h-web { margin: -4px 0; padding: 0 12px; font-weight: 560; }
+
+/* What a search found. A project with one match is a column wide, and the next stands beside it; with more it takes the whole width, in the same columns. */
+.h-hits > section:has(.h-item + .h-item) { grid-column: 1 / -1; }
+.h-hits .h-head + .h-item { grid-column-start: 1; }  /* the heading has a line of its own, and its browser stays near its name */
+
+/* ---------- Earlier ---------- */
+#home .h-row.past { padding-bottom: 10px; }
+.h-item:has(> .past) { margin-bottom: 6px; border-radius: var(--r-md); }
+.h-row.past .h-line { font-size: 13px; }
+.h-about { margin-top: 3px; line-height: 1.5; -webkit-line-clamp: 4; }
+.h-about.brief { -webkit-line-clamp: 2; }
+.h-next:not(:empty) { padding-bottom: 6px; }
+/* Unfolded: raised, with all of its text and what can be done with it. */
+.h-item.open { margin-bottom: 12px; background: var(--surface); }
+.h-item.open .h-title { white-space: normal; overflow-wrap: anywhere; }
+.h-item.open .h-about { display: block; }
+.h-item > .h-item { position: absolute; inset: 0 0 auto; }  /* as it was before it was folded, fading out */
+.h-open { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 10px; padding: 2px 12px 14px 41px; }
+.h-facts, .pick { grid-column: 1 / -1; }
+.h-facts { font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.pick { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
+.pick > :only-child { grid-column: 1 / -1; }
+.pick .cb-trigger { position: relative; min-height: 44px; margin-top: 25px; font-size: 15px; font-weight: 400; background: var(--bg); }
+.pick .cb-lead { position: absolute; top: -25px; left: 0; }
+.pick .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The lists are as wide as the row's text, so that a long name has room. */
+.pick .cb-select { position: static; }
+.pick .cb-menu { top: auto; left: 41px; right: 12px; min-width: 0; margin-top: 6px; }
+#home .h-resume { min-height: 44px; font-weight: 600; text-align: center; color: var(--bg); background: var(--text); }
+#home .h-menu { display: grid; place-items: center; width: 44px; height: 44px; color: var(--text-muted); }
+
+/* ---------- New session ---------- */
+#new-fab {
+  grid-area: 2 / 1; place-self: end; position: relative; z-index: 1; display: grid; place-items: center; width: 52px; height: 52px; padding: 0;
+  margin: 0 max(16px, env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) 0;
+  color: var(--bg); background: var(--text); border: 0; border-radius: var(--r-lg); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32); cursor: pointer;
+}
+#new-fab svg { width: 22px; height: 22px; stroke-width: 2.4; }
+
+/* The dialog: a sheet at the bottom of a phone, from 720 px on in the middle of the window. */
+#new { width: 100%; max-width: 100%; max-height: none; margin: auto 0 0; }
+#new .dialog-body { gap: 16px; max-height: none; overflow: visible; padding: 22px 22px calc(22px + env(safe-area-inset-bottom)); font-size: 15px; background: var(--bg); border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
+#new h2 { font-size: 20px; font-weight: 650; line-height: 1.45; letter-spacing: -0.018em; outline: none; }
+:is(#new label, :is(#new, .pick) .cb-lead) { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 400; line-height: 20px; color: var(--text-muted); }
+#new :is(.cb-dir, .cb-trigger) { background: var(--surface); }
+#new .cb-dir { padding-right: 48px; font-family: inherit; font-size: 15px; }
+@media (pointer: coarse) { #new .cb-dir { font-size: 16px; } }  /* as for the search field */
+.new-picks { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }  /* a model's name is longer than an effort */
+#new .cb-select { padding-top: 25px; }
+#new .cb-lead { position: absolute; top: 0; left: 0; }
+#new .cb-trigger { font-size: 15px; font-weight: 400; }
+#new .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The lists open upward from the bottom of a phone and downward in the middle of a window, and end where that does. */
+#new .cb-menu { top: auto; bottom: 50px; width: max-content; max-width: calc(100vw - 44px); max-height: min(264px, 100dvh - 246px); }
+#effort .cb-menu { left: auto; right: 0; }
+:is(#new, .pick) .cb-menu li { min-height: 44px; font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+#launch-error { flex: none; max-height: 84px; overflow-y: auto; font-size: 14px; color: var(--danger); overflow-wrap: anywhere; }
+#launch-error:empty { display: none; }
+.new-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
+#new .btn { min-height: 44px; font-size: 15px; }
+@media (min-width: 720px) {
+  #new { width: 440px; margin: auto; }
+  #new .dialog-body { padding: 22px; border-width: 1px; border-radius: 18px; }
+  #new .cb-menu { top: calc(100% + 6px); bottom: auto; max-width: 396px; max-height: min(264px, 50dvh - 90px); }
+}
+/* A keyboard under a low window: the dialog scrolls, and a list opens inside it. */
+@media (max-height: 430px) {
+  #new .dialog-body { max-height: 100dvh; overflow-y: auto; }
+  #new .cb-menu { position: static; width: auto; max-height: none; margin-top: 6px; }
+}
+
+/* ---------- Hover and press ---------- */
+:where(html:not(.touch)) :is(#tabs button:not([aria-selected="true"]), #server, #panel a:not([aria-current]), #home :is(.h-row:not([aria-disabled], [aria-current], [aria-expanded="true"]), .h-quiet, .h-more, .h-web, .h-menu), a.h-claude):hover {
+  background: var(--fill-hover); --text-muted: var(--text); --you: var(--you-ink);  /* muted text and the orange label are too faint on it */
+}
+:is(#tabs button, #server, #panel a, #home :is(.h-row:not([aria-disabled]), .h-card, .h-quiet, .h-more, .h-web, .h-resume, .h-menu), a.h-claude, #new-fab):active, #edges button:active span {
+  --press: color-mix(in srgb, currentColor 10%, transparent);
+  background-image: linear-gradient(var(--press), var(--press));
+}
+#new-fab { transition: scale var(--dur) var(--ease); }
+#new-fab:active { scale: 0.95; transition-duration: 0s; }
+
+/* ---------- Beside a chat, and the wide title line ---------- */
+@media (min-width: 720px) {
+  :root { --left: calc(clamp(304px, 29vw, 380px) + env(safe-area-inset-left)); --head: calc(58px + env(safe-area-inset-top)); --line: var(--head); }
+  .app.open { grid-template-columns: var(--left) minmax(0, 1fr); }
+  .app.open .h-claude { display: none; }
+  .app.open #home :is(.h-item > button, .h-quiet) { padding-right: 12px; }
+  /* Between the two there is no edge of the screen to keep clear of. */
+  .app.open #home { padding-right: 14px; }
+  .app.open #new-fab { margin-right: 16px; }
+  .app, .topbar { background: var(--surface-2); }
+  #title { flex: 0 1 auto; max-width: min(40%, 360px); }
+  .topbar-actions { margin-left: auto; }
+  .topbar { grid-column: 1 / -1; flex-wrap: nowrap; height: var(--head); z-index: 45; }  /* its menu and the panel lie over the chat */
+  #panel:is(.on, .drag)::before, .p-grab { display: none; }
+  .p-fold { inset: var(--line) auto auto calc(12px + env(safe-area-inset-left)); width: 344px; border-radius: var(--r-lg); }
+  #panel:is(.on, .drag) > .p-fold { box-shadow: var(--shadow-lg), 0 0 0 1px var(--border); }
+  .p-in { max-height: calc(100dvh - var(--line) - 24px); margin-bottom: 0; padding: 0 10px 12px; }
+  .tabs-wrap, #find { order: 0; flex: 1 1 0; margin: 0 10px; padding: 0; }
+  .tabs-wrap { margin: 0 6px; }
+  #tabs { padding: 4px; }
+  #edges { --under: var(--surface-2); }
+  #find { max-width: 640px; }
+  #search-clear { top: 0; right: 0; }
+  .chat { --safe-l: 0px; --chat-pad: max(28px, calc((100% - var(--chat-measure)) / 2)); --foot-pad: var(--chat-pad); left: var(--left); top: var(--head); height: auto; }
+  .chat .chat-bar { padding: 12px calc(14px + var(--safe-r)) 10px 28px; border-bottom: 0; }
+  .chat .chat-title { font-size: 18px; }
+  .chat .chat-form { margin-bottom: 18px; }
+  .chat .chat-cards { margin-bottom: 18px; }
+  .chat-back { display: none; }
+  .chat-x { display: contents; }
+  #chat-close { order: 1; }
+  /* A phone on its side with its keyboard: the chat has all of the height, and spends little of it. */
+  @media (max-height: 260px) {
+    .chat { top: 0; z-index: 46; }
+    .chat .chat-bar { padding-block: 2px; }
+    .chat .chat-log { padding-block: 0; }
+    .chat :is(.chat-form, .chat-cards) { margin-block: 4px 6px; }
+  }
+}
+
+/* Room for two columns: Earlier starts level with the first running session. */
+@media (min-width: 734px) { .app:not(.open) .fit .h-label { padding-top: 12px; } }
+
+/* ---------- The Servers dialog in the page ----------
+   Open without a backdrop when a server did not open: it stands in for everything under the title line. */
+.app:has(> #servers[open]:not(:modal)) :is(.tabs-wrap, #find, #find-open, #home, #new-fab, .health) { display: none; }
+.app:has(> #servers[open]:not(:modal)) .health-fail { display: flex; }
+#servers[open]:not(:modal) { position: static; width: auto; max-height: 100%; margin: 16px; }
+#servers[open]:not(:modal) .setup-lede { overflow-wrap: anywhere; }

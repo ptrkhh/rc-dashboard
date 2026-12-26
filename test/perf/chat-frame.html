@@ -8,7 +8,8 @@
      puts the same line in document.title. ?n=<frames> changes the history size.
      All script is inline: node --test runs every .js file under test/. -->
 <link rel="stylesheet" href="../../public/style.css">
-<body class="chat-open">
+<link rel="stylesheet" href="../../public/home/home.css">
+<body>
 <div id="chat" class="chat" hidden>
   <div class="chat-bar">
     <button id="chat-close" class="icon-btn" type="button" aria-label="Close chat"></button>
@@ -17,7 +18,6 @@
       <span id="chat-state" class="chat-state" role="status" aria-live="polite"></span>
     </div>
     <button id="chat-term" class="chat-bar-btn" type="button" aria-label="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg><span class="chat-bar-label">Terminal</span></button>
-    <a id="chat-rc" class="chat-bar-btn" target="_blank" rel="noopener noreferrer" aria-label="Open in Claude" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg><span class="chat-bar-label">Open in Claude</span></a>
   </div>
   <div id="chat-banner" class="chat-banner" role="status" hidden></div>
   <div id="chat-log" class="chat-log" aria-live="polite"></div>

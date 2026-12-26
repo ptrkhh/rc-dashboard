@@ -97,10 +97,10 @@ test('efforts per agent', () => {
   assert.deepEqual([['Claude', 'xhigh'], ['OpenCode', 'high'], ['OpenCode', ''], ['Terminal', '']].map(a => cdashDemo.effortLabel(...a) || null), ['xHigh', 'Variant: high', null, null]);
 });
 
-// The demo is drawn with the dashboard's stylesheet (/dash.css is public/style.css), so a change there can break it.
+// The demo is drawn with its own copy of the dashboard's stylesheet (/dash.css), until it is redrawn like the new screen.
 test('every class the demo draws with has a rule', () => {
   const js = read('../crates/relay/page/demo.js');
-  const css = (read('../public/style.css') + read('../crates/relay/page/demo.css')).replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = (read('../crates/relay/page/dash.css') + read('../crates/relay/page/demo.css')).replace(/\/\*[\s\S]*?\*\//g, '');
   const used = new Set();
   const add = names => names.split(/[.\s]+/).filter(Boolean).forEach(n => used.add(n));
   // 'tag.a.b' and '.a' literals, as h() and its helpers take them; a `${…}` part is read by the next two.
@@ -113,5 +113,5 @@ test('every class the demo draws with has a rule', () => {
   // and public/app.js writes .idle and .pinned with no rule too (only .working and the section differ).
   const known = ['chat-sent', 'u', 'idle', 'pinned'];
   const missing = [...used].filter(n => !known.includes(n) && !new RegExp(`\\.${n}(?![\\w-])`).test(css));
-  assert.deepEqual(missing, [], `no rule for .${missing.join(', .')} in public/style.css or demo.css: the landing page's demo is drawn with the dashboard's stylesheet. Fix it there, then run scripts/check-landing.mjs`);
+  assert.deepEqual(missing, [], `no rule for .${missing.join(', .')} in dash.css or demo.css, which the landing page's demo is drawn with. Fix it there, then run scripts/check-landing.mjs`);
 });

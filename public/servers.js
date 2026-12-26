@@ -121,7 +121,8 @@
       said.push(group(button('Add a computer', '', msg, add)), lede(`Signed in as ${st.email}`),
         group(button('Sign out', '', msg, async () => {
           await call('account_sign_out'); pairing = null;
-          // shortcut: the strip is removed here, not rebuilt; strip.js rebuilds it on the next page load.
+          // shortcut: the list under the title, or an older app's strip, is emptied and not rebuilt; strip.js does that on the next page load.
+          g.cdashPanel?.servers(null);
           $('#cdash-strip')?.remove();
           await show();
         })));
@@ -221,7 +222,7 @@
     const code = t => el('pre', t, { className: 'setup-script', tabIndex: 0 });
     render([
       lede('On the computer you want to add, run this in a terminal:'), code(`cdash-agent link ${pairing.code}`),
-      lede("Or type this code into that computer's dashboard (Servers in the app, Remote access in a browser):"), code(pairing.code), msg,
+      lede("Or type this code into that computer’s dashboard (Servers in the app, Remote access in a browser):"), code(pairing.code), msg,
     ], [button('Done', 'btn-primary', msg, show)]);
   }
 
@@ -246,7 +247,7 @@
   /* This device's agent on remote access, or why it did not say. It gets AGENT_WAIT, then counts as an error. */
   async function askAgent() {
     let timer;
-    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error("This device's agent did not answer.")), AGENT_WAIT); });
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('This device’s agent did not answer.')), AGENT_WAIT); });
     try { return (await Promise.race([api('/api/remote'), late])) ?? {}; }
     catch (e) { return { error: e.message }; }
     finally { clearTimeout(timer); }

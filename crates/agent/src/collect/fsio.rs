@@ -11,6 +11,12 @@ pub async fn read_if(file: &Path) -> Option<String> {
     tokio::fs::read_to_string(file).await.ok()
 }
 
+/// `read_if` for a file of lines, where bytes that are no text cost at most their own line.
+pub async fn read_lossy(file: &Path) -> Option<String> {
+    let bytes = tokio::fs::read(file).await.ok()?;
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
 /// Read at most the last `max` bytes of a file. A cut mid-character yields
 /// U+FFFD, exactly as Node's `buf.toString('utf8')` did.
 pub async fn read_tail(file: &Path, max: u64) -> Option<String> {
@@ -45,9 +51,24 @@ pub async fn write_atomic(file: &Path, contents: &str, tmp_suffix: &str) -> std:
 /// `write_atomic` for secrets: the temp file is born 0600 (a stale one is
 /// removed first, so an old mode cannot survive), then renamed over `file`.
 pub async fn write_atomic_private(file: &Path, contents: &str) -> std::io::Result<()> {
+    let tmp = write_private(file, contents, ".tmp").await?;
+    tokio::fs::rename(&tmp, file).await
+}
+
+/// `write_atomic` for a file of the user's: it keeps its mode, and a new one is private.
+pub async fn write_atomic_keeping_mode(file: &Path, contents: &str, tmp_suffix: &str) -> std::io::Result<()> {
+    let tmp = write_private(file, contents, tmp_suffix).await?;
+    if let Ok(old) = tokio::fs::metadata(file).await {
+        tokio::fs::set_permissions(&tmp, old.permissions()).await?;
+    }
+    tokio::fs::rename(&tmp, file).await
+}
+
+/// A temp file beside `file` that only its owner can read.
+async fn write_private(file: &Path, contents: &str, tmp_suffix: &str) -> std::io::Result<PathBuf> {
     use tokio::io::AsyncWriteExt;
     let mut tmp = file.as_os_str().to_os_string();
-    tmp.push(".tmp");
+    tmp.push(tmp_suffix);
     let tmp = PathBuf::from(tmp);
     let _ = tokio::fs::remove_file(&tmp).await;
     let mut opts = tokio::fs::OpenOptions::new();
@@ -57,8 +78,7 @@ pub async fn write_atomic_private(file: &Path, contents: &str) -> std::io::Resul
     let mut fh = opts.open(&tmp).await?;
     fh.write_all(contents.as_bytes()).await?;
     fh.flush().await?;
-    drop(fh);
-    tokio::fs::rename(&tmp, file).await
+    Ok(tmp)
 }
 
 #[cfg(test)]

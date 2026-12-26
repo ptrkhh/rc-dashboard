@@ -230,7 +230,7 @@
       else if (dirty()) { e.preventDefault(); ask(); }
     }, true);
     dlg.addEventListener('cancel', e => { if (dirty()) { e.preventDefault(); ask(); } });
-    dlg.addEventListener('close', () => { if (history.state?.settings) history.back(); });
+    dlg.addEventListener('close', () => g.cdashHome.tidy());
     addEventListener('popstate', () => {
       if (!dlg.open || history.state?.settings) return;
       if (!dirty()) { dlg.close(); return; }
@@ -241,5 +241,5 @@
     $('#chat-discard-go').addEventListener('click', () => { ui.draft = {}; ui.queue = null; discard.close(); dlg.close(); });
   }
 
-  g.cdashMenu = { wire, render, reset, lost, filter, changes };
+  g.cdashMenu = { wire, render, reset, lost, filter, changes, dirty };
 })(typeof globalThis === 'undefined' ? this : globalThis);

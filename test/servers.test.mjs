@@ -34,9 +34,9 @@ test('the page has the marker, the switcher, the dialog and the script before ap
   assert.match(app, /Object\.assign\(cdashServers, \{[^\n]*\bapi\b/);
 });
 
-test('the agent serves every script the page loads', () => {
+test('the agent serves every script and style the page loads', () => {
   const serve = read('../crates/agent/src/http/serve.rs');
-  for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g))
+  for (const [, src] of html.matchAll(/<(?:script src|link rel="stylesheet" href)="([^"]+)"/g))
     assert.ok(serve.includes(`"${src}" =>`), src);
 });
 
@@ -165,8 +165,12 @@ test('my computers: not available, signed out, signed in with none, signed in wi
   assert.ok(p.labelled('Rename Workstation') && p.labelled('Remove Workstation'));
   assert.equal(p.buttons('Open').length, 1, 'no "Open" for this device when it is not in the list');
 
+  const lists = [];
+  globalThis.cdashPanel = { servers: list => lists.push(list) };
   await p.button('Sign out').onclick();
+  delete globalThis.cdashPanel;
   assert.ok(p.nodes['#cdash-strip'].removed, 'the old account\'s strip goes at once');
+  assert.deepEqual(lists, [null], 'and so does the list under the title');
   assert.match(p.text(), /Sign in with Google/);
   assert.match(p.text(), /Sign in with GitHub/);
   assert.ok(!/Workstation/.test(p.text()));
@@ -232,8 +236,8 @@ test('rename, remove and add a computer', async () => {
 });
 
 /* strip.js against a small fake document: the row scrolls sideways, so the marked tab is brought into view once the strip is in the page. */
-function runStrip(current) {
-  const scrolls = [];
+function runStrip(current, more) {
+  const scrolls = [], loaded = [];
   let inserted = false;
   const el = tag => {
     const e = { tag, children: [], attrs: {}, append(...cs) { e.children.push(...cs); }, setAttribute(k, v) { e.attrs[k] = v; },
@@ -244,11 +248,30 @@ function runStrip(current) {
   };
   const actions = { before: () => { inserted = true; } };
   const document = { readyState: 'complete', getElementById: () => null, createElement: el,
-    querySelector: () => ({ querySelector: () => actions }) };
+    querySelector: () => ({ querySelector: () => actions }), addEventListener: (_, f) => loaded.push(f) };
   const tabs = [{ id: 'local', name: 'This device' }, { id: 'c1', name: 'Workstation' }];
-  runInNewContext(read('../crates/tauri-app/src/strip.js').replace('__CDASH__', JSON.stringify({ bundled: 'tauri://localhost/', tabs, current })), { document, location: { host: 'x' } });
+  const run = () => runInNewContext(read('../crates/tauri-app/src/strip.js').replace('__CDASH__', JSON.stringify({ bundled: 'tauri://localhost/', tabs, current })), context);
+  const context = { document, location: { host: 'x' } };
+  if (more) return more({ context, document, tabs, run, loaded, inserted: () => inserted });
+  run();
   return scrolls;
 }
+
+test('a page with a panel under its title gets the servers there and nothing in its header; one without gets the tabs', () => {
+  runStrip('c1', ({ context, document, tabs, run, loaded, inserted }) => {
+    const got = [], panel = { servers: data => got.push(structuredClone(data)) }, data = { bundled: 'tauri://localhost/', tabs, current: 'c1' };
+    document.readyState = 'loading';
+    run();
+    context.cdashPanel = panel;  // the page's scripts come after the app's
+    assert.deepEqual(got, []);
+    for (const f of loaded) f();
+    assert.deepEqual([got, inserted()], [[data], false]);
+    delete context.cdashPanel;
+    document.readyState = 'complete';
+    run();
+    assert.deepEqual([got.length, inserted()], [1, true], 'an older page');
+  });
+});
 
 test('the strip scrolls the marked tab into view once it is in the page, and copes with none marked', () => {
   const [one, ...rest] = runStrip('c1');
@@ -565,7 +588,7 @@ test('an agent that never answers holds up the list for 3 s at most, then the li
   t.mock.timers.tick(2999); await new Promise(setImmediate);
   assert.equal(p.text(), '');
   t.mock.timers.tick(1); await opened;
-  assert.match(p.text(), /This device's agent did not answer\./);
+  assert.match(p.text(), /This device’s agent did not answer\./);
   assert.ok(p.button('Open') && /Workstation/.test(p.text()), 'the rest of the list is there');
 });
 

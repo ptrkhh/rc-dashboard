@@ -18,7 +18,7 @@ const LIVE = process.argv[2];
 const ORIGIN = LIVE ? new URL(LIVE).origin : 'http://127.0.0.1:23999';
 const ACCOUNTS = 'https://accounts.invalid';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.woff2': 'font/woff2' };
-const PUBLIC = { '/dash.css': 'style.css', '/icon.svg': 'icon.svg', '/icon-light.svg': 'icon-light.svg', '/vendor/InterVariable.woff2': 'vendor/InterVariable.woff2' };
+const PUBLIC = { '/icon.svg': 'icon.svg', '/icon-light.svg': 'icon-light.svg', '/vendor/InterVariable.woff2': 'vendor/InterVariable.woff2' };
 const DESK = { width: 1280, height: 900 }, SHORT = { width: 1280, height: 680 }, PHONE = { width: 390, height: 844 };
 
 const limit = setTimeout(() => { console.log('FAIL took over a minute'); process.exit(1); }, 58_000);

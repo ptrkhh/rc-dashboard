@@ -33,17 +33,24 @@ fn is_reply(e: &Value) -> bool {
     e.get("type").and_then(Value::as_str) == Some("assistant")
 }
 
-/// Whether a transcript has `REPLIES_MIN` replies. Reads no further than the last of them: a transcript can be hundreds of MB.
-pub fn enough_replies(mut transcript: impl BufRead) -> bool {
-    let (mut replies, mut line) = (0, Vec::new());
-    while replies < REPLIES_MIN {
+/// The records of a transcript, read one line at a time: it can be hundreds of MB. A line that is no JSON, or no text, is skipped.
+fn records(mut transcript: impl BufRead) -> impl Iterator<Item = Value> {
+    let mut line = Vec::new();
+    std::iter::from_fn(move || loop {
         line.clear();
         if !transcript.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-            return false;
+            return None;
         }
-        replies += u32::from(serde_json::from_slice(&line).is_ok_and(|e| is_reply(&e)));
-    }
-    true
+        if let Ok(e) = serde_json::from_slice(&line) {
+            return Some(e);
+        }
+    })
+}
+
+/// Whether a transcript has `REPLIES_MIN` replies. Reads no further than the last of them.
+pub fn enough_replies(transcript: impl BufRead) -> bool {
+    let min = REPLIES_MIN as usize;
+    records(transcript).filter(is_reply).take(min).count() == min
 }
 
 /// Parse a session transcript (newline-delimited JSON) into summary fields.
@@ -52,11 +59,11 @@ pub fn enough_replies(mut transcript: impl BufRead) -> bool {
 /// Fields are extracted leniently from each parsed line: a wrongly-typed
 /// field is treated as absent for that field only, never as a reason to
 /// drop the whole entry (only entries that are not valid JSON at all are
-/// skipped, by `parse_lines`).
-pub fn parse_transcript(jsonl: &str) -> Transcript {
+/// skipped, by `records`).
+pub fn parse_transcript_lines(transcript: impl BufRead) -> Transcript {
     let mut t = Transcript::default();
 
-    for e in parse_lines::<Value>(jsonl) {
+    for e in records(transcript) {
         if let Some(ms) = e.get("timestamp").and_then(timestamp_ms) {
             t.last_ts_ms = Some(t.last_ts_ms.map_or(ms, |cur| cur.max(ms)));
         }
@@ -114,6 +121,10 @@ pub fn parse_transcript(jsonl: &str) -> Transcript {
     t.prompts = usable_prompts(&t.prompts);
     t.prompts.drain(..t.prompts.len().saturating_sub(3));
     t
+}
+
+pub fn parse_transcript(jsonl: &str) -> Transcript {
+    parse_transcript_lines(jsonl.as_bytes())
 }
 
 /// What a person typed in a session, in order: the rows `conversation()` in
@@ -310,6 +321,13 @@ mod tests {
         let three = format!("{reply}\n").repeat(3);
         assert!(enough_replies(three.as_bytes().chain(std::io::BufReader::new(Never))));
         assert!(enough_replies([&b"\xff\n"[..], three.as_bytes()].concat().as_slice()), "a line that is not UTF-8 is skipped");
+    }
+
+    #[test]
+    fn a_line_that_is_no_text_is_skipped_and_the_rest_counts() {
+        let reply = r#"{"type":"assistant","message":{}}"#;
+        let bytes = [reply.as_bytes(), b"\n\xff\xfe\n", reply.as_bytes(), b"\n", reply.as_bytes(), b"\n"].concat();
+        assert_eq!(parse_transcript_lines(bytes.as_slice()).assistant_count, 3);
     }
 
     #[test]

@@ -3,10 +3,12 @@
    escapes first. Same IIFE shape as store.js; document is touched only inside
    functions so node --test can import the pure helpers. */
 (function (g) {
-  const ui = new Map(); // ask id -> {picks, note, sent, stale}; pruned when the ask goes
+  // What is typed or picked outlives the chat being closed, until its card is answered: session -> ask id -> {picks, note, sent, stale}.
+  const kept = new Map();
+  let ui = new Map();   // those of the open chat
   const stamps = new WeakMap(); let stamp = 0; // answered entries are compared by identity, never by text
   const idOf = e => e ? (stamps.get(e) || (stamps.set(e, ++stamp), stamp)) : 0;
-  let shown = null;     // signature of what the box currently holds
+  let drawn = new Map(); // ask id -> {node, sig}, what the box holds
 
   const pick = (picks, id) => picks[id] || { choices: [], text: '' };
   const complete = (ask, picks) => ask.questions.every(q => { const p = pick(picks, q.id); return p.choices.length > 0 || p.text.trim() !== ''; });
@@ -22,56 +24,60 @@
     if (text != null) n.textContent = text;
     return n;
   }
-  function btn(label, onclick, disabled) {
-    const b = el('button', '', label);
+  function btn(label, onclick, disabled, look = '') {
+    const b = el('button', ('btn ' + look).trim(), label);
     b.type = 'button';
     b.disabled = !!disabled;
     b.onclick = onclick;
     return b;
   }
 
-  function question(q, u, refresh) {
+  // `changed` is called after each pick or letter. The card itself stays, with its focus and where it was scrolled to.
+  function question(q, u, changed) {
     const box = el('div', 'chat-card-q');
     if (q.header) box.append(el('div', 'chat-card-head', q.header));
     box.append(el('div', 'chat-card-text', q.question));
     const p = u.picks[q.id] ||= { choices: [], text: '' };
-    const opts = el('div', 'chat-card-opts');
+    const opts = el('div', 'chat-card-opts'), marks = [];
     for (const o of q.options) {
-      const on = p.choices.includes(o.label);
+      const picked = () => p.choices.includes(o.label);
       let b;
       if (q.multi) {
         b = el('label', 'chat-card-opt');
         const cb = el('input');
         cb.type = 'checkbox';
-        cb.checked = on;
+        cb.checked = picked();
         cb.disabled = u.locked;
-        cb.onchange = () => { p.choices = on ? p.choices.filter(l => l !== o.label) : [...p.choices, o.label]; refresh(true); };
+        cb.onchange = () => { p.choices = [...p.choices.filter(l => l !== o.label), ...(cb.checked ? [o.label] : [])]; changed(); };
         b.append(cb, el('span', '', o.label));
       } else {
         b = el('button', 'chat-card-opt', o.label);
         b.type = 'button';
         b.disabled = u.locked;
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        b.onclick = () => { p.choices = on ? [] : [o.label]; refresh(true); };
+        const mark = () => b.setAttribute('aria-pressed', String(picked()));
+        marks.push(mark);
+        mark();
+        b.onclick = () => { p.choices = picked() ? [] : [o.label]; for (const f of marks) f(); changed(); };
       }
       if (o.description) b.append(el('span', 'chat-card-desc', o.description));
       opts.append(b);
     }
-    box.append(opts);
+    if (q.options.length) box.append(opts);
     if (q.other) {
       const t = el('input', 'chat-card-other');
       t.type = q.secret ? 'password' : 'text';
       t.placeholder = 'Other answer';
+      t.setAttribute('aria-label', 'Other answer');
       t.value = p.text;
       t.disabled = u.locked;
       if (q.secret) t.autocomplete = 'off';
-      t.oninput = () => { p.text = t.value; refresh(false); };
+      t.oninput = () => { p.text = t.value; changed(); };
       box.append(t);
     }
     return box;
   }
 
-  function card(ask, u, answered, send, refresh) {
+  function card(ask, u, answered, send, again) {
     const root = el('div', 'chat-card');
     const a = answered.get(ask.id);
     const live = a && a !== u.stale ? a : null;
@@ -79,66 +85,70 @@
     if (live && !live.ok && !gone) u.sent = false;
     const busy = u.sent && !(live && !live.ok);
     u.locked = busy || gone;
-    const fire = f => { if (send(f)) { u.sent = true; u.stale = answered.get(ask.id); refresh(true); } };
+    const fire = f => { if (send(f)) { u.sent = true; u.stale = answered.get(ask.id); again(); } };
+    const row = el('div', 'chat-card-actions');
     if (ask.kind === 'plan') {
       const codex = ask.tool === 'codex';
-      if (codex) root.append(el('div', 'chat-card-head', 'Implement this plan?'));
+      root.append(el('div', 'chat-card-text', codex ? 'Implement this plan?' : 'Approve this plan?'));
       const plan = el('div', 'chat-card-plan chat-text');
       plan.innerHTML = g.cdashMd.render(ask.plan || ''); // render() escapes everything first
       root.append(plan);
-      if (!gone) {
-        const row = el('div', 'chat-card-actions');
-        if (codex) {
-          row.append(btn('Yes', () => fire({ t: 'answer', id: ask.id, choice: 'yes' }), busy),
-            btn('No', () => fire({ t: 'answer', id: ask.id, choice: 'no' }), busy));
-        } else {
-          const t = el('input', 'chat-card-other');
-          t.type = 'text';
-          t.placeholder = 'What to change';
-          t.value = u.note || '';
-          t.oninput = () => { u.note = t.value; };
-          row.append(btn('Approve', () => fire({ t: 'answer', id: ask.id, choice: 'yes' }), busy), t,
-            btn('Keep planning', () => fire({ t: 'answer', id: ask.id, choice: 'no', text: (u.note || '').trim() }), busy));
-        }
-        root.append(row);
+      if (codex) {
+        row.append(btn('No', () => fire({ t: 'answer', id: ask.id, choice: 'no' }), busy),
+          btn('Yes', () => fire({ t: 'answer', id: ask.id, choice: 'yes' }), busy, 'btn-you'));
+      } else {
+        const t = el('input', 'chat-card-other');
+        t.type = 'text';
+        t.placeholder = 'What to change';
+        t.setAttribute('aria-label', 'What to change');
+        t.value = u.note || '';
+        t.disabled = u.locked;
+        t.oninput = () => { u.note = t.value; };
+        row.append(t, btn('Keep planning', () => fire({ t: 'answer', id: ask.id, choice: 'no', text: (u.note || '').trim() }), busy),
+          btn('Approve', () => fire({ t: 'answer', id: ask.id, choice: 'yes' }), busy, 'btn-you'));
       }
     } else {
-      for (const q of ask.questions) root.append(question(q, u, refresh));
-      if (!gone) {
-        const go = btn('Submit', () => fire(frame(ask, u.picks)), busy || !complete(ask, u.picks));
-        u.submit = go;
-        const row = el('div', 'chat-card-actions');
-        row.append(go);
-        root.append(row);
-      }
+      const check = () => { go.disabled = u.locked || !complete(ask, u.picks); };
+      for (const q of ask.questions) root.append(question(q, u, () => check()));
+      const go = btn('Submit', () => fire(frame(ask, u.picks)), false, 'btn-you');
+      check();
+      row.append(go);
     }
     const note = gone ? 'Already answered' : busy ? 'Sending…' : live && !live.ok ? live.error || 'Could not answer' : '';
     if (note) root.append(el('div', 'chat-card-note', note));
+    if (!gone) root.append(row);
     return root;
   }
 
-  function render(box, state, send) {
-    const asks = state.asks || [];
-    for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
-    const sig = JSON.stringify(asks.map(a => [a.id, idOf(state.answered.get(a.id)), ui.get(a.id)?.sent || false]));
-    if (sig === shown && box.firstChild) return;
-    if (!asks.length && !box.firstChild) { shown = sig; return; }
-    shown = sig;
-    // A pick toggle rebuilds; typing only re-checks Submit, so the field keeps focus.
-    const refresh = full => {
-      if (full) { shown = null; render(box, state, send); return; }
-      for (const a of asks) {
-        const u = ui.get(a.id);
-        if (a.kind !== 'plan' && u.submit) u.submit.disabled = u.locked || !complete(a, u.picks);
-      }
-    };
-    box.textContent = '';
-    for (const a of asks) {
-      if (!ui.has(a.id)) ui.set(a.id, { picks: {}, note: '', sent: false, stale: null });
-      box.append(card(a, ui.get(a.id), state.answered, send, refresh));
-    }
-    shown = JSON.stringify(asks.map(a => [a.id, idOf(state.answered.get(a.id)), ui.get(a.id).sent]));
+  // Another chat is on screen, still empty.
+  function open(name) {
+    if (!kept.has(name)) kept.set(name, new Map());
+    ui = kept.get(name);
+    drawn = new Map();
+    lost();
   }
 
-  g.cdashCards = { render, complete, frame, el };
+  // What became of an answer on its way nobody heard: a card that is still open can be answered again.
+  function lost() { for (const u of ui.values()) u.sent = false; }
+
+  function render(box, state, send) {
+    const asks = state.asks || [];
+    if (state.heard) for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
+    for (const [id, d] of drawn) if (!asks.some(a => a.id === id)) { d.node.remove(); drawn.delete(id); }
+    // Only a card that changed is drawn anew: another one may be typed in.
+    asks.forEach((a, i) => {
+      if (!ui.has(a.id)) ui.set(a.id, { picks: {}, note: '', sent: false, stale: null });
+      const u = ui.get(a.id), sig = () => `${idOf(state.answered.get(a.id))} ${u.sent}`;
+      let d = drawn.get(a.id);
+      if (d?.sig !== sig()) {
+        d?.node.remove();
+        d = { node: card(a, u, state.answered, send, () => render(box, state, send)) };
+        d.sig = sig();  // card() takes back `sent` when the answer was refused
+        drawn.set(a.id, d);
+      }
+      if (box.children[i] !== d.node) box.insertBefore(d.node, box.children[i] ?? null);
+    });
+  }
+
+  g.cdashCards = { open, lost, render, complete, frame, el };
 })(typeof globalThis === 'undefined' ? this : globalThis);
