@@ -222,44 +222,22 @@ function terminalScreen(cols, rows) {
   return '\r\n'.repeat(top) + shown.join('\r\n') + `\x1b[${top + shown.length - 2};3H`;
 }
 
-/* ---------- Browser view: the page the agent is testing ---------- */
-const CHECKOUT_PAGE = `<!doctype html><meta charset="utf-8"><style>
-  body { margin: 0; font: 15px/1.5 Inter, system-ui, sans-serif; color: #1d2320; background: #f7f5f0; }
-  nav { display: flex; align-items: center; justify-content: space-between; padding: 18px 48px; background: #23412f; color: #f7f5f0; }
-  nav b { font: 600 22px Georgia, serif; letter-spacing: .3px; } nav span { opacity: .85; }
-  main { display: grid; grid-template-columns: 1fr 380px; gap: 40px; padding: 36px 48px; }
-  h1 { font: 600 28px Georgia, serif; margin: 0 0 6px; } p.lead { margin: 0 0 24px; color: #5d665f; }
-  h2 { font-size: 15px; margin: 22px 0 10px; text-transform: uppercase; letter-spacing: .08em; color: #5d665f; }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  label { display: block; font-weight: 600; font-size: 13px; margin: 0 0 6px; }
-  .in { border: 1.5px solid #d6d2c7; border-radius: 10px; background: #fff; padding: 11px 14px; margin-bottom: 14px; }
-  .bad .in { border-color: #c2412d; box-shadow: 0 0 0 3px #f6d9d2; margin-bottom: 6px; }
-  .err { color: #c2412d; font-size: 13px; font-weight: 600; margin-bottom: 14px; }
-  button { margin-top: 10px; border: 0; border-radius: 10px; padding: 14px 22px; font: 600 15px Inter, sans-serif; color: #fff; background: #23412f; }
-  aside { background: #fff; border: 1px solid #e4e0d6; border-radius: 16px; padding: 22px 24px; align-self: start; }
-  .item { display: flex; gap: 14px; align-items: center; margin-bottom: 16px; }
-  .thumb { width: 54px; height: 54px; border-radius: 10px; background: linear-gradient(135deg, #b98a5a, #6e4a2c); }
-  .thumb.c { background: linear-gradient(135deg, #e9e2d3, #b7ab95); }
-  .item div:nth-child(2) { flex: 1; } .item small { display: block; color: #5d665f; }
-  .sum { display: flex; justify-content: space-between; padding: 6px 0; color: #5d665f; }
-  .total { border-top: 1px solid #e4e0d6; margin-top: 8px; padding-top: 12px; color: #1d2320; font-weight: 700; font-size: 17px; }
+/* ---------- Browser view: a sign-in the agent needs its person for ---------- */
+const SIGN_IN_PAGE = `<!doctype html><meta charset="utf-8"><style>
+  body { margin: 0; font: 15px/1.5 Inter, system-ui, sans-serif; color: #1b2230; background: #eef1f6; }
+  nav { padding: 18px 48px; background: #fff; border-bottom: 1px solid #dde2ea; font-weight: 700; font-size: 20px; color: #2b4a8b; }
+  main { width: 420px; margin: 130px auto 0; padding: 36px 40px 32px; background: #fff; border: 1px solid #dde2ea; border-radius: 16px; }
+  h1 { font-size: 25px; line-height: 1.25; margin: 0 0 8px; } p { margin: 0 0 24px; color: #5a6475; }
+  .code { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 24px; }
+  .code i { height: 60px; display: grid; place-items: center; border: 1.5px solid #ccd3de; border-radius: 10px; font: 600 25px Inter, system-ui, sans-serif; }
+  .code .on { border-color: #2b4a8b; box-shadow: 0 0 0 3px #d5dff5; }
+  button { width: 100%; border: 0; border-radius: 10px; padding: 14px; font: 600 15px Inter, system-ui, sans-serif; color: #fff; background: #2b4a8b; }
+  small { display: block; margin-top: 18px; text-align: center; font-size: 14px; color: #5a6475; }
 </style>
-<nav><b>Fernhill Coffee</b><span>Shop &nbsp;·&nbsp; Subscriptions &nbsp;·&nbsp; Cart (3)</span></nav>
-<main><section>
-  <h1>Checkout</h1><p class="lead">Free delivery on orders over £30.</p>
-  <h2>Contact</h2><label>Email</label><div class="in">sam@example.com</div>
-  <h2>Delivery</h2>
-  <div class="row"><div><label>First name</label><div class="in">Sam</div></div><div><label>Last name</label><div class="in">Rivera</div></div></div>
-  <label>Address</label><div class="in">14 Orchard Lane</div>
-  <div class="row"><div><label>City</label><div class="in">Bristol</div></div>
-    <div class="bad"><label>Postcode</label><div class="in">BS1 4</div><div class="err">Enter a full UK postcode</div></div></div>
-  <button>Continue to payment</button>
-</section><aside>
-  <div class="item"><div class="thumb"></div><div><b>House Blend, 250 g</b><small>Whole bean · × 2</small></div><b>£19.00</b></div>
-  <div class="item"><div class="thumb c"></div><div><b>Ceramic Pour-over</b><small>Oat white</small></div><b>£15.50</b></div>
-  <div class="sum"><span>Subtotal</span><span>£34.50</span></div><div class="sum"><span>Delivery</span><span>Free</span></div>
-  <div class="sum total"><span>Total</span><span>£34.50</span></div>
-</aside></main>`;
+<nav>Tillpoint</nav>
+<main><h1>Check it’s you</h1><p>Enter the 6-digit code we sent to the phone ending in 42.</p>
+  <div class="code"><i>4</i><i>1</i><i>7</i><i class="on"></i><i></i><i></i></div>
+  <button>Sign in</button><small>Didn’t get it? Send a new code</small></main>`;
 
 /* ---------- Mock agent ---------- */
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -298,8 +276,8 @@ function socket(jpeg) {
       ws.send(Buffer.from(terminalScreen(+url.searchParams.get('cols'), +url.searchParams.get('rows'))));
     } else if (url.pathname === '/api/browser') {
       ws.send(JSON.stringify({ tabs: [
-        { id: 'A', title: 'Checkout · Fernhill Coffee', origin: 'http://localhost:5173' },
-        { id: 'B', title: 'Orders · Fernhill Admin', origin: 'http://localhost:5173' },
+        { id: 'A', title: 'Sign in · Tillpoint', origin: 'https://dashboard.tillpoint.example' },
+        { id: 'B', title: 'Checkout · Fernhill Coffee', origin: 'http://localhost:5173' },
       ], active: 'A' }));
       ws.send(JSON.stringify({ frame: { deviceWidth: STREAM.width, deviceHeight: STREAM.height } }));
       ws.send(jpeg);
@@ -343,7 +321,7 @@ const PHONE = { width: 430, height: 932 };
 const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--font-render-hinting=none'] });
 const shootStream = async viewport => {
   const page = await browser.newPage({ viewport });
-  await page.setContent(CHECKOUT_PAGE);
+  await page.setContent(SIGN_IN_PAGE);
   const jpeg = await page.screenshot({ type: 'jpeg', quality: 92 });
   await page.close();
   return jpeg;

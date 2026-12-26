@@ -31,7 +31,7 @@ Coding agents do their best work while you are away from the keyboard, until the
 - **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
-- **See what your agent sees.** Watch the Chromium tab your agent is testing in, and click, drag, type and scroll in it yourself.
+- **Get your agent past the login.** When a website wants a password, a one-time code or a CAPTCHA, open the agent's browser from your phone and do that step yourself. The agent carries on from the same page.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. Use it directly without a dashboard account, or [link a computer to the relay](#open-it-from-anywhere) to reach it without opening a port.
 
 ## A closer look
@@ -61,9 +61,9 @@ Coding agents do their best work while you are away from the keyboard, until the
 
 <p align="center"><img src="docs/screenshots/resumable.png" alt="The Earlier list on a desktop, each session with a summary below its title. Three are unfolded, one each from Claude Code, Codex and OpenCode, with the model and a Resume button" width="880"></p>
 
-**See what your agent sees.** The Browser button streams the tab your agent is driving. Switch tabs, click, drag, type and scroll, from a desk or a phone. It takes a [one-time setup](#more-details), or none in Docker.
+**Get your agent past the login.** Agents stall when a website asks for a password, a one-time code or a CAPTCHA. The Browser button streams the tab your agent is driving, to a desk or a phone. Do that step yourself, without putting a password in the chat, then tell the agent to carry on from the same page. You can also watch it test your app, and switch tabs, click, drag, type and scroll. It takes a [one-time setup](#more-details), or none in Docker.
 
-<p align="center"><img src="docs/screenshots/browser-view.png" alt="Browser view streaming a checkout page the agent is testing, with a postcode error shown under the field" width="880"></p>
+<p align="center"><img src="docs/screenshots/browser-view.png" alt="Browser view streaming a payment provider's sign-in page, with a one-time code half typed in" width="880"></p>
 
 **Every project within reach.** Browse folders on the host, star favourites and jump back to recent projects.
 
@@ -301,7 +301,7 @@ Keep the debugging port on `127.0.0.1`. Local processes can control logged-in ta
 
 **In Docker** none of this is needed. The container starts Chromium on a virtual display at `127.0.0.1:9222`, maps every folder to it, and registers Playwright MCP (named `playwright`) attached to it in Claude Code, Codex and OpenCode, so every session drives and streams the same browser. A `playwright` server you already configured in a CLI is left alone, and an existing `cdash-browsers.json` is kept. Its profile lives in the `home` volume, so sites you sign in to through the Browser view stay signed in. Docker's default seccomp profile leaves Chromium no sandbox, so it runs with `--no-sandbox` and the container is the boundary.
 
-The stream shows page content. Browser dialogs, saved-password menus and operating-system prompts stay on the browser host. The dashboard logs connection status and error categories without page addresses or typed input.
+The stream shows page content. Browser dialogs, saved-password menus and operating-system prompts stay on the browser host. The dashboard logs connection status and error categories without page addresses or typed input. Over the hosted relay, Cloudflare and the relay operator can see what you type here, passwords included, like [all other traffic through it](#open-it-from-anywhere).
 
 </details>
 
