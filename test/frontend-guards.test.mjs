@@ -1270,6 +1270,39 @@ test('/btw opens the side sheet and is never sent; the menu offers it; aside fra
   assert.match(readFileSync(new URL('../public/chat/menu.js', import.meta.url), 'utf8'), /name: 'btw'/);
 });
 
+test('the folder picker shows only what the last tap asked for, and comes in from the side of its tab', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf("const picker = $('#picker')"), src.indexOf('let bk = cdashBackoff'));
+  const nodes = {}, asked = [], slid = [];
+  const make = () => ({ dataset: {}, value: '', style: { setProperty(k, v) { this[k] = v; } }, classList: { toggle() {} }, setAttribute(k, v) { this[k] = v; }, addEventListener() {}, focus() {}, querySelectorAll: () => [], close() { this.open = false; }, animate(frames) { slid.push(frames[0].translate); } });
+  const $ = id => nodes[id] ||= make();
+  $('#picker-tabs').children = ['browse', 'recents', 'favorites'].map(tab => ({ ...make(), dataset: { tab } }));
+  const context = {
+    $, document: { querySelector: $ }, ICONS: {}, esc: s => s, calm: { matches: false }, URLSearchParams, newDlg: { open: false }, toast() {},
+    stepped: dlg => () => { dlg.open = true; }, cdashHome: { where: () => ({ tab: '/proj/infra' }) }, openNew: dir => { $('#dir').value = dir; context.newDlg.open = !context.late; },
+    api: path => new Promise(yes => asked.push([path, yes])),
+  };
+  runInNewContext(`${code}; Object.assign(this, { setTab, openFavorites });`, context);
+  const answer = async (i, body) => { asked[i][1](body); await new Promise(setImmediate); }, list = () => $('#picker-list').innerHTML, tab = () => $('#picker-tabs').children.map(b => b['aria-selected']).indexOf('true');
+  context.late = true; context.openFavorites();
+  assert.deepEqual([asked.length, Boolean($('#picker').open)], [0, false], 'no picker without its dialog');
+  context.late = false; context.openFavorites();
+  assert.deepEqual([asked.map(([path]) => path), $('#dir').value, tab(), $('#picker').open], [['/api/places'], '/proj/infra', 2, true]);
+  await answer(0, { recents: [], favorites: ['/proj/api'] });
+  assert.match(list(), /data-pick="\/proj\/api"/);
+  assert.deepEqual(slid, [], 'it opens in place');
+  context.setTab('browse'); context.setTab('recents');
+  assert.match(asked[1][0], /^\/api\/browse\?path=%2Fproj%2Finfra/);
+  await answer(2, { recents: ['/proj/web'], favorites: [] });
+  await answer(1, { path: '/proj/infra', entries: [{ name: 'src', path: '/proj/infra/src' }] });
+  assert.match(list(), /data-pick="\/proj\/web"/, 'the late answer to Browse is not shown under Recents');
+  assert.deepEqual([slid, tab(), $('#picker-tabs').style['--at']], [['32px'], 1, 1], 'from the right of Browse');
+  context.setTab('favorites'); await answer(3, { recents: [], favorites: [] });
+  assert.match(list(), /No favorites yet\. The star/);
+  context.setTab('recents'); await answer(4, { recents: [], favorites: [] });
+  assert.deepEqual([slid.slice(1), list().includes('No recents yet<')], [['32px', '-32px'], true]);
+});
+
 test('a rename writes to the store it was opened for, and the lists are told; a refused one stays open', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf("const renameDlg = $('#rename')"), src.indexOf('/* ---------- Folder picker'));
@@ -1391,19 +1424,22 @@ test('the page follows the input in use: a finger is touch, a mouse is not', () 
   assert.deepEqual([closed, laptop.views.length], [1, 0], 'a mouse closes a screen at once');
 });
 
-test('holding a title for half a second copies its session ID; a tap, a scroll or another button does not', () => {
+test('holding a session for half a second copies its ID, and the plus opens the favorites; a tap, a scroll or another button does not', () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('let holdTimer'), src.indexOf('// Registration lives here'));
   const on = {}, copied = [];
   let timer = null;
   const title = { dataset: { copy: 'sid-1' } };
-  const target = hit => ({ closest: sel => (sel === '[data-copy]' && hit ? title : null) });
+  const target = hit => ({ closest: sel => (assert.equal(sel, '[data-copy], #new-fab'), hit && (hit === true ? title : hit)) });
   runInNewContext(code, {
     document: { body: { addEventListener: (type, fn) => { on[type] = fn; } }, addEventListener: (type, fn) => { on[`doc:${type}`] = fn; } },
     setTimeout: (fn, ms) => (timer = { fn, ms }),
     clearTimeout: () => { timer = null; },
-    copyText: id => copied.push(id),
+    copyText: id => copied.push(id), openFavorites: () => copied.push('favorites'),
   });
+  on.pointerdown({ button: 0, target: target({ dataset: {} }) });
+  timer.fn();
+  assert.deepEqual(copied.splice(0), ['favorites'], 'the plus');
   on.pointerdown({ button: 0, target: target(true) });
   assert.equal(timer.ms, 500);
   assert.deepEqual(copied, [], 'nothing is copied before the hold is long enough');

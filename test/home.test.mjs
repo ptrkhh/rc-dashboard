@@ -17,7 +17,7 @@ function fakeDocument() {
   class Element {
     constructor(tag, attrs = {}) {
       Object.assign(this, { tag, attrs, children: [], parentElement: null, on: {}, scrollTop: 0, scrollLeft: 0, value: '', writes: 0, seen: 0, slid: [], scrolled: [] });
-      this.dataset = new Proxy({}, { get: (_, k) => attrs[`data-${k}`] });
+      this.dataset = new Proxy({}, { get: (_, k) => attrs[`data-${k}`], ownKeys: () => Object.keys(attrs).filter(k => k.startsWith('data-')).map(k => k.slice(5)), getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }), deleteProperty: (_, k) => delete attrs[`data-${k}`] });
       const classes = new Set((attrs.class || '').split(' '));
       this.classList = { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) };
     }
@@ -40,6 +40,7 @@ function fakeDocument() {
       e.parentElement = this;
       doc.writes++;
     }
+    append(e) { this.insertBefore(e, null); }
     insertAdjacentHTML(where, html) {
       const made = new Element('div'), into = where === 'beforebegin' ? this.parentElement : this;
       made.innerHTML = html;
@@ -75,11 +76,13 @@ function fakeDocument() {
     get scrollLeft() { return this.x; }
     set scrollLeft(x) { this.x = Math.max(0, x); }
     get offsetWidth() { return this.tag === 'button' ? 40 + 10 * this.text.trim().length : 300; }
+    get offsetHeight() { return 20 * (1 + this.querySelectorAll('span,button').length); }
     get clientWidth() { return 300; }
     get offsetLeft() { const all = this.parentElement?.children.filter(c => c.tag) ?? []; return all.slice(0, Math.max(0, all.indexOf(this))).reduce((sum, e) => sum + e.offsetWidth, 0); }
-    getBoundingClientRect() { let left = this.offsetLeft; for (let e = this.parentElement; e; e = e.parentElement) left -= e.scrollLeft; return { left, right: left + this.offsetWidth, ...doc.placed?.(this) }; }
+    getBoundingClientRect() { let left = this.offsetLeft; for (let e = this.parentElement; e; e = e.parentElement) left -= e.scrollLeft; return { left, right: left + this.offsetWidth, height: this.offsetHeight, ...doc.placed?.(this) }; }
     scrollTo({ left = this.scrollLeft, top = this.scrollTop, behavior }) { Object.assign(this, { scrollLeft: left, scrollTop: top }); this.scrolled.push([this.scrollLeft, behavior]); }
-    animate(frames, timing) { this.slid.push([frames[0].transform, timing.duration, timing.easing]); return {}; }
+    // Over at once, or with `doc.gliding` when that is called.
+    animate(frames, timing) { this.slid.push([frames[0].transform, timing.duration, timing.easing]); this.glides = frames; return { set onfinish(f) { if (doc.gliding) doc.gliding.push(f); else f(); } }; }
   }
   doc.body = new Element('body');
   doc.querySelector = selector => nodes[selector] ||= new Element('div');
@@ -107,7 +110,7 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
   };
   doc.window = e => fire(e.type, e);
   const context = {
-    document: doc, history, queueMicrotask,
+    document: doc, history, queueMicrotask, getComputedStyle: e => ({ marginBottom: '6px', backgroundColor: e.classList.contains('open') ? 'raised' : 'none' }),
     addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
     performance: { now: () => now - NOW }, matchMedia: () => ({ matches: calm }), requestAnimationFrame() {}, ResizeObserver: class { observe() {} },
     IntersectionObserver: class {
@@ -1612,6 +1615,26 @@ test('a tap unfolds a past session and another folds it, without a step or a cha
   p.row('s0').click();
   assert.deepEqual(sidsOf(3).map(s => isOpen(p, s)), [false, false, true]);
   assert.deepEqual([p.depth(), p.where(), p.calls.length], was);
+});
+test('a past session glides to its new size; folding, the old one fades out over it and is no row any more', async () => {
+  const p = await earlier({ past: pasts(3) }), item = () => p.row('s1').closest('.h-item'), size = f => [f.height, f.backgroundColor];
+  p.doc.gliding = [];
+  const folded = item().offsetHeight;
+  p.row('s1').focus(); p.row('s1').click();
+  const open = item(), tall = open.offsetHeight;
+  assert.ok(tall > folded);
+  assert.deepEqual([[...open.glides].map(size), p.doc.gliding.length], [[[`${folded}px`, 'none'], [`${tall}px`, 'raised']], 0]);
+  p.row('s1').click();
+  assert.deepEqual([[...item().glides].map(size), item().contains(open), open.inert], [[[`${tall}px`, 'raised'], [`${folded}px`, 'none']], true, true]);
+  assert.deepEqual([p.past(), p.list.querySelectorAll('[data-resume]').length, isOpen(p, 's1'), p.doc.activeElement.dataset.key], [sidsOf(3), 0, false, 'past:s1'], 'it counts once');
+  p.doc.gliding.forEach(f => f());
+  assert.equal(item().contains(open), false, 'and then it is gone');
+});
+test('with reduced motion a past session unfolds at once', async () => {
+  const p = await earlier({ past: pasts(3), calm: true });
+  p.row('s1').click(); p.row('s1').click(); p.row('s1').click();
+  const item = p.row('s1').closest('.h-item');
+  assert.deepEqual([isOpen(p, 's1'), item.glides, item.seen], [true, undefined, 1]);
 });
 test('unfolded sessions stay so, with the focus, through a repaint, another page and other tabs', async () => {
   const p = await earlier({ past: pasts(30), pins: ['s4'] });

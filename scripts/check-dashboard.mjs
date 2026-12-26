@@ -142,7 +142,7 @@ async function answer(route, page) {
   }
   if (url.pathname === '/api/remote') return json({ available: true, via_relay: false, address: null, status: { state: 'not_linked' } });
   if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
-  if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: [] });
+  if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: ['/proj/mobile-app'] });
   if (url.pathname === '/api/browse') return json({ path: url.searchParams.get('path') || '/proj', entries: NAMES.map(name => ({ name, path: `/proj/${name}` })), truncated: false });
   if (url.pathname === '/api/logs') return json({ lines: ['the first line', 'the second line'] });
   if (url.pathname.startsWith('/api/')) return json({ error: 'not made up here' }, 404);
@@ -987,6 +987,42 @@ async function newSession(width) {
   await page.goBack();
   await until(() => chosen(page), 'All\n3', 'one Back to All');
   assert.deepEqual(page.errors.filter(e => !e.includes('400')), []);
+}
+
+/* Held, the plus opens New session with the favorite folders over it. The picker is one height, whatever is in it. */
+async function holdsPlus(width) {
+  const page = await open(width), box = await page.locator('#new-fab').boundingBox(), size = () => page.locator('#picker .dialog-body').boundingBox();
+  await page.evaluate(() => window.cdashHome.go({ tab: '/proj/infra' }));
+  if (width < 700) {
+    const touch = await page.context().newCDPSession(page), at = { x: box.x + 20, y: box.y + 20 };
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    await page.locator('#picker[open]').waitFor();
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    await page.mouse.move(box.x + 20, box.y + 20); await page.mouse.down();
+    await page.locator('#picker[open]').waitFor();
+    await page.mouse.up();
+  }
+  await page.locator('#picker-list .pk-row').first().waitFor();
+  await still2(page);
+  assert.equal(await over(page), 'new picker', 'letting go closes nothing');
+  assert.deepEqual([await page.locator('#picker-tabs [aria-selected="true"]').innerText(), await page.locator('#dir').inputValue(), await page.locator('#picker-list .pk-row').count()], ['Favorites', '/proj/infra', 1]);
+  const was = await size();
+  for (const name of ['Browse', 'Recents', 'Favorites']) {
+    const button = page.locator('#picker-tabs button', { hasText: name });
+    await button.click();
+    await page.locator('#picker-list .pk-row').first().waitFor();
+    await still2(page);
+    assert.deepEqual(await size(), was, `${name} is as high as the others`);
+    const [b, mark] = [await button.boundingBox(), await page.locator('#picker-tabs').evaluate(e => { const r = e.getBoundingClientRect(), w = parseFloat(getComputedStyle(e, '::before').width); return [r.left + 5 + e.style.getPropertyValue('--at') * (w + 4), w]; })];
+    assert.ok(Math.abs(b.x - mark[0]) < 1.5 && Math.abs(b.width - mark[1]) < 1.5, `the mark is under ${name}: ${JSON.stringify([b, mark])}`);
+  }
+  await page.locator('#picker-list [data-pick]').click();
+  await until(() => over(page), 'new', 'a pick leads back to New session');
+  assert.deepEqual([await page.locator('#dir').inputValue(), await page.locator('#launch').isDisabled(), page.posts], ['/proj/mobile-app', false, []]);
+  await page.goBack();
+  await until(() => over(page), '', 'and Back out of it');
+  assert.deepEqual(page.errors, []);
 }
 
 /* A tapped notification waits for a form that was edited, and only for that one, whichever way it goes. */
@@ -1998,6 +2034,7 @@ async function unfolds(width) {
   const was = await place(page), tap = () => row.click({ position: { x: 80, y: 20 } });
   assert.equal(await lines(row), 4);
   await tap();
+  await still2(page);
   assert.ok(await lines(row) > 4 && await row.locator('.h-about').evaluate(e => e.scrollHeight <= e.clientHeight + 1), 'all of the summary');
   assert.equal(await row.locator('.h-title').evaluate(e => e.scrollWidth <= e.clientWidth), true, 'and of the title');
   assert.equal(await place(page), was, 'the list stays where it is');
@@ -2005,17 +2042,48 @@ async function unfolds(width) {
   const small = await box.evaluate(e => [...e.querySelectorAll('button, .cb-trigger')].filter(b => { const r = b.getBoundingClientRect(); return r.width < 44 || r.height < 44; }).map(b => b.className));
   assert.deepEqual(small, [], 'a finger can hit all of it');
   await tap();
-  assert.deepEqual([await lines(row), await place(page)], [4, was]);
+  await still2(page);
+  assert.deepEqual([await lines(row), await place(page), await page.locator('#home .h-item .h-item').count()], [4, was, 0]);
   // Near the lower edge there is no room: the list goes as far as it must, and nothing of it is under the plus.
   const low = page.locator(`#home [data-past="${PAST[11].sid}"]`);
   await low.evaluate(e => { const home = document.querySelector('#home'), r = e.getBoundingClientRect(); home.scrollTop -= home.getBoundingClientRect().bottom - r.bottom - 90; });
   await low.click({ position: { x: 80, y: 20 } });
+  await still2(page);
   const [r, plus, list] = [await box.boundingBox(), await page.locator('#new-fab').boundingBox(), await page.locator('#home').boundingBox()];
   assert.ok(r.y >= list.y && r.y + r.height <= plus.y, `it is at ${r.y}..${r.y + r.height}, the plus at ${plus.y}`);
   assert.deepEqual([await page.evaluate(() => history.state.chat), page.errors], [null, []]);
   await page.evaluate(name => window.cdashOpenChat(name), 'api-gateway-missing-binaries');
   await page.locator('#chat').waitFor();
   assert.deepEqual([await lines(row), await lines(low) > 4], [4, true], 'under or beside a chat too');
+}
+
+/* The box grows and shrinks without a jump, the one below it goes along, and what is taken away stands there until it has faded. */
+async function glides(width) {
+  const page = await open(width), row = page.locator(`#home [data-past="${PAST[3].sid}"]`);
+  await row.waitFor();
+  await row.evaluate(e => { const home = document.querySelector('#home'); home.scrollTop += e.getBoundingClientRect().top - home.getBoundingClientRect().top - 12; });
+  // One click, and then moments of the motion, whatever the speed of this machine: the height of the row, and the gap to what comes next below it.
+  const moments = () => page.evaluate(async sid => {
+    const item = () => document.querySelector(`[data-past="${sid}"]`).closest('.h-item');
+    const look = () => { const e = item(), r = e.getBoundingClientRect(), below = [...document.querySelectorAll('#home .h-past > .h-item')].map(n => n.getBoundingClientRect()).find(n => n.top > r.top + 5 && Math.abs(n.left - r.left) < 5); return [r.height, below.top - r.bottom, e.querySelectorAll('.h-resume').length]; };
+    const seen = [look()];
+    item().children[0].click();
+    const motion = item().getAnimations({ subtree: true });
+    for (const a of motion) a.pause();
+    for (const ms of [0, 75, 150, 225, 299]) { for (const a of motion) a.currentTime = ms; seen.push(look()); }
+    for (const a of motion) a.finish();
+    await new Promise(r => setTimeout(r, 50));
+    return [...seen, look()];
+  }, PAST[3].sid);
+  for (const up of [true, false]) {
+    const seen = await moments(), sizes = seen.map(([h]) => Math.round(h)), [first, last] = [sizes[0], sizes.at(-1)];
+    assert.ok(Math.abs(first - last) > 100 && up === last > first, `${first} to ${last}`);
+    assert.deepEqual([sizes[1], Math.abs(sizes[5] - last) <= 1], [first, true], `no jump at either end: ${sizes}`);
+    assert.ok(sizes.slice(1, 6).every((h, i, all) => !i || (up ? h > all[i - 1] : h < all[i - 1])), `on and on: ${sizes}`);
+    if (width < 700) assert.ok(seen.every(([, gap]) => gap >= 0 && gap <= 12.5), `nothing lies over it: ${seen.map(([, gap]) => Math.round(gap))}`);
+    assert.deepEqual(seen.map(s => s[2]), up ? [0, 1, 1, 1, 1, 1, 1] : [1, 1, 1, 1, 1, 1, 0], 'what a fold takes away stands there until its end');
+  }
+  assert.deepEqual(page.errors, []);
 }
 
 /* Resume leaves the list where it is, and says where to find the session. */
@@ -2892,6 +2960,23 @@ async function cards(width, height) {
   assert.deepEqual(page.errors.filter(e => !/'dimensions'/.test(e)), []);
 }
 
+/* Held, a session in the list gives its ID, whether it runs, waits or is over, and nothing opens. */
+async function holdsRow() {
+  const page = await open(390), touch = await page.context().newCDPSession(page);
+  for (const [which, sid] of [['[data-chat="mobile-app-offline-drafts"]', 'sid-mobile-app-offline-drafts'], ['[data-chat="storefront-checkout-v2"]', 'sid-storefront-checkout-v2'], [`[data-past="${PAST[3].sid}"]`, PAST[3].sid]]) {
+    const row = page.locator(`#home ${which}`);
+    await row.waitFor();
+    await row.evaluate(e => { e.scrollIntoView({ block: 'center' }); window.copied = null; navigator.clipboard.writeText = async text => { window.copied = text; }; });
+    await page.waitForTimeout(250);
+    const { x, y } = await row.boundingBox();
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 60, y: y + 20 }] });
+    await until(() => page.evaluate(() => window.copied), sid, 'copied');
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForTimeout(100);
+    assert.deepEqual([await says(page), await page.evaluate(() => window.cdashHome.where().chat), await page.locator('#home .h-item.open').count()], ['Session ID copied', null, 0]);
+  }
+}
+
 /* Held, the title gives the session's ID, and the tap at its end opens nothing. */
 async function holds() {
   const page = await open(390);
@@ -2921,9 +3006,12 @@ const checks = [
   ['the ⋯ of a chat and of a Terminal', runningMenus],
   ...[[390, 844], [844, 390], [1280, 900]].map(([w, h]) => [`a card in the place of the message field at ${w} px`, () => cards(w, h)]),
   ["holding the chat's title copies the ID", holds],
+  ['holding a session in the list copies its ID', holdsRow],
+  ...[390, 1280].map(width => [`holding the plus leads to the favorites at ${width} px`, () => holdsPlus(width)]),
   ...[390, 1280].flatMap(width => [
     [`all 65 past sessions, once each, at ${width} px`, () => wholePast(width)],
     [`a past session unfolds where it stands at ${width} px`, () => unfolds(width)],
+    [`it glides open and shut at ${width} px`, () => glides(width)],
     [`Resume leaves the list where it is at ${width} px`, () => resumes(width)],
     [`a second tap never resumes the neighbour at ${width} px`, () => neighbours(width)],
   ]),

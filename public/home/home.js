@@ -551,10 +551,31 @@
     deps.poll();
   }
 
+  // The box glides to its new size, and the list goes along as far as it must to show it. Folding, the old box covers the new one and then fades out.
+  const GLIDE = { duration: 300, easing: 'cubic-bezier(.4,0,.2,1)' };
   function unfold(sid) {
-    if (!opened.delete(sid)) opened.add(sid);
+    const box = e => { const { marginBottom, backgroundColor } = getComputedStyle(e); return { height: `${e.getBoundingClientRect().height}px`, marginBottom, backgroundColor, overflow: 'clip' }; };
+    const old = row(sid).closest('.h-item'), from = box(old), folds = opened.delete(sid), list = $('#home');
+    if (!folds) opened.add(sid);
     paint();
-    row(sid)?.closest('.h-item').scrollIntoView({ block: 'nearest' });
+    const item = row(sid)?.closest('.h-item');
+    if (!item) return;
+    const show = () => item.scrollIntoView({ block: 'nearest' });
+    if (calm.matches) return show();
+    const glide = item.animate([from, box(item)], GLIDE);
+    if (folds) {
+      for (const e of old.querySelectorAll('[data-key]')) for (const name of Object.keys(e.dataset)) delete e.dataset[name];  // it is no row any more
+      old.inert = true;
+      item.append(old);
+      old.animate([{ opacity: 1 }, { opacity: 1, offset: 0.4 }, { opacity: 0 }], GLIDE).onfinish = () => old.remove();
+    }
+    let at = list.scrollTop;
+    (function follow() {
+      if (list.scrollTop !== at) return;  // the user scrolls
+      show();
+      at = list.scrollTop;
+      if (glide.playState === 'running') requestAnimationFrame(follow);
+    })();
   }
 
   // Who gets the focus when `e` has gone: itself if it is there again, those after it, and then those before it, the nearest first.
