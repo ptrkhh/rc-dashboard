@@ -2,6 +2,7 @@
 //! a WebSocket. This half is the request validation; the bridge follows.
 
 use super::ctx::{Ctx, FocusGuard};
+use super::sessions::now_ms;
 use crate::chat::wire::ClientFrame;
 use super::validate::BadRequest;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
@@ -256,15 +257,13 @@ async fn pump(
     let master = AsyncFd::new(master)?;
     let mut buf = vec![0u8; 16 * 1024];
     let mut ping = ping_interval();
-    let mut heard = true;
+    let (mut heard, mut heard_at) = (true, now_ms());
     let mut focus = FocusGuard::new(ctx, name);
     loop {
         tokio::select! {
             _ = ping.tick() => {
-                if !std::mem::take(&mut heard) {
-                    return Ok(Ended::Client);
-                }
-                if !send_or_drop(ws, Message::Ping(axum::body::Bytes::new())).await {
+                if !std::mem::take(&mut heard) || !send_or_drop(ws, Message::Ping(axum::body::Bytes::new())).await {
+                    focus.lost(heard_at);
                     return Ok(Ended::Client);
                 }
             }
@@ -275,6 +274,7 @@ async fn pump(
                     Ok(Ok(n)) => {
                         let frame = Message::Binary(axum::body::Bytes::copy_from_slice(&buf[..n]));
                         if !send_or_drop(ws, frame).await {
+                            focus.lost(heard_at);
                             return Ok(Ended::Client);
                         }
                     }
@@ -285,7 +285,7 @@ async fn pump(
                 }
             }
             msg = ws.recv() => {
-                heard = true;
+                (heard, heard_at) = (true, now_ms());
                 match msg {
                     Some(Ok(Message::Binary(b))) => match write_all(&master, &b).await {
                         Ok(()) => {}

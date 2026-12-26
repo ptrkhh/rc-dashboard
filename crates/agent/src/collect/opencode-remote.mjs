@@ -187,7 +187,7 @@ export class RemoteBridge {
       if (!this.activity) await this.startActivity();
       await this.remote.event({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_stop' } });
       const failed = event.type !== 'session.execution.succeeded';
-      await this.remote.event({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: this.state.last_message || '', errors: failed ? ['OpenCode execution did not complete'] : [], num_turns: 1, total_cost_usd: 0, duration_ms: 0, duration_api_ms: 0 });
+      await this.remote.event({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: this.state.last_message || '', errors: failed ? [data.error?.message || 'OpenCode execution did not complete'] : [], num_turns: 1, total_cost_usd: 0, duration_ms: 0, duration_api_ms: 0 });
       this.state.working = false; this.state.ts = Date.now(); this.activity = false; this.completedSinceStart = true;
       await this.syncPermissions(); await this.save();
     }

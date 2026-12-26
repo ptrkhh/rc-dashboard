@@ -247,7 +247,7 @@ globalThis.fetch=async (url, options={}) => {
   try {
     let events = [];
     for (let i = 0; i < 200; i++) {
-      events = (await readFile(wire, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+      events = (await readFile(wire, 'utf8')).split('\n').slice(0, -1).map(JSON.parse);
       if (events.some(event => event.body?.events?.some(item => item.payload.type === 'result')) && interrupted) break;
       if (child.exitCode !== null) throw Error(`worker exited: ${stderr}`);
       await new Promise(resolve => setTimeout(resolve, 50));

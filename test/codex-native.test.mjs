@@ -94,7 +94,7 @@ setInterval(()=>{const marker=process.env.CDASH_CHECK_ROOT+'/stop-remote';if(fs.
   let output = '';
   child.stdout.on('data',b=>{output+=b;});
   child.stderr.on('data',b=>{output+=b;});
-  const messages = async () => (await readFile(wire,'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  const messages = async () => (await readFile(wire,'utf8')).split('\n').slice(0, -1).map(JSON.parse);
   const alive = pid => { try { process.kill(pid,0); return true; } catch { return false; } };
   t.after(async () => {
     // The supervisor writes into `dir` while it shuts down: rm only once it has exited.
@@ -115,7 +115,7 @@ setInterval(()=>{const marker=process.env.CDASH_CHECK_ROOT+'/stop-remote';if(fs.
     await rename(marker + '.tmp', marker);
     await wait(() => !existsSync(marker));
   };
-  const rpc = method => readFileSync(wire, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  const rpc = method => readFileSync(wire, 'utf8').split('\n').slice(0, -1).map(JSON.parse)
     .filter(m => m.rpc?.method === method).at(-1)?.rpc;
   return { dir, state, messages, child, wait, alive, output:()=>output, native, inject, rpc };
 }
@@ -456,6 +456,24 @@ test('Codex history displays the answer from a reply envelope and preserves a pr
   assert.deepEqual(prompts.map(l => l.ev.message.content[0].text), ['Which environment?\n\nStaging', quoted]);
 });
 
+test('a failed Codex turn carries its error and the time it ended', { timeout: 20000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => c.lines.some(l => l.t === 'ready'));
+  await f.inject({ method: 'turn/started', params: { threadId: SID, turn: { id: 't5' } } });
+  await f.inject({ method: 'turn/completed', params: { threadId: SID, turn: { id: 't5', status: 'failed', startedAt: 1789000000, error: { message: 'usage limit reached' } } } });
+  await until(() => c.lines.some(l => l.t === 'ev' && l.ev.type === 'result'));
+  const end = c.lines.find(l => l.t === 'ev' && l.ev.type === 'result').ev;
+  assert.equal(end.error, 'usage limit reached');
+  assert.ok(Math.abs(Date.now() - Date.parse(end.ts)) < 60000, end.ts);
+  await f.inject({ method: 'turn/started', params: { threadId: SID, turn: { id: 't6' } } });
+  await f.inject({ method: 'turn/completed', params: { threadId: SID, turn: { id: 't6', status: 'failed' } } });
+  await until(() => c.lines.filter(l => l.t === 'ev' && l.ev.type === 'result').length === 2);
+  assert.equal(c.lines.findLast(l => l.t === 'ev' && l.ev.type === 'result').ev.error, 'Codex turn failed');
+  c.close();
+});
+
 test('the plan switch, pickers, menu, slash commands and Implement this plan? drive the app server', { timeout: 20000 }, async t => {
   const f = await fixture(t);
   await f.wait(() => f.native()?.chat_sock);
@@ -479,6 +497,9 @@ test('the plan switch, pickers, menu, slash commands and Implement this plan? dr
   await f.inject({ method: 'turn/completed', params: { threadId: SID, turn: { id: 't5', status: 'completed' } } });
   await until(() => asksNow(c).length === 1);
   assert.deepEqual(asksNow(c)[0], { id: 'implement:t5', kind: 'plan', tool: 'codex', plan: '# Plan\n1. x' });
+  await until(() => c.lines.some(l => l.t === 'ev' && l.ev.type === 'result'));
+  const card = c.lines.findIndex(l => l.t === 'asks' && l.asks.some(a => a.id === 'implement:t5'));
+  assert.ok(card < c.lines.findIndex(l => l.t === 'ev' && l.ev.type === 'result'), 'the plan card comes before the end of its turn');
   c.write({ t: 'req', rid: 5, op: 'answer', id: 'implement:t5', answer: { choice: 'yes' } });
   await res(c, 5);
   assert.equal(f.rpc('thread/settings/update').params.collaborationMode.mode, 'default');

@@ -2,6 +2,7 @@ pub mod fsio;
 pub mod cache;
 pub mod git;
 pub mod ctx;
+pub mod opened;
 pub mod lookup;
 pub mod places;
 pub mod pins;
@@ -9,6 +10,7 @@ pub mod settings;
 pub mod browse;
 pub mod validate;
 pub mod term;
+pub mod live;
 pub mod browser;
 pub mod cdp;
 pub mod browser_bridge;
@@ -35,8 +37,11 @@ pub mod video {
     }
 }
 pub mod spawn;
+pub mod state;
 pub mod external;
 pub mod sessions;
+pub mod past;
+pub mod projects;
 pub mod usage;
 pub mod codex;
 pub mod codex_proxy;

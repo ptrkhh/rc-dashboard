@@ -33,7 +33,7 @@ const ALIVE_EVERY: Duration = Duration::from_secs(2);
 /// keeps the fast poll. The turn end lands about 0.2 s after `idle`; a local
 /// command such as `/model` opens a turn that never ends.
 // ponytail: a turn end written later than this is read at the next slow pass, up to `SLOW_TICK` late.
-const TURN_END_GRACE: Duration = Duration::from_millis(2500);
+pub(super) const TURN_END_GRACE: Duration = Duration::from_millis(2500);
 /// How long a pasted image path has to turn into a chip.
 pub const CHIP_WAIT: Duration = Duration::from_secs(5);
 /// The longest a side question may run.
@@ -595,8 +595,9 @@ async fn run(
             (l.sid, l.cwd) = (f.session_id.clone(), f.cwd.clone());
         }
         if let Some((sid, cwd)) = file.as_ref().and_then(|f| Some((f.session_id.clone()?, f.cwd.clone()?))) {
-            if !warmed {
-                // The first menu should find the command list cached, not wait for `claude -p`.
+            if !warmed && shared.watchers.load(Ordering::Relaxed) > 0 {
+                // The first menu should find the command list cached, not wait for `claude -p`. Not before
+                // somebody watches: a live page opens every hub at once, and each run takes about 220 MB.
                 warmed = true;
                 let (ctx, cwd) = (Arc::clone(&ctx), PathBuf::from(&cwd));
                 tokio::spawn(async move {
@@ -1391,6 +1392,18 @@ pub(crate) mod aside_tests {
         (engine, rx)
     }
 
+    #[tokio::test]
+    async fn the_command_list_is_fetched_only_once_somebody_watches() {
+        let (ctx, dir) = fixture_with("warm", "");
+        write_session(&dir, &format!(r#"{{"sessionId":"sid-1","cwd":"{}","status":"busy"}}"#, dir.display()));
+        stub_claude(&dir, "");
+        let (engine, _rx) = ready(&ctx).await;
+        // Must not happen: checked over a bounded window of several passes.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!dir.join("claude-args").exists(), "nobody watches");
+        engine.watchers(1).await;
+        eventually("claude lists its commands", || dir.join("claude-args").exists()).await;
+    }
     #[test]
     fn the_owners_compact_window_is_the_context_limit() {
         let s = br#"{"modelSettings":{"claude-haiku-5-5":{"effortLevel":"low","autoCompactWindow":135000},"claude-opus-5-5":{"effortLevel":"high"}}}"#;

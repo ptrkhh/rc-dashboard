@@ -1,5 +1,7 @@
 use super::cache::TranscriptCache;
 use super::git::GitCache;
+use super::opened::Opened;
+use super::sessions::now_ms;
 use super::usage::UsageCache;
 use crate::host::cmd::Runner;
 use crate::host::init::Host;
@@ -30,6 +32,13 @@ pub struct Ctx {
     pub places_file: PathBuf,
     pub meta: Mutex<HashMap<String, Meta>>,
     pub purged: Mutex<HashSet<String>>,
+    /// The sids of the last `/api/sessions`' running sessions, and when that was; `None` before the first
+    /// and after `forget_running`.
+    pub running_sids: Mutex<Option<(std::time::Instant, HashSet<String>)>>,
+    /// Which folders have a past session that counts; see `projects`.
+    pub folders: super::projects::Folders,
+    /// When each session was last opened; see `opened_at`.
+    pub opened: Opened,
     pub pin_lock: tokio::sync::Mutex<()>,
     pub transcripts: TranscriptCache,
     pub search: super::search::SearchCache,
@@ -52,12 +61,15 @@ pub struct Ctx {
     /// This computer's account, set once at boot when the build has an account
     /// service; absent, remote access is off.
     pub account: std::sync::OnceLock<Arc<crate::account::Account>>,
-    /// One hub per chatted pane, started by the first `/api/chat` for it.
+    /// One hub per pane that can chat, started by the first `/api/chat` for it, or for all of them by
+    /// a live page or the notifier; see `notify::ensure_hubs`.
     pub chats: tokio::sync::Mutex<HashMap<String, crate::chat::hub::Hub>>,
     /// Sockets per session whose device is looking at it; see `FocusGuard`.
     pub focus: Mutex<HashMap<String, usize>>,
     /// Finished, failed and needs-an-answer notes from every hub.
     pub notes: tokio::sync::broadcast::Sender<crate::chat::notify::Note>,
+    /// Counts up whenever the session list would show something new.
+    pub changes: tokio::sync::watch::Sender<u64>,
     /// Pids of headless `claude` processes the agent started itself.
     // external.rs already skips `sdk-cli` sessions; this survives a change of that entrypoint.
     pub own_pids: Mutex<HashSet<i32>>,
@@ -80,12 +92,15 @@ impl Ctx {
             .unwrap_or_default();
         Self {
             places_file: claude_dir.join("cdash-places.json"),
+            opened: Opened::load(&claude_dir, now_ms()),
             host,
             runner,
             claude_dir,
             disk_extra,
             meta: Mutex::new(HashMap::new()),
             purged: Mutex::new(purged),
+            running_sids: Mutex::new(None),
+            folders: super::projects::Folders::default(),
             pin_lock: tokio::sync::Mutex::new(()),
             transcripts: TranscriptCache::new(),
             search: super::search::SearchCache::default(),
@@ -103,6 +118,7 @@ impl Ctx {
             chats: tokio::sync::Mutex::new(HashMap::new()),
             focus: Mutex::new(HashMap::new()),
             notes: tokio::sync::broadcast::channel(64).0,
+            changes: tokio::sync::watch::channel(0).0,
             own_pids: Mutex::new(HashSet::new()),
             hook_port: None,
             tmux_env: tokio::sync::OnceCell::new(),
@@ -154,7 +170,9 @@ impl Ctx {
         let file = self.claude_dir.join(PURGED_FILE);
         let tmp = self.claude_dir.join(format!("{PURGED_FILE}.tmp"));
         std::fs::write(&tmp, serde_json::to_string(&sids)?)?;
-        std::fs::rename(&tmp, file)
+        std::fs::rename(&tmp, file)?;
+        self.changed();
+        Ok(())
     }
 
     /// A resume brings the session back. Failing to save that must not fail the resume.
@@ -164,9 +182,36 @@ impl Ctx {
         }
     }
 
+    /// A session was started or ended: whoever asks what runs looks again.
+    pub fn forget_running(&self) {
+        *self.running_sids.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Tells whoever follows `changes` that the session list has something new.
+    pub fn changed(&self) {
+        self.changes.send_modify(|n| *n += 1);
+    }
+
     /// Is any connected device looking at this session right now?
     pub fn focused(&self, name: &str) -> bool {
         self.focus.lock().unwrap_or_else(|e| e.into_inner()).contains_key(name)
+    }
+
+    /// Marks `name` opened now, tells the pages, and logs a failed save.
+    pub fn open_session(&self, name: &str) {
+        self.open_session_at(name, now_ms());
+    }
+
+    fn open_session_at(&self, name: &str, at: f64) {
+        if let Err(e) = self.opened.mark(name, at) {
+            self.host.log.push(format!("Could not save that {name} was opened: {e}"));
+        }
+        self.changed();
+    }
+
+    /// `f64::INFINITY` while someone looks at it.
+    pub fn opened_at(&self, name: &str) -> f64 {
+        if self.focused(name) { f64::INFINITY } else { self.opened.at(name) }
     }
 }
 
@@ -184,6 +229,15 @@ impl<'a> FocusGuard<'a> {
     }
 
     pub fn set(&mut self, on: bool) {
+        self.turn(on, now_ms());
+    }
+
+    /// Its socket is given up: nobody looked through it after `heard` (epoch ms), though another device may have.
+    pub fn lost(&mut self, heard: f64) {
+        self.turn(false, heard.max(self.ctx.opened.at(self.name)));
+    }
+
+    fn turn(&mut self, on: bool, opened: f64) {
         if on == self.on {
             return;
         }
@@ -197,6 +251,8 @@ impl<'a> FocusGuard<'a> {
                 m.remove(self.name);
             }
         }
+        drop(m);
+        self.ctx.open_session_at(self.name, opened);
     }
 }
 
@@ -223,5 +279,50 @@ mod tests {
         assert!(ctx.focused("cdash-a"), "the other device still looks");
         drop(b);
         assert!(!ctx.focused("cdash-a") && !ctx.focus.lock().unwrap().contains_key("cdash-a"));
+    }
+
+    #[test]
+    fn looking_at_a_session_opens_it_and_so_does_looking_away() {
+        let dir = tempfile_path("focus-opened");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::chat::claude::tests::ctx_with_path(dir, String::new());
+        let first = ctx.opened_at("cdash-a");
+        let changes = ctx.changes.subscribe();
+        let mut look = FocusGuard::new(&ctx, "cdash-a");
+        look.set(true);
+        assert_eq!(ctx.opened_at("cdash-a"), f64::INFINITY);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        drop(look);
+        assert!(ctx.opened_at("cdash-a") > first && ctx.opened_at("cdash-a").is_finite());
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn a_socket_that_went_silent_counts_as_looking_until_it_was_last_heard() {
+        let dir = tempfile_path("focus-lost");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::chat::claude::tests::ctx_with_path(dir, String::new());
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let look = || {
+            let mut look = FocusGuard::new(&ctx, "cdash-a");
+            look.set(true);
+            pause();
+            let heard = now_ms();
+            pause();
+            (look, heard)
+        };
+        let (mut phone, heard) = look();
+        phone.lost(heard);
+        drop(phone);
+        assert_eq!(ctx.opened_at("cdash-a"), heard, "a turn that ended since then was not seen");
+
+        let (mut phone, heard) = look();
+        ctx.open_session("cdash-a"); // on another device, since
+        phone.lost(heard);
+        let opened = ctx.opened_at("cdash-a");
+        assert!(opened > heard && opened.is_finite(), "seen on the other device");
+
+        FocusGuard::new(&ctx, "cdash-a").lost(now_ms());
+        assert_eq!(ctx.opened_at("cdash-a"), opened, "a socket that was not looking opens nothing");
     }
 }

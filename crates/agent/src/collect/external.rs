@@ -1,10 +1,12 @@
 use super::ctx::Ctx;
-use super::fsio::read_tail;
+use super::fsio::{read_tail, TAIL_BYTES};
 use super::lookup::session_file_for;
+use super::state::{judge_claude, Facts, Status};
+use crate::chat::turn::{of_transcript, Turn};
 use crate::host::proc::ProcRow;
 use crate::parse::git::{parse_git_status, GitStatus};
 use crate::parse::paths::project_dir_name;
-use crate::parse::transcript::parse_transcript;
+use crate::parse::transcript::{parse_transcript, Transcript};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::Path;
@@ -58,6 +60,8 @@ pub struct Session {
     /// Set while searching: the card's name, folder or branch matched. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub matched: bool,
+    #[serde(flatten)]
+    pub status: Status,
 }
 
 /// The card's Working dot. Claude's own `status` when the session file has
@@ -70,6 +74,20 @@ pub(super) async fn claude_working(status: Option<&str>, transcript: Option<(&Pa
     }
     let Some((file, mtime)) = transcript else { return false };
     now_ms - mtime < 10_000.0 || background_busy(file, rows, pid, now_ms).await
+}
+
+/// The tail of a Claude transcript, and what it says. About an hour after a turn, Claude compacts an
+/// idle conversation: up to 250 KB of records without a message, so the last turn takes a longer look.
+// shortcut: a turn that lies more than 512 KB back is not found; read backwards to the last message if that shows.
+pub(super) async fn claude_tail(file: &Path, busy: bool) -> Option<(String, Transcript)> {
+    let txt = read_tail(file, TAIL_BYTES).await?;
+    let said = parse_transcript(&txt);
+    if busy || said.last_assistant_text.is_some() || (txt.len() as u64) < TAIL_BYTES {
+        return Some((txt, said));
+    }
+    let txt = read_tail(file, 4 * TAIL_BYTES).await?;
+    let said = parse_transcript(&txt);
+    Some((txt, said))
 }
 
 /// Claude's turn may be over while a subagent or a background shell still
@@ -159,14 +177,19 @@ pub async fn external_sessions(
             .join(project_dir_name(&cwd))
             .join(format!("{sid}.jsonl"));
         let md = tokio::fs::metadata(&file).await.ok();
-        let mut last_message = None;
-        if md.is_some() {
-            if let Some(txt) = read_tail(&file).await {
-                last_message = parse_transcript(&txt).last_assistant_text;
-            }
-        }
         let written = md.as_ref().map(|m| (file.as_path(), super::cache::mtime_ms(m)));
         let working = claude_working(sess.status.as_deref(), written, rows, pid, now_ms).await;
+        let busy = sess.busy(working);
+        let (mut last_message, mut turn) = (None, Turn::default());
+        if md.is_some() {
+            if let Some((txt, said)) = claude_tail(&file, busy).await {
+                last_message = said.last_assistant_text;
+                // Its user reads and answers it where it runs, which the dashboard cannot see.
+                turn = Turn { error: None, question: None, ..of_transcript(&txt) };
+            }
+        }
+        let facts = Facts { busy, working, blocked: None, turn, opened: f64::INFINITY, start: sess.started_at.unwrap_or(0.0) };
+        let status = judge_claude(facts, Some(&sess), Some("Waiting for you where you started it."), now_ms);
 
         let usage = {
             let mut s = ctx.host.sampler.lock().unwrap_or_else(|e| e.into_inner());
@@ -207,6 +230,7 @@ pub async fn external_sessions(
             external: true,
             chat: false,
             matched: false,
+            status,
         });
     }
     out
@@ -215,6 +239,8 @@ pub async fn external_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::turn::Need;
+    use crate::collect::state::State;
     use crate::host::log::LogBuffer;
     use std::path::PathBuf;
 
@@ -302,6 +328,28 @@ mod tests {
         assert_eq!(out[0].sid.as_deref(), Some("s-1"));
         assert!(out[0].external);
         assert_eq!(out[0].uptime_sec, 60, "(61000 - 1000) / 1000");
+    }
+
+    #[tokio::test]
+    async fn an_outside_session_can_wait_for_you_but_is_never_finished_or_asking() {
+        let d = tempdir("state");
+        let project = d.join("projects").join(project_dir_name("/proj"));
+        std::fs::create_dir_all(&project).unwrap();
+        let asks = super::super::sessions::tests::TURN.replace("SAID", "Merge it?");
+        let failed = asks.replace(r#""uuid":"k1""#, r#""uuid":"k1","isApiErrorMessage":true"#);
+        let ctx = ctx_for(d.clone());
+        for transcript in [asks, failed] {
+            std::fs::write(project.join("s-1.jsonl"), transcript).unwrap();
+            for (status, want) in [
+                ("waiting", (Some(State::Needs), Some(Need::Terminal), Some("Waiting for you where you started it."))),
+                ("busy", (Some(State::Working), None, None)),
+                ("idle", (Some(State::Seen), None, None)),
+            ] {
+                write_session(&d, 509, &CLI.replace(r#""name""#, &format!(r#""status":"{status}","name""#)));
+                let s = external_sessions(&ctx, &rows(&[509]), &HashSet::new(), 61_000.0).await.remove(0).status;
+                assert_eq!((s.state, s.need, s.need_text.as_deref()), want);
+            }
+        }
     }
 
     #[tokio::test]

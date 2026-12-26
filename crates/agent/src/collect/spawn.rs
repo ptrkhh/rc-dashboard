@@ -2,7 +2,7 @@ use super::ctx::{Ctx, Meta};
 use super::fsio::{read_if, write_atomic};
 use super::lookup::rc_link_for;
 use super::validate::{
-    assert_effort, assert_kill_name, assert_model, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
+    assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
 };
 use crate::parse::history::group_history;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,9 @@ pub async fn trust_dir(claude_json: &Path, dir: &str) -> std::io::Result<()> {
 /// for testability it is derived from `claude_dir`'s parent when the override
 /// is set — the same rule as `lib/collect.js:114-116`.
 pub fn claude_json_path(claude_dir: &Path) -> PathBuf {
-    if std::env::var("CLAUDE_DIR").is_ok() {
+    if cfg!(test) {
+        claude_dir.join(".claude.json") // a test's launch must not write to the developer's home
+    } else if std::env::var("CLAUDE_DIR").is_ok() {
         claude_dir.parent().unwrap_or(Path::new("/")).join(".claude.json")
     } else {
         PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())).join(".claude.json")
@@ -306,7 +308,13 @@ pub async fn launch_session(
     effort: &str,
     variant: Option<&str>,
 ) -> Result<String, Refused> {
+    // Claude reports the resolved folder, the others the one they are given, and a project is one folder.
+    // A path that is no folder stays as typed, for the refusal that names it.
+    let resolved = tokio::fs::canonicalize(dir).await.ok().filter(|p| p.is_dir()).and_then(|p| p.into_os_string().into_string().ok());
+    let typed = dir;
+    let dir = resolved.as_deref().unwrap_or(typed);
     if let Some(model) = model.strip_prefix("opencode:") {
+        assert_path(typed)?; // a resolved path is always absolute
         return super::opencode::launch(ctx, dir, model, variant, None).await;
     }
     if model == "codex" {
@@ -397,6 +405,8 @@ pub async fn kill_session(ctx: &Arc<Ctx>, name: &str) -> Result<(), Refused> {
         .await
         .map_err(Refused::Failed)?;
     ctx.meta_delete(name);
+    ctx.forget_running();
+    ctx.changed();
     ctx.host.log.push(format!("kill {name}"));
     Ok(())
 }
@@ -441,6 +451,13 @@ async fn claude_transcript(ctx: &Ctx, sid: &str) -> Result<Option<PathBuf>, Refu
 /// under the same id elsewhere in the Claude directory. `history.jsonl` is left alone: Claude
 /// appends to it, so rewriting it could drop a line, and a card needs the transcript, not that line.
 pub async fn delete_session(ctx: &Arc<Ctx>, sid: &str) -> Result<(), Refused> {
+    delete_conversation(ctx, sid).await?;
+    ctx.folders.forget();
+    ctx.changed();
+    Ok(())
+}
+
+async fn delete_conversation(ctx: &Ctx, sid: &str) -> Result<(), Refused> {
     if sid.starts_with("ses_") {
         return super::opencode::delete(ctx, sid).await;
     }
@@ -473,7 +490,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cdash-spawn-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
-        dir
+        std::fs::canonicalize(dir).unwrap() // what a launch makes of it: macOS has its temp folder behind a symlink
     }
 
     async fn ctx_for(claude_dir: PathBuf) -> Arc<Ctx> {
@@ -676,9 +693,20 @@ mod tests {
         let d = tempdir("launch-terminal");
         let ctx = ctx_with_tmux(d.clone(), 0).await;
         assert!(launch_session(&ctx, "/no/such/dir/cdash", "terminal", "", None).await.is_err());
-        let name = launch_session(&ctx, "/tmp", "terminal", "", None).await.unwrap();
-        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
-        assert_eq!(args.trim(), format!("new-session -d -s {name} -c /tmp ; set-option -t {name} @cdash_kind terminal"));
+        let folder = d.join("proj");
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, d.join("link")).unwrap();
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+        // tmux reports a terminal's folder as it was given, so it is given the resolved one.
+        for (dir, resolved) in [
+            ("/tmp".into(), real(Path::new("/tmp"))),
+            (format!("{}/", folder.display()), real(&folder)),
+            (d.join("link").display().to_string(), real(&folder)),
+        ] {
+            let name = launch_session(&ctx, &dir, "terminal", "", None).await.unwrap();
+            let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
+            assert_eq!(args.lines().last(), Some(&*format!("new-session -d -s {name} -c {resolved} ; set-option -t {name} @cdash_kind terminal")), "{dir}");
+        }
     }
 
     #[tokio::test]
@@ -952,6 +980,7 @@ mod tests {
         let restarted = ctx_for(d.clone()).await; // a new Ctx reads the same ~/.claude
         assert!(restarted.purged.lock().unwrap().contains(SID), "the purge was forgotten");
         restarted.unpurge(SID);
+        assert_eq!(*restarted.changes.borrow(), 1, "open pages hear that it is back");
         assert!(!ctx_for(d).await.purged.lock().unwrap().contains(SID), "the un-purge was forgotten");
     }
 
@@ -960,7 +989,11 @@ mod tests {
         let d = tempdir("purge");
         let ctx = ctx_for(d).await;
         assert!(purge_session(&ctx, "../../etc/passwd").is_err());
-        purge_session(&ctx, "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34").unwrap();
+        assert_eq!(*ctx.changes.borrow(), 0);
+        for _ in 0..2 {
+            purge_session(&ctx, "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34").unwrap();
+            assert_eq!(*ctx.changes.borrow(), 1, "open pages hear of it, once");
+        }
         assert!(ctx
             .purged
             .lock()
@@ -1015,6 +1048,7 @@ mod tests {
             assert!(matches!(delete_session(&ctx, sid).await, Err(Refused::BadRequest(_))), "{sid}");
         }
         assert!(d.join("keep.txt").exists());
+        assert_eq!(*ctx.changes.borrow(), 0, "nothing was deleted, so no page need ask again");
     }
 
     /// Every path under `dir`, as text relative to it.

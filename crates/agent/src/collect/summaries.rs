@@ -1,7 +1,6 @@
 //! One background queue per agent; polling never waits for model inference.
 //! Summaries and titles share it, so one model job runs at a time.
-use super::{ctx::Ctx, fsio::read_if, sessions::Resumable};
-use crate::parse::transcript::parse_transcript;
+use super::{cache::enough_replies, ctx::Ctx, sessions::Resumable};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -266,7 +265,7 @@ async fn next_job(ctx: &Arc<Ctx>) -> Option<Job> {
 }
 
 /// The job that summarizes `candidate`, unless it has a summary, cannot be
-/// read, is a Claude session under three turns, or its summary is already in
+/// read, is a Claude session without enough replies, or its summary is already in
 /// the works. A direct read, not the transcript cache: `tried` already keeps
 /// it to one read per session per run.
 async fn fill_job(ctx: &Arc<Ctx>, candidate: Candidate) -> Option<Job> {
@@ -275,11 +274,8 @@ async fn fill_job(ctx: &Arc<Ctx>, candidate: Candidate) -> Option<Job> {
     if SummaryCache::lookup(ctx, &source, Kind::Summary, observed, false).await.is_some() {
         return None;
     }
-    if claude {
-        let turns = read_if(&source).await.map_or(0, |t| parse_transcript(&t).assistant_count);
-        if turns < 3 {
-            return None;
-        }
+    if claude && !enough_replies(source.clone()).await {
+        return None;
     }
     // Checked and marked in one lock: a card that queued this job meanwhile must not run it twice.
     let mut state = ctx.summaries.0.lock().unwrap_or_else(|e| e.into_inner());

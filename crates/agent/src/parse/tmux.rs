@@ -1,10 +1,13 @@
 /// tmux `-F` format. `@cdash_kind` is the user option a bare terminal launch
-/// sets on its session; it is empty for every other pane. The path is LAST so that a `|` inside a directory name
-/// cannot shift later fields: `splitn(4, '|')` leaves it as the remainder.
+/// sets on its session; it is empty for every other pane. A bare terminal reports the folder it was
+/// started in, not where it moved with `cd`: that is the project it belongs to. tmux before 3.2 has
+/// no `session_path`; there it does follow `cd`.
+/// The path is LAST so that a `|` inside a directory name
+/// cannot shift later fields: `splitn(5, '|')` leaves it as the remainder.
 /// `\x1f` is not usable as a delimiter — tmux emits the four printable bytes
 /// `\037` rather than the control character.
 pub const PANE_FORMAT: &str =
-    "#{session_name}|#{pane_pid}|#{session_created}|#{@cdash_kind}|#{pane_current_path}";
+    "#{session_name}|#{pane_pid}|#{session_created}|#{@cdash_kind}|#{?#{==:#{@cdash_kind},terminal},#{?session_path,#{session_path},#{pane_current_path}},#{pane_current_path}}";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pane {
@@ -72,7 +75,7 @@ mod tests {
 
     #[test]
     fn format_string_puts_path_last() {
-        assert!(PANE_FORMAT.ends_with("#{pane_current_path}"));
+        assert!(PANE_FORMAT.ends_with("|#{?#{==:#{@cdash_kind},terminal},#{?session_path,#{session_path},#{pane_current_path}},#{pane_current_path}}"));
     }
 
     #[test]

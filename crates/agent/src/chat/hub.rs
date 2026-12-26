@@ -3,13 +3,16 @@
 
 pub use super::wire::{ClientFrame, HeldOp};
 use super::asks::check_answer;
+use super::claude::TURN_END_GRACE;
 use super::media::{self, MAX_FILES};
 use super::native::ACK_WAIT;
 use super::notify::{NoteKind, Sink};
 use super::queue::Queue;
 use super::tap::is_cut;
+use super::turn::{Blocked, Need, Turn, TurnReader};
 use super::wire::sanitize;
 use super::Frame;
+use crate::collect::sessions::now_ms;
 use crate::host::log::LogBuffer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,7 +21,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 /// Events a fresh client gets before it has to page.
@@ -170,9 +173,21 @@ enum Cmd {
     AsideCancel { id: String },
 }
 
+/// What is going on in a session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Now {
+    /// A turn is running, or waits for something.
+    pub busy: bool,
+    pub blocked: Option<Blocked>,
+    pub turn: Turn,
+    /// A shell or subagent runs that may outlive the turn.
+    pub background: bool,
+}
+
 #[derive(Clone)]
 pub struct Hub {
     cmds: mpsc::Sender<Cmd>,
+    now: watch::Receiver<Option<Now>>,
     /// A Claude session's hook cards and settings, for the hook listener.
     pub(crate) claude: Option<super::claude::LiveRef>,
 }
@@ -199,6 +214,7 @@ impl Hub {
         let (cmds, rx) = mpsc::channel(64);
         let hooks = engine.hooks();
         let (out, _) = broadcast::channel(1024);
+        let (now_tx, now) = watch::channel(None);
         let actor = Actor {
             tool,
             engine,
@@ -231,12 +247,17 @@ impl Hub {
             last_state: String::new(),
             notes,
             live: false,
-            waiting_since: None,
+            heard: false,
+            reader: TurnReader::default(),
+            idle_since: None,
+            spell: None,
             asked: false,
+            failed: None,
+            now: now_tx,
             watchers: 0,
         };
         tokio::spawn(actor.run(events, rx));
-        Hub { cmds, claude: None }
+        Hub { cmds, now, claude: None }
     }
 
     /// `None` once the hub has stopped.
@@ -279,6 +300,11 @@ impl Hub {
         let _ = self.cmds.send(Cmd::AsideCancel { id }).await;
     }
 
+    /// `None` until the history was read (again after a `Reset`), and once the session ended.
+    pub fn now(&self) -> Option<Now> {
+        self.now.borrow().clone()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.cmds.is_closed()
     }
@@ -314,7 +340,7 @@ fn rewound(uuid: Value, r: Result<Value, String>) -> Value {
 }
 
 /// A prompt is a `user` event whose content is not a `tool_result` list.
-fn prompt_text(ev: &Value) -> Option<String> {
+pub(super) fn prompt_text(ev: &Value) -> Option<String> {
     if ev["type"] != "user" {
         return None;
     }
@@ -410,8 +436,18 @@ struct Actor<E> {
     notes: Option<Sink>,
     /// Past the replayed history: only live turn ends notify.
     live: bool,
-    waiting_since: Option<Instant>,
+    /// The newest record event came live, not from the replayed history.
+    heard: bool,
+    reader: TurnReader,
+    /// When the tool last stopped running.
+    idle_since: Option<Instant>,
+    /// A card is open or the tool waits: when its `ASK_AFTER` started, and since when the user is needed in epoch ms.
+    spell: Option<(Instant, f64)>,
+    /// This spell notified already.
     asked: bool,
+    /// When a turn failed that has no end yet: Claude mostly writes none, and sometimes goes on by itself.
+    failed: Option<Instant>,
+    now: watch::Sender<Option<Now>>,
     /// Attached clients the engine was last told about.
     watchers: usize,
 }
@@ -466,6 +502,7 @@ impl<E: Engine> Actor<E> {
             }
             self.release().await;
             self.publish_state();
+            self.publish_now();
         }
     }
 
@@ -495,6 +532,45 @@ impl<E: Engine> Actor<E> {
         if s != self.last_state {
             let _ = self.out.send(Frame::from(s.as_str()));
             self.last_state = s;
+        }
+    }
+
+    /// The tool waits for the user; a menu they opened themselves does not count.
+    fn waits(&self) -> bool {
+        self.waiting && self.waiting_for.as_deref() != Some("dialog open")
+    }
+
+    fn running(&self) -> bool {
+        self.working || self.waits()
+    }
+
+    fn blocked(&self) -> Option<Blocked> {
+        let (at, since) = self.spell?;
+        let (need, text) = match self.asks.first() {
+            Some(a) if a["kind"] == "plan" => (Need::Plan, "The plan is ready for you to approve."),
+            Some(a) => (Need::Question, a["questions"][0]["question"].as_str().unwrap_or_default()),
+            None if at.elapsed() >= ASK_AFTER => (Need::Terminal, "Waiting for you in Terminal."),
+            None => return None,
+        };
+        Some(Blocked { need, text: text.into(), since })
+    }
+
+    /// Publishes what is going on, and tells the session list when that changed.
+    fn publish_now(&self) {
+        let now = (self.live && !self.ended).then(|| Now {
+            // Claude says idle before the turn's end is in its transcript.
+            busy: self.running() || (self.reader.open() && self.idle_since.is_some_and(|t| t.elapsed() < TURN_END_GRACE)),
+            blocked: self.blocked(),
+            turn: self.reader.turn.clone(),
+            background: !self.tasks.is_empty(),
+        });
+        let changed = self.now.send_if_modified(|old| {
+            let changed = *old != now;
+            *old = now;
+            changed
+        });
+        if let (true, Some(s)) = (changed, &self.notes) {
+            s.ctx.changed();
         }
     }
 
@@ -536,6 +612,8 @@ impl<E: Engine> Actor<E> {
             return;
         }
         self.log_events.truncate(len);
+        self.reader = TurnReader::default();
+        self.log_events.iter().for_each(|ev| self.reader.feed(ev, None));
         let head = self.head();
         self.extra.retain(|(p, _)| *p <= head);
         if self.todo.as_ref().is_some_and(|(p, _)| *p > head) {
@@ -569,29 +647,42 @@ impl<E: Engine> Actor<E> {
             }
             EngineMsg::Delta { id, text } => self.broadcast(json!({"t":"delta","id":id,"text":text})),
             EngineMsg::Status { working, waiting, waiting_for } => {
-                if waiting && !self.waiting {
-                    self.waiting_since = Some(Instant::now());
-                    self.asked = false;
-                } else if !waiting {
-                    self.waiting_since = None;
-                }
+                let ran = self.running();
                 self.working = working;
                 self.waiting = waiting;
                 self.waiting_for = waiting_for;
+                if ran && !self.running() {
+                    self.idle_since = Some(Instant::now());
+                }
             }
-            EngineMsg::Asks(a) => self.asks = a,
+            EngineMsg::Asks(asks) => {
+                if asks.iter().any(|a| !self.asks.iter().any(|open| open["id"] == a["id"])) {
+                    // A card that was not open yet is a spell of its own, also beside an older one.
+                    (self.spell, self.asked) = (None, false);
+                } else if let (true, false, Some((at, _))) = (asks.is_empty(), self.asks.is_empty(), &mut self.spell) {
+                    // Just answered: the tool's status lags, so its wait is no prompt in Terminal yet.
+                    *at = Instant::now();
+                }
+                self.asks = asks;
+            }
             EngineMsg::Settings(v) => self.settings = v,
             EngineMsg::Usage(v) => self.usage = v,
             EngineMsg::Tasks(t) => self.tasks = t,
             EngineMsg::Ready => {
                 self.ready = true;
                 self.live = true;
+                // Codex and OpenCode replay a conversation without its turn ends.
+                if self.tool != "claude" && !self.running() {
+                    self.reader.feed(&json!({"type":"result","subtype":"success"}), None);
+                }
                 for (after, epoch, reply) in std::mem::take(&mut self.waiters) {
                     let _ = reply.send(self.subscription(after, epoch));
                 }
             }
             EngineMsg::Reset => {
                 self.live = false;
+                self.failed = None;
+                self.reader = TurnReader::default();
                 self.epoch = new_epoch();
                 self.log_events.clear();
                 self.base = 0;
@@ -608,9 +699,21 @@ impl<E: Engine> Actor<E> {
             EngineMsg::Unreadable => self.unreadable = true,
             EngineMsg::Ended => self.end(),
         }
+        if self.asks.is_empty() && !self.waits() {
+            (self.spell, self.asked) = (None, false);
+        } else if self.spell.is_none() {
+            // Without a live event yet it was open before the agent started: since the history's last event.
+            let since = self.reader.last().filter(|_| !self.heard).unwrap_or_else(now_ms);
+            self.spell = Some((Instant::now(), since));
+        }
     }
 
     fn event(&mut self, mut ev: Value) {
+        self.reader.feed(&ev, self.live.then(now_ms));
+        self.heard = self.live;
+        if ["user", "assistant", "result"].iter().any(|t| ev["type"] == *t) {
+            self.failed = (self.live && ev["failed"] == true).then(Instant::now);
+        }
         if is_cut(&ev) {
             if let Some(len) = place_cut(&self.log_events, self.base, &ev) {
                 self.cut_to(len);
@@ -637,8 +740,10 @@ impl<E: Engine> Actor<E> {
                     self.turn_ok = true;
                 }
                 match ev["subtype"].as_str() {
-                    // A held message about to leave on its own is not the end.
-                    Some("success") if !self.queue.list().first().is_some_and(|h| h.auto) => self.note(NoteKind::Done),
+                    // A held message about to leave on its own is not the end, and an open card still waits.
+                    Some("success") if self.asks.is_empty() && !self.queue.list().first().is_some_and(|h| h.auto) => {
+                        self.note(if self.reader.turn.question.is_some() { NoteKind::Ask } else { NoteKind::Done })
+                    }
                     Some("error_during_execution") => self.note(NoteKind::Error),
                     _ => {}
                 }
@@ -935,11 +1040,13 @@ impl<E: Engine> Actor<E> {
     async fn tick(&mut self) {
         self.watch().await;
         let now = Instant::now();
-        if let (true, false, true, Some(since)) = (self.live, self.asked, self.waiting, self.waiting_since) {
-            if now.duration_since(since) >= ASK_AFTER && self.waiting_for.as_deref() != Some("dialog open") {
-                self.asked = true;
-                self.note(NoteKind::Ask);
-            }
+        if self.live && !self.asked && self.spell.is_some_and(|(at, _)| now.duration_since(at) >= ASK_AFTER) {
+            self.asked = true;
+            self.note(NoteKind::Ask);
+        }
+        if !self.running() && self.failed.is_some_and(|at| now.duration_since(at) >= ASK_AFTER) {
+            self.failed = None;
+            self.note(NoteKind::Error);
         }
         let (late, keep): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending)
             .into_iter()
@@ -982,6 +1089,7 @@ impl<E: Engine> Actor<E> {
             self.broadcast(ack(cid, "refused", Some("session ended")));
         }
         self.publish_state();
+        self.publish_now();
         if let Some(dir) = media::uploads_dir(&self.name) {
             tokio::spawn(tokio::fs::remove_dir_all(dir));
         }
@@ -1111,6 +1219,16 @@ mod tests {
     }
     fn note_kinds(rx: &mut broadcast::Receiver<Note>) -> Vec<&'static str> {
         std::iter::from_fn(|| rx.try_recv().ok()).map(|n| n.kind.as_str()).collect()
+    }
+    fn says(uuid: &str, text: &str) -> Value {
+        json!({"type":"assistant","uuid":uuid,"message":{"id":"m","role":"assistant","content":[{"type":"text","text":text}]}})
+    }
+    fn question_ask(id: &str, q: &str) -> Value {
+        json!({"id":id,"kind":"question","tool":"codex","questions":[{"id":"a","question":q,"options":[]},{"id":"b","question":"Second?","options":[]}]})
+    }
+    async fn play(hub: &Hub, tx: &mpsc::Sender<EngineMsg>, evs: Vec<Value>) {
+        for e in evs { tx.send(EngineMsg::Ev(e)).await.unwrap(); }
+        settle(hub, tx).await;
     }
     fn turn_end(subtype: &str) -> EngineMsg {
         EngineMsg::Ev(json!({"type":"result","subtype":subtype}))
@@ -1596,6 +1714,299 @@ mod tests {
         tx.send(turn_end("success")).await.unwrap();
         settle(&hub, &tx).await;
         assert_eq!(note_kinds(&mut notes), ["done"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claude_turn_that_failed_without_an_end_notifies_once_when_it_stays_stopped() {
+        let failed = || json!({"type":"assistant","uuid":"f","failed":true,"message":{"id":"m","role":"assistant","content":[{"type":"text","text":"API Error"}]}});
+        let (hub, tx, _ctx, mut notes) = rig_noting(false);
+        play(&hub, &tx, vec![prompt("u0", "go"), failed()]).await; // replayed history
+        tx.send(EngineMsg::Ready).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "an old failure is no news");
+        play(&hub, &tx, vec![prompt("u1", "go"), failed()]).await;
+        tokio::time::sleep(ASK_AFTER - Duration::from_secs(1)).await;
+        assert!(note_kinds(&mut notes).is_empty(), "it may go on by itself");
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert_eq!(note_kinds(&mut notes), ["error"], "once");
+        play(&hub, &tx, vec![prompt("u2", "go"), failed(), says("k", "Going on.")]).await;
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "it went on");
+        tx.send(engine_status(true, false)).await.unwrap();
+        play(&hub, &tx, vec![failed()]).await;
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "still working");
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(ASK_AFTER).await;
+        assert_eq!(note_kinds(&mut notes), ["error"], "it stopped after all");
+        play(&hub, &tx, vec![prompt("u3", "go"), failed()]).await;
+        tx.send(turn_end("error_during_execution")).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert_eq!(note_kinds(&mut notes), ["error"], "an end right after it is the same failure");
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_asks_something_notifies_as_needs_an_answer() {
+        let (hub, tx, _ctx, mut notes) = rig_noting(true);
+        play(&hub, &tx, vec![prompt("u1", "go"), says("k1", "Done.\n\nMerge it now?"), result("s1")]).await;
+        assert_eq!(note_kinds(&mut notes), ["ask"]);
+        assert_eq!(hub.now().unwrap().turn.question.as_deref(), Some("Merge it now?"));
+        play(&hub, &tx, vec![prompt("u2", "yes"), says("k2", "Merged."), result("s2")]).await;
+        assert_eq!(note_kinds(&mut notes), ["done"]);
+        assert_eq!(hub.now().unwrap().turn.question, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_card_blocks_at_once_and_notifies_after_five_seconds_even_while_working() {
+        let (hub, tx, _ctx, mut notes) = rig_noting(true);
+        tx.send(engine_status(true, false)).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "go")]).await;
+        tx.send(EngineMsg::Asks(vec![question_ask("q1", "Which environment?")])).await.unwrap();
+        settle(&hub, &tx).await;
+        let b = hub.now().unwrap().blocked.unwrap();
+        assert_eq!((b.need, b.text.as_str()), (Need::Question, "Which environment?"), "the first of several");
+        assert!(note_kinds(&mut notes).is_empty());
+        tokio::time::sleep(ASK_AFTER + Duration::from_secs(1)).await;
+        assert_eq!(note_kinds(&mut notes), ["ask"]);
+        play(&hub, &tx, vec![says("k1", "Ready."), result("s1")]).await;
+        assert!(note_kinds(&mut notes).is_empty(), "it still waits, so it did not finish");
+        tx.send(EngineMsg::Asks(vec![plan_ask("p1")])).await.unwrap();
+        settle(&hub, &tx).await;
+        let b = hub.now().unwrap().blocked.unwrap();
+        assert_eq!((b.need, b.text.as_str()), (Need::Plan, "The plan is ready for you to approve."));
+        tx.send(EngineMsg::Asks(vec![])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(hub.now().unwrap().blocked, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_without_a_card_blocks_after_five_seconds_and_a_menu_never_does() {
+        let (hub, tx, _ctx, _notes) = rig_noting(true);
+        let waiting = |w: &str| EngineMsg::Status { working: false, waiting: true, waiting_for: Some(w.into()) };
+        tx.send(waiting("permission prompt")).await.unwrap();
+        tokio::time::sleep(ASK_AFTER - Duration::from_millis(500)).await;
+        assert_eq!(hub.now().unwrap().blocked, None);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let b = hub.now().unwrap().blocked.unwrap();
+        assert_eq!((b.need, b.text.as_str()), (Need::Terminal, "Waiting for you in Terminal."));
+        tx.send(engine_status(false, false)).await.unwrap();
+        tx.send(waiting("dialog open")).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(hub.now().unwrap().blocked, None);
+    }
+
+    #[tokio::test]
+    async fn a_card_that_was_open_before_the_agent_restarted_keeps_its_time() {
+        let (hub, tx, _ctx, _notes) = rig_noting(false);
+        let mut asked = says("k1", "x");
+        asked["ts"] = json!("2026-12-20T10:00:00Z");
+        tx.send(EngineMsg::Ev(asked)).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
+        tx.send(EngineMsg::Asks(vec![plan_ask("p1")])).await.unwrap();
+        settle(&hub, &tx).await;
+        let since = hub.now().unwrap().blocked.unwrap().since;
+        assert_eq!(Some(since), crate::parse::transcript::timestamp_ms(&json!("2026-12-20T10:00:00Z")));
+    }
+
+    #[tokio::test]
+    async fn a_card_that_opens_later_counts_from_now_not_from_the_last_event() {
+        let (hub, tx, _ctx, _notes) = rig_noting(true);
+        let mut asked = says("k1", "x");
+        asked["ts"] = json!("2026-12-20T10:00:00Z");
+        let before = now_ms();
+        play(&hub, &tx, vec![asked]).await;
+        tx.send(EngineMsg::Asks(vec![plan_ask("p1")])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(hub.now().unwrap().blocked.unwrap().since >= before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_new_card_notifies_once() {
+        let (_hub, tx, _ctx, mut notes) = rig_noting(true);
+        for id in ["p1", "p2"] {
+            tx.send(EngineMsg::Asks(vec![plan_ask(id)])).await.unwrap();
+            tokio::time::sleep(ASK_AFTER * 2).await;
+            assert_eq!(note_kinds(&mut notes), ["ask"], "{id}");
+            tx.send(EngineMsg::Asks(vec![])).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answered_card_is_no_terminal_prompt_until_the_tool_waited_five_more_seconds() {
+        let (hub, tx, _ctx, mut notes) = rig_noting(true);
+        tx.send(engine_status(false, true)).await.unwrap();
+        tx.send(EngineMsg::Asks(vec![plan_ask("p1")])).await.unwrap();
+        tokio::time::sleep(ASK_AFTER + Duration::from_secs(1)).await;
+        assert_eq!(note_kinds(&mut notes), ["ask"]);
+        let since = hub.now().unwrap().blocked.unwrap().since;
+        tx.send(EngineMsg::Asks(vec![])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(hub.now().unwrap().blocked, None, "answered; the tool's status lags");
+        tokio::time::sleep(ASK_AFTER + Duration::from_secs(1)).await;
+        assert_eq!(hub.now().unwrap().blocked, Some(Blocked { need: Need::Terminal, text: "Waiting for you in Terminal.".into(), since }));
+        assert!(note_kinds(&mut notes).is_empty(), "this wait notified already");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_answered_just_before_five_seconds_sends_no_note() {
+        let (_hub, tx, _ctx, mut notes) = rig_noting(true);
+        tx.send(engine_status(false, true)).await.unwrap();
+        tx.send(EngineMsg::Asks(vec![plan_ask("p1")])).await.unwrap();
+        tokio::time::sleep(ASK_AFTER - Duration::from_millis(100)).await;
+        tx.send(EngineMsg::Asks(vec![])).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await; // the status lags past the five seconds
+        tx.send(engine_status(true, false)).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_that_joins_an_open_one_has_its_own_time_and_note() {
+        let (hub, tx, _ctx, mut notes) = rig_noting(false);
+        let since = || hub.now().unwrap().blocked.unwrap().since;
+        let mut asked = says("k1", "x");
+        asked["ts"] = json!("2026-12-20T10:00:00Z");
+        tx.send(EngineMsg::Ev(asked)).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
+        tx.send(EngineMsg::Asks(vec![question_ask("q1", "Which?")])).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert_eq!(note_kinds(&mut notes), ["ask"]);
+        let first = since();
+        play(&hub, &tx, vec![says("k2", "Here is the plan.")]).await;
+        let both = || EngineMsg::Asks(vec![question_ask("q1", "Which?"), plan_ask("p1")]);
+        tx.send(both()).await.unwrap();
+        play(&hub, &tx, vec![result("s1")]).await;
+        let second = since();
+        assert!(second > first);
+        assert!(note_kinds(&mut notes).is_empty(), "not before its own five seconds");
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert_eq!(note_kinds(&mut notes), ["ask"]);
+        tx.send(both()).await.unwrap();
+        tokio::time::sleep(ASK_AFTER * 2).await;
+        assert!(note_kinds(&mut notes).is_empty(), "the same cards again");
+        assert_eq!(since(), second);
+    }
+
+    #[tokio::test]
+    async fn the_list_hears_of_a_new_state_and_not_of_output() {
+        let (hub, tx, ctx, _notes) = rig_noting(false);
+        assert_eq!(hub.now(), None, "history not read yet");
+        let mut changes = ctx.changes.subscribe();
+        tx.send(EngineMsg::Ready).await.unwrap();
+        tx.send(engine_status(true, false)).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "go")]).await;
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        play(&hub, &tx, vec![says("k1", "one"), says("k2", "two?")]).await;
+        assert!(!changes.has_changed().unwrap());
+        play(&hub, &tx, vec![result("s1")]).await;
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        tx.send(EngineMsg::Ended).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(changes.has_changed().unwrap() && hub.now().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_list_hears_when_the_last_background_task_ends_after_the_turn() {
+        let (hub, tx, ctx, _notes) = rig_noting(true);
+        let tasks = |ids: &[&str]| EngineMsg::Tasks(ids.iter().map(|id| json!({"id":id,"kind":"shell"})).collect());
+        tx.send(tasks(&["b1", "b2"])).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "go"), says("k1", "Started."), result("s1")]).await;
+        let mut changes = ctx.changes.subscribe();
+        let running = hub.now();
+        tx.send(tasks(&["b2"])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(hub.now() == running && !changes.has_changed().unwrap(), "one still runs");
+        tx.send(tasks(&[])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(hub.now() != running && hub.now().is_some_and(|n| !n.busy));
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        tx.send(tasks(&[])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(!changes.has_changed().unwrap(), "said once");
+    }
+
+    #[tokio::test]
+    async fn going_back_in_the_chat_brings_back_the_earlier_turn() {
+        let (hub, tx, _ctx, _notes) = rig_noting(true);
+        play(&hub, &tx, vec![prompt("u1", "a"), says("k1", "Merge it?"), result("s1"), prompt("u2", "b"), says("k2", "ok"), result("s2")]).await;
+        assert_eq!(hub.now().unwrap().turn.question, None);
+        play(&hub, &tx, vec![cut(Some("s1"))]).await;
+        assert_eq!(hub.now().unwrap().turn.question.as_deref(), Some("Merge it?"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_runs_until_its_end_is_read_and_through_the_first_seconds_of_a_wait() {
+        let (hub, tx, _ctx, _notes) = rig_noting(true);
+        let busy = || hub.now().unwrap().busy;
+        tx.send(engine_status(true, false)).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "go")]).await;
+        tx.send(EngineMsg::Status { working: false, waiting: true, waiting_for: Some("permission prompt".into()) }).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(busy(), "it does not count as blocked yet");
+        tx.send(engine_status(false, false)).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(busy(), "Claude says idle before the end is in its transcript");
+        play(&hub, &tx, vec![result("s1")]).await;
+        assert!(!busy());
+        play(&hub, &tx, vec![prompt("u2", "/model opus")]).await;
+        assert!(!busy(), "a command that never ends is no work");
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!busy(), "an end that never comes does not keep it working");
+        play(&hub, &tx, vec![prompt("u3", "go")]).await;
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(engine_status(false, false)).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(busy(), "its end may still come");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!busy(), "it never came");
+    }
+
+    #[tokio::test]
+    async fn a_failed_claude_turn_without_an_end_is_over_and_says_why_but_does_not_notify() {
+        let (hub, tx, _ctx, mut notes) = rig_noting(true);
+        tx.send(engine_status(true, false)).await.unwrap();
+        let mut failed = says("k1", "API Error: overloaded");
+        failed["failed"] = json!(true);
+        play(&hub, &tx, vec![prompt("u1", "go"), failed]).await;
+        tx.send(engine_status(false, false)).await.unwrap();
+        settle(&hub, &tx).await;
+        let now = hub.now().unwrap();
+        assert_eq!((now.busy, now.turn.error.as_deref()), (false, Some("API Error: overloaded")));
+        assert!(note_kinds(&mut notes).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_replayed_codex_conversation_still_asks_and_a_reset_says_nothing_until_it_is_read() {
+        let (tx, rx) = mpsc::channel(64);
+        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fail_rewind: false };
+        let hub = Hub::spawn_with("codex", engine, rx, Arc::new(LogBuffer::new()), "cdash-a".into(), None);
+        tx.send(EngineMsg::Ready).await.unwrap();
+        tx.send(EngineMsg::Reset).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "go"), says("k1", "Merge it?")]).await; // no end: Codex replays none
+        assert_eq!(hub.now(), None);
+        tx.send(EngineMsg::Ready).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(hub.now().unwrap().turn.question.as_deref(), Some("Merge it?"));
+    }
+
+    #[tokio::test]
+    async fn a_replayed_turn_that_waits_for_an_answer_has_not_ended() {
+        let (tx, rx) = mpsc::channel(64);
+        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fail_rewind: false };
+        let hub = Hub::spawn_with("opencode", engine, rx, Arc::new(LogBuffer::new()), "cdash-a".into(), None);
+        tx.send(engine_status(false, true)).await.unwrap(); // OpenCode is not `working` while it waits
+        let mut asked = says("k1", "Shall I?");
+        asked["ts"] = json!("2026-12-20T10:00:00Z");
+        play(&hub, &tx, vec![prompt("u1", "go"), asked]).await;
+        tx.send(EngineMsg::Ready).await.unwrap();
+        settle(&hub, &tx).await;
+        let now = hub.now().unwrap();
+        assert_eq!((now.busy, now.turn.ended, now.turn.question), (true, None, None));
     }
 
     #[tokio::test]

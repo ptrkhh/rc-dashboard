@@ -114,7 +114,9 @@ fi
 # here — it means the agent served until killed — so the gate is the boot
 # banner, not the exit status.
 boots() {
-  out=$(PORT=0 timeout 5 "$@" 2>&1 || true)
+  dir=$(mktemp -d) # it writes there at boot: never the releaser's own ~/.claude
+  out=$(PORT=0 CLAUDE_DIR="$dir" timeout 5 "$@" 2>&1 || true)
+  rm -rf "$dir"
   echo "$out" | grep -q "cdash-agent .* on http://127.0.0.1:" || {
     echo "FAILED to boot: $*" >&2; echo "$out" >&2; exit 1
   }

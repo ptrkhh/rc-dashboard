@@ -46,6 +46,8 @@ pub fn claude_dir_from_env() -> PathBuf {
 
 crate::guarded_routes! {
     get "/api/sessions" => routes::get_sessions,
+    get "/api/live" => routes::get_live,
+    get "/api/past" => routes::get_past,
     get "/api/logs" => routes::get_logs,
     get "/api/places" => routes::get_places,
     get "/api/browse" => routes::get_browse,
@@ -67,6 +69,7 @@ crate::guarded_routes! {
     post "/api/launch" => routes::post_launch,
     post "/api/resume" => routes::post_resume,
     post "/api/kill" => routes::post_kill,
+    post "/api/opened" => routes::post_opened,
     post "/api/purge" => routes::post_purge,
     post "/api/delete" => routes::post_delete,
     post "/api/logout" => routes::post_logout,
@@ -427,7 +430,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
         let _ = ctx.account.set(Arc::clone(&account));
         crate::account::spawn(account, Arc::clone(&ctx), stop_rx.clone());
     }
-    // The notify streams end on this signal; see `routes::get_notify`.
+    // The notify streams and live pages end on this signal; see `routes::get_notify` and `routes::get_live`.
     let app = router(Arc::clone(&ctx), Arc::clone(&cfg.auth), cfg.password.clone(), cf)
         .layer(axum::Extension(stop_rx.clone()))
         .layer(axum::Extension(routes::LocalPort(addr.port())));

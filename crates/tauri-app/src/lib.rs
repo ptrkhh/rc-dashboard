@@ -48,10 +48,16 @@ fn url(b: &Bound) -> String {
 /// Mirrors the agent crate's own test config.
 fn server_config() -> cdash_agent::http::serve::Config {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    // Booting writes into this folder, so tests get one that is not the developer's own.
+    let claude_dir = if cfg!(test) {
+        std::env::temp_dir().join(format!("cdash-app-{}", std::process::id()))
+    } else {
+        PathBuf::from(home).join(".claude")
+    };
     cdash_agent::http::serve::Config {
         bind: "127.0.0.1".parse::<IpAddr>().expect("literal is a valid IP"),
         port: 0, // OS chooses; the bound address is the readiness signal
-        claude_dir: PathBuf::from(home).join(".claude"),
+        claude_dir,
         disk_extra: None,
         auth: Arc::new(
             AuthConfig::build(vec![GuardKind::None], None, String::new(), vec![])

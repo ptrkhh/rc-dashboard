@@ -631,6 +631,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_launch_sits_in_the_real_folder_and_a_refusal_names_the_typed_one() {
+        let (dir, ctx) = fixture("real-folder", true);
+        let launch = |typed: String| {
+            let ctx = Arc::clone(&ctx);
+            async move { crate::collect::spawn::launch_session(&ctx, &typed, "opencode:nvidia/deepseek-ai/deepseek-v4.1-flash", "", None).await }
+        };
+        std::fs::create_dir(dir.join("proj")).unwrap();
+        for (target, link) in [("proj", "link"), ("catalog.json", "file")] {
+            std::os::unix::fs::symlink(dir.join(target), dir.join(link)).unwrap();
+        }
+        let typed = |name: &str| dir.join(name).display().to_string();
+        for (wrong, why) in [(".".into(), "bad path: .".to_string()), (typed("file"), format!("not a directory: {}", typed("file")))] {
+            assert!(matches!(launch(wrong).await, Err(Refused::BadRequest(m)) if m == why), "{why}");
+        }
+        let real = std::fs::canonicalize(dir.join("proj")).unwrap().display().to_string();
+        for typed in [typed("link"), typed("proj/")] {
+            let name = launch(typed.clone()).await.unwrap();
+            let state: OpenCodeSession = serde_json::from_str(&std::fs::read_to_string(root(&ctx).join(format!("{name}.json"))).unwrap()).unwrap();
+            assert_eq!(state.dir, real, "{typed}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("tmux-args")).unwrap().matches(&format!(" -c {real} node ")).count(), 2);
+    }
+
+    #[tokio::test]
     async fn without_claude_installed_the_bridge_skips_the_claude_runner() {
         let (dir, ctx) = fixture("no-claude", true);
         std::fs::remove_file(dir.join("bin/claude")).unwrap();
@@ -661,6 +685,7 @@ mod tests {
         }
         assert_eq!(history(&ctx).await.len(), 1);
         crate::collect::spawn::delete_session(&ctx, "ses_saved").await.unwrap();
+        assert_eq!(*ctx.changes.borrow(), 1, "open pages hear of it");
         let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
         assert!(calls.contains("--delete --root") && calls.contains("--session ses_saved"), "{calls}");
         assert!(!base.join("ses_saved.owned.json").exists() && !base.join("ses_saved.jsonl").exists());

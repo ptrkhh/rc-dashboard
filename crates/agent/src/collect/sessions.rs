@@ -1,22 +1,23 @@
 use super::ctx::{Ctx, Meta};
-use super::external::{external_sessions, Session};
-use super::fsio::{read_if, read_tail};
+use super::external::{claude_tail, external_sessions, Session};
 use super::lookup::{session_file_for, transcript_for};
-use super::search::{claude_hit, folder, other_hit};
-use super::summaries::Candidate;
-use super::validate::model_alias;
+use super::past::{past_sessions, Found, Want};
+use super::search::folder;
+use super::state::{judge_bridge, judge_claude, Facts, Status};
+use crate::chat::hub::Now;
+use crate::chat::turn::{of_transcript, Turn};
 use crate::host::disk::{disk_usage, DiskUsage};
 
 use crate::parse::git::parse_git_status;
-use crate::parse::history::{group_history, HistoryGroup};
+use crate::parse::history::HistoryGroup;
 use crate::parse::paths::project_dir_name;
 use crate::parse::search::Query;
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
-use crate::parse::transcript::parse_transcript;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// First page of the resumable list, and how far each "Show more" grows it
 /// (mirrors the `resumable.length >= 20` break, `lib/collect.js:269`).
@@ -25,6 +26,10 @@ pub const RESUMABLE_MAX: usize = 20;
 /// How far "Show more" can grow the list. Each entry can occupy a slot in the
 /// 200-entry transcript cache; a list past that wipes it and reparses every poll.
 pub const RESUMABLE_CEILING: usize = 100;
+
+/// How long a refresh waits for the list of open hubs.
+// shortcut: while a hub takes longer than 500 ms to open, a refresh sees no hub and misses open cards; let `hub_for` ask tmux before it takes the lock if that shows.
+const HUBS_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Resumable {
@@ -83,6 +88,8 @@ pub struct SessionsResponse {
     pub running: Vec<Session>,
     pub pinned: Vec<Resumable>,
     pub resumable: Vec<Resumable>,
+    /// Every folder with a session, the last used first; the same with and without a query.
+    pub projects: Vec<super::projects::Project>,
     pub stats: Stats,
     /// The dashboard-wide switch (`collect::settings`), so every device shows it.
     #[serde(rename = "remoteControl")]
@@ -92,7 +99,7 @@ pub struct SessionsResponse {
     pub remote_control_blocked: Option<&'static str>,
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
@@ -130,6 +137,13 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         s.sample()
     };
 
+    // An open hub knows best what goes on in its session. One that is just being opened holds the lock
+    // while it asks tmux, up to its 5 s timeout: then the sessions' own files must do.
+    let hubs: HashMap<String, Now> = tokio::time::timeout(HUBS_WAIT, ctx.chats.lock())
+        .await
+        .map(|chats| chats.iter().filter_map(|(name, hub)| Some((name.clone(), hub.now()?))).collect())
+        .unwrap_or_default();
+
     // Each card carries its last chat activity (ms) so the list reads like a
     // messenger inbox: newest conversation first.
     let mut running: Vec<(f64, Session)> = Vec::new();
@@ -148,6 +162,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 rc_link: None, rc_unavailable: true,
                 git: git.as_deref().map(parse_git_status), working: false, last_message: None, sid: None,
                 cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false, matched: false,
+                status: Status { since: launched, ..Default::default() },
             }));
             continue;
         }
@@ -163,6 +178,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 Some(name) => Some(super::summaries::SummaryCache::titled(ctx, name, source.as_deref()).await),
                 None => None,
             };
+            let status = judge_bridge(hubs.get(&p.name).cloned(), s.working, s.tasks, s.ts, s.last_message.as_deref(), ctx.opened_at(&p.name), launched);
             running.push((active, Session {
                 display_name,
                 name: p.name.clone(), dir: s.dir, pid: p.pid,
@@ -172,6 +188,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 rc_link: super::opencode::link(ctx, &p.name).await, rc_unavailable: s.rc_unavailable,
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0, last_message: s.last_message, sid: s.sid,
                 cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(), matched: false,
+                status,
             }));
             continue;
         }
@@ -186,6 +203,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 Some(name) => Some(super::summaries::SummaryCache::titled(ctx, name, source.as_deref()).await),
                 None => None,
             };
+            let status = judge_bridge(hubs.get(&p.name).cloned(), s.working, s.tasks, s.ts, s.last_message.as_deref(), ctx.opened_at(&p.name), launched);
             running.push((active, Session {
                 display_name,
                 name: p.name.clone(), dir: s.dir, pid: p.pid,
@@ -199,6 +217,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 last_message: s.last_message, sid: s.sid,
                 cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms,
                 external: false, chat: s.native_terminal && s.chat_sock.is_some(), matched: false,
+                status,
             }));
             continue;
         }
@@ -240,15 +259,24 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         let status = sess.as_ref().and_then(|s| s.status.as_deref());
         let written = tr.as_ref().map(|(file, mtime)| (file.as_path(), *mtime));
         let working = super::external::claude_working(status, written, &rows, p.pid, now).await;
-        let (mut last_message, mut sid, mut last_ts) = (None, None, None);
+        let hub = hubs.get(&p.name).cloned();
+        let busy = hub.as_ref().map_or_else(|| sess.as_ref().map_or(working, |s| s.busy(working)), |h| h.busy);
+        let (mut last_message, mut sid, mut last_ts, mut turn) = (None, None, None, Turn::default());
         if let Some((file, _)) = &tr {
             sid = file.file_stem().map(|s| s.to_string_lossy().into_owned());
-            if let Some(txt) = read_tail(file).await {
-                let parsed = parse_transcript(&txt);
+            if let Some((txt, parsed)) = claude_tail(file, busy).await {
                 last_message = parsed.last_assistant_text;
                 last_ts = parsed.last_ts_ms;
+                // Until the session writes its own transcript, `tr` is another session's.
+                if hub.is_none() && sess.as_ref().is_some_and(|s| s.session_id == sid) {
+                    turn = of_transcript(&txt);
+                }
             }
         }
+        let ask = hub.is_none().then_some("Waiting for you in Terminal.");
+        let (blocked, turn) = hub.map_or((None, turn), |h| (h.blocked, h.turn));
+        let facts = Facts { busy, working, blocked, turn, opened: ctx.opened_at(&p.name), start: launched };
+        let status = judge_claude(facts, sess.as_ref(), ask, now);
 
         let cpu_state = {
             let mut s = ctx.host.sampler.lock().unwrap_or_else(|e| e.into_inner());
@@ -307,6 +335,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
             external: false,
             chat: true,
             matched: false,
+            status,
         }));
     }
     // Stable: equal times keep tmux's name order instead of flickering.
@@ -341,109 +370,10 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         }
     }
 
-    let running_sids: HashSet<String> = running.iter().filter_map(|r| r.sid.clone()).collect();
-    let hist = read_if(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
-    let pins = super::pins::read_pins(ctx).await.unwrap_or_else(|e| {
-        ctx.host.log.push(format!("Could not read pinned conversations: {e}"));
-        Default::default()
-    });
-
-    let hidden = |sid: &str| {
-        running_sids.contains(sid) || ctx.purged.lock().unwrap_or_else(|e| e.into_inner()).contains(sid)
-    };
-    let groups = group_history(&hist);
-    // Every past session, on the page or not, is a fill-in candidate so that search can match its
-    // summary. Paths only: the worker reads each transcript once, never this refresh.
-    let mut fill: Vec<(f64, Candidate)> = groups
-        .iter()
-        .filter(|g| !hidden(&g.sid))
-        .map(|g| (g.ts, Candidate { source: transcript_file(ctx, g), claude: true }))
-        .collect();
-    let mut resumable = Vec::new();
-    let mut ordinary = 0;
-    let mut candidates = 0;
-    // Scan three candidates per entry wanted, so ghosts (history without a
-    // transcript) and abandoned starts do not starve the list.
-    for g in groups {
-        let pinned = pins.contains(&g.sid);
-        let mut hit = None;
-        if let Some(q) = query {
-            if hidden(&g.sid) { continue; }
-            hit = claude_hit(ctx, q, &g).await;
-            // A search spends no budget on what does not match.
-            if hit.is_none() && !pinned { continue; }
-        }
-        if !pinned {
-            if ordinary >= limit || candidates >= limit.saturating_mul(3) { continue; }
-            candidates += 1;
-        }
-        if hidden(&g.sid) {
-            continue;
-        }
-        let file = transcript_file(ctx, &g);
-        let Some(t) = ctx.transcripts.get(&file).await else { continue };
-        if t.assistant_count < 3 {
-            continue;
-        }
-        let model = t.model.as_deref().and_then(model_alias).map(str::to_owned);
-        if !pinned { ordinary += 1; }
-        let display_name = Some(claude_name(ctx, &g).await);
-        resumable.push(Resumable {
-            display_name,
-            sid: g.sid,
-            dir: g.cwd,
-            ts: g.ts,
-            branch: t.branch.clone(),
-            prompts: g.prompts,
-            model: model.clone(),
-            model_id: model,
-            effort: t.effort.clone(),
-            variant: None,
-            summary: None,
-            source_file: Some(file),
-            matched: hit.is_some(),
-            match_line: hit.and_then(|h| h.line),
-        });
-    }
-
-    let mut others = super::codex::history(ctx).await;
-    others.extend(super::opencode::history(ctx).await);
-    for mut s in others {
-        if hidden(&s.sid) { continue; }
-        if let Some(source) = s.source_file.as_ref().filter(|p| p.is_absolute()) {
-            fill.push((s.ts, Candidate { source: source.clone(), claude: false }));
-        }
-        if let Some(q) = query {
-            let hit = other_hit(ctx, q, &s).await;
-            if hit.is_none() && !pins.contains(&s.sid) { continue; }
-            s.matched = hit.is_some();
-            s.match_line = hit.and_then(|h| h.line);
-        }
-        resumable.push(s);
-    }
-    resumable.sort_by(|a, b| b.ts.total_cmp(&a.ts));
-    let (mut pinned, mut resumable): (Vec<_>, Vec<_>) = resumable.into_iter().partition(|s| pins.contains(&s.sid));
-    resumable.truncate(limit);
-    super::summaries::SummaryCache::attach(ctx, &mut pinned).await;
-    // A search lists many sessions; none of them may queue a model job.
-    match query {
-        Some(_) => super::summaries::SummaryCache::attach_saved(ctx, &mut resumable).await,
-        None => super::summaries::SummaryCache::attach(ctx, &mut resumable).await,
-    }
-    // After `attach`, so what is on screen is queued first.
-    fill.sort_by(|a, b| b.0.total_cmp(&a.0));
-    super::summaries::SummaryCache::fill_in(ctx, fill.into_iter().map(|(_, c)| c).collect());
-    for session in pinned.iter_mut().chain(resumable.iter_mut()) {
-        if session.summary.is_none()
-            && session.model_id.as_deref().is_some_and(|m| m.starts_with("codex"))
-        {
-            if let Some(file) = session.source_file.as_ref().filter(|p| p.is_absolute()) {
-                if let Some(transcript) = ctx.transcripts.get(file).await {
-                    session.prompts = transcript.prompts;
-                }
-            }
-        }
-    }
+    let running_sids = running.iter().filter_map(|r| r.sid.clone()).collect();
+    *ctx.running_sids.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), running_sids));
+    let Found { pinned, resumable, refs } = past_sessions(ctx, &Want { limit, query, dir: None, before: None }).await;
+    let projects = super::projects::projects(ctx, refs, &running);
 
     let machine = {
         let mut s = ctx.host.sampler.lock().unwrap_or_else(|e| e.into_inner());
@@ -465,6 +395,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         running,
         pinned,
         resumable,
+        projects,
         remote_control,
         remote_control_blocked,
         stats: Stats {
@@ -480,12 +411,13 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::chat::tmux_io::tests::eventually;
     use crate::host::log::LogBuffer;
     use std::path::Path;
 
-    fn tempdir(tag: &str) -> PathBuf {
+    pub(crate) fn tempdir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cdash-sess-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
@@ -510,7 +442,7 @@ mod tests {
     }
 
     /// Write a history entry plus a transcript with `turns` assistant messages.
-    fn seed(dir: &Path, sid: &str, cwd: &str, ts: i64, turns: usize) -> String {
+    pub(crate) fn seed(dir: &Path, sid: &str, cwd: &str, ts: i64, turns: usize) -> String {
         let proj = dir.join("projects").join(crate::parse::paths::project_dir_name(cwd));
         std::fs::create_dir_all(&proj).unwrap();
         let body: String = (0..turns)
@@ -769,7 +701,7 @@ mod tests {
     /// Put a stub `tmux` on a private PATH so the pane branch of
     /// `collect_sessions` can be exercised without a real server. Without this
     /// the whole pane loop — the majority of the function — has no test at all.
-    fn fake_tmux(dir: &Path, pane_line: &str) -> String {
+    pub(crate) fn fake_tmux(dir: &Path, pane_line: &str) -> String {
         let script = format!(
             "#!/bin/sh\ncase \"$1\" in\n  list-panes) echo '{pane_line}' ;;\n  *) echo '' ;;\nesac\n"
         );
@@ -777,7 +709,7 @@ mod tests {
         crate::chat::tmux_io::tests::install_stub(dir, "tmux", &script)
     }
 
-    fn ctx_with_path(claude_dir: PathBuf, path: String) -> Arc<Ctx> {
+    pub(crate) fn ctx_with_path(claude_dir: PathBuf, path: String) -> Arc<Ctx> {
         let log = Arc::new(LogBuffer::new());
         let host = crate::host::init::Host {
             runner: crate::host::cmd::Runner::new(path.clone(), Arc::clone(&log)),
@@ -786,6 +718,15 @@ mod tests {
             sampler: std::sync::Mutex::new(crate::host::sample::Sampler::new()),
         };
         Arc::new(Ctx::new(host, claude_dir, None))
+    }
+
+    /// An agent on `dir` with one tmux `pane` (or none: "") that sees no Codex or OpenCode session of this machine.
+    pub(crate) fn quiet(dir: PathBuf, pane: &str) -> Arc<Ctx> {
+        let path = fake_tmux(&dir, pane);
+        let ctx = ctx_with_path(dir, path);
+        *ctx.codex_threads.try_lock().unwrap() = Some((std::time::Instant::now(), vec![]));
+        *ctx.opencode_threads.try_lock().unwrap() = Some((std::time::Instant::now(), vec![]));
+        ctx
     }
 
     #[tokio::test]
@@ -800,6 +741,145 @@ mod tests {
         assert_eq!((t.provider.as_deref(), t.model.as_deref()), (Some("terminal"), Some("Terminal")));
         assert!(t.rc_link.is_none() && t.rc_unavailable && t.sid.is_none());
         assert!(!t.chat);
+        assert_eq!((t.status.state, t.status.since), (None, 1_785_050_000_000.0));
+    }
+
+    pub(crate) const TURN: &str = concat!(
+        r#"{"type":"user","uuid":"u1","timestamp":"2026-12-20T10:00:00Z","promptSource":"typed","message":{"role":"user","content":"go"}}"#, "\n",
+        r#"{"type":"assistant","uuid":"k1","timestamp":"2026-12-20T10:01:00Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"SAID"}]}}"#, "\n",
+        r#"{"type":"system","subtype":"turn_duration","uuid":"s1","timestamp":"2026-12-20T10:02:00Z","durationMs":5}"#, "\n");
+    const ENDED: f64 = 1_797_760_920_000.0; // 2026-12-20T10:02:00Z
+
+    /// The one Claude card of an agent that just started, with no hub open. `extra` goes into its session file.
+    async fn card(dir: &Path, extra: &str, said: &str) -> serde_json::Value {
+        std::fs::write(dir.join("history.jsonl"), "").unwrap();
+        std::fs::write(dir.join("sessions/4242.json"), format!(r#"{{"sessionId":"s-9","cwd":"/proj"{extra}}}"#)).unwrap();
+        std::fs::create_dir_all(dir.join("projects/-proj")).unwrap();
+        std::fs::write(dir.join("projects/-proj/s-9.jsonl"), TURN.replace("SAID", said)).unwrap();
+        let path = fake_tmux(dir, "cdash-a|4242|1785050000||/proj");
+        serde_json::to_value(collect_sessions(&ctx_with_path(dir.to_path_buf(), path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone()
+    }
+
+    #[tokio::test]
+    async fn a_session_that_finished_with_nobody_watching_is_finished_until_it_is_opened() {
+        let d = tempdir("state-finished");
+        assert_eq!(card(&d, r#","status":"idle""#, "All green.").await["state"], "seen", "the first run marks nothing finished");
+        std::fs::write(d.join("cdash-opened.json"), r#"{"since":0,"opened":{}}"#).unwrap();
+        for _ in 0..2 {
+            let c = card(&d, r#","status":"shell""#, "All green.").await; // `card` starts a new agent each time
+            assert_eq!((c["state"].as_str(), c["since"].as_f64(), c["background"].as_bool()), (Some("finished"), Some(ENDED), Some(true)));
+            assert!(c.get("need").is_none());
+        }
+        crate::collect::opened::Opened::load(&d, 0.0).mark("cdash-a", ENDED + 1.0).unwrap();
+        assert_eq!(card(&d, r#","status":"idle""#, "All green.").await["state"], "seen");
+    }
+
+    #[tokio::test]
+    async fn a_question_survives_a_restart_and_being_opened() {
+        let d = tempdir("state-reply");
+        let c = card(&d, r#","status":"idle""#, "Done. Merge it?").await;
+        assert_eq!((c["state"].as_str(), c["need"].as_str(), c["needText"].as_str(), c["since"].as_f64()),
+            (Some("needs"), Some("reply"), Some("Merge it?"), Some(ENDED)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_survives_a_restart() {
+        let d = tempdir("state-failed");
+        card(&d, r#","status":"idle""#, "x").await; // writes the files
+        let failed = TURN.replace("SAID", "API Error: overloaded").replace(r#""uuid":"k1""#, r#""uuid":"k1","isApiErrorMessage":true"#);
+        // Claude mostly writes no end after an API error.
+        std::fs::write(d.join("projects/-proj/s-9.jsonl"), failed.lines().take(2).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let path = fake_tmux(&d, "cdash-a|4242|1785050000||/proj");
+        let c = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((c["state"].as_str(), c["need"].as_str(), c["needText"].as_str()), (Some("needs"), Some("error"), Some("API Error: overloaded")));
+    }
+
+    #[tokio::test]
+    async fn a_question_survives_the_records_claude_writes_when_it_compacts_an_idle_session() {
+        let d = tempdir("state-compacted");
+        card(&d, r#","status":"idle""#, "Merge it?").await; // writes the files
+        let record = serde_json::json!({"type":"attachment","timestamp":"2026-12-20T10:57:00Z","attachment":{"content":"x".repeat(200 * 1024)}});
+        std::fs::write(d.join("projects/-proj/s-9.jsonl"), format!("{}{record}\n", TURN.replace("SAID", "Merge it?"))).unwrap();
+        let path = fake_tmux(&d, "cdash-a|4242|1785050000||/proj");
+        let c = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((c["state"].as_str(), c["need"].as_str(), c["since"].as_f64()), (Some("needs"), Some("reply"), Some(ENDED)));
+        assert_eq!(c["lastMessage"], "Merge it?");
+    }
+
+    #[tokio::test]
+    async fn working_and_waiting_take_their_time_from_claudes_own_file() {
+        let d = tempdir("state-times");
+        let c = card(&d, r#","status":"busy","promptedAt":1797761000000"#, "x").await;
+        assert_eq!((c["state"].as_str(), c["since"].as_f64()), (Some("working"), Some(1_797_761_000_000.0)));
+        let waiting = r#","status":"waiting","waitingFor":"permission prompt","statusUpdatedAt":1797761000000"#;
+        let c = card(&d, waiting, "x").await;
+        assert_eq!((c["need"].as_str(), c["needText"].as_str(), c["since"].as_f64()),
+            (Some("terminal"), Some("Waiting for you in Terminal."), Some(1_797_761_000_000.0)));
+        let just_now = format!(r#","status":"waiting","waitingFor":"permission prompt","statusUpdatedAt":{}"#, now_ms());
+        assert_eq!(card(&d, &just_now, "x").await["state"], "working", "not in the first 5 s");
+        let menu = r#","status":"waiting","waitingFor":"dialog open","statusUpdatedAt":1797761000000"#;
+        assert_eq!(card(&d, menu, "x").await["state"], "seen");
+    }
+
+    #[tokio::test]
+    async fn an_open_hub_supplies_the_card() {
+        let d = tempdir("state-hub");
+        card(&d, r#","status":"waiting","waitingFor":"input needed","statusUpdatedAt":1797761000000"#, "x").await; // writes the files
+        let tmux = "#!/bin/sh\ncase \"$1\" in\nlist-panes) echo 'cdash-a|4242|1785050000||/proj';;\ndisplay-message) echo '4242|';;\nesac\nexit 0\n";
+        let path = crate::chat::tmux_io::tests::install_stub(&d, "tmux", tmux);
+        let ctx = ctx_with_path(d, path);
+        let hub = crate::chat::hub_for(&ctx, "cdash-a").await.unwrap();
+        eventually("the hub read the history", || hub.now().is_some()).await;
+        let plan = crate::chat::asks::tests::plan_request("p1", "# P");
+        let _answer = hub.claude.as_ref().unwrap().lock().unwrap().cards.add(&plan, std::time::Instant::now()).unwrap();
+        eventually("the card is out", || hub.now().unwrap().blocked.is_some()).await;
+        let c = serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+        assert_eq!((c["state"].as_str(), c["need"].as_str(), c["needText"].as_str(), c["since"].as_f64()),
+            (Some("needs"), Some("plan"), Some("The plan is ready for you to approve."), Some(1_797_761_000_000.0)));
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_takes_long_to_open_does_not_hold_up_the_list() {
+        let d = tempdir("state-opening");
+        std::fs::write(d.join("history.jsonl"), "").unwrap();
+        let path = fake_tmux(&d, "cdash-a|4242|1785050000||/proj");
+        let ctx = ctx_with_path(d, path);
+        let _opening = ctx.chats.lock().await;
+        let r = tokio::time::timeout(Duration::from_secs(20), collect_sessions(&ctx, RESUMABLE_MAX, None)).await;
+        assert_eq!(r.expect("the list waits for the hub").running.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_session_does_not_take_over_its_neighbours_question() {
+        let d = tempdir("state-neighbour");
+        card(&d, r#","status":"idle""#, "Merge it?").await; // the neighbour, s-9, in the same folder
+        std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"new","cwd":"/proj","status":"idle"}"#).unwrap();
+        let path = fake_tmux(&d, "cdash-b|4242|1785050000||/proj");
+        let r = serde_json::to_value(collect_sessions(&ctx_with_path(d, path), RESUMABLE_MAX, None).await).unwrap();
+        assert_eq!(r["running"][0]["state"], "seen");
+    }
+
+    #[tokio::test]
+    async fn codex_and_opencode_without_a_hub_work_finish_and_ask() {
+        for tool in ["codex", "opencode"] {
+            let d = tempdir(&format!("state-{tool}"));
+            std::fs::write(d.join("history.jsonl"), "").unwrap();
+            std::fs::write(d.join("cdash-opened.json"), r#"{"since":0,"opened":{}}"#).unwrap();
+            let root = d.join(format!("cdash-{tool}"));
+            std::fs::create_dir_all(&root).unwrap();
+            let path = fake_tmux(&d, "cdash-a|4242|1785050000||/proj");
+            let ctx = ctx_with_path(d, path);
+            for (working, tasks, said, want) in [
+                (true, 0, "x", ("working", ENDED, false)),
+                (false, 1, "Done.", ("finished", ENDED, true)),
+                (false, 0, "Merge it?", ("needs", ENDED, false)),
+            ] {
+                let s = serde_json::json!({"sid":"ses_1","dir":"/proj","pid":4242,"native_terminal":true,"working":working,"tasks":tasks,"ts":ENDED,"last_message":said,"model":"m"});
+                for ext in ["json", "native"] { std::fs::write(root.join(format!("cdash-a.{ext}")), s.to_string()).unwrap(); }
+                let c = serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap()["running"][0].clone();
+                assert_eq!((c["state"].as_str().unwrap(), c["since"].as_f64().unwrap(), c["background"] == true), want, "{tool}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1118,7 +1198,7 @@ mod tests {
             name: "x".into(), dir: "/x".into(), pid: 1, uptime_sec: 0,
             model: None, effort: None, variant: None, provider: None, native_terminal: None, browser: false, rc_link: None, rc_unavailable: false, git: None, working: false,
             last_message: None, sid: None, cpu: None, rss_kb: 0,
-            cpu_sample_age_ms: 0, external: false, chat: false, matched: false,
+            cpu_sample_age_ms: 0, external: false, chat: false, matched: false, status: Default::default(),
         };
         let j = serde_json::to_string(&s).unwrap();
         assert!(!j.contains("external"));
@@ -1151,11 +1231,7 @@ mod tests {
         std::fs::write(d.join("history.jsonl"), hist).unwrap();
         std::fs::write(d.join("cdash-pins.json"), r#"["p1","p2"]"#).unwrap();
         std::fs::write(d.join("sessions/4242.json"), r#"{"sessionId":"run","cwd":"/work/alpha"}"#).unwrap();
-        let path = fake_tmux(&d, "cdash-test-1200-abc|4242|1785050000||/work/alpha");
-        let ctx = ctx_with_path(d, path);
-        *ctx.codex_threads.lock().await = Some((std::time::Instant::now(), vec![]));
-        *ctx.opencode_threads.lock().await = Some((std::time::Instant::now(), vec![]));
-        ctx
+        quiet(d, "cdash-test-1200-abc|4242|1785050000||/work/alpha")
     }
 
     #[tokio::test]

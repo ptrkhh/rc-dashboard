@@ -285,7 +285,8 @@ async function chatMessages(m, sid) {
     out = [{ type: 'cdash', subtype: 'todo', items: (p.plan || []).map(s => ({ text: s.step, status: s.status === 'inProgress' ? 'in_progress' : s.status })) }];
   } else if (m.method === 'turn/completed') {
     const status = p.turn?.status;
-    out = [{ type: 'result', subtype: status === 'interrupted' ? 'interrupted' : status === 'completed' ? 'success' : 'error_during_execution' }];
+    out = [{ type: 'result', subtype: status === 'interrupted' ? 'interrupted' : status === 'completed' ? 'success' : 'error_during_execution',
+      ts: new Date().toISOString(), errors: [p.turn?.error?.message || `Codex turn ${status}`] }]; // own ts: stamp() would give the end the turn's start
   }
   return out.map(msg => msg.type === 'cdash' ? msg : ({ ...msg, uuid: messageUuid('cdash-chat', sid, p.turnId ?? p.turn?.id, msg.message?.id ?? 'result') }));
 }
@@ -871,6 +872,14 @@ async function nativeLauncher(statePath, state, script) {
     if (m.method === 'item/completed' && item?.type === 'userMessage') settleAsyncAsks(asyncReplies(item));
     // A successful turn can leave a question open for a follow-up.
     if (m.method === 'turn/completed' && p.turn.status !== 'completed') settleAsyncAsks();
+    // Before the turn's end reaches chat: the agent must see the card first, or the turn reads as merely finished.
+    if (m.method === 'turn/completed') {
+      if (p.turn.status === 'completed' && lastPlan?.turnId === p.turn.id) {
+        const id = `implement:${p.turn.id}`;
+        asks.set(id, { implement: true });
+        feed.putAsk({ id, kind: 'plan', tool: 'codex', plan: lastPlan.text });
+      }
+    }
     if (state.sid) {
       const chat = await chatMessages(m, state.sid);
       const turn = p.turn ?? { id: p.turnId };
@@ -897,11 +906,6 @@ async function nativeLauncher(statePath, state, script) {
     if (m.method === 'turn/completed') {
       openRequests.clear();
       feed.setState({ working: false, waiting: false });
-      if (p.turn.status === 'completed' && lastPlan?.turnId === p.turn.id) {
-        const id = `implement:${p.turn.id}`;
-        asks.set(id, { implement: true });
-        feed.putAsk({ id, kind: 'plan', tool: 'codex', plan: lastPlan.text });
-      }
     }
     if (m.method === 'thread/settings/updated') {
       state.model = p.threadSettings.model;
