@@ -200,8 +200,15 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
 
 .h-rest { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
 #home .h-quiet { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 12px; color: var(--text-muted); }
-#home .h-more { padding: 11px 12px; color: var(--text-muted); }
-#home .h-more[data-more="needs"] { font-size: 14px; font-weight: 560; color: var(--you); }
+/* What unfolds a list or fetches more of it is a button below it, and no row of it. Its target is higher than its outline. */
+#home .h-more {
+  grid-column: 1 / -1; justify-self: start; position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; margin: 6px 12px 4px; padding: 0 12px 0 15px;
+  font-size: 14px; font-weight: 560; color: var(--text); border: 1px solid var(--border-strong); border-radius: 18px;
+}
+.h-more::after { content: ""; position: absolute; inset: -5px; }
+.h-more svg { flex: none; width: 13px; height: 13px; rotate: 90deg; }
+.h-more[aria-expanded="true"] svg { rotate: -90deg; }
+#home .h-more[data-more="needs"] { color: var(--you); border-color: color-mix(in srgb, currentColor 45%, transparent); }
 
 :is(.h-top, .h-now):empty, .h-earlier[hidden] { display: none; }
 .h-top { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 6px 2px 8px 12px; }
@@ -209,9 +216,8 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
 #home .h-top .h-web { margin: -4px 0; padding: 0 12px; font-weight: 560; }
 
 /* What a search found. A project with one match is a column wide, and the next stands beside it; with more it takes the whole width, in the same columns. */
-.h-hits > :is(section:has(.h-item + .h-item), .h-more) { grid-column: 1 / -1; }
+.h-hits > section:has(.h-item + .h-item) { grid-column: 1 / -1; }
 .h-hits .h-head + .h-item { grid-column-start: 1; }  /* the heading has a line of its own, and its browser stays near its name */
-#home .h-hits > .h-more { justify-self: start; }
 
 /* ---------- Earlier ---------- */
 #home .h-row.past { padding-bottom: 10px; }
@@ -224,6 +230,7 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
 .h-item.open { margin-bottom: 12px; background: var(--surface); }
 .h-item.open .h-title { white-space: normal; overflow-wrap: anywhere; }
 .h-item.open .h-about { display: block; }
+.h-item > .h-item { position: absolute; inset: 0 0 auto; }  /* as it was before it was folded, fading out */
 .h-open { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 10px; padding: 2px 12px 14px 41px; }
 .h-facts, .pick { grid-column: 1 / -1; }
 .h-facts { font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }

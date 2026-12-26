@@ -1615,24 +1615,36 @@ const pkHiddenInput = $('#picker-hidden');
 let pkTab = 'browse';
 let pkPath = null;      // current browse directory
 let favorites = [];     // cached from /api/places, for the star state
+let pkFrom = 0;         // the side the list of a newly chosen tab comes in from, -1 or 1
+let pkAsked = 0;        // only the answer to the last request is shown
 
-function openPicker() {
+function openPicker(tab) {
   const typed = $('#dir').value.trim();
   pkPath = typed.startsWith('/') ? typed : null; // seed from field, else server default (home)
-  api('/api/places').then(p => { favorites = p.favorites; }).catch(() => {}).finally(() => setTab('browse'));
+  if (tab === 'browse') api('/api/places').then(p => { favorites = p.favorites; refreshStars(); }).catch(() => {});
+  setTab(tab);
   showPicker();
+}
+// Held, the plus leads on to the favorite folders. A pick there leaves New session with its models.
+function openFavorites() {
+  $('#new-fab').focus(); // as after its click
+  openNew(cdashHome.where().tab);
+  if (newDlg.open) openPicker('favorites');
 }
 function closePicker() { if (picker.open) picker.close(); }
 
-$('#browse').onclick = openPicker;
+$('#browse').onclick = () => openPicker('browse');
 $('#picker-close').onclick = closePicker;
 pkHiddenInput.addEventListener('change', () => { if (pkTab === 'browse') browseTo(pkPath); });
 $('#picker-select').onclick = () => { if (pkPath) selectFolder(pkPath); };
 $('#picker-tabs').addEventListener('click', e => { const t = e.target.dataset.tab; if (t) setTab(t); });
 
 function setTab(tab) {
+  const tabs = [...$('#picker-tabs').children], at = name => tabs.findIndex(b => b.dataset.tab === name);
+  pkFrom = picker.open ? Math.sign(at(tab) - at(pkTab)) : 0;
   pkTab = tab;
-  [...$('#picker-tabs').children].forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  tabs.forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-selected', String(b.dataset.tab === tab)); });
+  $('#picker-tabs').style.setProperty('--at', at(tab));
   const browse = tab === 'browse';
   pkCrumbs.hidden = !browse;
   pkFoot.hidden = !browse;
@@ -1659,36 +1671,47 @@ function placeRow(path, icon) {
     </button>${starBtn(path)}</div>`;
 }
 
+function fillPicker(html) {
+  pkList.innerHTML = html;
+  if (pkFrom && !calm.matches) pkList.animate([{ opacity: 0, translate: `${pkFrom * 32}px` }, { opacity: 1, translate: '0px' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  pkFrom = 0;
+}
+
 async function browseTo(path) {
-  pkList.innerHTML = '<div class="picker-empty">Loading…</div>';
+  const mine = ++pkAsked;
+  pkList.innerHTML = '<div class="picker-empty wait">Loading…</div>';
   try {
     const q = new URLSearchParams();
     if (path) q.set('path', path);
     if (pkHiddenInput.checked) q.set('hidden', '1');
     const d = await api('/api/browse?' + q);
+    if (mine !== pkAsked) return;
     pkPath = d.path;
     $('#picker-current').textContent = d.path;
     renderCrumbs(d.path);
-    pkList.innerHTML = d.entries.length
+    fillPicker(d.entries.length
       ? d.entries.map(e => folderRow(e.name, e.path)).join('') + (d.truncated ? '<div class="picker-empty">…more folders not shown</div>' : '')
-      : '<div class="picker-empty">No subfolders here — use “Use this folder” to pick it.</div>';
+      : '<div class="picker-empty">No subfolders here — use “Use this folder” to pick it.</div>');
   } catch (err) {
+    if (mine !== pkAsked) return;
     if (path) { pkPath = null; return browseTo(null); } // dead-end guard: fall back to home
-    pkList.innerHTML = `<div class="picker-empty">${esc(err.message)}</div>`;
+    fillPicker(`<div class="picker-empty">${esc(err.message)}</div>`);
   }
 }
 
 async function renderPlaces(tab) {
-  pkList.innerHTML = '<div class="picker-empty">Loading…</div>';
+  const mine = ++pkAsked;
+  pkList.innerHTML = '<div class="picker-empty wait">Loading…</div>';
   try {
     const p = await api('/api/places');
+    if (mine !== pkAsked) return;
     favorites = p.favorites;
     const list = tab === 'recents' ? p.recents : p.favorites;
     const icon = tab === 'recents' ? ICONS.clock : ICONS.starFilled;
-    pkList.innerHTML = list.length
+    fillPicker(list.length
       ? list.map(path => placeRow(path, icon)).join('')
-      : `<div class="picker-empty">No ${tab} yet</div>`;
-  } catch (err) { pkList.innerHTML = `<div class="picker-empty">${esc(err.message)}</div>`; }
+      : `<div class="picker-empty">No ${tab} yet${tab === 'favorites' ? '. The star beside a folder in Browse adds it here.' : ''}</div>`);
+  } catch (err) { if (mine === pkAsked) fillPicker(`<div class="picker-empty">${esc(err.message)}</div>`); }
 }
 
 function renderCrumbs(path) {
@@ -2101,20 +2124,21 @@ const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty())
 cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
-// Press and hold a session's title to copy its ID; a tap on it does nothing.
+// Press and hold: a session, in the list or as the title of its chat, gives its ID, and the plus the favorite folders.
 let holdTimer, heldLong = false;
+const HOLDS = '[data-copy], #new-fab';
 document.body.addEventListener('pointerdown', e => {
   clearTimeout(holdTimer);
   heldLong = false;
-  const t = e.button === 0 && e.target.closest('[data-copy]');
-  if (t) holdTimer = setTimeout(() => { heldLong = true; copyText(t.dataset.copy); }, 500);
+  const t = e.button === 0 && e.target.closest(HOLDS);
+  if (t) holdTimer = setTimeout(() => { heldLong = true; if (t.dataset.copy) copyText(t.dataset.copy); else openFavorites(); }, 500);
 });
-// On a phone the settings of the session open there too: with a tap, not at the end of a hold.
+// A tap there opens something, the end of a hold does not.
 document.body.addEventListener('click', e => { if (heldLong && e.detail) e.stopPropagation(); heldLong = false; }, true);
 // A scroll ends in pointercancel, so scrolling past a title never copies.
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => clearTimeout(holdTimer));
 // Touch browsers open a menu or select the word on a long press.
-document.body.addEventListener('contextmenu', e => { if (e.target.closest('[data-copy]')) e.preventDefault(); });
+document.body.addEventListener('contextmenu', e => { if (e.target.closest(HOLDS)) e.preventDefault(); });
 
 // Registration lives here, not in an inline script, so it shares one pageMode.
 // Both of sw.js's assumptions (same-origin /api/, http-cache semantics) break

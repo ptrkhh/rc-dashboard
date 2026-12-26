@@ -245,11 +245,13 @@ user is looking at its chat goes straight to Seen.
 1. **Needs you**, newest first, across projects. Title is the project, second
    line the text above (up to three lines). Hidden when empty.
 2. **Projects with something running**, each with its sessions that do not
-   need the user. One line per session: mark, title, time. The project name
-   opens its tab. A project whose only sessions need the user is not repeated
-   here; it has its tab.
+   need the user: mark, title and time, and the last message below, as in the
+   project's tab but without the branch. The project name opens its tab. A
+   project whose only sessions need the user is not repeated here; it has its
+   tab.
 3. **Quiet projects**: the three used last, then "All projects", which
-   expands the list in place.
+   expands the list in place. What expands a list or fetches more of it is an
+   outlined button with an arrow, so that it does not pass for another row.
 4. **Earlier**: the past sessions of all projects, newest first with pinned
    ones on top. The second line is the project. This part stands below everything
    else, so it is in nobody's way **(my call on the place)**.
@@ -296,7 +298,7 @@ a running session in the folder, and several folders can share one browser.
 **A project's tab**: its folder path; its running sessions,
 those that need the user first, then pinned ones, then newest; then **Earlier**, its past
 sessions, newest first with pinned ones on top. Running sessions here
-have a second line.
+have their branch too.
 
 **Pins.** A running session can be pinned like a past one. The pin belongs to the
 conversation: when the session ends it stands among the pinned ones in Earlier,
@@ -314,7 +316,7 @@ lines. A summary written while the list is on screen appears by itself.
 
 **It has no page of its own.** A tap opens it where it stands and another
 closes it; the list stays where it is and only scrolls as far as needed to show
-all of it. Open, it is raised and has the whole title and summary, the tool and
+all of it. It opens and closes in 300 ms, or at once with reduced motion. Open, it is raised and has the whole title and summary, the tool and
 branch, Model and Effort (or Variant), **Resume** and a ⋯ menu. Several can be
 open at once, and they stay open through refreshes and other tabs. An open chat
 stays beside the list.
@@ -325,6 +327,9 @@ next 20 are fetched before the end is reached, down to the oldest session. A
 failed attempt.
 
 **New session** is a round-cornered 52 px button with a plus, on every tab.
+Held for half a second it goes straight on to the favorite folders; a pick there
+leads back to the dialog, for the model and Launch. The folder picker has one
+height for all three of its tabs, and their mark and list slide when changing.
 
 Chat, Terminal and Browser stay full-screen and slide in as today.
 
@@ -410,7 +415,7 @@ Nothing on today's page is dropped.
 | Chat, Terminal, Browser buttons | tap the row; Terminal is in the chat's bar. Browser is on the project, and in the chat's bar too; it shows only while the folder has one |
 | Open in Claude | the arrow icon on the row, and the chat's ⋯ menu |
 | Rename, Kill | chat's ⋯ menu; for sessions without a chat, a ⋯ in the Terminal's bar. Kill is called "End session", is also below the last reply, and keeps its "Sure?" |
-| Hold the title to copy the session ID | stays, on the chat's title; also "Copy session ID" in ⋯ |
+| Hold the title to copy the session ID | stays, on the chat's title and on every session in the list; also "Copy session ID" in ⋯ |
 | Branch, changes, tool, model, effort, uptime | tool, model and effort in the chat's sub-line; branch and its counts on the project page's rows, left out for the default branch with no changes; uptime in ⋯ **(my call)** |
 | Pinned section | pinned ones first under Earlier, on All and in their project |
 | Pin (running, new) | the chat's ⋯ menu, or the Terminal's for sessions without a chat |

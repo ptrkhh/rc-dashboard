@@ -72,6 +72,7 @@ test('many cards are short, and from seven on the oldest fold away', () => {
   assert.deepEqual([cards(says(seven)), more(seven), seven.includes('data-chat="s7"')], [6, '1 more', false]);
   const open = all(waiting(7), { moreNeeds: true });
   assert.deepEqual([cards(says(open)), more(open)], [7, 'Show fewer']);
+  assert.deepEqual([seven, open].map(html => / aria-expanded="([a-z]+)"/.exec(el(html, 'data-more="needs"'))[1]), ['false', 'true']);
 });
 test('"Nothing needs you." waits for the first answer', () => {
   assert.match(says(all(build([run('a')]))), /^Nothing needs you\./);
@@ -120,6 +121,14 @@ test('no session at all: how to start one', () => {
   const nothing = { pinned: [], resumable: [], projects: [] };
   for (const more of [nothing, { ...nothing, projects: undefined }])
     assert.equal(says(all(build([], more))), 'No sessions yet. Press +, choose a folder and launch one.');
+});
+test('a session that runs, waits or is over can be held for its ID; one without an ID cannot', () => {
+  const m = build([run('a', { sid: 'id-a' }), ask('n', 4, { sid: 'id-n' }), run('t', { sid: null })]), earlier = { pinned: [past('p', 90)], sessions: [past('s', 95)], more: true };
+  for (const html of [all(m, { earlier }), page(m, { earlier })]) {
+    assert.deepEqual(['data-chat="a"', 'data-chat="n"', 'data-past="p"', 'data-past="s"'].map(which => / data-copy="([^"]*)"/.exec(el(html, which))[1]), ['id-a', 'id-n', 'p', 's']);
+    assert.equal(count(html, 'data-copy='), 4);
+    assert.ok(!el(html, 'data-more="past"')?.includes('aria-expanded'), 'Show more folds nothing');
+  }
 });
 test('a pin stands before the time, on rows and cards', () => {
   const m = build([run('a', { pinned: true }), ask('n', 4, { pinned: true }), run('u', { pinned: true, since: 0 })]);
@@ -265,7 +274,7 @@ test("a project's page: its path, its rows in full, then the past ones", () => {
   assert.equal(says(el(html, 'data-term="t"')), '[Terminal] Terminal 1h');
   order(html, 'data-chat="n"', 'data-chat="a"', 'data-past="p"', 'data-past="s"', 'data-more="past"');
   assert.ok(!html.includes('data-chat="z"'));
-  assert.equal(says(el(all(m), 'data-chat="a"')), '[Working] a 5m Still running in background', 'one line on All, but for this');
+  assert.equal(says(el(all(m), 'data-chat="a"')), '[Working] a 5m Reading the code. Still running in background', 'on All without the branch');
 });
 test('past sessions alone are a page too', () => {
   const none = earlier => all(build([]), { earlier }).includes('No sessions yet');
