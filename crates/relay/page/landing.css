@@ -50,7 +50,7 @@ html[data-view="landing"] {
   & .hero { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 72px; align-items: center; padding: 14px 0 64px; }
   & .hero .lead { margin: 22px 0 28px; font-size: 19px; line-height: 1.5; max-width: 33em; color: var(--soft); }
   & .hero .note { margin-top: 18px; max-width: 34em; }
-  & .dev { --k: .88; height: clamp(540px, calc(100svh - 176px), 720px); border: 10px solid #101011; border-radius: 42px; overflow: hidden; background: #f2f0e9; box-shadow: 0 24px 60px #1c1a1733; }
+  & .dev { --k: .88; height: clamp(540px, calc(100svh - 176px), 720px); border: 10px solid #101011; border-radius: 42px; overflow: hidden; overflow: clip; background: #f2f0e9; box-shadow: 0 24px 60px #1c1a1733; }
   & .dev iframe { display: block; border: 0; width: calc(100% / var(--k)); height: calc(100% / var(--k)); transform: scale(var(--k)); transform-origin: 0 0; }
   & .demo { position: relative; }
   & .pet { position: absolute; right: calc(100% + 58px); top: 12px; width: 236px; text-align: right; text-wrap: balance; font: italic 16.5px/1.4 Georgia, serif; color: var(--soft); }
@@ -138,8 +138,8 @@ html[data-view="landing"] {
     & .day .strip, & .day .two { margin-top: 52px; } & .day .two { grid-template-columns: minmax(0, 1fr); gap: 52px; }
     /* The phone picture is shown whole: the mockup cropped it to one part of a taller shot. */
     & .tel { max-width: 300px; margin: 0 auto; }
-    & .desk { aspect-ratio: 880 / 1220; } & .desk img { width: calc(100% * 2560 / 880); margin-top: calc(-100% * 144 / 880); }
-    & .old { aspect-ratio: 413 / 399.5; border: 0; } & .old img { width: calc(100% * 1208 / 413); }
+    & .desk { aspect-ratio: 743 / 1120; } & .desk img { width: calc(100% * 2560 / 743); margin-top: calc(-100% * 122 / 743); }
+    & .old { aspect-ratio: 840 / 802; border: 0; } & .old img { width: calc(100% * 2544 / 840); }
     & .away { display: block; } & .here { display: none; }
   }
 }

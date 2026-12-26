@@ -1,13 +1,13 @@
-/* The landing page demo, in its frame, on top of /dash.css (the dashboard's own stylesheet).
-   Only what the dashboard draws with xterm.js or a video stream; the rest is its own stylesheet. */
-html { scrollbar-width: thin; } .as-phone { scrollbar-width: none; }
+/* The landing page demo, in its frame, on top of the dashboard's own stylesheets (/dash.css and /home.css).
+   Only what the dashboard draws with xterm.js or a video stream; the rest is its own. */
+.as-phone #home { scrollbar-width: none; }
 .as-phone .term-keys { display: grid; }
 .tty { height: 100%; overflow-y: auto; padding: 4px 12px 12px; font: 14px/1.6 var(--font-mono); color: #f4f2ec; cursor: text; scrollbar-width: thin; }
 .tty p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; } .tty i { font-style: normal; color: #7fb069; } .tty i.b { color: #d9a441; } .tty .dim, .tty .mode { color: #9a978d; } .tty .mode { margin: 6px 0 0; color: #b3a5f0; font-size: 13px; }
 .tty .menu { border-top: 1px solid #47443f; padding-top: 10px; } .tty .menu p { margin: 0 0 2px; } .tty .menu .on { color: #f0a98e; } .tty .menu .dim { margin: 8px 0 12px; }
 .tty .prompt { display: flex; white-space: pre; border-block: 1px solid #5c5951; padding: 6px 0; } .tty .prompt.plain { border: 0; }
 .tty input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; padding: 0; caret-color: #fff; } .tty input::placeholder { color: #8b887f; }
-.browser-stage { overflow: auto; display: block; }
+.browser-stage { overflow: auto; touch-action: auto; }
 .site { min-height: 100%; background: #f7f5f0; color: #23231f; font: 14px/1.5 Helvetica, Arial, sans-serif; text-align: left; }
 .site .nav { display: flex; justify-content: space-between; align-items: center; background: #23412f; color: #e9ece6; padding: 14px 32px; } .site .nav b { font: 600 19px Georgia, serif; color: #fff; }
 .site .co { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 36px; max-width: 940px; margin: 0 auto; padding: 24px 32px; align-items: start; } .site .co.one { grid-template-columns: 1fr; } .site h3 { font: 600 24px Georgia, serif; margin: 0 0 4px; } .site p { margin: 0 0 12px; }
@@ -21,6 +21,7 @@ html { scrollbar-width: thin; } .as-phone { scrollbar-width: none; }
 .chat-diff .diff-hunk { color: color-mix(in srgb, var(--info), var(--text) 30%); }
 /* Blur is drawn mirrored at the edges of a scaled frame. */
 dialog::backdrop { backdrop-filter: none !important; }
-/* A swipe that runs out of chat moves the landing page on, not the hidden list behind the chat. */
-.chat-log, .chat-cards { overscroll-behavior: auto; } html:has(#chat, #term, #browser) { overflow: hidden; }
-.chat-form :disabled { pointer-events: none; } /* a swipe may start here */
+/* A swipe that runs out of list or chat moves the landing page on, and so does one that begins on the title. */
+:root, .chat-log, .chat-cards { overscroll-behavior: auto; } #title, .topbar-actions { touch-action: auto; }
+/* A phone's screens slide in, for a mouse too. */
+.as-phone :is(.chat, .term) { animation-duration: .35s; }

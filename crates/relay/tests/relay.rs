@@ -564,7 +564,10 @@ async fn the_page_is_served_on_the_relays_own_name() {
         ("/demo-state.js", "javascript", include_str!("../page/demo-state.js")),
         ("/demo.js", "javascript", include_str!("../page/demo.js")),
         ("/demo.css", "text/css", include_str!("../page/demo.css")),
-        ("/dash.css", "text/css", include_str!("../page/dash.css")),
+        ("/dash.css", "text/css", include_str!("../../../public/style.css")),
+        ("/home.css", "text/css", include_str!("../../../public/home/home.css")),
+        ("/home-sessions.js", "javascript", include_str!("../../../public/home/sessions.js")),
+        ("/home-html.js", "javascript", include_str!("../../../public/home/html.js")),
     ] {
         let (status, headers, body) = v.get("relay.test", path).await;
         assert_eq!(status, StatusCode::OK, "{path}");

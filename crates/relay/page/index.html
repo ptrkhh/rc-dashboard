@@ -30,9 +30,9 @@
       <p class="note">Free and open source, for Linux, macOS, Windows and Android. Your Claude Code history shows up when you install it.</p>
     </div>
     <div class="demo" id="demo" hidden>
-      <p class="pet"><span id="pet" aria-live="polite">Why “koala”? Every new session starts out as an animal. A few messages in, it gets a real name.</span><svg viewBox="0 0 44 24" aria-hidden="true"><path d="M2 9C13 1 29 3 40 18M31 18l9 1-1-9"/></svg></p>
+      <p class="pet"><span id="pet" aria-live="polite">Why “panda”? Every new session starts out as an animal. A few messages in, it gets a real name.</span><svg viewBox="0 0 44 24" aria-hidden="true"><path d="M2 9C13 1 29 3 40 18M31 18l9 1-1-9"/></svg></p>
       <div class="dev"><iframe id="df" title="Live demo of RC Dashboard with sample data"></iframe></div>
-      <p class="note" id="say">Live demo with sample data. OpenCode is asking: pick an answer, or close the chat to see every session.</p>
+      <p class="note" id="say">Live demo with sample data. The orange one needs you: open it and answer.</p>
     </div>
   </div>
 </div>
@@ -77,12 +77,12 @@
 <section class="day"><div class="wrap">
   <h2>What it's like day to day</h2>
   <figure class="one">
-    <figcaption><h3>One chat for all three agents</h3><p>Questions arrive as cards you tap. Attach a screenshot, or queue your next message while the agent works.</p><p>Turn on notifications to hear when a session finishes, fails or asks you something.</p></figcaption>
-    <div class="pic desk"><img src="/img/desktop.webp" width="2560" height="1600" loading="lazy" alt="RC Dashboard on a computer: Claude Code, OpenCode and Codex sessions in one list, with a chat open beside them"></div>
+    <figcaption><h3>What needs you comes first</h3><p>Sessions waiting for your answer are on top, and the others that run are under their projects. All three agents share one list and one chat.</p><p>Tap an answer, attach a screenshot, or queue your next message while the agent works. Turn on notifications to hear when a session finishes, fails or asks you something.</p></figcaption>
+    <div class="pic desk"><img src="/img/desktop.webp" width="2560" height="1600" loading="lazy" alt="RC Dashboard on a computer: two sessions that need you on top, the others under their projects, and the chat of one open beside them"></div>
   </figure>
   <figure class="strip">
     <figcaption><h3>Your Claude Code history, ready to resume</h3><p>Sessions from before you installed it are there too, each with a short summary of where it stopped and what comes next. Codex and OpenCode sessions you start here join the same list.</p></figcaption>
-    <div class="pic old"><img src="/img/history.webp" width="2416" height="791" loading="lazy" alt="Old sessions as cards named after the work, each with a summary, model, effort and a Resume button"></div>
+    <div class="pic old"><img src="/img/history.webp" width="2544" height="802" loading="lazy" alt="Three earlier sessions, from Claude Code, Codex and OpenCode, each with a summary, its model and a Resume button"></div>
   </figure>
   <div class="two">
     <figure>
@@ -93,7 +93,7 @@
       <figcaption><h3>Use the browser your agent is testing in</h3><p>See the page as the agent sees it. Click, drag, type and scroll when it needs a hand.</p></figcaption>
       <div class="pic web"><img src="/img/browser.webp" width="1770" height="1241" loading="lazy" alt="Browser view streaming the checkout page the agent is testing"></div>
       <ul>
-        <li><b>Both limits in view.</b> Claude and Codex usage sit next to each other, so you know which one to give the next job.</li>
+        <li><b>Both limits in one place.</b> Tap the title to see Claude and Codex usage next to each other, so you know which one to give the next job.</li>
         <li><b>Runs without your laptop.</b> Put it on a server and sessions keep running when your laptop is closed.</li>
       </ul>
     </figure>
@@ -144,6 +144,8 @@
 <script src="/state.js"></script>
 <script src="/app.js"></script>
 <script src="/landing.js"></script>
+<script src="/home-sessions.js"></script>
+<script src="/home-html.js"></script>
 <script src="/demo-state.js"></script>
 <script src="/demo.js"></script>
 </body>
