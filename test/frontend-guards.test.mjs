@@ -57,22 +57,23 @@ test('copy reports success and shows the ID when the clipboard APIs fail', async
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = app.slice(app.indexOf('async function copyText('), app.indexOf('function toast('));
   const run = async (write, exec, args = ['sid-123']) => {
-    let toastMsg;
+    let toastMsg, button;
     const field = { style: {}, select() {}, remove() {} };
     const context = {
       navigator: { clipboard: { writeText: write } },
       document: { createElement: () => field, body: { append() {} }, execCommand: () => exec },
-      toast: msg => { toastMsg = msg; },
+      toast: (msg, action) => { toastMsg = msg; button = action; },
     };
     runInNewContext(`${code}; this.copy = copyText;`, context);
     await context.copy(...args);
+    if (button) { exec = true; await button.run(); assert.match(toastMsg, /copied$/, 'a tap on its button is another try'); return 'Copy? ' + toastMsg; }
     return toastMsg;
   };
   assert.equal(await run(async () => {}, false), 'Session ID copied');
   assert.equal(await run(async () => { throw Error('denied'); }, true), 'Session ID copied');
-  assert.equal(await run(async () => { throw Error('denied'); }, false), 'Session ID: sid-123');
+  assert.equal(await run(async () => { throw Error('denied'); }, false), 'Copy? Session ID copied');
   assert.equal(await run(async () => {}, false, ['x', 'Text']), 'Text copied');
-  assert.equal(await run(async () => { throw Error('denied'); }, false, ['x', 'Text']), 'Text: x');
+  assert.equal(await run(async () => { throw Error('denied'); }, false, ['x', 'Text']), 'Copy? Text copied');
 });
 
 test('chat gets the store, copy, api and limits', () => {
@@ -1299,8 +1300,13 @@ test('the folder picker shows only what the last tap asked for, and comes in fro
   assert.deepEqual([slid, tab(), $('#picker-tabs').style['--at']], [['32px'], 1, 1], 'from the right of Browse');
   context.setTab('favorites'); await answer(3, { recents: [], favorites: [] });
   assert.match(list(), /No favorites yet\. The star/);
-  context.setTab('recents'); await answer(4, { recents: [], favorites: [] });
-  assert.deepEqual([slid.slice(1), list().includes('No recents yet<')], [['32px', '-32px'], true]);
+  $('#picker-list').querySelectorAll = () => stars; const stars = [{ dataset: { fav: '/proj/web' } }];
+  context.setTab('favorites'); context.setTab('browse');
+  await answer(5, { path: '/proj', entries: [{ name: 'web', path: '/proj/web' }] });
+  await answer(4, { recents: [], favorites: ['/proj/web'] });
+  assert.match(stars[0].outerHTML, /pk-star on.*Remove favorite/, 'favorites that come late still fill their stars');
+  context.setTab('recents'); await answer(6, { recents: [], favorites: [] });
+  assert.deepEqual([slid.slice(1), list().includes('No recents yet<')], [['32px', '-32px', '32px'], true]);
 });
 
 test('a rename writes to the store it was opened for, and the lists are told; a refused one stays open', async () => {
@@ -1424,18 +1430,21 @@ test('the page follows the input in use: a finger is touch, a mouse is not', () 
   assert.deepEqual([closed, laptop.views.length], [1, 0], 'a mouse closes a screen at once');
 });
 
-test('holding a session for half a second copies its ID, and the plus opens the favorites; a tap, a scroll or another button does not', () => {
+test('holding a session for half a second copies its ID, and the plus opens the favorites; a tap, a scroll or another button does not', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = src.slice(src.indexOf('let holdTimer'), src.indexOf('// Registration lives here'));
-  const on = {}, copied = [];
-  let timer = null;
+  const on = {}, copied = [], home = {};
+  let timer = null, now = 1000, refused = false;
+  const end = (type, e = {}) => { for (const f of on[`doc:${type}`]) f(e); };
   const title = { dataset: { copy: 'sid-1' } };
   const target = hit => ({ closest: sel => (assert.equal(sel, '[data-copy], #new-fab'), hit && (hit === true ? title : hit)) });
   runInNewContext(code, {
-    document: { body: { addEventListener: (type, fn) => { on[type] = fn; } }, addEventListener: (type, fn) => { on[`doc:${type}`] = fn; } },
+    document: { body: { addEventListener: (type, fn) => { on[type] = fn; } }, addEventListener: (type, fn) => { (on[`doc:${type}`] ||= []).push(fn); } },
+    $: () => ({ addEventListener: (type, fn) => { home[type] = fn; } }), performance: { now: () => now }, toast: text => copied.push(text),
+    tryCopy: async text => !refused && copied.push(text) > 0,
     setTimeout: (fn, ms) => (timer = { fn, ms }),
     clearTimeout: () => { timer = null; },
-    copyText: id => copied.push(id), openFavorites: () => copied.push('favorites'),
+    copyText: id => copied.push('again', id), openFavorites: () => copied.push('favorites'),
   });
   on.pointerdown({ button: 0, target: target({ dataset: {} }) });
   timer.fn();
@@ -1443,19 +1452,35 @@ test('holding a session for half a second copies its ID, and the plus opens the 
   on.pointerdown({ button: 0, target: target(true) });
   assert.equal(timer.ms, 500);
   assert.deepEqual(copied, [], 'nothing is copied before the hold is long enough');
-  timer.fn();
-  assert.deepEqual(copied, ['sid-1']);
+  timer.fn(); await new Promise(setImmediate);
+  assert.deepEqual(copied.splice(0), ['sid-1', 'Session ID copied'], 'while it is still held');
   let clicks = 0;
   const click = () => on.click({ detail: 1, stopPropagation: () => clicks++ });
   click();
   assert.equal(clicks, 1, 'the click at its end opens nothing');
   click();
   assert.equal(clicks, 1, 'the next one does');
-  for (const end of ['doc:pointerup', 'doc:pointercancel']) {
+  refused = true;
+  on.pointerdown({ button: 0, target: target(true) });
+  timer.fn(); await new Promise(setImmediate);
+  end('pointerup', { pointerType: 'touch' }); await new Promise(setImmediate);
+  assert.deepEqual(copied, [], 'a finger makes a tap only when it leaves the glass');
+  end('touchend'); await new Promise(setImmediate);
+  assert.deepEqual(copied.splice(0), ['again', 'sid-1']);
+  for (const type of ['pointerup', 'pointercancel']) {
     on.pointerdown({ button: 0, target: target(true) });
-    on[end]();
-    assert.equal(timer, null, `${end} cancels the hold`);
+    end(type);
+    assert.equal(timer, null, `${type} cancels the hold`);
   }
+  on.pointerdown({ button: 0, target: target(true) });
+  end('pointerout', { target: target(true), relatedTarget: target(true) });
+  assert.ok(timer, 'from the title to the time of one row');
+  end('pointerout', { target: target(true), relatedTarget: target({}) });
+  assert.equal(timer, null, 'the mouse went on to another row');
+  home.scroll(); now += 100;
+  on.pointerdown({ button: 0, target: target(true) });
+  assert.equal(timer, null, 'the finger that stops a moving list copies nothing');
+  now += 100;
   on.pointerdown({ button: 2, target: target(true) });
   assert.equal(timer, null, 'only the primary button holds');
   on.pointerdown({ button: 0, target: target(false) });
