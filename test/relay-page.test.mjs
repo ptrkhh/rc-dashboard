@@ -15,7 +15,7 @@ const landingSrc = read('../crates/relay/page/landing.js');
 const demoStateSrc = read('../crates/relay/page/demo-state.js');
 const demoSrc = read('../crates/relay/page/demo.js');
 const demoCss = read('../crates/relay/page/demo.css');
-const dashCss = read('../crates/relay/page/dash.css'); // the demo's /dash.css
+const dashCss = read('../public/style.css'); // the demo's /dash.css
 const workflow = read('../.github/workflows/native-desktop.yml');
 
 await import('../crates/relay/page/boot.js');
@@ -161,7 +161,8 @@ test('a browser that blocks storage still gets the landing page', () => {
 // ------------------------------------------------------------ the files' shape
 
 test('names, addresses and emails never become markup', () => {
-  for (const [name, src] of [['app.js', app], ['state.js', stateSrc], ['landing.js', landingSrc], ['demo-state.js', demoStateSrc], ['demo.js', demoSrc]])
+  // demo.js is not here: relay-demo.test.mjs holds it to the HTML the dashboard's own code escapes.
+  for (const [name, src] of [['app.js', app], ['state.js', stateSrc], ['landing.js', landingSrc], ['demo-state.js', demoStateSrc]])
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(src), name);
 });
 
@@ -180,8 +181,8 @@ test('the page loads its scripts from its own name, in order, with nothing inlin
   assert.ok(at('/boot.js') !== -1 && at('/boot.js') < html.indexOf('</head>'), 'boot.js is the one script in the head');
   assert.ok(html.indexOf('href="/style.css"') < at('/boot.js') && html.indexOf('href="/landing.css"') < at('/boot.js'), 'after both stylesheets');
   assert.ok(at('/vendor/supabase.js') !== -1 && at('/vendor/supabase.js') < at('/state.js') && at('/state.js') < at('/app.js'));
-  assert.ok(at('/app.js') < at('/landing.js') && at('/landing.js') < at('/demo-state.js') && at('/demo-state.js') < at('/demo.js'));
-  assert.equal([...html.matchAll(/<script\b/g)].length, 7);
+  assert.ok(at('/app.js') < at('/landing.js') && at('/landing.js') < at('/home-sessions.js') && at('/home-sessions.js') < at('/home-html.js') && at('/home-html.js') < at('/demo-state.js') && at('/demo-state.js') < at('/demo.js'));
+  assert.equal([...html.matchAll(/<script\b/g)].length, 9);
   assert.ok(![...html.matchAll(/<script\b[^>]*>/g)].some(m => !/\ssrc="\/[^/]/.test(m[0])), 'every script has a src');
   assert.ok(!/<script[^>]*>\s*\S/.test(html.replace(/<script[^>]*><\/script>/g, '')), 'no inline script text');
   assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handler');
@@ -203,11 +204,11 @@ test('no origin is named except its own: every host is built from location.host'
   assert.ok(!/\bXMLHttpRequest|WebSocket|sendBeacon|importScripts/.test(app));
 });
 
-test('the demo loads its two stylesheets and two icons, and calls nothing', () => {
+test('the demo loads its three stylesheets and two icons, and calls nothing', () => {
   for (const [name, src] of [['demo-state.js', demoStateSrc], ['demo.js', demoSrc]])
     assert.ok(!/\bfetch\(|\bXMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\(/.test(src), name);
   // Every address of a file in the script: what it loads. The font comes with /dash.css, below.
-  assert.deepEqual([...demoSrc.matchAll(/["'`](\/[\w./-]*\.\w+)["'`]/g)].map(m => m[1]), ['/icon-light.svg', '/icon.svg', '/dash.css', '/demo.css']);
+  assert.deepEqual([...demoSrc.matchAll(/["'`](\/[\w./-]*\.\w+)["'`]/g)].map(m => m[1]), ['/icon-light.svg', '/icon.svg', '/dash.css', '/home.css', '/demo.css']);
   assert.ok(!/@import|url\(/i.test(demoCss));
   assert.deepEqual([...dashCss.matchAll(/url\([^)]*\)/g)].map(m => m[0]), ['url("vendor/InterVariable.woff2")']);
 });

@@ -20,7 +20,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
-  <img src="docs/screenshots/hero-light.png" alt="The dashboard on a desktop with Claude Code, OpenCode and Codex sessions running, and the chat of one session open on a phone">
+  <img src="docs/screenshots/hero-light.png" alt="The dashboard on a desktop: two sessions under Needs you, the running ones under their projects, and earlier ones with a summary. In front of it, a phone with the chat of one session open">
 </picture>
 
 ## Why RC Dashboard
@@ -41,7 +41,7 @@ Coding agents do their best work while you are away from the keyboard, until the
   <tr>
     <td width="33%" valign="top" align="center">
       <b>Launch from your phone</b><br><br>
-      <img src="docs/screenshots/phone-launch.png" alt="Phone launcher with a project folder chosen and the model menu open, listing Claude, Codex and OpenCode models"><br>
+      <img src="docs/screenshots/phone-launch.png" alt="The New session sheet on a phone, with a project folder chosen and the model menu open, listing Claude, Codex and OpenCode models"><br>
       Choose a folder and an agent: Claude Code, Codex, OpenCode or a plain shell.
     </td>
     <td width="33%" valign="top" align="center">
@@ -57,9 +57,9 @@ Coding agents do their best work while you are away from the keyboard, until the
   </tr>
 </table>
 
-**Pick up where you left off.** Use **Search sessions** to find a past conversation by title, folder, branch, summary or something you typed. Past sessions are listed under **Earlier**, for all projects or for one, and can include an AI summary of the work so far, written by GPT-6 Luna or Claude Haiku on the subscription you already use. Tap one, choose the model and effort, then tap **Resume**.
+**Pick up where you left off.** Tap the magnifier to find a past conversation by title, folder, branch, summary or something you typed. Past sessions are listed under **Earlier**, for all projects or for one, and can include an AI summary of the work so far, written by GPT-6 Luna or Claude Haiku on the subscription you already use. Tap one, choose the model and effort, then tap **Resume**.
 
-<p align="center"><img src="docs/screenshots/resumable.png" alt="Resumable sessions from Claude Code, Codex and OpenCode, each card showing a four-sentence summary of the goal, work, status and next step" width="880"></p>
+<p align="center"><img src="docs/screenshots/resumable.png" alt="The Earlier list on a desktop, each session with a summary below its title. Three are unfolded, one each from Claude Code, Codex and OpenCode, with the model and a Resume button" width="880"></p>
 
 **See what your agent sees.** The Browser button streams the tab your agent is driving. Switch tabs, click, drag, type and scroll, from a desk or a phone. It takes a [one-time setup](#more-details), or none in Docker.
 
@@ -130,7 +130,7 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access. The
 
 ### Open it on your phone
 
-Open a linked computer through the relay or use the agent's direct address in your phone's browser. Add the dashboard to your home screen to install it as a web app. Turn on **Notifications on this device** to hear when a session finishes or needs you. Browsers allow notifications over HTTPS or on 127.0.0.1.
+Open a linked computer through the relay or use the agent's direct address in your phone's browser. Add the dashboard to your home screen to install it as a web app. Turn on **Notifications** in the **⋯** menu to hear when a session finishes or needs you. Browsers allow notifications over HTTPS or on 127.0.0.1.
 
 ### Open it from anywhere
 
@@ -308,7 +308,7 @@ The stream shows page content. Browser dialogs, saved-password menus and operati
 <details>
 <summary><b>Notifications</b></summary>
 
-Each device has its own switch, **Notifications on this device**, in the dashboard; a device that leaves it off sees no change.
+Each device has its own switch, **Notifications**, in the main **⋯** menu; a device that leaves it off sees no change.
 
 - A browser needs HTTPS or 127.0.0.1. On any other page the switch is disabled and says `needs HTTPS or 127.0.0.1`.
 - The Windows app registers its app ID (`HKCU\Software\Classes\AppUserModelId\dev.cdash.app`, no admin rights) while notifications are on, and removes it when they are off.

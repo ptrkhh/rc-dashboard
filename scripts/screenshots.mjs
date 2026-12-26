@@ -29,42 +29,45 @@ const GB = 1048576; // the agent reports KB
 
 /* ---------- Sample data ---------- */
 const P = '/home/dev/projects';
-const rc = id => `https://claude.ai/code/session_${id}`;
+const FOLDERS = ['api-gateway', 'data-pipeline', 'docs-site', 'infra', 'mobile-app', 'storefront'];
+const TOOL = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
+// `state` is what the agent says of it, since that many minutes.
+const run = (name, provider, project, title, state, minutes, more) => ({
+  name, sid: name, displayName: `[${TOOL[provider]}] ${project} · ${title}`, dir: `${P}/${project}`, provider, nativeTerminal: true, chat: true,
+  state, since: ago(minutes), working: state === 'working', rcLink: `https://claude.ai/code/${name}`, ...more,
+});
 const RUNNING = [
-  { name: 'cdash-storefront-panda', displayName: '[Claude] storefront · panda', dir: `${P}/storefront`, sid: 'f3a1c2d4-5b6e-4f70-8a91-b2c3d4e5f601',
-    model: 'opus', effort: 'high', git: { branch: 'feat/checkout', dirty: 3 }, uptimeSec: 2580, working: true, chat: true, browser: true,
-    rcLink: rc('01StorefrontPanda'), lastMessage: 'Postcode validation is in. Running the checkout tests before I touch the payment step.' },
-  { name: 'cdash-mobile-koala', displayName: '[OpenCode] mobile-app · koala', provider: 'opencode', nativeTerminal: true, dir: `${P}/mobile-app`, sid: '7d2e9f10-3a4b-4c5d-9e6f-0a1b2c3d4e5f',
-    model: 'opencode/big-pickle', git: { branch: 'offline-drafts' }, uptimeSec: 1140, working: false, chat: true,
-    rcLink: rc('01MobileAppKoala'), lastMessage: 'Drafts only live in memory today. Where should offline drafts be stored? I need your call before I build sync.' },
-  { name: 'cdash-api-fox', displayName: '[Codex] api-gateway · fox', dir: `${P}/api-gateway`, sid: '0193a8e2-7c41-7d10-b2f4-9e8d7c6b5a40', provider: 'codex', nativeTerminal: true,
-    model: 'gpt-6.1-sol', effort: 'high', git: { branch: 'main', ahead: 2 }, uptimeSec: 4380, working: true, chat: true,
-    rcLink: rc('01ApiGatewayFox'), lastMessage: 'Rate limiting now covers every route. Writing a burst-traffic test next.' },
+  run('storefront-panda', 'claude', 'storefront', 'Checkout v2', 'working', 6, { browser: true, lastMessage: 'Running the checkout tests.' }),
+  run('storefront-otter', 'codex', 'storefront', 'Guest login', 'finished', 48, { lastMessage: 'Guests can pay without an account now.' }),
+  run('mobile-koala', 'opencode', 'mobile-app', 'Offline drafts', 'needs', 7, { need: 'question', needText: 'Where should drafts be stored while the phone is offline?' }),
+  run('api-heron', 'claude', 'api-gateway', 'Token refresh', 'needs', 21, { need: 'plan', needText: 'The plan is ready for you to approve.' }),
+  run('api-fox', 'codex', 'api-gateway', 'Rate limiting', 'working', 12, { lastMessage: 'Testing bursts on every route.' }),
+  run('docs-lynx', 'claude', 'docs-site', 'Dark mode', 'finished', 25, { lastMessage: 'Code samples follow the theme now.' }),
+  run('infra-crane', 'claude', 'infra', 'Nightly backups', 'working', 34, { lastMessage: 'Restoring last night’s copy as a test.' }),
+  run('data-badger', 'opencode', 'data-pipeline', 'Faster imports', 'finished', 130, { lastMessage: 'An import takes 4 minutes, not 19.' }),
 ];
 const past = (displayName, dir, model, effort, modelId, branch, hoursAgo, summary, extra = {}) =>
   ({ displayName, sid: `${dir}-${hoursAgo}`, dir: `${P}/${dir}`, model, effort, modelId, branch, ts: ago(hoursAgo * 60), summary, prompts: [], ...extra });
 // Summaries follow the agent's format: four sentences, on the goal, the work, the status and what is next.
 const PINNED = [
   past('[Claude] storefront · Ship release 2.4', 'storefront', 'opus', 'high', 'opus', 'release/2.4', 26,
-    'Prepare release 2.4 of the storefront app, covering payments, emailed receipts, analytics events and the listings for both app stores. Finished and merged payments, receipts and analytics events, then set up the release branch to build signed packages for both stores. Latest result: the release candidate passed the full test suite and a manual checkout on two phones, but the store screenshots are still missing. Awaiting team approval of the final build before capturing new store screenshots and submitting the release for review.'),
+    'Prepare release 2.4 of the storefront app for both app stores. Payments, emailed receipts and analytics are merged, and the release branch builds signed packages. The release candidate passed every test and a manual checkout on two phones. Next: take new store screenshots, then submit it for review.'),
 ];
 const RESUMABLE = [
-  past('[Claude] docs-site · Easier start guide', 'docs-site', 'sonnet', 'medium', 'sonnet', 'main', 3,
-    'Make the documentation site friendlier for newcomers, focusing on the getting-started guide and the code examples across every page. Rewrote the guide around a five-minute first project and added a copy button with keyboard support to every code block. The site builds cleanly and all link checks pass locally, but nobody has read the new guide on a phone yet. Check the guide on a phone, replace the outdated install screenshots, then publish the updated site.'),
-  past('[OpenCode] infra · Staging to Postgres 17', 'infra', 'opencode/big-pickle', null, 'opencode:opencode/big-pickle', null, 5,
-    'Move the staging database from Postgres 15 to 17 without losing data or breaking the nightly reporting jobs that read from it. Wrote a dump-and-restore migration script, added a version check to the deploy pipeline and documented a rollback runbook. Staging now runs Postgres 17 and one nightly reporting run has passed, but production has not been migrated yet. Awaiting a production migration window; rehearse the rollback runbook on a fresh staging copy before then.',
+  past('[Codex] api-gateway · One login check', 'api-gateway', 'gpt-6.1-sol', 'medium', 'codex:gpt-6.1-sol', 'main', 3,
+    'Make every route of the API gateway read the signed-in user the same way. Token checks moved from twelve handlers into one middleware, which all routes now use. Unit and contract tests pass, but the load test on staging has not run yet. Next: run it, then delete the old token helper.'),
+  past('[OpenCode] infra · Staging to Postgres 17', 'infra', 'opencode/big-pickle', null, 'opencode:opencode/big-pickle', 'main', 5,
+    'Move the staging database to Postgres 17 without breaking the nightly reports that read from it. A migration script, a version check on deploy and instructions for going back are in place. Staging runs on 17 and last night’s reports came out right. Next: rehearse the rollback, then pick a date for production.',
     { variant: 'default' }),
-  past('[Codex] api-gateway · One login check', 'api-gateway', 'gpt-6.1-sol', 'medium', 'codex:gpt-6.1-sol', 'main', 20,
-    'Simplify authentication in the API gateway so every route reads the signed-in user the same way instead of checking tokens itself. Moved token checks from individual handlers into one middleware and switched twelve routes to read the user from the request context. Unit and contract tests pass locally, but the load test against the staging gateway has not been run yet. Run the staging load test, then delete the old per-route token helper if latency looks normal.'),
+  past('[Claude] docs-site · Easier start guide', 'docs-site', 'sonnet', 'medium', 'sonnet', 'main', 20,
+    'Make the documentation site friendlier for newcomers, focusing on the getting-started guide and the code examples across every page. Rewrote the guide around a five-minute first project and added a copy button with keyboard support to every code block. The site builds cleanly and all link checks pass locally, but nobody has read the new guide on a phone yet. Check the guide on a phone, replace the outdated install screenshots, then publish the updated site.'),
   past('[Claude] mobile-app · Camera crash on Android 15', 'mobile-app', 'opus', 'xhigh', 'opus', 'main', 28,
     'Fix the Android 15 crash that happens when people open the camera after denying camera access in the system settings. Made the camera screen check permission before starting the preview and explain the problem, with a button that opens the app settings. Latest result: a regression test reproduces the original crash and now passes, but the fix was only checked on an Android 15 emulator. Confirm the fix on a physical Android 15 phone before it goes into the next beta.'),
-  past('[Claude] storefront · Faster home page', 'storefront', 'haiku', 'low', 'haiku', 'main', 50,
-    'Speed up the storefront home page, which loaded slowly on phones because product photos were stored at full resolution. Product photos are now resized and compressed on upload, and a one-off background job reprocessed every existing photo. The home page loads about 40% faster in local Lighthouse runs, but no real-user metrics have been collected yet. No further action was agreed beyond watching real-user load times after the next deploy.'),
   past('[Codex] data-pipeline · Keep failed exports', 'data-pipeline', 'gpt-6.1-sol', 'low', 'codex:gpt-6.1-sol', 'main', 70,
     'Stop the nightly export from silently dropping batches whenever the warehouse connection times out under heavy load. Failed batches now retry three times with backoff, and anything still failing lands in a dead-letter table with its error. Latest result: the retry path passes its tests and survived two simulated timeouts locally, but it has not seen production traffic. Watch the first three production runs and alert the data team if the dead-letter table grows.'),
 ];
 const SESSIONS = {
-  running: RUNNING, pinned: PINNED, resumable: RESUMABLE,
+  running: RUNNING, pinned: PINNED, resumable: RESUMABLE, projects: FOLDERS.map(name => ({ dir: `${P}/${name}`, ts: NOW })),
   stats: {
     cpuPct: 23, ramUsedKb: 13.4 * GB, ramTotalKb: 32 * GB,
     disks: [{ mount: '/', freeKb: 612 * GB, totalKb: 1000 * GB }],
@@ -86,7 +89,6 @@ const MODELS = [
   { value: 'codex:gpt-6.1-sol', model: 'gpt-6.1-sol', label: 'Codex: GPT-6.1-Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
   { value: 'opencode:opencode/big-pickle', model: 'opencode/big-pickle', label: 'OpenCode: Big Pickle', provider: 'opencode', variants: [], defaultVariant: null },
 ];
-const FOLDERS = ['api-gateway', 'data-pipeline', 'docs-site', 'infra', 'mobile-app', 'storefront'];
 const PLACES = { favorites: [`${P}/storefront`, `${P}/mobile-app`], recents: FOLDERS.map(f => `${P}/${f}`) };
 
 /* ---------- Chat: transcript events as the agent sends them ---------- */
@@ -98,7 +100,7 @@ const done = (id, content) => ({ type: 'user', message: { content: [{ type: 'too
 const file = f => `${P}/storefront/src/checkout/${f}`;
 
 const CHATS = {
-  'cdash-storefront-panda': {
+  'storefront-panda': {
     events: [
       user('What’s left before checkout v2 can ship?', 14),
       say('Three things: postcode validation, Apple Pay on Safari, and a test for expired cards. Want me to start with validation?', 13),
@@ -125,7 +127,7 @@ const CHATS = {
         new_string: '<Input {...field("postcode")} aria-invalid={!!errors.postcode} />\n{errors.postcode && <FieldError>{errors.postcode}</FieldError>}' }, 2), done('t5', 'ok'),
       call('t6', 'Bash', { command: 'npm test -- checkout' }, 1),
     ],
-    state: { working: true, settings: { model: 'claude-opus-5-5', effort: 'high' },
+    state: { working: true, settings: { model: 'claude-opus-5-6' }, // no effort: a phone's bar would cut it off
       todo: [
         { text: 'Find where checkout validates fields', status: 'completed' },
         { text: 'Add UK and US postcode rules', status: 'completed' },
@@ -134,7 +136,7 @@ const CHATS = {
         { text: 'Check the payment step', status: 'pending' },
       ] },
   },
-  'cdash-mobile-koala': {
+  'mobile-koala': {
     events: [
       user('Add pull to refresh on the home feed.', 31),
       say('Done. Pulling down reloads the feed with a light haptic tap, and the new test passes.', 27),
@@ -188,8 +190,7 @@ function terminalScreen(cols, rows) {
     '',
     `${dot} Postcode rule is in for UK and US formats.`,
     '',
-    `${dim('>')} Run the checkout tests and fix anything`,
-    '  that fails',
+    `${dim('>')} Run the checkout tests and fix failures`,
     '',
     `${dot} ${bold('Bash')}(npm test -- checkout)`,
     `  ${out}  ${green('✓')} validates UK postcodes`,
@@ -267,6 +268,7 @@ async function answer(route) {
   const json = body => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   switch (url.pathname) {
     case '/api/sessions': return json(SESSIONS);
+    case '/api/past': return json({ pinned: PINNED, sessions: RESUMABLE, more: false });
     case '/api/models': return json(MODELS);
     case '/api/places': return json(PLACES);
     case '/api/browse': {
@@ -322,8 +324,9 @@ const CHROME_CSS = `
     font: 600 15px Inter, system-ui, sans-serif; }
   .status svg { width: 46px; height: 13px; }
   .island { position: absolute; top: 11px; left: 50%; width: 96px; height: 28px; margin-left: -48px; border-radius: 20px; background: #000; }
+  .screen::after { content: ''; position: absolute; left: 50%; bottom: 8px; width: 36%; height: 4px; margin-left: -18%; border-radius: 2px; background: #fff; mix-blend-mode: difference; }
   .over { position: absolute; right: 48px; bottom: 48px; }`;
-const win = (png, w, bar) => `<div class="win" style="--w:${w}px;--bar:${bar}"><div class="bar"><i></i><i></i><i></i></div><img src="${src(png)}"></div>`;
+const win = (png, w, bar = '#ddd8c9') => `<div class="win" style="--w:${w}px;--bar:${bar}"><div class="bar"><i></i><i></i><i></i></div><img src="${src(png)}"></div>`;
 // The status bar is painted from the screenshot's top edge in compose(), as a phone's own would be.
 const phone = (png, w) => `<div class="phone" style="--p:${w}px"><div class="screen">
   <div class="status"><span>9:41</span><svg viewBox="0 0 46 13" fill="currentColor">
@@ -332,12 +335,12 @@ const phone = (png, w) => `<div class="phone" style="--p:${w}px"><div class="scr
   <div class="island"></div><img src="${src(png)}"></div></div>`;
 
 /* ---------- Shots ---------- */
-const BELL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
-const DESKTOP = { width: 1280, height: 860 };
+const DESKTOP = { width: 1280, height: 860 }, HERO = { width: 1200, height: 700 };
 let STREAM = { width: DESKTOP.width, height: DESKTOP.height - 101 }; // the Browser view's stage, guessed here and measured below once the view is open
 const PHONE = { width: 430, height: 932 };
 
-const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
+// Hinting pushes letters onto whole pixels, which leaves uneven gaps between them.
+const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--font-render-hinting=none'] });
 const shootStream = async viewport => {
   const page = await browser.newPage({ viewport });
   await page.setContent(CHECKOUT_PAGE);
@@ -347,22 +350,20 @@ const shootStream = async viewport => {
 };
 let jpeg = await shootStream(STREAM);
 
-async function dashboard({ viewport, dark = false }) {
+// `insets` are edges the page keeps clear of. A phone has the bar at its bottom.
+async function dashboard({ viewport, dark = false, scale = 2, insets }) {
+  const isPhone = viewport.width < 600;
   const context = await browser.newContext({
-    viewport, deviceScaleFactor: 2, colorScheme: dark ? 'dark' : 'light', locale: 'en-GB', timezoneId: 'Europe/London',
-    serviceWorkers: 'block', isMobile: viewport.width < 600, hasTouch: viewport.width < 600,
+    viewport, deviceScaleFactor: scale, colorScheme: dark ? 'dark' : 'light', locale: 'en-GB', timezoneId: 'Europe/London',
+    serviceWorkers: 'block', isMobile: isPhone, hasTouch: isPhone,
   });
   await context.route(`${ORIGIN}/**`, answer);
-  await context.routeWebSocket(/\/api\/(chat|term|browser)\b/, socket(jpeg));
+  await context.routeWebSocket(/\/api\/(live|chat|term|browser)\b/, socket(jpeg));
   const page = await context.newPage();
   await page.clock.setFixedTime(NOW);
+  await (await context.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: insets ?? { bottom: isPhone ? 30 : 0 } });
   await page.goto(ORIGIN);
-  await page.waitForSelector('#running .session');
-  // Notifications on, as on a device that turned them on: push needs a service worker, which is blocked here.
-  await page.evaluate(bell => {
-    const b = document.querySelector('#notify-toggle');
-    b.disabled = false; b.innerHTML = bell; b.setAttribute('aria-checked', 'true');
-  }, BELL);
+  await page.waitForSelector('#home [data-past]');
   await page.evaluate(() => document.fonts.ready.then(() => true));
   return page;
 }
@@ -372,16 +373,15 @@ const shoot = (page, opts) => page.screenshot({ animations: 'disabled', caret: '
 async function openChat(page, name) {
   await page.click(`[data-chat="${name}"]`);
   await page.waitForSelector('#chat-log > *');
-  // "Working… 47s": the status counts from the moment the chat saw the session working.
-  await page.clock.setFixedTime(NOW + 47_000);
-  await page.waitForTimeout(1200);
+  await page.mouse.move(0, 0); // or what comes to lie under it lights up
+  await settle(page);
 }
 
 {
   // The Browser view's stage decides the stream's frame: measure it with the
   // view open, and take the picture at the stage's own size, so it fills it.
   const page = await dashboard({ viewport: DESKTOP });
-  await page.click('[data-browser="cdash-storefront-panda"]');
+  await page.click('#home [data-web]');
   await page.waitForSelector('#browser-screen[src]');
   await settle(page);
   STREAM = await page.evaluate(() => {
@@ -395,79 +395,92 @@ async function openChat(page, name) {
 
 const shots = {};
 for (const dark of [false, true]) {
-  const page = await dashboard({ viewport: DESKTOP, dark });
+  const page = await dashboard({ viewport: HERO, dark, insets: { right: 64 } }); // the phone stands there
   await settle(page);
   shots[dark ? 'deskDark' : 'desk'] = await shoot(page);
   await page.context().close();
   const phonePage = await dashboard({ viewport: PHONE, dark });
-  await openChat(phonePage, 'cdash-storefront-panda');
+  await openChat(phonePage, 'storefront-panda');
   shots[dark ? 'chatWorkDark' : 'chatWork'] = await shoot(phonePage);
   await phonePage.context().close();
 }
 {
   const page = await dashboard({ viewport: PHONE });
-  await page.fill('#dir', `${P}/storefront`);
+  await page.click('#new-fab');
+  await page.fill('#dir', `${P}/storefront/packages/checkout`);
   await page.waitForTimeout(800); // the model list reloads for the folder, and that closes an open menu
   await page.click('#model .cb-trigger');
+  await page.evaluate(() => { const dir = document.querySelector('#dir'); dir.scrollLeft = dir.scrollWidth; }); // the end of the path, as after choosing a folder
   await settle(page);
   shots.launch = await shoot(page);
   await page.keyboard.press('Escape');
-  await openChat(page, 'cdash-mobile-koala');
+  await page.click('#new-cancel');
+  await openChat(page, 'mobile-koala');
   await page.waitForSelector('.chat-card-q'); // the question card, which the phone's chat picture shows
-  await page.click('.chat-card-opt >> nth=0');
+  await page.click('#chat-cards .chat-card-opt >> nth=0');
   await settle(page);
   shots.ask = await shoot(page);
-  await page.evaluate(() => history.back());
+  await page.click('#chat-close');
   await page.waitForSelector('#chat', { state: 'hidden' });
-  await page.click('[data-term="cdash-storefront-panda"]');
+  await openChat(page, 'storefront-panda');
+  await page.click('#chat-term');
   await page.waitForTimeout(1000);
   shots.term = await shoot(page);
   await page.context().close();
 }
 {
   const page = await dashboard({ viewport: DESKTOP });
-  await page.click('[data-browser="cdash-storefront-panda"]');
+  await page.click('#home [data-web]');
   await page.waitForSelector('#browser-screen[src]');
   await settle(page);
   shots.browser = await shoot(page);
-  await page.evaluate(() => history.back());
+  await page.context().close();
+}
+{
+  const page = await dashboard({ viewport: HERO });
+  await page.click('#new-fab');
   await page.click('#browse');
   await page.waitForSelector('#picker-list .pk-row');
+  await page.mouse.move(0, 0);
   await settle(page);
   shots.picker = await shoot(page);
   await page.context().close();
 }
 {
-  // Resumable, every summary opened, cut from the page with a margin like a scrolled window.
+  // Earlier, its first row unfolded, in a window just high enough for the list to end with it.
   const page = await dashboard({ viewport: DESKTOP });
-  await page.evaluate(() => document.querySelectorAll('#resumable details').forEach(d => { d.open = true; }));
+  for (const i of [0, 1, 2]) await page.click(`#home [data-past] >> nth=${i}`);
   await settle(page);
-  const box = await page.locator('section:has(#resumable)').boundingBox();
-  shots.resumable = await shoot(page, { fullPage: true, clip: { x: 0, y: box.y - 28, width: DESKTOP.width, height: box.height + 48 } });
-  // The landing page's history picture: one row of the three, 14 px of margin
-  // around it — and only 10 below, so the next row's cards stay out.
-  const cards = await page.evaluate(() => [...document.querySelectorAll('#resumable .session')].slice(0, 3)
-    .map(e => { const r = e.getBoundingClientRect(); return [r.left + scrollX, r.top + scrollY, r.width, r.height]; }));
-  const [x, y] = cards[0];
-  shots.history = await shoot(page, { fullPage: true, clip: { x: x - 14, y: y - 14, width: cards[2][0] + cards[2][2] - x + 28, height: Math.max(...cards.map(c => c[3])) + 24 } });
+  const height = await page.evaluate(() => {
+    const home = document.querySelector('#home');
+    return Math.ceil(2 * home.getBoundingClientRect().top + home.scrollHeight - home.scrollTop - document.querySelector('.h-earlier').getBoundingClientRect().top);
+  });
+  await page.setViewportSize({ width: DESKTOP.width, height });
+  await page.evaluate(() => { document.querySelector('#home').scrollTop = 1e6; });
+  await page.mouse.move(0, 0);
+  await settle(page);
+  shots.resumable = await shoot(page);
+  // The landing page's history picture: those three, with 10 px of margin around them.
+  const clip = await page.evaluate(() => {
+    const [first, , last] = [...document.querySelectorAll('.h-item.open')].map(e => e.getBoundingClientRect());
+    return { x: first.left - 10, y: first.top - 10, width: last.right - first.left + 20, height: first.height + 20 };
+  });
+  shots.history = await shoot(page, { clip });
   await page.context().close();
 }
 {
-  // The landing page's desktop scene, at the two viewports it ships in: the
-  // plain dashboard, no frame, its list scrolled to the running sessions and
-  // storefront's chat open beside them.
-  const scene = async viewport => {
-    const page = await dashboard({ viewport });
-    await openChat(page, 'cdash-storefront-panda');
-    await settle(page);
-    await page.evaluate(() => { const y = document.querySelector('section:has(#running)').getBoundingClientRect().top + scrollY; scrollTo(0, y - 96); });
-    await settle(page);
+  // The landing page's desktop scene, for the two sizes it ships in: no frame,
+  // and storefront's chat open beside the list. In these viewports the plus
+  // stands between two projects, and neither the list nor the chat ends in half a line.
+  const scene = async (viewport, scale) => {
+    const page = await dashboard({ viewport, scale });
+    await openChat(page, 'storefront-panda');
     const shot = await shoot(page);
     await page.context().close();
     return shot;
   };
-  shots.desktop = await scene({ width: 1280, height: 800 });
-  shots.share = await scene({ width: 1200, height: 630 });
+  shots.desktop = await scene({ width: 1232, height: 770 }, 2560 / 1232);
+  shots.share = await scene({ width: 1221, height: 641 });
 }
 
 /* ---------- Compose and write ---------- */
@@ -507,17 +520,17 @@ async function compose(file, body, flat = false) {
   await write(file, await sheet.locator('.stage').screenshot({ omitBackground: true }));
 }
 const hero = (desk, chat, bar) =>
-  `<div style="padding:0 180px 120px 0">${win(desk, 1180, bar)}</div><div class="over">${phone(chat, 330)}</div>`;
-await compose('hero-light.png', hero(shots.desk, shots.chatWork, '#e4e1d8'));
-await compose('hero-dark.png', hero(shots.deskDark, shots.chatWorkDark, '#2b2a27'));
+  `<div style="padding:0 268px 100px 0">${win(desk, 1180, bar)}</div><div class="over">${phone(chat, 300)}</div>`;
+await compose('hero-light.png', hero(shots.desk, shots.chatWork));
+await compose('hero-dark.png', hero(shots.deskDark, shots.chatWorkDark, '#262522'));
 await compose('phone-launch.png', phone(shots.launch, 360));
 await compose('phone-chat.png', phone(shots.ask, 360));
 await compose('phone-terminal.png', phone(shots.term, 360));
 await compose('terminal.webp', phone(shots.term, 360), true);
-await compose('browser-view.png', win(shots.browser, 1180, '#e4e1d8'));
-await compose('browser.webp', win(shots.browser, 1180, '#e4e1d8'), true);
-await compose('folder-picker.png', win(shots.picker, 1180, '#e4e1d8'));
-await compose('resumable.png', win(shots.resumable, 1180, '#e4e1d8'));
+await compose('browser-view.png', win(shots.browser, 1180));
+await compose('browser.webp', win(shots.browser, 1180), true);
+await compose('folder-picker.png', win(shots.picker, 1180));
+await compose('resumable.png', win(shots.resumable, 1180));
 await write('desktop.webp', shots.desktop);
 await write('history.webp', shots.history);
 {
