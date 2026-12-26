@@ -1,11 +1,10 @@
 use super::ctx::{Ctx, Meta, Resumed};
-use super::fsio::{read_lossy, write_atomic_keeping_mode};
+use super::fsio::write_atomic_keeping_mode;
 use super::lookup::{rc_link_for, session_file_for};
 use super::sessions::collect_sessions;
 use super::validate::{
     assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
 };
-use crate::parse::history::group_history;
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -430,8 +429,7 @@ async fn start_resumed(
     variant: Option<&str>,
 ) -> Result<String, Refused> {
     if sid.starts_with("ses_") { return super::opencode::resume(ctx, sid, model, variant).await; }
-    let hist = read_lossy(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
-    let cwd = group_history(&hist).into_iter().find(|g| g.sid == sid).and_then(|g| g.cwd).filter(|c| !c.is_empty());
+    let cwd = super::sessions::claude_history(ctx).await.into_iter().find(|g| g.sid == sid).and_then(|g| g.cwd).filter(|c| !c.is_empty());
     // Codex only for what Claude does not know: where Codex cannot be read, Claude's sessions still resume.
     if cwd.is_none() {
         if let Some(name) = super::codex::resume(ctx, sid, model, effort).await? {
@@ -993,6 +991,17 @@ mod tests {
             let file = serde_json::json!({"sessionId": sid, "cwd": "/tmp", "entrypoint": "cli"});
             std::fs::write(dir.join(format!("sessions/{pid}.json")), file.to_string()).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn resume_starts_in_the_folder_the_conversation_is_in() {
+        let (d, ctx) = ctx_with_history("resume-moved").await;
+        let line = |dir: &str| format!("{{\"sessionId\":\"{SID}\",\"project\":\"{dir}\",\"timestamp\":1,\"display\":\"x\"}}\n");
+        std::fs::write(d.join("history.jsonl"), line("/tmp") + &line("/tmp/tree")).unwrap();
+        conversation(&d, &[]);
+        resume_session(&ctx, SID, None, None, None).await.unwrap();
+        let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
+        assert!(args.contains(" -c /tmp ") && !args.contains("/tmp/tree"), "{args}");
     }
 
     #[tokio::test]
