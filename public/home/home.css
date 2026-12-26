@@ -253,18 +253,15 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
 }
 #new-fab svg { width: 22px; height: 22px; stroke-width: 2.4; }
 
-/* The dialog: a sheet at the bottom of a phone, from 720 px on in the middle of the window. */
-#new { width: 100%; max-width: 100%; max-height: none; margin: auto 0 0; }
-#new .dialog-body { gap: 16px; max-height: none; overflow: visible; padding: 22px 22px calc(22px + env(safe-area-inset-bottom)); font-size: 15px; background: var(--bg); border-width: 1px 0 0; border-radius: 22px 22px 0 0; }
+/* The dialog: its lists reach over its edge, so it does not scroll or cut. */
+#new .dialog-body { gap: 16px; max-height: none; overflow: visible; padding: 22px 22px calc(22px + env(safe-area-inset-bottom)); }
 #new h2 { font-size: 20px; font-weight: 650; line-height: 1.45; letter-spacing: -0.018em; outline: none; }
 :is(#new label, :is(#new, .pick) .cb-lead) { display: block; margin-bottom: 5px; font-size: 13px; font-weight: 400; line-height: 20px; color: var(--text-muted); }
-#new :is(.cb-dir, .cb-trigger) { background: var(--surface); }
 #new .cb-dir { padding-right: 48px; font-family: inherit; font-size: 15px; }
 @media (pointer: coarse) { #new .cb-dir { font-size: 16px; } }  /* as for the search field */
 .new-picks { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }  /* a model's name is longer than an effort */
 #new .cb-select { padding-top: 25px; }
 #new .cb-lead { position: absolute; top: 0; left: 0; }
-#new .cb-trigger { font-size: 15px; font-weight: 400; }
 #new .cb-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The lists open upward from the bottom of a phone and downward in the middle of a window, and end where that does. */
 #new .cb-menu { top: auto; bottom: 50px; width: max-content; max-width: calc(100vw - 44px); max-height: min(264px, 100dvh - 246px); }
@@ -273,10 +270,9 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
 #launch-error { flex: none; max-height: 84px; overflow-y: auto; font-size: 14px; color: var(--danger); overflow-wrap: anywhere; }
 #launch-error:empty { display: none; }
 .new-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
-#new .btn { min-height: 44px; font-size: 15px; }
 @media (min-width: 720px) {
-  #new { width: 440px; margin: auto; }
-  #new .dialog-body { padding: 22px; border-width: 1px; border-radius: 18px; }
+  #new { width: 440px; }
+  #new .dialog-body { padding: 22px; }
   #new .cb-menu { top: calc(100% + 6px); bottom: auto; max-width: 396px; max-height: min(264px, 50dvh - 90px); }
 }
 /* A keyboard under a low window: the dialog scrolls, and a list opens inside it. */
@@ -344,4 +340,4 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
 .app:has(> #servers[open]:not(:modal)) :is(.tabs-wrap, #find, #find-open, #home, #new-fab, .health) { display: none; }
 .app:has(> #servers[open]:not(:modal)) .health-fail { display: flex; }
 #servers[open]:not(:modal) { position: static; width: auto; max-height: 100%; margin: 16px; }
-#servers[open]:not(:modal) .setup-lede { overflow-wrap: anywhere; }
+#servers[open]:not(:modal) .dialog-body { padding-bottom: 0; border-width: 1px; border-radius: 18px; }

@@ -183,7 +183,7 @@
       if (n) {
         out.append(note(n > 0 ? 'This question re-reads about ' + n.toLocaleString() + ' tokens of the conversation. Ask anyway?'
           : 'This question re-reads the whole conversation, and its size is not known yet. Ask anyway?'));
-        out.append(button('Ask anyway', () => ask(true), 'chat-rewind-go'));
+        out.append(button('Ask anyway', () => ask(true), 'btn btn-primary'));
         return;
       }
       const id = crypto.randomUUID();
