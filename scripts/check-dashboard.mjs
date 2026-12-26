@@ -2960,40 +2960,38 @@ async function cards(width, height) {
   assert.deepEqual(page.errors.filter(e => !/'dimensions'/.test(e)), []);
 }
 
-/* Held, a session in the list gives its ID, whether it runs, waits or is over, and nothing opens.
-   Nobody has tapped before, so Chromium refuses the clipboard until the finger leaves the glass. */
+/* Held, a session in the list gives its ID, whether it runs, waits or is over, and nothing opens. */
 async function holdsRow() {
-  const page = await open(390), touch = await page.context().newCDPSession(page);
+  const page = await open(390), touch = await page.context().newCDPSession(page), wait = ms => new Promise(r => setTimeout(r, ms));
+  const finger = (type, ...at) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: at });
   await page.evaluate(() => {
     window.tries = [];
-    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
-    navigator.clipboard.writeText = async text => { try { await write(text); window.tries.push(text); } catch (e) { window.tries.push('refused'); throw e; } };
-    document.addEventListener('copy', () => window.tries.push(document.activeElement.value));
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard), exec = document.execCommand.bind(document), tried = (ok, text) => { window.tries.push(ok ? text : 'refused'); return ok; };
+    navigator.clipboard.writeText = text => write(text).then(() => { tried(true, text); });
+    document.execCommand = what => { const text = document.activeElement.value; return tried(exec(what), text); };
   });
-  const first = [];
   for (const [which, sid] of [['[data-chat="mobile-app-offline-drafts"]', 'sid-mobile-app-offline-drafts'], ['[data-chat="storefront-checkout-v2"]', 'sid-storefront-checkout-v2'], [`[data-past="${PAST[3].sid}"]`, PAST[3].sid]]) {
-    const row = page.locator(`#home ${which}`);
+    const row = page.locator(`#home ${which}`), first = sid.includes('drafts');
     await row.waitFor();
-    await row.evaluate(e => { e.scrollIntoView({ block: 'center' }); });
-    await page.waitForTimeout(250);
+    await row.evaluate(e => e.scrollIntoView({ block: 'center' }));
     const { x, y } = await row.boundingBox();
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 60, y: y + 20 }] });
-    await until(() => page.evaluate(() => window.tries.length > 0), true, 'half a second later');
-    first.push(await page.evaluate(() => window.tries.shift()));
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await page.waitForTimeout(150);
-    assert.equal([first.at(-1), ...await page.evaluate(() => window.tries.splice(0))].at(-1), sid);
-    await page.evaluate(() => { document.querySelector('#toast').dataset.said = document.querySelector('#toast').textContent; document.querySelector('#toast').textContent = ''; });
-    assert.deepEqual([await page.locator('#toast').getAttribute('data-said'), await page.evaluate(() => window.cdashHome.where().chat), await page.locator('#home .h-item.open').count()], ['Session ID copied', null, 0]);
+    // Whatever is asked of the page here passes for a tap of the user, for 5 s. After that Chromium refuses a copy until the finger leaves the glass.
+    await wait(first ? 6000 : 250);
+    await finger('touchStart', { x: x + 60, y: y + 20 });
+    await wait(700);
+    await finger('touchEnd');
+    await wait(200);
+    assert.deepEqual(await page.evaluate(() => window.tries.splice(0)), first ? ['refused', sid] : [sid]);
+    assert.deepEqual([await says(page), await page.evaluate(() => window.cdashHome.where().chat), await page.locator('#home .h-item.open').count()], ['Session ID copied', null, 0]);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
   }
-  assert.equal(first[0], 'refused', 'or this shows nothing');
   // A finger that stops a moving list, and stays.
   const { x, y, height } = await page.locator('#home').boundingBox();
   await page.locator('#home').evaluate(e => { e.scrollTop -= 60; });
-  await page.waitForTimeout(40);
-  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 100, y: y + height / 2 }] });
-  await page.waitForTimeout(700);
-  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await wait(40);
+  await finger('touchStart', { x: x + 100, y: y + height / 2 });
+  await wait(700);
+  await finger('touchEnd');
   assert.deepEqual([await page.evaluate(() => window.tries), await says(page)], [[], '']);
 }
 
