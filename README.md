@@ -220,7 +220,7 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access.
 <details>
 <summary><b>Linked computers</b>: removing one and signing out</summary>
 
-The apps reopen the last viewed computer when they start and show notifications from the server you are viewing.
+The apps reopen the last viewed computer when they start. The desktop apps show notifications from the server you are viewing, the Android app from every computer you have opened in it.
 
 Use **Remove** on [My computers](https://rcdashboard.dpdns.org/) or **Unlink** on the computer itself to remove it from your account. **Sign out everywhere** on **My computers** ends all relay sign-ins. In Docker, keep the home volume to preserve the link across container replacements.
 
