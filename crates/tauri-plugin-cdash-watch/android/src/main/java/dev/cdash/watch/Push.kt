@@ -12,8 +12,6 @@ import org.unifiedpush.android.connector.UnifiedPush
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "cdash-push"
@@ -27,10 +25,10 @@ class Push : PushService() {
         val app = applicationContext
         val name = nameOf(app, instance) ?: return // switched off meanwhile
         background(app, instance) {
-            val keys = endpoint.pubKeySet ?: throw IOException("no keys")
+            val keys = endpoint.pubKeySet ?: error("no keys")
             val sub = JSONObject().put("endpoint", endpoint.url)
                 .put("keys", JSONObject().put("p256dh", keys.pubKey).put("auth", keys.auth))
-            http("$instance/api/push/subscribe", sub)
+            http(instance, "/api/push/subscribe", sub)
             if (nameOf(app, instance) == null) return@background
             names(app).edit().putString(instance, name).apply()
             asked.remove(instance)
@@ -68,7 +66,7 @@ class Push : PushService() {
         fun start(context: Context, base: String, name: String?) {
             asked[base] = name ?: THIS_DEVICE
             background(context, base) {
-                val key = JSONObject(http("$base/api/push/key")).getString("key")
+                val key = JSONObject(http(base, "/api/push/key")).getString("key")
                 if (base !in asked) return@background // switched off meanwhile
                 UnifiedPush.saveDistributor(context, context.packageName)
                 UnifiedPush.register(context, base, vapid = key)
@@ -104,30 +102,16 @@ class Push : PushService() {
             Thread({
                 try {
                     work()
+                } catch (e: IOException) {
+                    // Not reachable or not signed in now. That says nothing about push, and the next page load tries again.
+                    Log.w(TAG, "$base: $e")
                 } catch (e: Exception) {
                     fall(context, base, e.toString())
                 }
             }, TAG).start()
         }
 
-        /** Calls the agent as its page does: with the cookies the WebView has for it. */
-        private fun http(url: String, body: JSONObject? = null): String {
-            val c = URL(url).openConnection() as HttpURLConnection
-            try {
-                c.connectTimeout = 10_000
-                c.readTimeout = 10_000
-                c.instanceFollowRedirects = false
-                CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
-                if (body != null) {
-                    c.doOutput = true
-                    c.setRequestProperty("Content-Type", "application/json")
-                    c.outputStream.use { it.write(body.toString().toByteArray()) }
-                }
-                if (c.responseCode != 200) throw IOException("the computer answered ${c.responseCode}")
-                return c.inputStream.bufferedReader().readText()
-            } finally {
-                c.disconnect()
-            }
-        }
+        private fun http(base: String, path: String, body: JSONObject? = null) =
+            call(base, path, CookieManager.getInstance().getCookie(base + path), body?.toString())
     }
 }

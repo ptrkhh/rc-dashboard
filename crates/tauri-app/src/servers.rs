@@ -105,13 +105,17 @@ pub async fn servers_state<R: Runtime>(
     http: tauri::State<'_, crate::ReqwestState>,
 ) -> Result<ServersState, String> {
     let acct = app.state::<Account>();
+    let current = get(&app, CURRENT);
+    // A tap on a notification goes before the computer viewed last, so that the page does not open both.
+    #[cfg(target_os = "android")]
+    let current = tapped(&app).await.unwrap_or(current);
     Ok(ServersState {
         available: acct.service.is_some(),
         local: local_enabled(&app, &http.0).await,
         inproc: cfg!(inproc_agent),
         email: acct.email().await,
         computers: crate::account::computers(&app),
-        current: get(&app, CURRENT),
+        current,
         notice: app.state::<Notice>().0.lock().unwrap().take(),
     })
 }
@@ -151,18 +155,44 @@ pub fn set_computers<R: Runtime>(app: &AppHandle<R>, list: Option<&Vec<Computer>
 }
 
 /// The servers that may send this phone notifications, by base, with their names: this device's agent at `local`,
-/// when it is in the list, and the account's computers.
+/// when it is in the list, and the account's computers. This machine's `own` entry there would send each one twice.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn alerting(local: Option<String>, computers: &[Computer], domain: Option<&str>) -> BTreeMap<String, String> {
+fn alerting(local: Option<String>, computers: &[Computer], own: Option<&str>, domain: Option<&str>) -> BTreeMap<String, String> {
+    let own = own.filter(|_| local.is_some());
     let local = local.map(|base| (base, "This device".to_string()));
-    let listed = computers.iter().filter_map(|c| Some((origin_of(&c.address, domain?)?, c.name.clone())));
+    let listed = computers.iter().filter(|c| own != Some(c.address.as_str()));
+    let listed = listed.filter_map(|c| Some((origin_of(&c.address, domain?)?, c.name.clone())));
     local.into_iter().chain(listed).collect()
+}
+
+/// This device's agent, when it is in the list.
+#[cfg(target_os = "android")]
+fn local_base<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    crate::device_base(&app.state::<crate::ServerState>()).ok().filter(|_| get(app, LOCAL).unwrap_or(true))
 }
 
 #[cfg(target_os = "android")]
 pub fn alerting_now<R: Runtime>(app: &AppHandle<R>) -> BTreeMap<String, String> {
-    let local = crate::device_base(&app.state::<crate::ServerState>()).ok().filter(|_| get(app, LOCAL).unwrap_or(true));
-    alerting(local, &crate::account::computers(app), relay_domain(app).as_deref())
+    let own: Option<String> = get(app, OWN);
+    alerting(local_base(app), &crate::account::computers(app), own.as_deref(), relay_domain(app).as_deref())
+}
+
+/// The base that sends the alerts of the server at `base`: This device, for this machine's own entry among the computers.
+#[cfg(target_os = "android")]
+pub fn alert_base<R: Runtime>(app: &AppHandle<R>, base: String) -> String {
+    let own = get::<R, String>(app, OWN).and_then(|a| origin_of(&a, &relay_domain(app)?));
+    local_base(app).filter(|_| own.as_ref() == Some(&base)).unwrap_or(base)
+}
+
+/// The base that sends the alerts of the page on screen. The app's own page shows this device, also over a computer
+/// that is being viewed.
+#[cfg(target_os = "android")]
+pub fn page_base(app: &AppHandle) -> Option<String> {
+    let page = app.get_webview_window("main")?.url().ok()?;
+    if same_origin(&page, &bundled(app)) {
+        return crate::device_base(&app.state::<crate::ServerState>()).ok();
+    }
+    Some(alert_base(app, page.origin().ascii_serialization()))
 }
 
 /// All a computer's own page may call. Never `api_request`, `agent_base` or
@@ -455,13 +485,23 @@ enum Tapped {
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl Tap {
-    /// The tap for the page that asks, which is `here` for some bases; `new` replaces an older one. It is given up when
-    /// opening its server twice did not bring that server's page.
-    fn next(&self, new: Option<serde_json::Value>, here: impl Fn(&str) -> bool) -> Option<Tapped> {
+    /// Takes over what `new` answers, a newer tap or none. The lock is held meanwhile, so that no page asks in between.
+    fn renew(&self, new: impl FnOnce() -> Option<serde_json::Value>) {
         let mut held = self.0.lock().unwrap();
-        if let Some(tap) = new {
+        if let Some(tap) = new() {
             *held = Some((tap, 0));
         }
+    }
+
+    /// The server the tap is for.
+    fn base(&self) -> Option<String> {
+        self.0.lock().unwrap().as_ref()?.0["base"].as_str().map(str::to_owned)
+    }
+
+    /// The tap for the page that asks, which is `here` for some bases. It is given up when opening its server twice did
+    /// not bring that server's page.
+    fn next(&self, here: impl Fn(&str) -> bool) -> Option<Tapped> {
+        let mut held = self.0.lock().unwrap();
         let (tap, tries) = held.take()?;
         // A notification from before the app was updated names no server.
         let Some(base) = tap["base"].as_str().filter(|b| !here(b)).map(str::to_owned) else { return Some(Tapped::Here(tap)) };
@@ -490,21 +530,55 @@ fn for_page(page: &Url, home: &Url, base: &str) -> bool {
 /// Answers the page that asks for a tap: the tap when it is this page's; else the app opens its server, whose page asks
 /// again.
 #[cfg(target_os = "android")]
-pub async fn take_tap(app: &AppHandle, new: Option<serde_json::Value>) -> Option<serde_json::Value> {
+pub async fn take_tap(app: &AppHandle) -> Option<serde_json::Value> {
+    renew_tap(app).await;
     let (page, home) = (app.get_webview_window("main")?.url().ok()?, bundled(app));
     // The app's own page also shows the server list, over a computer that is being viewed.
     let own = viewed(app).is_none();
     let here = |base: &str| for_page(&page, &home, base) && (own || !same_origin(&page, &home));
-    let base = match app.state::<Tap>().next(new, here)? {
+    let base = match app.state::<Tap>().next(here)? {
         Tapped::Here(tap) => return Some(tap),
         Tapped::Open(base) => base,
     };
     if let Err(why) = open_base(app, &base).await {
         app.state::<Tap>().give_up();
-        *app.state::<Notice>().0.lock().unwrap() = Some(why);
-        go(app, at(app, "servers"));
+        let w = app.get_webview_window("main")?;
+        if w.url().is_ok_and(|page| same_origin(&page, &home)) {
+            // Going to `#servers` would not load this page again.
+            let _ = w.eval(format!("cdashServers.open({})", serde_json::json!(why)));
+        } else {
+            *app.state::<Notice>().0.lock().unwrap() = Some(why);
+            go(app, at(app, "servers"));
+        }
     }
     None
+}
+
+#[cfg(target_os = "android")]
+async fn renew_tap<R: Runtime>(app: &AppHandle<R>) {
+    let held = app.clone();
+    let _ = crate::on_watch(app.clone(), move |w| {
+        held.state::<Tap>().renew(|| w.take_open().ok().flatten());
+        Ok(())
+    })
+    .await;
+}
+
+/// The server a tap is waiting for, as [`CURRENT`] names it, or `None` inside when it is no longer in the list.
+#[cfg(target_os = "android")]
+async fn tapped<R: Runtime>(app: &AppHandle<R>) -> Option<Option<String>> {
+    renew_tap(app).await;
+    let base = app.state::<Tap>().base()?;
+    if !base.starts_with("https://") {
+        return Some(Some(THIS_DEVICE.into()));
+    }
+    Some(computer_at(app, &base).map(|c| c.id))
+}
+
+#[cfg(target_os = "android")]
+fn computer_at<R: Runtime>(app: &AppHandle<R>, base: &str) -> Option<Computer> {
+    let domain = relay_domain(app)?;
+    crate::account::computers(app).into_iter().find(|c| origin_of(&c.address, &domain).as_deref() == Some(base))
 }
 
 #[cfg(target_os = "android")]
@@ -516,9 +590,7 @@ async fn open_base(app: &AppHandle, base: &str) -> Result<(), String> {
         go(app, bundled(app));
         return Ok(());
     }
-    let domain = relay_domain(app).unwrap_or_default();
-    let c = crate::account::computers(app).into_iter().find(|c| origin_of(&c.address, &domain).as_deref() == Some(base));
-    computer_open(app.clone(), app.state(), c.ok_or_else(|| crate::account::refusal("not_yours"))?.id).await
+    computer_open(app.clone(), app.state(), computer_at(app, base).ok_or_else(|| crate::account::refusal("not_yours"))?.id).await
 }
 
 /// Back to the server list, from any page.
@@ -595,24 +667,32 @@ mod tests {
         let note = |base: &str| serde_json::json!({ "s": "cdash-x", "p": "proj", "base": base });
         let open = |base: &str| Some(Tapped::Open(base.into()));
         let tap = Tap::default();
-        assert_eq!(tap.next(None, |_| false), None, "nobody tapped");
+        let tapped = |base: &str| tap.renew(|| Some(note(base)));
+        assert_eq!((tap.next(|_| false), tap.base()), (None, None), "nobody tapped");
 
-        assert_eq!(tap.next(Some(note("b")), |_| false), open("b"));
-        assert_eq!(tap.next(None, |base| base == "b"), Some(Tapped::Here(note("b"))), "its page takes it");
-        assert_eq!(tap.next(None, |_| true), None, "once");
+        tapped("b");
+        assert_eq!(tap.next(|_| false), open("b"));
+        tap.renew(|| None);
+        assert_eq!(tap.base().as_deref(), Some("b"), "still waiting");
+        assert_eq!(tap.next(|base| base == "b"), Some(Tapped::Here(note("b"))), "its page takes it");
+        assert_eq!(tap.next(|_| true), None, "once");
 
-        assert_eq!(tap.next(Some(note("b")), |_| false), open("b"));
-        assert_eq!(tap.next(None, |_| false), open("b"));
-        assert_eq!(tap.next(None, |_| false), None, "no third time");
-        assert_eq!(tap.next(None, |_| true), None);
+        tapped("b");
+        assert_eq!(tap.next(|_| false), open("b"));
+        assert_eq!(tap.next(|_| false), open("b"));
+        assert_eq!(tap.next(|_| false), None, "no third time");
+        assert_eq!(tap.next(|_| true), None);
 
-        assert_eq!(tap.next(Some(note("b")), |_| false), open("b"));
-        assert_eq!(tap.next(Some(note("c")), |_| false), open("c"), "a newer tap replaces it");
+        tapped("b");
+        assert_eq!(tap.next(|_| false), open("b"));
+        tapped("c");
+        assert_eq!(tap.next(|_| false), open("c"), "a newer tap replaces it");
         tap.give_up();
-        assert_eq!(tap.next(None, |_| true), None);
+        assert_eq!(tap.next(|_| true), None);
 
         let old = serde_json::json!({ "s": "cdash-x", "p": "proj" });
-        assert_eq!(tap.next(Some(old.clone()), |_| false), Some(Tapped::Here(old)), "from before the update");
+        tap.renew(|| Some(old.clone()));
+        assert_eq!(tap.next(|_| false), Some(Tapped::Here(old)), "from before the update");
     }
 
     #[test]
@@ -625,11 +705,12 @@ mod tests {
     #[test]
     fn only_listed_servers_may_alert() {
         let c = |name: &str, address: &str| super::Computer { id: name.into(), name: name.into(), address: address.into() };
-        let list = [c("Workstation", "aaaaaaaaaa"), c("Broken", "not an address")];
-        let of = |local: Option<&str>, domain| super::alerting(local.map(String::from), &list, domain).into_iter().collect::<Vec<_>>();
+        let list = [c("Workstation", "aaaaaaaaaa"), c("Broken", "not an address"), c("Phone", "cccccccccc")];
+        let of = |local: Option<&str>, domain| super::alerting(local.map(String::from), &list, Some("cccccccccc"), domain).into_iter().collect::<Vec<_>>();
         let (device, desk) = (("http://127.0.0.1:8787".to_string(), "This device".to_string()), ("https://aaaaaaaaaa.relay.test".to_string(), "Workstation".to_string()));
         assert_eq!(of(Some("http://127.0.0.1:8787"), Some("relay.test")), [device.clone(), desk.clone()]);
-        assert_eq!(of(None, Some("relay.test")), [desk]);
+        let phone = ("https://cccccccccc.relay.test".to_string(), "Phone".to_string());
+        assert_eq!(of(None, Some("relay.test")), [desk, phone], "its own entry counts only without This device");
         assert_eq!(of(Some("http://127.0.0.1:8787"), None), [device], "a build without a relay");
     }
 

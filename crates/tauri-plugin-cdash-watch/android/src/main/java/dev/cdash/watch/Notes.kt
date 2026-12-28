@@ -1,5 +1,9 @@
 package dev.cdash.watch
 
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
 // The pure rules of the watch, kept apart so a JVM unit test can pin them.
 
 const val FIRST_DELAY_MS = 5_000L
@@ -42,3 +46,30 @@ fun tagOf(base: String, session: String) = "$base $session"
 
 /** Android sets importance per channel: answers and errors interrupt, finished turns do not. */
 fun channelFor(kind: String): String = if (kind == "done") CHANNEL_DONE else CHANNEL_REPLIES
+
+/**
+ * Calls the server at `base` as its page does, with the cookies the WebView has for it. An [IOException] means that it is
+ * not reachable or not signed in now; any other exception, that it refused.
+ */
+fun call(base: String, path: String, cookie: String?, body: String?): String {
+    val c = URL(base + path).openConnection() as HttpURLConnection
+    try {
+        c.connectTimeout = 10_000
+        c.readTimeout = 10_000
+        c.instanceFollowRedirects = false
+        if (cookie != null) c.setRequestProperty("Cookie", cookie)
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            // A linked computer takes changes only from its own page.
+            c.setRequestProperty("Origin", base)
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        val code = c.responseCode
+        if (code == 401 || code >= 500) throw IOException("the computer answered $code")
+        check(code == 200) { "the computer answered $code" }
+        return c.inputStream.bufferedReader().readText()
+    } finally {
+        c.disconnect()
+    }
+}

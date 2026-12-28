@@ -321,7 +321,11 @@ async fn on_watch<R: tauri::Runtime, T: Send + 'static>(
 #[cfg(any(desktop, target_os = "android"))]
 fn notify_target(app: &tauri::AppHandle) -> Result<(String, Option<String>), String> {
     use tauri::Manager;
-    match servers::viewed(app) {
+    let viewed = servers::viewed(app);
+    // Seen through the relay, this device still sends its own alerts.
+    #[cfg(target_os = "android")]
+    let viewed = viewed.filter(|(origin, _)| servers::alert_base(app, origin.clone()) == *origin);
+    match viewed {
         Some((origin, name)) => Ok((origin, Some(name))),
         None => Ok((device_base(&app.state::<ServerState>())?, None)),
     }
@@ -363,7 +367,8 @@ fn notify_get(app: tauri::AppHandle) -> Option<bool> {
 }
 
 /// System notifications for agent notes: a watcher task on desktop, on Android a
-/// push from each server opened, or a foreground service where that fails. Elsewhere the commands exist (the page calls
+/// push from each server opened, or a foreground service where that fails.
+/// Elsewhere the commands exist (the page calls
 /// them) but do nothing. The switch is kept only once it took effect.
 #[tauri::command]
 async fn notify_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
@@ -398,6 +403,10 @@ async fn notify_turn(app: tauri::AppHandle, on: bool) -> Result<(), String> {
             return on_watch(app, |w| w.stop()).await;
         }
         let (base, name) = notify_target(&app)?;
+        // This device, when it is not in the list. A computer turns it on once it is opened.
+        if !servers::alerting_now(&app).contains_key(&base) {
+            return Ok(());
+        }
         let home = servers::bundled(&app).to_string();
         on_watch(app, move |w| w.start(&base, name.as_deref(), &home)).await
     }
@@ -420,7 +429,7 @@ async fn notify_clear(_app: tauri::AppHandle, _name: String) -> Result<(), Strin
     }
     #[cfg(target_os = "android")]
     {
-        let (base, _) = notify_target(&_app)?;
+        let base = servers::page_base(&_app).ok_or("no page")?;
         on_watch(_app, move |w| w.clear(&base, &_name)).await?;
     }
     Ok(())
@@ -441,8 +450,7 @@ async fn system_bars(_app: tauri::AppHandle, _dark: bool) -> Result<(), String> 
 async fn notify_take_open(_app: tauri::AppHandle) -> Option<serde_json::Value> {
     #[cfg(target_os = "android")]
     {
-        let new = on_watch(_app.clone(), |w| w.take_open()).await.ok().flatten();
-        servers::take_tap(&_app, new).await
+        servers::take_tap(&_app).await
     }
     #[cfg(not(target_os = "android"))]
     None
