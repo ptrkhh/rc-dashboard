@@ -1957,9 +1957,12 @@ const TOOLS = [
 
 /// Whatever is already there is left alone: it may be running, or hand-made.
 /// Success is the tool starting, not the installer's exit status, which is 0
-/// when the curl in `curl | bash` fails. Runs last, and only once the agent is
-/// in place: minutes of package output would hide why the agent is missing.
-/// The subshell keeps its variables out of the user's own shell.
+/// when the curl in `curl | bash` fails. Termux packages do not say which version
+/// of a library they need, so on a phone with old packages an install succeeds and
+/// the program cannot link; only upgrading everything reliably fixes that. Runs
+/// last, and only once the agent is in place: minutes of package output would hide
+/// why the agent is missing. The subshell keeps its variables out of the user's
+/// own shell.
 const toolsScript = tools => `
 if [ -n "$cdash_failed" ]; then
   echo "No coding tools were installed, because the agent was not. Tick them again when you copy the new command."
@@ -1967,6 +1970,10 @@ else (
   ready= failed=
 ${[...NEEDS, ...TOOLS.filter(t => tools.includes(t.cmd))].map(({ cmd, check = `${cmd} --version`, install, signIn }) => `
   command -v ${cmd} >/dev/null 2>&1 || ${install}
+  case "$(${check} 2>&1)" in *"CANNOT LINK"*)
+    echo "${cmd} needs newer Termux packages than this phone has. Upgrading all of them."
+    pkg upgrade -y ;;
+  esac
   if ${check} >/dev/null; then ${signIn ? `ready="$ready
   ${cmd}: sign in with: ${signIn}"` : ':'}; else failed="$failed
   ${cmd}: try again with: ${install}"; fi`).join('\n')}

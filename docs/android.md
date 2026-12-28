@@ -46,7 +46,7 @@ Anthropic, OpenAI and the OpenCode team do not offer Android versions, so you ge
 
 1. Download the [Android app](https://github.com/ptrkhh/rc-dashboard/releases/latest/download/cdash-dashboard-android-arm64.apk) and install it. Android asks you to allow installing apps from your browser.
 2. Open it and tap **Use this device**. A window titled **Can't reach the agent** shows a setup command.
-3. Under **Install coding tools too?**, tick the agents you want. The command then installs them, and tmux, git and Node.js if they are missing. If you see no checkboxes, your app is version 0.14.0 or older: update it.
+3. Under **Install coding tools too?**, tick the agents you want. The command then installs them, and tmux, git and Node.js if they are missing. If one of these cannot start because your Termux packages are too old, the command upgrades all of them. If you see no checkboxes, your app is version 0.14.0 or older: update it.
 4. Put RC Dashboard and Termux side by side (on most phones, open the recent apps, tap an app's icon and choose **Split screen**). The app must stay on screen: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen.
 5. Tap **Copy**, paste into Termux (press and hold, then **Paste**) and press Enter.
 6. If Android asks whether Termux may ignore battery optimisation, allow it. This keeps the agent running.

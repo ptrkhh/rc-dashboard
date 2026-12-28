@@ -309,8 +309,9 @@ test('the WSL command survives a Windows path full of shell metacharacters', asy
 
 /** Pastes the Termux command with `tools` ticked on a phone that has only `present`.
  *  PATH holds nothing but the utilities the command uses and stubs for what it installs, so
- *  neither this machine's own tools nor the network can answer for them. `broken` never install. */
-async function pasteWithTools(tools, { present = [], broken = [], url } = {}) {
+ *  neither this machine's own tools nor the network can answer for them. `broken` never install;
+ *  `unlinked` do, but need a newer library than the phone has until `pkg upgrade`. */
+async function pasteWithTools(tools, { present = [], broken = [], unlinked = [], url } = {}) {
   const HOME = mkdtempSync(join(tmpdir(), 'cdash-home-'));
   const bin = mkdtempSync(join(tmpdir(), 'cdash-bin-'));
   const { stdout } = await run('bash', ['-c', 'for c in bash sh cat chmod grep mv nohup rm sed sleep touch tr; do command -v "$c"; done; command -v curl']);
@@ -318,11 +319,14 @@ async function pasteWithTools(tools, { present = [], broken = [], url } = {}) {
   const curl = real.pop();
   for (const path of real) symlinkSync(path, join(bin, path.split('/').pop()));
   const stub = (name, text) => { writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`); chmodSync(join(bin, name), 0o755); };
-  for (const name of present) stub(name, 'echo mine');
+  const start = name => unlinked.includes(name)
+    ? `[ -e "$HOME/upgraded" ] || { echo 'CANNOT LINK EXECUTABLE "${name}": library "libssl.so.4" not found: needed by main executable' >&2; exit 1; }\n` : '';
+  for (const name of present) stub(name, `${start(name)}echo mine`);
+  for (const name of unlinked) writeFileSync(join(bin, `${name}.new`), `#!/bin/sh\n${start(name)}echo new\n`);
   const install = `[ -e "$HOME/cdash-agent" ] || echo "before the agent" >> "$HOME/log"
 case " ${broken.join(' ')} " in *" $p "*) echo "E: Unable to locate package $p" >&2; exit 100 ;; esac
-printf '#!/bin/sh\\necho new\\n' > "${bin}/$p"; chmod +x "${bin}/$p"`;
-  stub('pkg', `echo "pkg $*" >> "$HOME/log"; for p; do :; done; [ "$p" = nodejs ] && p=node\n${install}`);
+if [ -e "${bin}/$p.new" ]; then cat "${bin}/$p.new"; else printf '#!/bin/sh\\necho new\\n'; fi > "${bin}/$p"; chmod +x "${bin}/$p"`;
+  stub('pkg', `echo "pkg $*" >> "$HOME/log"; [ "$1" != upgrade ] || { touch "$HOME/upgraded"; exit; }; for p; do :; done; [ "$p" = nodejs ] && p=node\n${install}`);
   writeFileSync(join(bin, 'claude-install.sh'), `echo claude-installer >> "$HOME/log"; p=claude\n${install}`);
   stub('curl', `case "$*" in
   *https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh*)
@@ -374,6 +378,20 @@ test('one tool that fails to install is named, and the others still install', as
   assert.match(failed, /claude.*gtbuchanan/, 'gives the command to retry');
   assert.match(failed, /pkg install -y codex/);
   assert.match(failed, /termux-change-repo/, 'an outdated mirror is the likely cause on Termux');
+});
+
+test('a tool that needs newer libraries than the phone has gets them, once', async () => {
+  // Termux packages do not say which version of a library they need, so installing one on a
+  // phone that was not upgraded for a while succeeds and leaves a program that cannot start.
+  const present = ['tmux', 'git', 'node'];
+  const fresh = await pasteWithTools(['codex', 'opencode'], { present, unlinked: ['codex', 'opencode'] });
+  assert.deepEqual(fresh.log, ['pkg install -y codex', 'pkg upgrade -y', 'pkg install -y opencode']);
+  assert.match(fresh.stdout, /codex login/);
+  assert.doesNotMatch(fresh.stdout, /not working/i);
+
+  const again = await pasteWithTools(['codex'], { present: [...present, 'codex'], unlinked: ['codex'] });
+  assert.deepEqual(again.log, ['pkg upgrade -y'], 'pasting again repairs one that was left broken');
+  assert.match(again.stdout, /codex login/);
 });
 
 test('no tool is installed when the agent could not be fetched', async () => {
