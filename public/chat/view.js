@@ -380,14 +380,14 @@
     ws.idle = setTimeout(() => drop(x, ws), [...ws.owes].some(k => /^(aside|uploaded|rewound) /.test(k)) ? 60000 : CONFIRM);
   }
 
-  // Older history is wanted at the top, or whenever the list is too short to scroll.
-  function needPage(more, paging, top, height, view) {
-    return more && !paging && (top < 40 || height <= view);
+  // Older history is wanted once the latest messages are in, from two screens before the top.
+  function needPage(s, paging, top, view) {
+    return s.more && s.head >= s.due && !paging && top < 2 * view;
   }
 
   function askPage(log) {
-    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight)) return;
-    c.paging = post(c.ws, { t: 'page', before: c.state.first });
+    if (!needPage(c.state, c.paging, log.scrollTop, log.clientHeight)) return;
+    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: 50 });
   }
 
   // Thumbnails load over http(s) from the agent the socket reached: in the apps that is not the page's origin.

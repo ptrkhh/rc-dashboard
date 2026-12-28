@@ -24,8 +24,9 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-/// Events a fresh client gets before it has to page.
-pub const BACKLOG: usize = 200;
+/// Events a fresh client gets before it has to page: few, so the latest
+/// messages show at once over a slow link.
+pub const BACKLOG: usize = 30;
 pub const PAGE_MAX: usize = 200;
 /// Events a hub keeps in memory; older pages are re-read from the source.
 pub const WINDOW: usize = 2000;
@@ -1536,6 +1537,7 @@ mod tests {
         let mut sub = hub.subscribe(None, None).await.unwrap();
         let hello: Value = serde_json::from_str(&sub.backlog[0]).unwrap();
         assert_eq!(hello["first"], 51);
+        assert_eq!(sub.backlog.len(), 32, "hello, the last 30 events, state: a chat opens on its latest messages");
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 51, limit: Some(30) }).await.unwrap()).unwrap();
         assert_eq!((page["events"].as_array().unwrap().len(), page["events"][0]["seq"].as_u64(), page["more"].as_bool()), (30, Some(21), Some(true)));
         tx.send(EngineMsg::Reset).await.unwrap();

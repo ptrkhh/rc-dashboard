@@ -337,3 +337,15 @@ test('rewind waits while one of my messages is still sending', () => {
   assert.equal(S.canRewind(idle, { kind: 'user', uuid: 'u1' }), false);
   assert.equal(S.canRewind({ ...idle, mine: [{ status: 'sent' }] }, { kind: 'user', uuid: 'u1' }), true);
 });
+
+test('a chat knows when the latest messages it was promised are in', () => {
+  const s = feed([hello({ first: 51, head: 52 })]);
+  assert.deepEqual([s.more, s.head, s.due], [true, 0, 52]);
+  S.apply(s, ev(51, prompt('u1', 'hi')));
+  S.apply(s, ev(52, say('k1', 'm1', 'yo')));
+  assert.equal(s.head, s.due);
+  S.apply(s, { t: 'page', events: [{ seq: 50, ev: prompt('u0', 'before') }], more: true });
+  assert.deepEqual(S.rows(s).map(r => r.text), ['before', 'hi', 'yo'], 'older ones go on top');
+  S.apply(s, hello({ epoch: 'e2', first: 11, head: 40 }));
+  assert.deepEqual([s.head, s.due], [0, 40], 'a rewound chat starts over');
+});
