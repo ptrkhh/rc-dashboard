@@ -2,7 +2,8 @@
 
 use crate::account::{Account, Computer};
 use serde::{de::DeserializeOwned, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::ipc::CapabilityBuilder;
@@ -137,7 +138,31 @@ pub fn local_remove<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     if cfg!(inproc_agent) {
         return Err("this device runs the agent itself and stays in the list".into());
     }
-    set(&app, LOCAL, Some(&false))
+    set(&app, LOCAL, Some(&false))?;
+    crate::notify_keep(&app);
+    Ok(())
+}
+
+/// Keeps the account's computers as just listed (`None`: signed out).
+pub fn set_computers<R: Runtime>(app: &AppHandle<R>, list: Option<&Vec<Computer>>) -> Result<(), String> {
+    set(app, COMPUTERS, list)?;
+    crate::notify_keep(app);
+    Ok(())
+}
+
+/// The servers that may send this phone notifications, by base, with their names: this device's agent at `local`,
+/// when it is in the list, and the account's computers.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn alerting(local: Option<String>, computers: &[Computer], domain: Option<&str>) -> BTreeMap<String, String> {
+    let local = local.map(|base| (base, "This device".to_string()));
+    let listed = computers.iter().filter_map(|c| Some((origin_of(&c.address, domain?)?, c.name.clone())));
+    local.into_iter().chain(listed).collect()
+}
+
+#[cfg(target_os = "android")]
+pub fn alerting_now<R: Runtime>(app: &AppHandle<R>) -> BTreeMap<String, String> {
+    let local = crate::device_base(&app.state::<crate::ServerState>()).ok().filter(|_| get(app, LOCAL).unwrap_or(true));
+    alerting(local, &crate::account::computers(app), relay_domain(app).as_deref())
 }
 
 /// All a computer's own page may call. Never `api_request`, `agent_base` or
@@ -377,21 +402,123 @@ async fn reachable(http: &reqwest::Client, origin: &str, wait: Duration) -> bool
     http.get(format!("{origin}/api/health")).timeout(wait).send().await.is_ok_and(|r| r.status() == 200)
 }
 
+/// Counts the computers being opened: only the newest goes on after its probe. A tap on a notification can start the
+/// app, which opens the computer viewed last at the same time.
+#[derive(Default)]
+pub struct Openings(AtomicU64);
+
+impl Openings {
+    fn begin(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn newest(&self, n: u64) -> bool {
+        self.0.load(Ordering::Relaxed) == n
+    }
+}
+
 /// Opens a computer in the main window when it answers, and makes it the one
 /// being viewed. Signing in to it happens on the way, through the relay redirect.
 #[tauri::command]
 pub async fn computer_open(app: AppHandle, http: tauri::State<'_, crate::ReqwestState>, id: String) -> Result<(), String> {
+    let mine = app.state::<Openings>().begin();
     let c = crate::account::known(&app, &id)?;
     let domain = relay_domain(&app).ok_or_else(|| crate::account::refusal(""))?;
     let origin = origin_of(&c.address, &domain).ok_or_else(|| crate::account::refusal(""))?;
     if !reachable(&http.0, &origin, PROBE).await {
         return Err(format!("Can't reach {}.", c.name));
     }
+    if !app.state::<Openings>().newest(mine) {
+        return Ok(());
+    }
     grant(&app, &origin)?;
     set(&app, CURRENT, Some(&c.id))?;
     crate::notify_follow(&app);
     go(&app, Url::parse(&format!("{origin}/")).map_err(|e| e.to_string())?);
     Ok(())
+}
+
+/// The tap on a notification whose chat no page has opened yet, and how often its server was opened for it (Android).
+#[derive(Default)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub struct Tap(Mutex<Option<(serde_json::Value, u8)>>);
+
+/// What a page that asks for the tap gets.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+enum Tapped {
+    /// The tap, `{s, p, base}`: it is this page's.
+    Here(serde_json::Value),
+    /// Nothing yet: the server at this base has to be opened first.
+    Open(String),
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+impl Tap {
+    /// The tap for the page that asks, which is `here` for some bases; `new` replaces an older one. It is given up when
+    /// opening its server twice did not bring that server's page.
+    fn next(&self, new: Option<serde_json::Value>, here: impl Fn(&str) -> bool) -> Option<Tapped> {
+        let mut held = self.0.lock().unwrap();
+        if let Some(tap) = new {
+            *held = Some((tap, 0));
+        }
+        let (tap, tries) = held.take()?;
+        // A notification from before the app was updated names no server.
+        let Some(base) = tap["base"].as_str().filter(|b| !here(b)).map(str::to_owned) else { return Some(Tapped::Here(tap)) };
+        if tries == 2 {
+            return None;
+        }
+        *held = Some((tap, tries + 1));
+        Some(Tapped::Open(base))
+    }
+
+    fn give_up(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
+/// Whether `page` shows the server at `base`: a computer's own page, or for this device's agent the app's own.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn for_page(page: &Url, home: &Url, base: &str) -> bool {
+    if base.starts_with("https://") {
+        base.parse().is_ok_and(|b| same_origin(page, &b))
+    } else {
+        same_origin(page, home)
+    }
+}
+
+/// Answers the page that asks for a tap: the tap when it is this page's; else the app opens its server, whose page asks
+/// again.
+#[cfg(target_os = "android")]
+pub async fn take_tap(app: &AppHandle, new: Option<serde_json::Value>) -> Option<serde_json::Value> {
+    let (page, home) = (app.get_webview_window("main")?.url().ok()?, bundled(app));
+    // The app's own page also shows the server list, over a computer that is being viewed.
+    let own = viewed(app).is_none();
+    let here = |base: &str| for_page(&page, &home, base) && (own || !same_origin(&page, &home));
+    let base = match app.state::<Tap>().next(new, here)? {
+        Tapped::Here(tap) => return Some(tap),
+        Tapped::Open(base) => base,
+    };
+    if let Err(why) = open_base(app, &base).await {
+        app.state::<Tap>().give_up();
+        *app.state::<Notice>().0.lock().unwrap() = Some(why);
+        go(app, at(app, "servers"));
+    }
+    None
+}
+
+#[cfg(target_os = "android")]
+async fn open_base(app: &AppHandle, base: &str) -> Result<(), String> {
+    if !base.starts_with("https://") {
+        app.state::<Openings>().begin();
+        set(app, CURRENT, Some(&THIS_DEVICE))?;
+        crate::notify_follow(app);
+        go(app, bundled(app));
+        return Ok(());
+    }
+    let domain = relay_domain(app).unwrap_or_default();
+    let c = crate::account::computers(app).into_iter().find(|c| origin_of(&c.address, &domain).as_deref() == Some(base));
+    computer_open(app.clone(), app.state(), c.ok_or_else(|| crate::account::refusal("not_yours"))?.id).await
 }
 
 /// Back to the server list, from any page.
@@ -449,6 +576,61 @@ mod tests {
         assert!(!call(&w, "notify_take_open", "http://abcdefghij.relay.test/"));
         assert!(super::grant(&app, "https://exa mple.test").is_err());
         assert!(!app.state::<super::Granted>().0.lock().unwrap().contains("https://exa mple.test"));
+    }
+
+    #[test]
+    fn a_tap_is_for_the_page_of_its_own_computer() {
+        let is = |page: &str, base: &str| super::for_page(&page.parse().unwrap(), &"http://tauri.localhost/".parse().unwrap(), base);
+        let (a, b, device) = ("https://aaaaaaaaaa.relay.test", "https://bbbbbbbbbb.relay.test", "http://127.0.0.1:8787");
+        assert!(is("https://aaaaaaaaaa.relay.test/x?y=1#z", a));
+        assert!(!is("https://aaaaaaaaaa.relay.test/", b));
+        assert!(!is("https://aaaaaaaaaa.relay.test/", device));
+        assert!(is("http://tauri.localhost/#servers", device));
+        assert!(!is("http://tauri.localhost/", a));
+    }
+
+    #[test]
+    fn a_tap_waits_for_its_page_and_is_given_up_after_two_tries() {
+        use super::{Tap, Tapped};
+        let note = |base: &str| serde_json::json!({ "s": "cdash-x", "p": "proj", "base": base });
+        let open = |base: &str| Some(Tapped::Open(base.into()));
+        let tap = Tap::default();
+        assert_eq!(tap.next(None, |_| false), None, "nobody tapped");
+
+        assert_eq!(tap.next(Some(note("b")), |_| false), open("b"));
+        assert_eq!(tap.next(None, |base| base == "b"), Some(Tapped::Here(note("b"))), "its page takes it");
+        assert_eq!(tap.next(None, |_| true), None, "once");
+
+        assert_eq!(tap.next(Some(note("b")), |_| false), open("b"));
+        assert_eq!(tap.next(None, |_| false), open("b"));
+        assert_eq!(tap.next(None, |_| false), None, "no third time");
+        assert_eq!(tap.next(None, |_| true), None);
+
+        assert_eq!(tap.next(Some(note("b")), |_| false), open("b"));
+        assert_eq!(tap.next(Some(note("c")), |_| false), open("c"), "a newer tap replaces it");
+        tap.give_up();
+        assert_eq!(tap.next(None, |_| true), None);
+
+        let old = serde_json::json!({ "s": "cdash-x", "p": "proj" });
+        assert_eq!(tap.next(Some(old.clone()), |_| false), Some(Tapped::Here(old)), "from before the update");
+    }
+
+    #[test]
+    fn the_newest_opening_wins() {
+        let o = super::Openings::default();
+        let (first, second) = (o.begin(), o.begin());
+        assert!(!o.newest(first) && o.newest(second));
+    }
+
+    #[test]
+    fn only_listed_servers_may_alert() {
+        let c = |name: &str, address: &str| super::Computer { id: name.into(), name: name.into(), address: address.into() };
+        let list = [c("Workstation", "aaaaaaaaaa"), c("Broken", "not an address")];
+        let of = |local: Option<&str>, domain| super::alerting(local.map(String::from), &list, domain).into_iter().collect::<Vec<_>>();
+        let (device, desk) = (("http://127.0.0.1:8787".to_string(), "This device".to_string()), ("https://aaaaaaaaaa.relay.test".to_string(), "Workstation".to_string()));
+        assert_eq!(of(Some("http://127.0.0.1:8787"), Some("relay.test")), [device.clone(), desk.clone()]);
+        assert_eq!(of(None, Some("relay.test")), [desk]);
+        assert_eq!(of(Some("http://127.0.0.1:8787"), None), [device], "a build without a relay");
     }
 
     #[test]

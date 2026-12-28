@@ -138,7 +138,7 @@ RC Dashboard v0.13.0 includes a relay for reaching your computers from a browser
 
 1. Open **Servers** in the app or visit [My computers](https://rcdashboard.dpdns.org/) in a browser. Sign in with Google or GitHub and choose **Add a computer**.
 2. On the host you want to link, run the displayed `cdash-agent link` command or enter the pairing code under **Servers** in the app or **Remote access** in the host's browser dashboard. To link the device you are using, select **Add this computer** under **This device** in the app.
-3. Select **Open** next to the linked computer. The apps reopen the last viewed computer when they start and show notifications from the server you are viewing.
+3. Select **Open** next to the linked computer. The apps reopen the last viewed computer when they start. The desktop apps show notifications from the server you are viewing, the Android app from every computer you have opened in it.
 
 Keep the host agent running to stay reachable. In Docker, keep the `home` volume to preserve the link across container replacements. Use **Remove** on **My computers** or **Unlink** on the host to remove a computer. **Sign out everywhere** on **My computers** ends all relay sign-ins.
 
@@ -312,11 +312,12 @@ Each device has its own switch, **Notifications**, in the main **⋯** menu; a d
 
 - A browser needs HTTPS or 127.0.0.1. On any other page the switch is disabled and says `needs HTTPS or 127.0.0.1`.
 - The Windows app registers its app ID (`HKCU\Software\Classes\AppUserModelId\dev.cdash.app`, no admin rights) while notifications are on, and removes it when they are off.
-- The Android app keeps a background service running with a quiet permanent notification (`Watching for replies`) and asks for the Android notification permission and to be exempt from battery optimisation so replies still reach you. If you decline the exemption the service still runs, but Android may cut the connection while the phone sleeps.
+- The Android app gets its notifications through Google's push service, also while the phone sleeps. A computer starts sending them the first time you open it in the app with notifications on, and keeps doing so while you view another one. Each notification names its computer, and a tap opens the session there. Removing a computer or signing out ends them.
+- On a phone without Google Play services, or when registering fails, the Android app runs a background service instead, for the server you are viewing. It shows a quiet permanent notification (`Watching for replies`) and asks to be exempt from battery optimisation. If you decline, the service still runs, but Android may cut the connection while the phone sleeps.
 - A notification appears when a session finishes a turn, stops with an error, or needs your answer. The title is the project folder.
 - Push services see only encrypted payloads, and the payload they carry holds only a session name, a project folder name, a kind and a time. No message text, tool names or file names.
 
-Windows and Android notification behaviour is not yet checked on real devices.
+Windows notification behaviour is not yet checked on a real device.
 
 </details>
 

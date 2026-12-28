@@ -380,7 +380,7 @@ pub async fn account_sign_out<R: Runtime>(app: AppHandle<R>) -> Result<(), Strin
         let _ = svc.post("/auth/v1/logout?scope=local", Some(&token), &json!({})).send().await;
     }
     acct.forget(persist(&app)).await;
-    crate::servers::set::<_, Vec<Computer>>(&app, crate::servers::COMPUTERS, None)
+    crate::servers::set_computers(&app, None)
 }
 
 /// A computer in the account, as listed and cached.
@@ -412,7 +412,7 @@ pub(crate) async fn call<R: Runtime>(app: &AppHandle<R>, method: reqwest::Method
     };
     if answer == Err(Error::SignedOut) {
         acct.forget(persist(app)).await;
-        crate::servers::set::<_, Vec<Computer>>(app, crate::servers::COMPUTERS, None)?;
+        crate::servers::set_computers(app, None)?;
     }
     Ok(answer?)
 }
@@ -423,7 +423,7 @@ pub(crate) async fn call<R: Runtime>(app: &AppHandle<R>, method: reqwest::Method
 pub async fn account_refresh<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Computer>, String> {
     let list = call(&app, reqwest::Method::GET, "computers?select=id,name,address&order=created_at", None).await?;
     let list: Vec<Computer> = serde_json::from_value(list).map_err(|_| Error::Unreachable)?;
-    crate::servers::set(&app, crate::servers::COMPUTERS, Some(&list))?;
+    crate::servers::set_computers(&app, Some(&list))?;
     crate::servers::grant_all(&app);
     Ok(list)
 }

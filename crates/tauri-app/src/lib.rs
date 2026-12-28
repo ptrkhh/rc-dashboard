@@ -308,9 +308,9 @@ fn device_base(state: &ServerState) -> Result<String, String> {
 /// blocks until Kotlin answers, and `start` waits on the user's answers to the
 /// permission and battery dialogs.
 #[cfg(target_os = "android")]
-async fn on_watch<T: Send + 'static>(
-    app: tauri::AppHandle,
-    f: impl FnOnce(&tauri_plugin_cdash_watch::Watch<tauri::Wry>) -> Result<T, String> + Send + 'static,
+async fn on_watch<R: tauri::Runtime, T: Send + 'static>(
+    app: tauri::AppHandle<R>,
+    f: impl FnOnce(&tauri_plugin_cdash_watch::Watch<R>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     use tauri_plugin_cdash_watch::WatchExt;
     tauri::async_runtime::spawn_blocking(move || f(app.watch())).await.map_err(|e| e.to_string())?
@@ -343,6 +343,18 @@ pub fn notify_follow(app: &tauri::AppHandle) {
     let _ = app;
 }
 
+/// The list of servers changed: one that left it sends this phone no more
+/// notifications. Elsewhere only the server being viewed ever does.
+pub fn notify_keep<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(target_os = "android")]
+    {
+        let servers = servers::alerting_now(app);
+        drop(tauri::async_runtime::spawn(on_watch(app.clone(), move |w| w.keep(&servers))));
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+}
+
 /// Whether notifications are on, for every server's page alike; `None` until
 /// the page first sets them.
 #[tauri::command]
@@ -350,8 +362,8 @@ fn notify_get(app: tauri::AppHandle) -> Option<bool> {
     servers::get(&app, servers::NOTIFY)
 }
 
-/// System notifications for agent notes: a watcher task on desktop, a
-/// foreground service on Android. Elsewhere the commands exist (the page calls
+/// System notifications for agent notes: a watcher task on desktop, on Android a
+/// push from each server opened, or a foreground service where that fails. Elsewhere the commands exist (the page calls
 /// them) but do nothing. The switch is kept only once it took effect.
 #[tauri::command]
 async fn notify_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
@@ -407,7 +419,10 @@ async fn notify_clear(_app: tauri::AppHandle, _name: String) -> Result<(), Strin
         _app.notification().remove_active(vec![id]).map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "android")]
-    on_watch(_app, move |w| w.clear(&_name)).await?;
+    {
+        let (base, _) = notify_target(&_app)?;
+        on_watch(_app, move |w| w.clear(&base, &_name)).await?;
+    }
     Ok(())
 }
 
@@ -420,11 +435,15 @@ async fn system_bars(_app: tauri::AppHandle, _dark: bool) -> Result<(), String> 
     Ok(())
 }
 
-/// A tap that launched the app (Android). A desktop tap reaches the open window directly.
+/// The last tap on a notification (Android), when it is for the page that asks; if
+/// not, its server is opened. A desktop tap reaches the open window directly.
 #[tauri::command]
 async fn notify_take_open(_app: tauri::AppHandle) -> Option<serde_json::Value> {
     #[cfg(target_os = "android")]
-    return on_watch(_app, |w| w.take_open()).await.ok().flatten();
+    {
+        let new = on_watch(_app.clone(), |w| w.take_open()).await.ok().flatten();
+        servers::take_tap(&_app, new).await
+    }
     #[cfg(not(target_os = "android"))]
     None
 }
@@ -705,6 +724,8 @@ pub fn run() {
         .manage(ServerState::default())
         .manage(servers::Granted::default())
         .manage(servers::Notice::default())
+        .manage(servers::Openings::default())
+        .manage(servers::Tap::default())
         // No redirects: a redirect is the only way a request to the address the
         // caller chose (the in-process agent, or the active profile's host)
         // could end up somewhere else.
