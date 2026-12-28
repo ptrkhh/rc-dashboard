@@ -1,7 +1,13 @@
 package dev.cdash.watch
 
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class NotesTest {
@@ -15,6 +21,40 @@ class NotesTest {
         assertEquals("Finished", textFor("done")); assertEquals("Stopped with an error", textFor("error"))
         assertEquals("Needs your answer", textFor("ask")); assertNull(textFor("later"))
         assertEquals(CHANNEL_REPLIES, channelFor("ask")); assertEquals(CHANNEL_REPLIES, channelFor("error")); assertEquals(CHANNEL_DONE, channelFor("done"))
+    }
+    @Test fun tagsKeepComputersApart() {
+        val a = "https://aaaaaaaaaa.relay.test"; val b = "https://bbbbbbbbbb.relay.test"
+        assertEquals(tagOf(a, "cdash-x"), tagOf(a, "cdash-x"))
+        assertNotEquals(tagOf(a, "cdash-x"), tagOf(b, "cdash-x")); assertNotEquals(tagOf(a, "cdash-x"), tagOf(a, "cdash-y"))
+    }
+    @Test fun registersAsTheComputersOwnPage() {
+        System.setProperty("sun.net.http.allowRestrictedHeaders", "true") // the JDK drops Origin; Android does not
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val base = "http://127.0.0.1:${server.localPort}"
+        // Answers as a linked computer does (origin_check, account_guard).
+        thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { c ->
+                    val r = c.getInputStream().bufferedReader()
+                    val head = generateSequence { r.readLine().ifEmpty { null } }.toList()
+                    val post = head[0].startsWith("POST ")
+                    val body = if (post) "${r.read().toChar()}${r.read().toChar()}" else "key"
+                    val code = if (post && "Origin: $base" !in head) 403
+                        else if ("Cookie: sid=1" !in head) 401
+                        else if (" /gone " in head[0]) 404 else 200
+                    c.getOutputStream().write("HTTP/1.1 $code X\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                }
+            }
+        }
+        try {
+            assertEquals("key", call(base, "/x", "sid=1", null))
+            assertEquals("{}", call(base, "/x", "sid=1", "{}"))
+            assertThrows(IOException::class.java) { call(base, "/x", null, "{}") } // signed out: try again later
+            assertThrows(IllegalStateException::class.java) { call(base, "/gone", "sid=1", null) } // refused
+        } finally {
+            server.close()
+        }
+        assertThrows(IOException::class.java) { call(base, "/x", "sid=1", null) } // off
     }
     @Test fun answersMeanOpenEndedOrTryAgain() {
         assertEquals(Outcome.OK, outcomeOf(200))

@@ -220,7 +220,7 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access.
 <details>
 <summary><b>Linked computers</b>: removing one and signing out</summary>
 
-The apps reopen the last viewed computer when they start and show notifications from the server you are viewing.
+The apps reopen the last viewed computer when they start. The desktop apps show notifications from the server you are viewing, the Android app from every computer you have opened in it.
 
 Use **Remove** on [My computers](https://rcdashboard.dpdns.org/) or **Unlink** on the computer itself to remove it from your account. **Sign out everywhere** on **My computers** ends all relay sign-ins. In Docker, keep the home volume to preserve the link across container replacements.
 
@@ -331,11 +331,14 @@ Each device has its own switch, **Notifications**, in the main **⋯** menu; a d
 
 - A browser needs HTTPS or 127.0.0.1. On any other page the switch is disabled and says `needs HTTPS or 127.0.0.1`.
 - The Windows app registers its app ID (`HKCU\Software\Classes\AppUserModelId\dev.cdash.app`, no admin rights) while notifications are on, and removes it when they are off.
-- The Android app keeps a background service running with a quiet permanent notification (`Watching for replies`) and asks for the Android notification permission and to be exempt from battery optimisation so replies still reach you. If you decline the exemption the service still runs, but Android may cut the connection while the phone sleeps.
+- The Android app gets its notifications through Google's push service. A computer starts sending them the first time you open it in the app with notifications on, and keeps doing so while you view another one. Each notification names its computer, and a tap opens the session there.
+- While the phone sleeps, a finished turn can arrive late; questions and errors are sent as urgent. If more than four sessions notify while the phone is off or asleep, some of those notifications may not arrive.
+- Removing a computer or signing out in the Android app ends its notifications. If you remove or unlink the computer elsewhere, or use **Sign out everywhere**, they go on until the app next starts, so a lost phone can keep showing computer and project names on its lock screen.
+- On a phone without Google Play services, or when registering fails, the Android app runs a background service instead, for the server you are viewing. It shows a quiet permanent notification (`Watching for replies`) and asks to be exempt from battery optimisation. If you decline, the service still runs, but Android may cut the connection while the phone sleeps.
 - A notification appears when a session finishes a turn, stops with an error, or needs your answer. The title is the project folder.
 - Push services see only encrypted payloads, and the payload they carry holds only a session name, a project folder name, a kind and a time. No message text, tool names or file names.
 
-Windows and Android notification behaviour is not yet checked on real devices.
+Windows notification behaviour is not yet checked on a real device. On Android, a real phone has got its address from Google's push service. Not yet checked there: a notification arriving that way, a sleeping phone, taps, removing a computer, and a phone without Google Play services.
 
 </details>
 
