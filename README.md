@@ -73,76 +73,29 @@ Coding agents do their best work while you are away from the keyboard, until the
 
 ## Get started
 
-RC Dashboard has two parts. **`cdash-agent`** runs on the computer where your projects live and starts sessions in tmux. **The dashboard** is how you reach it: a browser tab, an installable web app, or the desktop and Android apps.
-
-| Where should your sessions run? | Setup |
-|---|---|
-| On the computer or phone you already use | [On your own device](#on-your-own-device) |
-| On an always-on server you reach from any browser | [On a server](#on-a-server) |
-
-To reach a host from outside your network, [link it to the relay](#open-it-from-anywhere).
+Use RC Dashboard on the computer where your projects live, with no account. To open it from your other devices too, sign in with Google or GitHub.
 
 ### On your own device
 
-1. Install **tmux** and at least one agent CLI (Claude Code, Codex or OpenCode), and sign in to it. On Android, the setup command in step 3 can install them for you.
-2. [Download RC Dashboard](https://github.com/ptrkhh/rc-dashboard/releases/latest) for Windows, macOS, Linux or Android.
-   The Windows and macOS apps are not code-signed, so the first launch shows a warning:
-   - **Windows** says *Windows protected your PC*: choose **More info**, then **Run anyway**.
-   - **macOS** says the app *is damaged* or *cannot be verified*: move it to Applications, run `xattr -dr com.apple.quarantine "/Applications/RC Dashboard.app"` in Terminal once, and open it again.
-   - **Android** can upgrade in place from v0.12.1 or later, and from v0.9.0 or earlier. To upgrade from v0.9.1 through v0.12.0, uninstall the old app first. This removes its app data.
-3. Open it. On Linux and macOS the agent starts with the app. On Windows (WSL 2) and Android (F-Droid Termux), the app shows a setup command to paste once.
-4. Tap **+**, pick a project and tap **Launch**, or tap a session under **Earlier** and then **Resume**. Tap the running session to open its chat, which also leads to **Terminal** and **Open in Claude**.
+1. [Download RC Dashboard](https://github.com/ptrkhh/rc-dashboard/releases/latest) for Windows, macOS, Linux or Android and open it. On Windows, install WSL 2 first (`wsl --install`); on Android, install [Termux from F-Droid](https://f-droid.org/en/packages/com.termux/).
+2. Tick the agents you want (Claude Code, Codex or OpenCode) and paste the command the app shows into a terminal: WSL on Windows, Termux on Android. It installs them, adds tmux, git and Node.js if they are missing, and ends with how to sign in. On Linux and macOS, the app skips this when you already have what it needs.
+3. Tap **+**, pick a project and tap **Launch**, or resume a session under **Earlier**.
 
-To sign in to an agent on the host, tap **+**, choose **Terminal** in the Model menu and tap **Launch**: you get a plain shell there.
+The Windows and macOS apps are not code-signed, so the first launch shows a warning:
 
-**Open in Claude** needs a Claude account [set up for Remote Control](https://code.claude.com/docs/en/remote-control#requirements). Chat and Terminal work without one.
-
-### On a server
-
-Run the agent on a VPS, a home server or a container. Sessions keep running while your laptop sleeps.
-
-**Docker.** The image bundles the agent, Claude Code, Codex, OpenCode, tmux and Chromium for the Browser view. The bundled Compose setup uses a Cloudflare Tunnel guarded by Cloudflare Access for its direct URL. You can also link the agent to the RC Dashboard relay.
-
-1. Copy `.env.example` to `.env`.
-2. In Cloudflare Zero Trust, create a tunnel with a public hostname that points at `http://tools:23274`, and an Access application for that hostname whose policy allows you. Put the tunnel token, team domain and audience tag in `.env`. **`CF_TEAM_DOMAIN` must be the full HTTPS issuer URL**, such as `https://example.cloudflareaccess.com`, with no trailing slash.
-3. Create the folder named by `PROJECTS_DIR`, put your projects in it, and start the stack:
-
-   ```sh
-   docker compose pull
-   docker compose up -d
-   ```
-
-4. Sign in once. Tap **+**, choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. Tap the new session to open its terminal and sign in to your agents there, for example by running `claude`.
-
-Keep port 23274 unpublished so direct access goes through Cloudflare Access. The published image is `linux/amd64` only. For arm64, see the Docker build instructions under [More details](#more-details).
-
-**Standalone agent.** For a Linux host you manage yourself, without a container.
-
-1. Install **tmux** and at least one agent CLI, and sign in to it. Codex (0.162.1 or later) and OpenCode (2.1.4 or later) also need **Node.js 22** or later; with Claude Code, Node.js adds conversation summaries.
-2. Download `cdash-agent-linux-x86_64` or `cdash-agent-linux-aarch64` from the [latest release](https://github.com/ptrkhh/rc-dashboard/releases/latest) and run it:
-
-   ```sh
-   chmod +x cdash-agent-linux-x86_64
-   ./cdash-agent-linux-x86_64
-   ```
-
-3. Open **http://127.0.0.1:23274**. For another device, [use the relay](#open-it-from-anywhere) or [configure direct network access](#access-and-security).
-
-### Open it on your phone
-
-Open a linked computer through the relay or use the agent's direct address in your phone's browser. Add the dashboard to your home screen to install it as a web app. Turn on **Notifications** in the **⋯** menu to hear when a session finishes or needs you. Browsers allow notifications over HTTPS or on 127.0.0.1.
+- **Windows** says *Windows protected your PC*: choose **More info**, then **Run anyway**.
+- **macOS** says the app *is damaged* or *cannot be verified*: move it to Applications, run `xattr -dr com.apple.quarantine "/Applications/RC Dashboard.app"` in Terminal once, and open it again.
 
 ### Open it from anywhere
 
-RC Dashboard v0.13.0 includes a relay for reaching your computers from a browser or the desktop and Android apps. The agent connects out to the relay, so you can leave its listening port on loopback.
+1. **On that computer**, open **Servers** in the app's **⋯** menu and sign in with Google or GitHub. Choose **Add this computer**, then **Link**.
+2. **On your other device**, sign in with the same account at **[rcdashboard.dpdns.org](https://rcdashboard.dpdns.org/)** or in the app, and choose **Open** next to the computer.
 
-1. Open **Servers** in the app or visit [My computers](https://rcdashboard.dpdns.org/) in a browser. Sign in with Google or GitHub and choose **Add a computer**.
-2. On the host you want to link, run the displayed `cdash-agent link` command or enter the pairing code under **Servers** in the app or **Remote access** in the host's browser dashboard. To link the device you are using, select **Add this computer** under **This device** in the app.
-3. Select **Open** next to the linked computer. The apps reopen the last viewed computer when they start and show notifications from the server you are viewing.
+The computer must be on, with RC Dashboard running. There is no port to open. On a phone, add the page to your home screen to use it like an app, and turn on **Notifications** in the **⋯** menu to hear when a session needs you.
 
-Keep the host agent running to stay reachable. In Docker, keep the `home` volume to preserve the link across container replacements. Use **Remove** on **My computers** or **Unlink** on the host to remove a computer. **Sign out everywhere** on **My computers** ends all relay sign-ins.
+This goes through a hosted relay. Cloudflare and the relay operator can see traffic sent through it. See the [relay privacy policy](https://rcdashboard.dpdns.org/privacy) for what is stored or [run your own relay](docs/relay.md).
 
-Cloudflare and the relay operator can see traffic sent through the hosted relay. See the [relay privacy policy](https://rcdashboard.dpdns.org/privacy) for what is stored or [run your own relay](docs/relay.md).
+No desktop on that computer? See [On a server or in Docker](#on-a-server).
 
 ## How it compares
 
@@ -211,18 +164,84 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 
 ## More details
 
+<details id="on-a-server">
+<summary><b>On a server or in Docker</b>: a VPS, a home server or a container</summary>
+
+Sessions on an always-on host keep running while your laptop sleeps. The agent connects out to the relay, so there is no port to open.
+
+**Docker.** The image bundles the agent, Claude Code, Codex, OpenCode, tmux and Chromium for the Browser view. It is `linux/amd64` only; for arm64, see **Docker details** below.
+
+1. Start it. Your projects go in the `projects` folder:
+
+   ```sh
+   mkdir -p projects
+   docker run -d --name rc-dashboard --hostname "$(hostname)" --init --restart unless-stopped \
+     -v rc-dashboard-home:/home/node -v "$PWD/projects:/home/node/projects" \
+     ghcr.io/ptrkhh/rc-dashboard:latest
+   ```
+
+2. Sign in at [rcdashboard.dpdns.org](https://rcdashboard.dpdns.org/), choose **Add a computer**, and run the command it shows inside the container:
+
+   ```sh
+   docker exec -it rc-dashboard cdash-agent link <code>
+   ```
+
+3. Choose **Open** next to the new computer. Tap **+**, choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. Tap the new session to open its terminal and sign in to your agents there, for example by running `claude`.
+
+To update, run `docker pull ghcr.io/ptrkhh/rc-dashboard:latest` and `docker rm -f rc-dashboard`, then start it again as in step 1. This ends its running sessions; the volume keeps your logins, history and link.
+
+**Standalone agent.** For a Linux host you manage yourself, without a container.
+
+1. Install **tmux** and at least one agent CLI, and sign in to it. Codex (0.162.1 or later) and OpenCode (2.1.4 or later) also need **Node.js 22** or later; with Claude Code, Node.js adds conversation summaries.
+2. Download `cdash-agent-linux-x86_64` or `cdash-agent-linux-aarch64` from the [latest release](https://github.com/ptrkhh/rc-dashboard/releases/latest) and run it:
+
+   ```sh
+   chmod +x cdash-agent-linux-x86_64
+   ./cdash-agent-linux-x86_64
+   ```
+
+3. Sign in at [rcdashboard.dpdns.org](https://rcdashboard.dpdns.org/), choose **Add a computer**, and run the command it shows with that file, in a second terminal: `./cdash-agent-linux-x86_64 link <code>`. On the host itself, the dashboard is at **http://127.0.0.1:23274**.
+
+**Your own address instead of the relay.** The Compose file in this repository runs the same image behind a Cloudflare Tunnel guarded by Cloudflare Access. For other setups, see [direct network access](#access-and-security).
+
+1. Copy `.env.example` to `.env`.
+2. In Cloudflare Zero Trust, create a tunnel with a public hostname that points at `http://tools:23274`, and an Access application for that hostname whose policy allows you. Put the tunnel token, team domain and audience tag in `.env`. **`CF_TEAM_DOMAIN` must be the full HTTPS issuer URL**, such as `https://example.cloudflareaccess.com`, with no trailing slash.
+3. Create the folder named by `PROJECTS_DIR`, put your projects in it, and start the stack:
+
+   ```sh
+   docker compose pull
+   docker compose up -d
+   ```
+
+Keep port 23274 unpublished so direct access goes through Cloudflare Access.
+
+</details>
+
+<details>
+<summary><b>Linked computers</b>: removing one and signing out</summary>
+
+The apps reopen the last viewed computer when they start and show notifications from the server you are viewing.
+
+Use **Remove** on [My computers](https://rcdashboard.dpdns.org/) or **Unlink** on the computer itself to remove it from your account. **Sign out everywhere** on **My computers** ends all relay sign-ins. In Docker, keep the home volume to preserve the link across container replacements.
+
+</details>
+
 <details>
 <summary><b>Platform notes</b>: Windows, Android and running from source</summary>
 
 | Open RC Dashboard with | Sessions run on | First-run setup |
 |---|---|---|
-| Linux or macOS desktop app | Natively | The app starts its included agent in-process. |
+| Linux or macOS desktop app | Natively | The app starts its included agent in-process. If tmux or every coding tool is missing, it gives you a command to paste once. |
 | Windows desktop app | WSL 2 | The app gives you a setup command to paste once. |
 | Android app | F-Droid Termux | The app gives you a setup command to paste once. |
 
-**Windows.** The app connects to the agent in WSL 2 over localhost. Start the Linux distro, install tmux and your coding CLI there, then paste the setup command shown by the app. Choose the x64 or ARM64 build that matches the Windows machine; WSL uses the host architecture.
+**Windows.** The app connects to the agent in WSL 2 over localhost. Start the Linux distro and paste the setup command shown by the app there. It installs the agent, and the coding tools you tick above the command. Choose the x64 or ARM64 build that matches the Windows machine; WSL uses the host architecture.
+
+**What the setup command installs.** On Linux, macOS and WSL, tmux and git come from the system's package manager, which may ask for your password; on a Mac that is Homebrew, installed if missing. Node.js, Codex and OpenCode go to `~/.local` and need no password, like Claude Code with Anthropic's own installer. What you already have is left alone. A tool the agent would not find, such as one installed through nvm, gets a link in `~/.local/bin`. To add a tool later, choose **Install coding tools** (**Update the agent** on Windows and Android) in the **⋯** menu.
 
 **Android.** The app connects to an agent in F-Droid Termux; the Play Store Termux build cannot run the agent from its private app directory. Paste the setup command shown by RC Dashboard into Termux. It installs or updates the agent and adds a shell guard, so opening Termux starts it. It also points the agent at Termux's CA certificate bundle without overriding a custom `SSL_CERT_FILE`; paste the command again to apply this to an existing installation. To install coding tools as well, tick Claude Code, Codex or OpenCode above the command before you copy it. That also installs tmux, git and Node.js if they are missing, leaves tools you already have alone, and ends by listing how to sign in to each one. Codex and OpenCode are Termux packages. Claude Code comes from the community installer [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux), which downloads it from Anthropic. If Termux cannot locate a package, its mirror is out of date: run `termux-change-repo` and pick another one. Keep the app visible beside Termux (split-screen) while you paste: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen. If the paste says it could not reach the app, reopen the setup dialog, copy the new command, and paste it with the app still on screen. [Set up an Android phone](docs/android.md) has each step.
+**Android upgrades.** The app can upgrade in place from v0.12.1 or later, and from v0.9.0 or earlier. To upgrade from v0.9.1 through v0.12.0, uninstall the old app first. This removes its app data.
+
 **Android security.** Android apps share loopback access, and the local agent can control coding sessions. Use it on a phone where you trust the installed apps.
 
 **From source.** Start the desktop wrapper with `cargo run -p cdash-tauri`, or the agent alone with `cargo run -p cdash-agent`. The host needs tmux and a coding tool (Claude Code, Codex or OpenCode); Node.js 22 or later is needed for Codex, OpenCode and conversation summaries. Building needs cmake, and nasm on x86_64, for the browser view's AV1 encoder; `cargo run -p cdash-agent --no-default-features --features h264` leaves it out.
@@ -323,13 +342,13 @@ Windows and Android notification behaviour is not yet checked on real devices.
 <details>
 <summary><b>Sessions, Terminal and Open in Claude</b></summary>
 
-**Sessions** run in tmux. Launching or resuming a session prepares its Remote Control link for **Open in Claude**. Closing the dashboard leaves sessions running. **End session**, in the **⋯** menu of a chat or a terminal, stops one.
+**Sessions** run in tmux. Launching or resuming a session prepares its Remote Control link for **Open in Claude**. Closing the dashboard leaves sessions running. **End session**, in the **⋯** menu of a chat or a terminal, stops one. For a plain shell on the host, for example to sign in to an agent, tap **+**, choose **Terminal** in the Model menu and tap **Launch**.
 
 **Terminal** opens the session's live CLI. Closing the view detaches without stopping the session. External sessions that are not in tmux do not have this control. The browser terminal sends input to the CLI, so anyone who can reach it can control that session. Terminal connections check the page origin, and session APIs use the configured authentication guards. The log records terminal open and close events, not typed input.
 
 What Claude Code, Codex or OpenCode copies while Terminal is open goes to the clipboard of the device showing it. If the browser blocks that, the notice that appears has a **Copy** button. So that OpenCode's copies get through, opening Terminal turns on tmux's `allow-passthrough` for that session's window, and it stays on: programs in that window can then send escape sequences straight to any terminal attached to it. Terminal never answers a request to read the clipboard.
 
-**Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. Your code, tools and environment stay on the host; keep it on and reachable while you work remotely. It is the arrow icon on the session's row and an entry in its chat's **⋯** menu. When a Claude Code session's Remote Control link has not arrived 30 seconds after launch, the icon goes away and the menu says **Claude link unavailable**; Chat and Terminal still work. A session started outside the dashboard opens in Claude when you tap it. If it has no link yet, run `/remote-control` in its original terminal first.
+**Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. It needs a Claude account [set up for Remote Control](https://code.claude.com/docs/en/remote-control#requirements). Your code, tools and environment stay on the host; keep it on and reachable while you work remotely. It is the arrow icon on the session's row and an entry in its chat's **⋯** menu. When a Claude Code session's Remote Control link has not arrived 30 seconds after launch, the icon goes away and the menu says **Claude link unavailable**; Chat and Terminal still work. A session started outside the dashboard opens in Claude when you tap it. If it has no link yet, run `/remote-control` in its original terminal first.
 
 The cloud button in the main **⋯** menu turns Remote Control off for the host, on every device: new and resumed sessions are then not registered with claude.ai, and **Open in Claude** and its link notices are hidden. Sessions already running stay registered until they are restarted. A Codex session started before Terminal was available for Codex keeps its link, because it has no other control. While Claude Code is not installed or not signed in on the host, the button shows off and says why.
 

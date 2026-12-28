@@ -4,7 +4,7 @@
 // here: a second copy of the text could drift from the one that ships.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, chmodSync, copyFileSync, existsSync, statSync, rmSync, readdirSync, symlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, chmodSync, copyFileSync, existsSync, statSync, lstatSync, rmSync, readdirSync, readlinkSync, symlinkSync, mkdirSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
@@ -32,7 +32,7 @@ const shipped = (() => {
   const from = js.indexOf('const setupScript =');
   const to = js.indexOf('async function showSetup');
   assert.ok(from > 0 && to > from, 'app.js still defines the setup helpers in one block');
-  return vm.runInNewContext(`${js.slice(from, to)}; ({ setupScript, fetchLine, keepAwakeLine })`);
+  return vm.runInNewContext(`${js.slice(from, to)}; ({ setupScript, fetchLine, keepAwakeLine, desktopScript })`);
 })();
 
 /** The shipped command for one platform, assembled the way showSetup does. */
@@ -402,7 +402,7 @@ test('no tool is installed when the agent could not be fetched', async () => {
   assert.match(stdout, /tick/i, 'says to tick the tools again: a relaunched app forgets them');
 });
 
-test('the setup dialog offers the tools on Android only, and ticking one rewrites the command', async () => {
+test('the setup dialog offers the tools for where the command is pasted, and ticking one rewrites it', async () => {
   const js = src();
   const code = js.slice(js.indexOf('const setupScript ='), js.indexOf('/* ---------- Is the agent the one'));
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -432,7 +432,113 @@ test('the setup dialog offers the tools on Android only, and ticking one rewrite
   assert.equal(script(), 'no bundled agent', 'the error is not replaced by a stale command');
 
   answer = async () => ({ kind: 'copy', source: '/mnt/c/cdash-agent', port: PORT });
-  boxes[1].checked = false;
   await context.showSetup();
-  assert.equal($('#setup-tools').hidden, true, 'Windows is not offered Termux packages');
+  assert.equal($('#setup-tools').hidden, false);
+  assert.match(script(), /^cp "\/mnt\/c\/cdash-agent"/m);
+  assert.match(script(), /npm install -g .* @openai\/codex/);
+  assert.doesNotMatch(script(), /pkg install|termux/i, 'Windows is not offered Termux packages');
+  assert.match($('#setup-from-codex').textContent, /npmjs/);
+
+  answer = async () => { throw new Error('asked for an agent the app already is'); };
+  await context.showSetup('tools');
+  assert.equal($('#setup-tools').hidden, false);
+  assert.match(script(), /@openai\/codex/);
+  assert.doesNotMatch(script(), /cdash-agent|bashrc/, 'on Linux and macOS there is no agent to install');
+});
+
+/** Runs the desktop command with `tools` ticked on a computer that has only `present`, whose
+ *  PATH is stubs as in pasteWithTools. With `agent`, the file to copy it from, it runs the
+ *  WSL command instead, which starts no agent: the curl here says one is up. `elsewhere` are in a folder of their own, as with nvm. */
+async function pasteOnDesktop(tools, { present = [], elsewhere = [], node = 24, os = 'Linux', manager = 'apt-get', broken = [], agent } = {}) {
+  const HOME = mkdtempSync(join(tmpdir(), "cdash home '"));
+  const [bin, own] = ['bin', 'own'].map(d => { mkdirSync(join(HOME, d)); return join(HOME, d); });
+  const { stdout } = await run('bash', ['-c', 'for c in bash sh cat chmod cp grep gzip ln mkdir mv paste rm sed sleep tar touch tr; do command -v "$c"; done']);
+  for (const path of stdout.trim().split('\n')) symlinkSync(path, join(bin, path.split('/').pop()));
+  const stub = (dir, name, text) => { writeFileSync(join(dir, name), `#!/bin/sh\n${text}\n`); chmodSync(join(dir, name), 0o755); };
+  const nodeText = v => `[ "$1" != -e ] || exit ${v < 22 ? 1 : 0}\necho v${v}`;
+  for (const name of present) stub(bin, name, name === 'node' ? nodeText(node) : 'echo mine');
+  for (const name of elsewhere) stub(own, name, name === 'node' ? nodeText(node) : 'echo mine');
+  const make = (dir, name) => `printf '#!/bin/sh\\necho new\\n' > "${dir}/${name}"; chmod +x "${dir}/${name}"`;
+  const log = 'echo "${0##*/} $*" >> "$HOME/log"';
+  stub(bin, 'uname', `[ "$1" = -m ] && echo x86_64 || echo ${os}`);
+  stub(bin, 'id', 'echo 1000');
+  stub(bin, 'sudo', `${log}\nexec "$@"`);
+  const install = `for p; do :; done; case " ${broken.join(' ')} update " in *" $p "*) exit 1 ;; esac\nprintf '#!/bin/sh\\necho new\\n' > "${bin}/$p"; chmod +x "${bin}/$p"`;
+  if (manager) stub(bin, manager, `${log}\n${install}`);
+  // What nodejs.org serves: a sum list naming the build, and an archive of it.
+  const dist = join(HOME, 'node-v24.1.0-linux-x64');
+  mkdirSync(join(dist, 'bin'), { recursive: true });
+  stub(join(dist, 'bin'), 'node', nodeText(24));
+  stub(join(dist, 'bin'), 'npx', 'exit 0');
+  stub(join(dist, 'bin'), 'npm', `echo "npm $*" >> "$HOME/log"
+for p; do :; done; p=\${p##*/}; [ "$p" = cli ] && p=opencode
+[ "$1 $2 $3" = "install -g --prefix" ] && [ "$4" = "$HOME/.local" ] || exit 1
+case " ${broken.join(' ')} " in *" $p "*) exit 1 ;; esac
+${make('$HOME/.local/bin', '$p')}`);
+  if (present.includes('node')) copyFileSync(join(dist, 'bin/npm'), join(bin, 'npm'));
+  if (elsewhere.includes('node')) copyFileSync(join(dist, 'bin/npm'), join(own, 'npm'));
+  await run('tar', ['-czf', join(HOME, 'node.tgz'), '-C', HOME, 'node-v24.1.0-linux-x64']);
+  stub(bin, 'curl', `echo "curl $*" >> "$HOME/log"
+case "$*" in
+  *SHASUMS256.txt) printf 'aa  node-v24.1.0-darwin-arm64.tar.gz\\nbb  node-v24.1.0-linux-x64-musl.tar.gz\\ncc  node-v24.1.0-linux-x64.tar.gz\\n' ;;
+  */node-v24.1.0-linux-x64.tar.gz) cat "$HOME/node.tgz" ;;
+  *claude.ai/install.sh) ${broken.includes('claude') ? 'exit 6' : `echo '${make('$HOME/.local/bin', 'claude').replace(/'/g, `'\\''`)}'`} ;;
+  *Homebrew*) echo 'echo homebrew >> "$HOME/log"' ;;
+esac`);
+  const script = agent ? setupScript('copy', agent, tools) : shipped.desktopScript(tools);
+  const out = await run('bash', ['-c', script], { env: { HOME, PATH: `${own}:/mnt/c/Windows:${bin}` } });
+  const ran = existsSync(join(HOME, 'log')) ? readFileSync(join(HOME, 'log'), 'utf8').trim().split('\n') : [];
+  // The stubs' folder is no system folder, so what is found there is linked too: not installed.
+  const local = join(HOME, '.local/bin');
+  const installed = readdirSync(local).filter(f => !lstatSync(join(local, f)).isSymbolicLink() || !readlinkSync(join(local, f)).startsWith(bin)).sort();
+  return { ...out, HOME, ran, installed };
+}
+
+test('the desktop command installs what is missing, all but tmux and git without a password', async () => {
+  const { stdout, HOME, ran, installed } = await pasteOnDesktop(['claude', 'codex', 'opencode'], { present: ['git'] });
+  assert.deepEqual(ran.filter(l => l.startsWith('sudo')), ['sudo apt-get update', 'sudo apt-get install -y tmux']);
+  assert.deepEqual(installed, ['claude', 'codex', 'node', 'npm', 'npx', 'opencode']);
+  assert.ok(stdout.includes(`codex: sign in with: ${HOME}/.local/bin/codex login`), 'in full: a new folder is not on this shell\'s PATH');
+  assert.doesNotMatch(stdout, /not working/i);
+});
+
+test('the desktop command leaves alone what is there, and links what the agent would not find', async () => {
+  const all = ['tmux', 'git', 'claude'];
+  const own = await pasteOnDesktop(['claude', 'codex'], { present: all, elsewhere: ['node', 'codex'] });
+  assert.deepEqual(own.ran, ['curl --version'], 'nothing was downloaded');
+  assert.ok(own.installed.includes('node') && own.installed.includes('codex'));
+  assert.equal(readlinkSync(join(own.HOME, '.local/bin/codex')), join(own.HOME, 'own/codex'));
+
+  const old = await pasteOnDesktop([], { present: all, elsewhere: ['node'], node: 18 });
+  assert.match(old.stdout, /not working[^]*node: install Node\.js 22 or later, or update/i);
+  assert.ok(!old.installed.includes('node'), 'an old one is not linked: it would hide the update');
+});
+
+test('the desktop command names what failed, and uses the package manager that is there', async () => {
+  const { stdout } = await pasteOnDesktop(['claude', 'codex', 'opencode'], { present: ['tmux', 'git'], broken: ['claude', 'codex'] });
+  const [ready, failed] = stdout.split(/not working/i);
+  assert.match(ready, /opencode auth login/);
+  assert.doesNotMatch(ready, /claude auth login|codex login/);
+  assert.match(failed, /claude: try again with: curl .*claude\.ai/);
+  assert.match(failed, /codex: try again with: npm install -g --prefix ".*\.local" @openai\/codex/);
+
+  assert.ok((await pasteOnDesktop([], { present: ['git', 'node'], manager: 'dnf' })).ran.includes('sudo dnf install -y tmux'));
+  assert.match((await pasteOnDesktop([], { present: ['git', 'node'], manager: null })).stdout, /Install tmux with your package manager/);
+  const mac = await pasteOnDesktop([], { present: ['git', 'node'], os: 'Darwin', manager: null });
+  assert.ok(mac.ran.includes('homebrew'), 'Homebrew is installed when missing');
+  const brewed = await pasteOnDesktop([], { present: ['git', 'node'], os: 'Darwin', manager: 'brew' });
+  assert.deepEqual(brewed.ran.filter(l => !l.startsWith('curl')), ['brew install tmux'], 'and never run with sudo');
+});
+
+test('the WSL command installs the agent, then the ticked tools, which Windows\' own do not stand in for', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cdash-win-'));
+  writeFileSync(join(dir, 'cdash-agent'), AGENT);
+  const { stdout, HOME, installed } = await pasteOnDesktop(['codex'], { present: ['tmux', 'git'], agent: join(dir, 'cdash-agent') });
+  assert.equal(readFileSync(join(HOME, 'cdash-agent'), 'utf8'), AGENT);
+  assert.ok(installed.includes('codex') && installed.includes('node'));
+  assert.match(stdout, /codex: sign in with/);
+
+  const failed = await pasteOnDesktop(['codex'], { present: ['tmux', 'git'], agent: join(dir, 'gone') });
+  assert.match(failed.stdout, /No coding tools were installed/);
+  assert.deepEqual([failed.ran.filter(l => /npm|sudo/.test(l)), failed.installed], [[], []]);
 });

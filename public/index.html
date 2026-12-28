@@ -175,21 +175,21 @@
     </div>
     <div class="setup-body">
       <p class="setup-lede when-down">cdash-agent isn’t answering on <code id="setup-addr">the agent’s port</code>.</p>
-      <p id="setup-status" class="setup-lede when-update"></p>
+      <p id="setup-status" class="setup-lede when-up"></p>
       <ul class="setup-cases when-down">
         <li><b>First time here?</b> Paste the command below into <span class="shell-name">your shell</span>.</li>
         <li><b>Installed already?</b> Just open <span class="shell-name">your shell</span> — it starts the agent for you.</li>
         <li><b><span class="shell-name">Your shell</span> already open?</b> Paste it again to reinstall.</li>
       </ul>
-      <fieldset id="setup-tools" class="setup-tools" hidden>
-        <legend>Install coding tools too? <span>Optional</span></legend>
-        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="claude"><span>Claude Code</span><span class="chat-card-desc">github.com/gtbuchanan/claude-code-termux</span></label>
-        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="codex"><span>Codex</span><span class="chat-card-desc">github.com/termux/termux-packages</span></label>
-        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="opencode"><span>OpenCode</span><span class="chat-card-desc">github.com/termux/termux-packages</span></label>
-        <p class="setup-note">Also installs tmux, git and Node if they are missing. Tools you already have are left alone. You need Termux from F-Droid; the Play Store version can’t run the agent.</p>
+      <fieldset id="setup-tools" class="setup-tools" aria-label="Coding tools" hidden>
+        <legend class="when-agent">Install coding tools too? <span>Optional</span></legend>
+        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="claude"><span>Claude Code</span><span id="setup-from-claude" class="chat-card-desc"></span></label>
+        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="codex"><span>Codex</span><span id="setup-from-codex" class="chat-card-desc"></span></label>
+        <label class="chat-card-opt"><input type="checkbox" name="setup-tool" value="opencode"><span>OpenCode</span><span id="setup-from-opencode" class="chat-card-desc"></span></label>
+        <p class="setup-note">Also installs tmux, git and Node if they are missing. Tools you already have are left alone. <span class="when-termux">You need Termux from F-Droid; the Play Store version can’t run the agent.</span><span class="when-desktop">tmux and git come from your system’s package manager (Homebrew on a Mac, installed if missing), so it may ask for your password.</span></p>
       </fieldset>
       <pre id="setup-script" class="setup-script" tabindex="0"></pre>
-      <p class="setup-note">One paste is enough: it also teaches
+      <p class="setup-note when-agent">One paste is enough: it also teaches
         <span class="shell-name">your shell</span> to start the agent every time you open it.</p>
       <p class="setup-note when-update">Only the dashboard’s agent restarts; the Claude sessions it launched keep running.</p>
     </div>

@@ -531,8 +531,12 @@ button, input, select, textarea { font: inherit; }
 .setup-tools .chat-card-opt:has(input:checked) { background: var(--surface); box-shadow: inset 0 0 0 2px var(--accent); }
 .setup-tools legend span { font-weight: 400; color: var(--text-muted); }
 .setup-tools .setup-note { margin: 0; }
-#setup[data-mode="update"] .when-down,
-#setup:not([data-mode="update"]) .when-update { display: none; }
+#setup:not([data-mode="down"]) .when-down,
+#setup[data-mode="down"] .when-up,
+#setup:not([data-mode="update"]) .when-update,
+#setup[data-mode="tools"] .when-agent,
+#setup-tools:not([data-kind="curl"]) .when-termux,
+#setup-tools[data-kind="curl"] .when-desktop { display: none; }
 .rename-input { padding-right: 12px; font-family: var(--font-ui); font-size: var(--fs-lg); }
 
 /* ---------- Screens: chat, terminal and browser come and go like native ones ----------

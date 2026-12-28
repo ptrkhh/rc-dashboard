@@ -1,8 +1,9 @@
 use std::path::Path;
 
+/// What the app's setup dialog can install, so it knows what this host lacks.
 /// `ps` and `df` are absent by design: the Rust agent uses `sysinfo` and
 /// `statvfs` and never shells out to them.
-pub const REQUIRED_BINARIES: &[&str] = &["tmux", "claude", "git"];
+pub const SETUP_BINARIES: &[&str] = &["tmux", "git", "node", "claude", "codex", "opencode"];
 
 /// Unix-only, like the crate: `rustix::termios` (`main.rs`) and
 /// `rustix::fs::statvfs` (`host/disk.rs`) are unconditional, so a `cfg(not(unix))`
@@ -15,7 +16,7 @@ fn is_executable(p: &Path) -> bool {
 }
 
 pub fn missing_binaries(path: &str) -> Vec<String> {
-    REQUIRED_BINARIES
+    SETUP_BINARIES
         .iter()
         .filter(|bin| !has_binary(path, bin))
         .map(|b| b.to_string())
@@ -48,9 +49,9 @@ mod tests {
     }
 
     #[test]
-    fn reports_all_required_binaries_when_path_is_empty() {
+    fn reports_all_setup_binaries_when_path_is_empty() {
         let missing = missing_binaries("");
-        assert_eq!(missing, vec!["tmux", "claude", "git"]);
+        assert_eq!(missing, SETUP_BINARIES);
     }
 
     #[test]
@@ -70,8 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn ps_and_df_are_not_required() {
-        assert!(!REQUIRED_BINARIES.contains(&"ps"));
-        assert!(!REQUIRED_BINARIES.contains(&"df"));
+    fn ps_and_df_are_not_probed() {
+        assert!(!SETUP_BINARIES.contains(&"ps"));
+        assert!(!SETUP_BINARIES.contains(&"df"));
     }
 }
