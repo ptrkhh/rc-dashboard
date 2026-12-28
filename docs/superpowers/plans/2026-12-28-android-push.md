@@ -10,11 +10,15 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-28-android-push-design.md`
 
+**State, 2026-12-28:** built in 5e49c3c, f1f7a99 and 7b34202, on the proof in e5796d6. The last one fixed what a phone and a review found, and the
+steps below say what the code does since then.
+
 ## Global Constraints
 
 - The agent and the page do not change; "Finished" stays not urgent.
 - An alert always names its computer in small print ("This device" for the phone's own agent); the title stays the project folder.
-- Phones without Google Play services behave as in v0.16.0, except for the computer's name on the alert.
+- Phones without Google Play services behave as in v0.16.0, except that an alert names its computer, shows when it
+  happened, and opens that computer when tapped.
 - Desktop apps do not change.
 
 ## Review Focus
@@ -35,7 +39,8 @@
 
 - [x] Test `tagsKeepComputersApart`: `tagOf` differs for two bases with one session, and for one base with two sessions. Run the plugin's JVM tests; it fails to compile.
 - [x] A name is stored for a base only once its agent has the subscription; until then it waits in memory. A base without a stored or waiting name is ignored by `onNewEndpoint` and `onMessage`. `stop` forgets both.
-- [x] A failed registration starts the background service only when that base has no stored name; the battery question comes on the next page load after a failure.
+- [x] A failed registration starts the background service only when that base has no stored name; the battery question comes on the next page load after a failure. A computer that cannot be reached, or answers 401 or 5xx, is no failure: the next page load tries again.
+- [x] Requests to a computer carry `Origin: <base>`, or a linked one answers 403. Test `registersAsTheComputersOwnPage` sends the real request.
 - [x] `keep` unregisters every base that is not in `servers` and takes over the names of the others.
 - [x] Alerts show the time in the note's `t`, are tagged with `tagOf`, and carry the base for the tap.
 - [x] The proof's extra words go.
@@ -47,7 +52,7 @@
 
 **Consumes:** `take_open` with `base`. **Produces:** `servers::Tap`, `servers::Openings`, `fn for_page(page: &Url, home: &Url, base: &str) -> bool`.
 
-- [x] Tests: `a_tap_is_for_the_page_of_its_own_computer` (`for_page`: same origin yes, another computer no, the app's own page only for a base that is not `https`), `a_tap_is_tried_twice_at_most`, `the_newest_opening_wins`.
+- [x] Tests: `a_tap_is_for_the_page_of_its_own_computer` (`for_page`: same origin yes, another computer no, the app's own page only for a base that is not `https`), `a_tap_waits_for_its_page_and_is_given_up_after_two_tries`, `the_newest_opening_wins`.
 - [x] `notify_take_open` keeps the tap until the page it is for asks. Any other page makes the app open that computer (this device: the app's own page) and gets `None`. After two tries, or when the computer cannot be opened, the tap is dropped; the second case shows the server list with the reason.
 - [x] `computer_open` goes on after its probe only while no newer opening has begun.
 - [x] A warm tap asks through the same command: the plugin has the page call `notify_take_open`.
@@ -57,9 +62,10 @@
 
 **Files:** `crates/tauri-app/src/account.rs`, `servers.rs`, `lib.rs`; `README.md`
 
-**Consumes:** `Watch::keep`. **Produces:** `servers::set_computers(app, Option<&Vec<Computer>>)`, `servers::alerting(local: Option<String>, computers: &[Computer], domain: Option<&str>) -> BTreeMap<String, String>`.
+**Consumes:** `Watch::keep`. **Produces:** `servers::set_computers(app, Option<&Vec<Computer>>)`, `servers::alerting(local: Option<String>, computers: &[Computer], own: Option<&str>, domain: Option<&str>) -> BTreeMap<String, String>`.
 
-- [x] Test `only_listed_servers_may_alert`: listed computers by origin with their names, this device only when it is in the list, a computer with a bad address not at all.
+- [x] Test `only_listed_servers_may_alert`: listed computers by origin with their names, this device only when it is in the list, its own entry among the computers only when This device is not, a computer with a bad address not at all.
 - [x] Every change of the computer list, and removing this device, calls `keep` with `alerting(...)`.
 - [x] The README's Notifications section says how Android gets its alerts, and what still uses the background service.
-- [ ] All tests pass. Commit, push, and build an APK for the owner.
+- [x] All tests pass. Commit and push. CI does not run the plugin's JVM tests: run `:tauri-plugin-cdash-watch:testDebugUnitTest` by hand after changing it.
+- [ ] Build an APK for the owner. The one a pull request builds has no relay and opens no linked computer, and the run started by hand for f1f7a99 was cancelled: `gh workflow run native-desktop.yml --ref feat/android-fcm`.

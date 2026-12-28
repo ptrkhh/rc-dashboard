@@ -312,12 +312,14 @@ Each device has its own switch, **Notifications**, in the main **⋯** menu; a d
 
 - A browser needs HTTPS or 127.0.0.1. On any other page the switch is disabled and says `needs HTTPS or 127.0.0.1`.
 - The Windows app registers its app ID (`HKCU\Software\Classes\AppUserModelId\dev.cdash.app`, no admin rights) while notifications are on, and removes it when they are off.
-- The Android app gets its notifications through Google's push service, also while the phone sleeps. A computer starts sending them the first time you open it in the app with notifications on, and keeps doing so while you view another one. Each notification names its computer, and a tap opens the session there. Removing a computer or signing out ends them.
+- The Android app gets its notifications through Google's push service. A computer starts sending them the first time you open it in the app with notifications on, and keeps doing so while you view another one. Each notification names its computer, and a tap opens the session there.
+- While the phone sleeps, a finished turn can arrive late; questions and errors are sent as urgent. If more than four sessions notify while the phone is off or asleep, some of those notifications may not arrive.
+- Removing a computer or signing out in the Android app ends its notifications. If you remove or unlink the computer elsewhere, or use **Sign out everywhere**, they go on until the app next starts, so a lost phone can keep showing computer and project names on its lock screen.
 - On a phone without Google Play services, or when registering fails, the Android app runs a background service instead, for the server you are viewing. It shows a quiet permanent notification (`Watching for replies`) and asks to be exempt from battery optimisation. If you decline, the service still runs, but Android may cut the connection while the phone sleeps.
 - A notification appears when a session finishes a turn, stops with an error, or needs your answer. The title is the project folder.
 - Push services see only encrypted payloads, and the payload they carry holds only a session name, a project folder name, a kind and a time. No message text, tool names or file names.
 
-Windows notification behaviour is not yet checked on a real device.
+Windows notification behaviour is not yet checked on a real device. On Android, a real phone has got its address from Google's push service. Not yet checked there: a notification arriving that way, a sleeping phone, taps, removing a computer, and a phone without Google Play services.
 
 </details>
 
