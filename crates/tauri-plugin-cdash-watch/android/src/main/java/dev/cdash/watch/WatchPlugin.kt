@@ -25,7 +25,6 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import org.json.JSONObject
 
 const val PREFS = "cdash-watch"
 const val PREF_BASE = "base"
@@ -34,6 +33,8 @@ private const val PREF_HOME = "home"
 const val EXTRA_RECONNECT = "cdash_reconnect"
 const val EXTRA_CHAT = "cdash_chat"
 const val EXTRA_TITLE = "cdash_title"
+/** The base of the server the note came from. */
+const val EXTRA_BASE = "cdash_base"
 private const val NOTIFICATIONS = "notifications"
 
 @InvokeArg
@@ -47,6 +48,7 @@ class StartArgs {
 
 @InvokeArg
 class ClearArgs {
+    lateinit var base: String
     lateinit var session: String
 }
 
@@ -55,17 +57,20 @@ class BarsArgs {
     var dark: Boolean = false
 }
 
-/** The chat a notification tap asks for; a relaunch from Recents repeats an old tap, so it asks for none. */
-fun openOf(intent: Intent?): Pair<String, String>? {
+/** The chat a notification tap asks for: its session, title and server. */
+class Tap(val session: String, val title: String, val base: String?)
+
+/** A relaunch from Recents repeats an old tap, so it asks for none. */
+fun openOf(intent: Intent?): Tap? {
     if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
     val s = intent.getStringExtra(EXTRA_CHAT) ?: return null
-    return s to (intent.getStringExtra(EXTRA_TITLE) ?: s)
+    return Tap(s, intent.getStringExtra(EXTRA_TITLE) ?: s, intent.getStringExtra(EXTRA_BASE))
 }
 
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = NOTIFICATIONS)])
 class WatchPlugin(private val activity: Activity) : Plugin(activity) {
     private var webView: WebView? = null
-    private var pending: Pair<String, String>? = null
+    private var pending: Tap? = null
 
     private fun prefs() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -118,10 +123,12 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
             activity.runOnUiThread { webView?.loadUrl(home) }
             return
         }
-        val (s, p) = openOf(intent) ?: return
+        val tap = openOf(intent) ?: return
+        synchronized(this) { pending = tap }
+        // The page asks for it, as every page does when it loads; the app opens the right computer first if it is another's.
         activity.runOnUiThread {
             webView?.evaluateJavascript(
-                "window.cdashOpenChat&&window.cdashOpenChat(${JSONObject.quote(s)},${JSONObject.quote(p)})", null
+                "window.__TAURI__?.core?.invoke('notify_take_open')?.then(o => o && window.cdashOpenChat?.(o.s, o.p)).catch(() => {})", null
             )
         }
     }
@@ -137,8 +144,8 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** A push needs nothing more; without Google Play services the background service does it, which does. */
-    private fun granted(invoke: Invoke) = if (Push.available(activity)) begin(invoke) else askBattery(invoke)
+    /** A push needs nothing more. The background service, for when there is none, does. */
+    private fun granted(invoke: Invoke) = if (Push.available(activity) && !Push.failed) begin(invoke) else askBattery(invoke)
 
     @PermissionCallback
     private fun permissionAnswered(invoke: Invoke) {
@@ -203,15 +210,25 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun stop(invoke: Invoke) {
         prefs().edit().remove(PREF_BASE).apply()
-        Push.stop(activity)
+        Push.keep(activity.applicationContext, emptyMap())
         activity.stopService(Intent(activity, WatchService::class.java))
+        invoke.resolve()
+    }
+
+    /** The app's list of servers changed: one that is no longer in it sends no more notes. */
+    @Command
+    fun keep(invoke: Invoke) {
+        val given = invoke.getArgs().getJSONObject("servers")
+        val servers = given.keys().asSequence().associateWith { given.getString(it) }
+        Push.keep(activity.applicationContext, servers)
+        if (prefs().getString(PREF_BASE, null) !in servers) activity.stopService(Intent(activity, WatchService::class.java))
         invoke.resolve()
     }
 
     @Command
     fun clear(invoke: Invoke) {
-        val session = invoke.parseArgs(ClearArgs::class.java).session
-        (activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(session, NOTE_ID)
+        val args = invoke.parseArgs(ClearArgs::class.java)
+        (activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(tagOf(args.base, args.session), NOTE_ID)
         invoke.resolve()
     }
 
@@ -219,7 +236,7 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
     fun takeOpen(invoke: Invoke) {
         val o = JSObject()
         synchronized(this) {
-            pending?.let { (s, p) -> o.put("s", s); o.put("p", p) }
+            pending?.let { o.put("s", it.session); o.put("p", it.title); o.put("base", it.base) }
             pending = null
         }
         invoke.resolve(o)

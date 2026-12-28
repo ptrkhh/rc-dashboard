@@ -18,7 +18,7 @@ private const val RECONNECT = "reconnect"
 const val CHANNEL_BACKGROUND = "background"
 
 /**
- * Holds `<base>/api/notify` open and posts each note. The base is this device's
+ * Holds `<base>/api/notify` open and posts each note, on a phone where [Push] does not work. The base is this device's
  * agent, or the computer being viewed when there is a name. Started by the
  * switch, never at boot; Android restarts it (START_STICKY) with a null intent,
  * so the base and name also live in the preferences.
@@ -35,7 +35,7 @@ class WatchService : Service() {
         channels()
         val own = NotificationCompat.Builder(this, CHANNEL_BACKGROUND)
             .setSmallIcon(applicationInfo.icon)
-            .setContentText("Watching for replies" + (Push.failed?.let { " (push failed: $it)" } ?: ""))
+            .setContentText("Watching for replies")
             .setOngoing(true)
             .build()
         try {
@@ -95,7 +95,7 @@ class WatchService : Service() {
                         delay = FIRST_DELAY_MS
                         live = true
                         c.inputStream.bufferedReader().useLines { lines ->
-                            lines.takeWhile { reader === me }.forEach { line -> dataOf(line)?.let { postNote(it, name ?: THIS_DEVICE) } }
+                            lines.takeWhile { reader === me }.forEach { line -> dataOf(line)?.let { postNote(it, base, name ?: THIS_DEVICE) } }
                         }
                     }
                     Outcome.ENDED -> if (live && name != null) {

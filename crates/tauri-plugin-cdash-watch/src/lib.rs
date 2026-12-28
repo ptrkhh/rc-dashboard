@@ -1,6 +1,6 @@
-//! The Android side of notifications: a foreground service that holds the
-//! `/api/notify` stream of the server being viewed open and posts each note,
-//! and the tap that opens its chat. It also themes the system bars the page draws behind. Rust
+//! The Android side of notifications: a push from each server the app has opened, or,
+//! on a phone where that does not work, a foreground service that holds the
+//! `/api/notify` stream of the server being viewed open; and the tap that opens its chat. It also themes the system bars the page draws behind. Rust
 //! only starts, stops and asks it; nothing is exposed to JavaScript. Elsewhere
 //! the plugin registers nothing.
 
@@ -37,8 +37,8 @@ mod android {
             self.0.run_mobile_plugin(command, args).map_err(|e| e.to_string())
         }
 
-        /// Asks for what the service needs (permission, battery exemption), then
-        /// starts it on `base`: a computer called `name`, or this device's agent
+        /// Asks for what notifications need (permission, for the service the battery exemption),
+        /// then registers with, or starts the service on, `base`: a computer called `name`, or this device's agent
         /// when there is no name. `home` is the app's own page, where a tap on
         /// "Open <name> to reconnect" goes.
         pub fn start(&self, base: &str, name: Option<&str>, home: &str) -> Result<(), String> {
@@ -54,9 +54,14 @@ mod android {
             self.run("stop", json!({})).map(drop)
         }
 
-        /// Removes the session's notification.
-        pub fn clear(&self, session: &str) -> Result<(), String> {
-            self.run("clear", json!({ "session": session })).map(drop)
+        /// Removes the notification of the session on the server at `base`.
+        pub fn clear(&self, base: &str, session: &str) -> Result<(), String> {
+            self.run("clear", json!({ "base": base, "session": session })).map(drop)
+        }
+
+        /// Ends the notes of every server that is not in `servers` (base to name).
+        pub fn keep(&self, servers: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+            self.run("keep", json!({ "servers": servers })).map(drop)
         }
 
         /// Makes the status and navigation bars match the page's theme.
@@ -64,7 +69,7 @@ mod android {
             self.run("bars", json!({ "dark": dark })).map(drop)
         }
 
-        /// The `{s, p}` of a tap that launched the app, once.
+        /// The `{s, p, base}` of the last tap, once.
         pub fn take_open(&self) -> Result<Option<Value>, String> {
             let v = self.run("takeOpen", json!({}))?;
             Ok(v.get("s").is_some().then_some(v))

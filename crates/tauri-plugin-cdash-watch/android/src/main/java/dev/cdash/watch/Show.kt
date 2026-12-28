@@ -13,22 +13,26 @@ import org.json.JSONObject
 
 const val THIS_DEVICE = "This device"
 
-/** Posts the note in `json` (Note::payload in the agent), which came from the computer `from`. */
-fun Context.postNote(json: String, from: String) {
+/** Posts the note in `json` (Note::payload in the agent), which the server at `base`, called `name`, sent. */
+fun Context.postNote(json: String, base: String, name: String) {
     val o = runCatching { JSONObject(json) }.getOrNull() ?: return
     val s = o.optString("s")
     val p = o.optString("p", s)
     val k = o.optString("k")
     val text = textFor(k) ?: return
     if (s.isEmpty()) return
-    showNote(s, channelFor(k), p, text, from) {
+    showNote(tagOf(base, s), channelFor(k), p, text, name, o.optLong("t")) {
+        putExtra(EXTRA_BASE, base)
         putExtra(EXTRA_CHAT, s)
         putExtra(EXTRA_TITLE, p)
     }
 }
 
-/** Posts a notification under `tag` (one per tag); a tap opens the app with `extras`. */
-fun Context.showNote(tag: String, channel: String, title: String, text: String, from: String, extras: Intent.() -> Unit) {
+/**
+ * Posts a notification under `tag` (one per tag) from the computer called `name`; a tap opens the app with `extras`.
+ * `at` is when it happened, in Unix seconds, if known: a push can arrive much later.
+ */
+fun Context.showNote(tag: String, channel: String, title: String, text: String, name: String, at: Long = 0, extras: Intent.() -> Unit) {
     channels()
     val open = packageManager.getLaunchIntentForPackage(packageName)?.apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -38,7 +42,9 @@ fun Context.showNote(tag: String, channel: String, title: String, text: String, 
         .setSmallIcon(applicationInfo.icon)
         .setContentTitle(title)
         .setContentText(text)
-        .setSubText(from)
+        .setSubText(name)
+        .setWhen(if (at > 0) at * 1000 else System.currentTimeMillis())
+        .setShowWhen(true)
         .setAutoCancel(true)
     if (open != null) {
         // One request code per tag: intents differing only in extras would otherwise share one PendingIntent.

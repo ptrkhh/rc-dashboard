@@ -1,6 +1,7 @@
 package dev.cdash.watch
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -15,6 +16,11 @@ class NotesTest {
         assertEquals("Finished", textFor("done")); assertEquals("Stopped with an error", textFor("error"))
         assertEquals("Needs your answer", textFor("ask")); assertNull(textFor("later"))
         assertEquals(CHANNEL_REPLIES, channelFor("ask")); assertEquals(CHANNEL_REPLIES, channelFor("error")); assertEquals(CHANNEL_DONE, channelFor("done"))
+    }
+    @Test fun tagsKeepComputersApart() {
+        val a = "https://aaaaaaaaaa.relay.test"; val b = "https://bbbbbbbbbb.relay.test"
+        assertEquals(tagOf(a, "cdash-x"), tagOf(a, "cdash-x"))
+        assertNotEquals(tagOf(a, "cdash-x"), tagOf(b, "cdash-x")); assertNotEquals(tagOf(a, "cdash-x"), tagOf(a, "cdash-y"))
     }
     @Test fun answersMeanOpenEndedOrTryAgain() {
         assertEquals(Outcome.OK, outcomeOf(200))

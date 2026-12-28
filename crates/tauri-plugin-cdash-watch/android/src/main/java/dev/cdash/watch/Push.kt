@@ -11,79 +11,101 @@ import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.UnifiedPush
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "cdash-push"
 
 /**
- * Notes through Google Play services: each computer sends them as Web Push, encrypted for this app, so nothing has
- * to run here. One registration per server, named by its base; [NAMES] keeps what each is called.
- *
- * PROOF: this first version shows on each note that it came as a push and how old it was, and what failed otherwise.
+ * Notes through Google Play services: each server's agent sends them as Web Push, encrypted for this app, so nothing
+ * has to run here. One registration per server, named by its base: this device's agent, or a computer's origin.
  */
 class Push : PushService() {
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
-        val keys = endpoint.pubKeySet ?: return fall(this, "no keys")
-        background(this) {
+        val app = applicationContext
+        val name = nameOf(app, instance) ?: return // switched off meanwhile
+        background(app, instance) {
+            val keys = endpoint.pubKeySet ?: throw IOException("no keys")
             val sub = JSONObject().put("endpoint", endpoint.url)
                 .put("keys", JSONObject().put("p256dh", keys.pubKey).put("auth", keys.auth))
             http("$instance/api/push/subscribe", sub)
-            failed = null
-            stopService(Intent(this, WatchService::class.java))
+            if (nameOf(app, instance) == null) return@background
+            names(app).edit().putString(instance, name).apply()
+            asked.remove(instance)
+            failed = false
+            app.stopService(Intent(app, WatchService::class.java))
         }
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
-        if (!message.decrypted) return
-        val name = names(this).getString(instance, null) ?: return
-        val json = String(message.content)
-        val age = System.currentTimeMillis() / 1000 - (runCatching { JSONObject(json).getLong("t") }.getOrNull() ?: return)
-        postNote(json, "$name · push, $age s")
+        val name = nameOf(this, instance) ?: return
+        if (message.decrypted) postNote(String(message.content), instance, name)
     }
 
-    override fun onRegistrationFailed(reason: FailedReason, instance: String) = fall(this, reason.name)
+    override fun onRegistrationFailed(reason: FailedReason, instance: String) = fall(applicationContext, instance, reason.name)
 
     override fun onUnregistered(instance: String) = names(this).edit().remove(instance).apply()
 
     companion object {
-        private const val NAMES = "cdash-push"
+        /** What the servers being registered are called, until their agents have the address. */
+        private val asked: MutableMap<String, String> = ConcurrentHashMap()
 
-        /** Why the last registration failed; the background service runs instead. */
-        @Volatile var failed: String? = null
+        /** Whether the last registration failed, so that the background service may be needed. */
+        @Volatile var failed = false
+            private set
 
-        private fun names(context: Context) = context.getSharedPreferences(NAMES, Context.MODE_PRIVATE)
+        /** The registered servers: base to name. */
+        private fun names(context: Context) = context.getSharedPreferences("cdash-push", Context.MODE_PRIVATE)
+
+        private fun nameOf(context: Context, base: String) = asked[base] ?: names(context).getString(base, null)
 
         /** Whether this phone has Google Play services. */
         fun available(context: Context) = context.packageName in UnifiedPush.getDistributors(context)
 
-        /** Asks Google for an address for `base`'s notes, which [onNewEndpoint] gives to `base`. */
-        fun start(context: Context, base: String, name: String?) = background(context) {
-            val key = JSONObject(http("$base/api/push/key")).getString("key")
-            names(context).edit().putString(base, name ?: THIS_DEVICE).apply()
-            UnifiedPush.saveDistributor(context, context.packageName)
-            UnifiedPush.register(context, base, vapid = key)
+        /** Asks Google for an address for the notes of `base`, which [onNewEndpoint] gives to its agent. */
+        fun start(context: Context, base: String, name: String?) {
+            asked[base] = name ?: THIS_DEVICE
+            background(context, base) {
+                val key = JSONObject(http("$base/api/push/key")).getString("key")
+                if (base !in asked) return@background // switched off meanwhile
+                UnifiedPush.saveDistributor(context, context.packageName)
+                UnifiedPush.register(context, base, vapid = key)
+            }
         }
 
-        /** Google forgets every address, and a computer drops one that answers "gone". */
-        fun stop(context: Context) {
-            names(context).all.keys.forEach { UnifiedPush.unregister(context, it) }
-            names(context).edit().clear().apply()
+        /** Only the servers in `servers` (base to name) may still send notes. */
+        fun keep(context: Context, servers: Map<String, String>) {
+            for (base in names(context).all.keys + asked.keys) {
+                val name = servers[base]
+                if (name == null) forget(context, base)
+                else if (names(context).contains(base)) names(context).edit().putString(base, name).apply()
+            }
         }
 
-        private fun fall(context: Context, why: String) {
-            Log.w(TAG, why)
-            failed = why
+        /** Google drops the address, and the agent drops one that answers "gone". */
+        private fun forget(context: Context, base: String) {
+            asked.remove(base)
+            names(context).edit().remove(base).apply()
+            UnifiedPush.unregister(context, base)
+        }
+
+        /** The background service takes over, unless an earlier registration of `base` still works. */
+        private fun fall(context: Context, base: String, why: String) {
+            Log.w(TAG, "$base: $why")
+            if (base !in asked || names(context).contains(base)) return
+            failed = true
             // Refused when the app has left the screen meanwhile; its next page load tries again.
             runCatching { ContextCompat.startForegroundService(context, Intent(context, WatchService::class.java)) }
         }
 
-        private fun background(context: Context, work: () -> Unit) {
+        private fun background(context: Context, base: String, work: () -> Unit) {
             Thread({
                 try {
                     work()
                 } catch (e: Exception) {
-                    fall(context.applicationContext, e.message ?: e.toString())
+                    fall(context, base, e.toString())
                 }
             }, TAG).start()
         }
@@ -101,7 +123,7 @@ class Push : PushService() {
                     c.setRequestProperty("Content-Type", "application/json")
                     c.outputStream.use { it.write(body.toString().toByteArray()) }
                 }
-                if (c.responseCode != 200) throw java.io.IOException("the computer answered ${c.responseCode}")
+                if (c.responseCode != 200) throw IOException("the computer answered ${c.responseCode}")
                 return c.inputStream.bufferedReader().readText()
             } finally {
                 c.disconnect()
