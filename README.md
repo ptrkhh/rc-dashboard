@@ -77,10 +77,9 @@ Use RC Dashboard on the computer where your projects live, with no account. To o
 
 ### On your own device
 
-1. Install **tmux**, **Node.js 22** or later and at least one agent CLI (Claude Code, Codex or OpenCode), and sign in to it. On Windows, do this inside WSL 2. On Android, the setup command in step 3 can install them for you.
-2. [Download RC Dashboard](https://github.com/ptrkhh/rc-dashboard/releases/latest) for Windows, macOS, Linux or Android and open it.
-3. On Windows and Android, paste the setup command the app shows, once. On Linux and macOS there is nothing to set up.
-4. Tap **+**, pick a project and tap **Launch**, or resume a session under **Earlier**.
+1. [Download RC Dashboard](https://github.com/ptrkhh/rc-dashboard/releases/latest) for Windows, macOS, Linux or Android and open it. On Windows, install WSL 2 first (`wsl --install`); on Android, install [Termux from F-Droid](https://f-droid.org/en/packages/com.termux/).
+2. Tick the agents you want (Claude Code, Codex or OpenCode) and paste the command the app shows into a terminal: WSL on Windows, Termux on Android. It installs them, adds tmux, git and Node.js if they are missing, and ends with how to sign in. On Linux and macOS, the app skips this when you already have what it needs.
+3. Tap **+**, pick a project and tap **Launch**, or resume a session under **Earlier**.
 
 The Windows and macOS apps are not code-signed, so the first launch shows a warning:
 
@@ -168,22 +167,28 @@ A tunnel that forwards only to loopback can use **CDASH_AUTH=none**, because the
 <details id="on-a-server">
 <summary><b>On a server or in Docker</b>: a VPS, a home server or a container</summary>
 
-Sessions on an always-on host keep running while your laptop sleeps.
+Sessions on an always-on host keep running while your laptop sleeps. The agent connects out to the relay, so there is no port to open.
 
-**Docker.** The image bundles the agent, Claude Code, Codex, OpenCode, tmux and Chromium for the Browser view. The bundled Compose setup uses a Cloudflare Tunnel guarded by Cloudflare Access for its direct URL.
+**Docker.** The image bundles the agent, Claude Code, Codex, OpenCode, tmux and Chromium for the Browser view. It is `linux/amd64` only; for arm64, see **Docker details** below.
 
-1. Copy `.env.example` to `.env`.
-2. In Cloudflare Zero Trust, create a tunnel with a public hostname that points at `http://tools:23274`, and an Access application for that hostname whose policy allows you. Put the tunnel token, team domain and audience tag in `.env`. **`CF_TEAM_DOMAIN` must be the full HTTPS issuer URL**, such as `https://example.cloudflareaccess.com`, with no trailing slash.
-3. Create the folder named by `PROJECTS_DIR`, put your projects in it, and start the stack:
+1. Start it. Your projects go in the `projects` folder:
 
    ```sh
-   docker compose pull
-   docker compose up -d
+   mkdir -p projects
+   docker run -d --name rc-dashboard --hostname "$(hostname)" --init --restart unless-stopped \
+     -v rc-dashboard-home:/home/node -v "$PWD/projects:/home/node/projects" \
+     ghcr.io/ptrkhh/rc-dashboard:latest
    ```
 
-4. Sign in once. Tap **+**, choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. Tap the new session to open its terminal and sign in to your agents there, for example by running `claude`.
+2. Sign in at [rcdashboard.dpdns.org](https://rcdashboard.dpdns.org/), choose **Add a computer**, and run the command it shows inside the container:
 
-Keep port 23274 unpublished so direct access goes through Cloudflare Access. The published image is `linux/amd64` only. For arm64, see **Docker details** below.
+   ```sh
+   docker exec -it rc-dashboard cdash-agent link <code>
+   ```
+
+3. Choose **Open** next to the new computer. Tap **+**, choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. Tap the new session to open its terminal and sign in to your agents there, for example by running `claude`.
+
+To update, run `docker pull ghcr.io/ptrkhh/rc-dashboard:latest` and `docker rm -f rc-dashboard`, then start it again as in step 1. This ends its running sessions; the volume keeps your logins, history and link.
 
 **Standalone agent.** For a Linux host you manage yourself, without a container.
 
@@ -195,9 +200,20 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access. The
    ./cdash-agent-linux-x86_64
    ```
 
-3. Open **http://127.0.0.1:23274**. For another device, link it to your account as described below or [configure direct network access](#access-and-security).
+3. Sign in at [rcdashboard.dpdns.org](https://rcdashboard.dpdns.org/), choose **Add a computer**, and run the command it shows with that file, in a second terminal: `./cdash-agent-linux-x86_64 link <code>`. On the host itself, the dashboard is at **http://127.0.0.1:23274**.
 
-**Link it to your account.** Sign in at [rcdashboard.dpdns.org](https://rcdashboard.dpdns.org/), choose **Add a computer** and run the `cdash-agent link` command it shows on the server: in Docker, inside the container; with a downloaded agent, using that file's name. Or type the pairing code under **Remote access** in the **⋯** menu of the server's own dashboard.
+**Your own address instead of the relay.** The Compose file in this repository runs the same image behind a Cloudflare Tunnel guarded by Cloudflare Access. For other setups, see [direct network access](#access-and-security).
+
+1. Copy `.env.example` to `.env`.
+2. In Cloudflare Zero Trust, create a tunnel with a public hostname that points at `http://tools:23274`, and an Access application for that hostname whose policy allows you. Put the tunnel token, team domain and audience tag in `.env`. **`CF_TEAM_DOMAIN` must be the full HTTPS issuer URL**, such as `https://example.cloudflareaccess.com`, with no trailing slash.
+3. Create the folder named by `PROJECTS_DIR`, put your projects in it, and start the stack:
+
+   ```sh
+   docker compose pull
+   docker compose up -d
+   ```
+
+Keep port 23274 unpublished so direct access goes through Cloudflare Access.
 
 </details>
 
@@ -206,7 +222,7 @@ Keep port 23274 unpublished so direct access goes through Cloudflare Access. The
 
 The apps reopen the last viewed computer when they start and show notifications from the server you are viewing.
 
-Use **Remove** on [My computers](https://rcdashboard.dpdns.org/) or **Unlink** on the computer itself to remove it from your account. **Sign out everywhere** on **My computers** ends all relay sign-ins. In Docker, keep the `home` volume to preserve the link across container replacements.
+Use **Remove** on [My computers](https://rcdashboard.dpdns.org/) or **Unlink** on the computer itself to remove it from your account. **Sign out everywhere** on **My computers** ends all relay sign-ins. In Docker, keep the home volume to preserve the link across container replacements.
 
 </details>
 
@@ -215,11 +231,13 @@ Use **Remove** on [My computers](https://rcdashboard.dpdns.org/) or **Unlink** o
 
 | Open RC Dashboard with | Sessions run on | First-run setup |
 |---|---|---|
-| Linux or macOS desktop app | Natively | The app starts its included agent in-process. |
+| Linux or macOS desktop app | Natively | The app starts its included agent in-process. If tmux or every coding tool is missing, it gives you a command to paste once. |
 | Windows desktop app | WSL 2 | The app gives you a setup command to paste once. |
 | Android app | F-Droid Termux | The app gives you a setup command to paste once. |
 
-**Windows.** The app connects to the agent in WSL 2 over localhost. Start the Linux distro, install tmux and your coding CLI there, then paste the setup command shown by the app. Choose the x64 or ARM64 build that matches the Windows machine; WSL uses the host architecture.
+**Windows.** The app connects to the agent in WSL 2 over localhost. Start the Linux distro and paste the setup command shown by the app there. It installs the agent, and the coding tools you tick above the command. Choose the x64 or ARM64 build that matches the Windows machine; WSL uses the host architecture.
+
+**What the setup command installs.** On Linux, macOS and WSL, tmux and git come from the system's package manager, which may ask for your password; on a Mac that is Homebrew, installed if missing. Node.js, Codex and OpenCode go to `~/.local` and need no password, like Claude Code with Anthropic's own installer. What you already have is left alone. A tool the agent would not find, such as one installed through nvm, gets a link in `~/.local/bin`. To add a tool later, choose **Install coding tools** (**Update the agent** on Windows and Android) in the **⋯** menu.
 
 **Android.** The app connects to an agent in F-Droid Termux; the Play Store Termux build cannot run the agent from its private app directory. Paste the setup command shown by RC Dashboard into Termux. It installs or updates the agent and adds a shell guard, so opening Termux starts it. It also points the agent at Termux's CA certificate bundle without overriding a custom `SSL_CERT_FILE`; paste the command again to apply this to an existing installation. To install coding tools as well, tick Claude Code, Codex or OpenCode above the command before you copy it. That also installs tmux, git and Node.js if they are missing, leaves tools you already have alone, and ends by listing how to sign in to each one. Codex and OpenCode are Termux packages. Claude Code comes from the community installer [claude-code-termux](https://github.com/gtbuchanan/claude-code-termux), which downloads it from Anthropic. If Termux cannot locate a package, its mirror is out of date: run `termux-change-repo` and pick another one. Keep the app visible beside Termux (split-screen) while you paste: the command downloads the agent from the app, and Android stops the app soon after it leaves the screen. If the paste says it could not reach the app, reopen the setup dialog, copy the new command, and paste it with the app still on screen. [Set up an Android phone](docs/android.md) has each step.
 **Android upgrades.** The app can upgrade in place from v0.12.1 or later, and from v0.9.0 or earlier. To upgrade from v0.9.1 through v0.12.0, uninstall the old app first. This removes its app data.
