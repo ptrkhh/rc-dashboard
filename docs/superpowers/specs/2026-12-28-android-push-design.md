@@ -1,6 +1,7 @@
 # Android notifications through Google's push service
 
-Status: proposed, 2026-12-28. The proof build comes first; the rest waits for the owner's approval of this page.
+Status: approved by the owner, 2026-12-28, with "Finished" left as it is. The proof's one-minute test passed on their
+phone the same day; the test with the phone asleep is still to come, and the pull request stays a draft until then.
 Replaces, for Android, the "no Firebase Cloud Messaging" non-goal of `2026-11-13-chat-push-reliability-design.md`.
 Its reason was that FCM needs a developer key and an account. Web Push through FCM needs neither.
 
@@ -39,8 +40,8 @@ own way: one connection for all apps, which also works while the phone sleeps.
   (for up to a day, as in browsers today).
 - **Fallback:** without Google Play services, or when registering fails, the background service runs as today.
 - **Update:** whoever has notifications on moves over the next time they open the app; the permanent notification goes.
-- **"Finished" is sent as urgent too.** Today it is not, so a sleeping phone would show it late. This needs the new
-  agent, and counts for browsers as well.
+- **"Finished" is not urgent,** as today (the owner's choice): a sleeping phone may show it late, sometimes only when
+  it is picked up. Questions and errors are urgent and arrive at once. The agent does not change.
 - **Privacy:** as with browsers. Google sees that an alert is sent and when, not what is in it.
 
 ## Not in it
@@ -50,5 +51,5 @@ notification, and changes to the desktop apps.
 
 ## Left to the builder
 
-How registrations are kept per computer, and the tests: the pure rules in the plugin's JVM tests, the urgency in the
-agent's. The proof's extra words ("push, 2 s" on alerts, "push failed: …" on the service) go before the merge.
+How registrations are kept per computer, and the tests of the pure rules, in the plugin's JVM tests and the app's Rust
+tests. The proof's extra words ("push, 2 s" on alerts, "push failed: …" on the service) go before the merge.
