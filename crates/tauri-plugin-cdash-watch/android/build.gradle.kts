@@ -28,6 +28,9 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
+    // Web Push for the app: the second one takes the messages from Google Play services, without a Firebase project.
+    implementation("org.unifiedpush.android:connector:3.3.6")
+    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
     testImplementation("junit:junit:4.13.2")
     implementation(project(":tauri-android"))
 }

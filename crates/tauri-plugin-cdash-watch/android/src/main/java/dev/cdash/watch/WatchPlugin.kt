@@ -133,13 +133,16 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
         ) {
             requestPermissionForAlias(NOTIFICATIONS, invoke, "permissionAnswered")
         } else {
-            askBattery(invoke)
+            granted(invoke)
         }
     }
 
+    /** A push needs nothing more; without Google Play services the background service does it, which does. */
+    private fun granted(invoke: Invoke) = if (Push.available(activity)) begin(invoke) else askBattery(invoke)
+
     @PermissionCallback
     private fun permissionAnswered(invoke: Invoke) {
-        if (getPermissionState(NOTIFICATIONS) == PermissionState.GRANTED) askBattery(invoke)
+        if (getPermissionState(NOTIFICATIONS) == PermissionState.GRANTED) granted(invoke)
         else invoke.reject("notifications are blocked for this app")
     }
 
@@ -171,7 +174,8 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             // A null name removes the key: this device's agent.
             prefs().edit().putString(PREF_BASE, args.base).putString(PREF_NAME, args.name).putString(PREF_HOME, args.home).apply()
-            ContextCompat.startForegroundService(
+            if (Push.available(activity)) Push.start(activity.applicationContext, args.base, args.name)
+            else ContextCompat.startForegroundService(
                 activity, Intent(activity, WatchService::class.java).putExtra(PREF_BASE, args.base).putExtra(PREF_NAME, args.name)
             )
             invoke.resolve()
@@ -183,7 +187,8 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
     /** Another server is being viewed: point a running watch at it, with no dialogs. */
     @Command
     fun retarget(invoke: Invoke) {
-        if (prefs().getString(PREF_BASE, null) == null) invoke.resolve() else begin(invoke)
+        // With a push the page does it, once it is signed in.
+        if (prefs().getString(PREF_BASE, null) == null || Push.available(activity)) invoke.resolve() else begin(invoke)
     }
 
     /**
@@ -198,6 +203,7 @@ class WatchPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun stop(invoke: Invoke) {
         prefs().edit().remove(PREF_BASE).apply()
+        Push.stop(activity)
         activity.stopService(Intent(activity, WatchService::class.java))
         invoke.resolve()
     }

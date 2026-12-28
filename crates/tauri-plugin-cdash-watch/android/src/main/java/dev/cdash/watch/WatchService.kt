@@ -1,8 +1,5 @@
 package dev.cdash.watch
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,7 +8,6 @@ import android.os.Build
 import android.os.IBinder
 import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -19,7 +15,7 @@ import java.net.URL
 const val NOTE_ID = 1
 /** The tag of "Open <name> to reconnect". */
 private const val RECONNECT = "reconnect"
-private const val CHANNEL_BACKGROUND = "background"
+const val CHANNEL_BACKGROUND = "background"
 
 /**
  * Holds `<base>/api/notify` open and posts each note. The base is this device's
@@ -39,7 +35,7 @@ class WatchService : Service() {
         channels()
         val own = NotificationCompat.Builder(this, CHANNEL_BACKGROUND)
             .setSmallIcon(applicationInfo.icon)
-            .setContentText("Watching for replies")
+            .setContentText("Watching for replies" + (Push.failed?.let { " (push failed: $it)" } ?: ""))
             .setOngoing(true)
             .build()
         try {
@@ -99,12 +95,12 @@ class WatchService : Service() {
                         delay = FIRST_DELAY_MS
                         live = true
                         c.inputStream.bufferedReader().useLines { lines ->
-                            lines.takeWhile { reader === me }.forEach { line -> dataOf(line)?.let(::post) }
+                            lines.takeWhile { reader === me }.forEach { line -> dataOf(line)?.let { postNote(it, name ?: THIS_DEVICE) } }
                         }
                     }
                     Outcome.ENDED -> if (live && name != null) {
                         live = false
-                        show(RECONNECT, CHANNEL_REPLIES, "Session ended", reconnectText(name)) { putExtra(EXTRA_RECONNECT, true) }
+                        showNote(RECONNECT, CHANNEL_REPLIES, "Session ended", reconnectText(name), name) { putExtra(EXTRA_RECONNECT, true) }
                     }
                     Outcome.RETRY -> {}
                 }
@@ -127,51 +123,5 @@ class WatchService : Service() {
         reader = null
         t.interrupt()
         runCatching { conn?.disconnect() }
-    }
-
-    private fun post(json: String) {
-        val o = runCatching { JSONObject(json) }.getOrNull() ?: return
-        val s = o.optString("s")
-        val p = o.optString("p", s)
-        val k = o.optString("k")
-        val text = textFor(k) ?: return
-        if (s.isEmpty()) return
-        show(s, channelFor(k), p, text) {
-            putExtra(EXTRA_CHAT, s)
-            putExtra(EXTRA_TITLE, p)
-        }
-    }
-
-    /** Posts a notification under `tag` (one per tag); a tap opens the app with `extras`. */
-    private fun show(tag: String, channel: String, title: String, text: String, extras: Intent.() -> Unit) {
-        val open = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            extras()
-        }
-        val note = NotificationCompat.Builder(this, channel)
-            .setSmallIcon(applicationInfo.icon)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setAutoCancel(true)
-        if (open != null) {
-            // One request code per tag: intents differing only in extras would otherwise share one PendingIntent.
-            note.setContentIntent(
-                PendingIntent.getActivity(
-                    this, tag.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            )
-        }
-        getSystemService(NotificationManager::class.java).notify(tag, NOTE_ID, note.build())
-    }
-
-    private fun channels() {
-        if (Build.VERSION.SDK_INT < 26) return
-        getSystemService(NotificationManager::class.java).createNotificationChannels(
-            listOf(
-                NotificationChannel(CHANNEL_BACKGROUND, "Background", NotificationManager.IMPORTANCE_MIN),
-                NotificationChannel(CHANNEL_REPLIES, "Replies", NotificationManager.IMPORTANCE_HIGH),
-                NotificationChannel(CHANNEL_DONE, "Finished turns", NotificationManager.IMPORTANCE_DEFAULT),
-            )
-        )
     }
 }
