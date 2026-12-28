@@ -1,5 +1,6 @@
 use super::ctx::{Ctx, Meta};
 use super::external::{claude_tail, external_sessions, Session};
+use super::fsio::read_lossy;
 use super::lookup::{conversation_file, custom_title, session_file_for, title_beside, transcript_for};
 use super::past::{past_sessions, Found, Want};
 use super::search::folder;
@@ -9,7 +10,7 @@ use crate::chat::turn::{of_transcript, Turn};
 use crate::host::disk::{disk_usage, DiskUsage};
 
 use crate::parse::git::parse_git_status;
-use crate::parse::history::HistoryGroup;
+use crate::parse::history::{group_history, HistoryGroup};
 use crate::parse::paths::project_dir_name;
 use crate::parse::search::Query;
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
@@ -106,12 +107,30 @@ pub(crate) fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The past Claude sessions of `history.jsonl`, newest first. `cwd` is the folder that has the conversation: a session
+/// can move to another folder, but its conversation stays where it began. The other folder may be a removed worktree.
+// shortcut: a session that moved before its first prompt stays unlisted, as no line names its first folder; look for the id in every folder if that shows.
+pub(crate) async fn claude_history(ctx: &Ctx) -> Vec<HistoryGroup> {
+    let hist = read_lossy(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
+    let mut groups = group_history(&hist);
+    for g in groups.iter_mut().filter(|g| g.folders.len() > 1) {
+        for folder in g.folders.iter().rev() {
+            if tokio::fs::try_exists(transcript_in(ctx, folder, &g.sid)).await.unwrap_or(false) {
+                g.cwd = Some(folder.clone());
+                break;
+            }
+        }
+    }
+    groups
+}
+
+fn transcript_in(ctx: &Ctx, folder: &str, sid: &str) -> PathBuf {
+    ctx.claude_dir.join("projects").join(project_dir_name(folder)).join(format!("{sid}.jsonl"))
+}
+
 /// The conversation file of a past Claude session.
 pub(crate) fn transcript_file(ctx: &Ctx, g: &HistoryGroup) -> PathBuf {
-    ctx.claude_dir
-        .join("projects")
-        .join(project_dir_name(g.cwd.as_deref().unwrap_or("")))
-        .join(format!("{}.jsonl", g.sid))
+    transcript_in(ctx, g.cwd.as_deref().unwrap_or(""), &g.sid)
 }
 
 /// A manual rename, else the animal name.

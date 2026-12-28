@@ -1,11 +1,9 @@
 use super::ctx::Ctx;
-use super::fsio::read_lossy;
 use super::projects::PastRef;
 use super::search::{claude_hit, other_hit};
-use super::sessions::{claude_name, collect_sessions, transcript_file, Resumable, RESUMABLE_MAX};
+use super::sessions::{claude_history, claude_name, collect_sessions, transcript_file, Resumable, RESUMABLE_MAX};
 use super::summaries::Candidate;
 use super::validate::model_alias;
-use crate::parse::history::group_history;
 use crate::parse::search::Query;
 use crate::parse::transcript::REPLIES_MIN;
 use serde::Serialize;
@@ -41,7 +39,6 @@ pub struct Found {
 pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
     let &Want { limit, query, dir, before, page } = want;
     let running_sids = ctx.running_sids.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|(_, sids)| sids).unwrap_or_default();
-    let hist = read_lossy(&ctx.claude_dir.join("history.jsonl")).await.unwrap_or_default();
     let pins = super::pins::read_pins(ctx).await.unwrap_or_else(|e| {
         ctx.host.log.push(format!("Could not read pinned conversations: {e}"));
         Default::default()
@@ -53,7 +50,7 @@ pub async fn past_sessions(ctx: &Arc<Ctx>, want: &Want<'_>) -> Found {
     let wanted = |sid: &str, folder: &Option<String>, ts: f64| {
         dir.is_none_or(|d| folder.as_deref().unwrap_or("") == d) && before.is_none_or(|b| ts < b && !pins.contains(sid))
     };
-    let mut groups = group_history(&hist);
+    let mut groups = claude_history(ctx).await;
     groups.retain(|g| wanted(&g.sid, &g.cwd, g.ts));
     // Every past session, on the page or not, is a fill-in candidate so that search can match its
     // summary. Paths only: the worker reads each transcript once, never this refresh.
@@ -262,6 +259,25 @@ mod tests {
             let (at, sids) = ctx.running_sids.lock().unwrap().clone().unwrap();
             assert_eq!((at == then, sids), (age == 0, HashSet::from([running.to_string()])), "a set {age} s old");
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_changed_its_folder_is_listed_where_its_conversation_is() {
+        let d = tempdir("past-moved");
+        let went = |sid: &str, dir: &str, ts: i64| format!("{{\"sessionId\":\"{sid}\",\"project\":\"{dir}\",\"timestamp\":{ts},\"display\":\"look in the attic\"}}\n");
+        // "stayed" was resumed in its new folder and has a conversation in both; "ghost" has none.
+        let hist = seed(&d, "moved", "/proj", 100, 3) + &went("moved", "/proj/tree", 200) + &went("moved", "/proj/tree/deep", 300)
+            + &seed(&d, "stayed", "/proj", 100, 3) + &seed(&d, "stayed", "/new", 250, 3)
+            + &went("ghost", "/proj", 100) + &went("ghost", "/new", 400);
+        std::fs::write(d.join("history.jsonl"), hist).unwrap();
+        let ctx = quiet(d, "");
+        let listed = |v: Vec<Resumable>| v.into_iter().map(|s| (s.sid, s.dir.unwrap(), s.ts)).collect::<Vec<_>>();
+        let moved = vec![("moved".to_string(), "/proj".to_string(), 300.0)];
+        assert_eq!(listed(page(&ctx, None, None).await.sessions), [moved.clone(), vec![("stayed".into(), "/new".into(), 250.0)]].concat());
+        assert_eq!(listed(page(&ctx, Some("/proj"), None).await.sessions), moved);
+        assert!(page(&ctx, Some("/proj/tree/deep"), None).await.sessions.is_empty());
+        let query = Query::parse("attic").unwrap();
+        assert_eq!(listed(collect_sessions(&ctx, 20, Some(&query)).await.resumable), moved);
     }
 
     #[tokio::test]

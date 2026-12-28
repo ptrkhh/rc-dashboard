@@ -23,6 +23,8 @@ pub fn usable_prompts(displays: &[String]) -> Vec<String> {
 pub struct HistoryGroup {
     pub sid: String,
     pub cwd: Option<String>,
+    /// Every folder it was used in, the last one last.
+    pub folders: Vec<String>,
     pub ts: f64,
     pub prompts: Vec<String>,
     /// Every non-blank message typed, oldest first, each followed by the text of its inline pastes.
@@ -76,6 +78,7 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
     struct Acc {
         sid: String,
         cwd: Option<String>,
+        folders: Vec<String>,
         ts: f64,
         displays: Vec<String>,
         typed: Vec<String>,
@@ -106,12 +109,16 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
 
         let acc = by_sid.entry(sid.clone()).or_insert_with(|| {
             order.push(sid.clone());
-            Acc { sid: sid.clone(), cwd: None, ts: 0.0, displays: Vec::new(), typed: Vec::new(), paste_hashes: Vec::new() }
+            Acc { sid: sid.clone(), cwd: None, folders: Vec::new(), ts: 0.0, displays: Vec::new(), typed: Vec::new(), paste_hashes: Vec::new() }
         });
         // Node: `g.cwd = e.project ?? g.cwd` — only replaces when present.
         // Note "" is a valid project/cwd value, distinct from absent.
-        if project.is_some() {
-            acc.cwd = project;
+        if let Some(folder) = project {
+            if acc.folders.last() != Some(&folder) {
+                acc.folders.retain(|f| *f != folder);
+                acc.folders.push(folder.clone());
+            }
+            acc.cwd = Some(folder);
         }
         acc.ts = f64::max(acc.ts, timestamp);
         if let Some(d) = display {
@@ -139,7 +146,7 @@ pub fn group_history(jsonl: &str) -> Vec<HistoryGroup> {
         .map(|a| {
             let usable = usable_prompts(&a.displays);
             let start = usable.len().saturating_sub(3);
-            HistoryGroup { sid: a.sid, cwd: a.cwd, ts: a.ts, prompts: usable[start..].to_vec(), typed: a.typed, paste_hashes: a.paste_hashes }
+            HistoryGroup { sid: a.sid, cwd: a.cwd, folders: a.folders, ts: a.ts, prompts: usable[start..].to_vec(), typed: a.typed, paste_hashes: a.paste_hashes }
         })
         .collect();
 
@@ -179,6 +186,13 @@ mod tests {
         assert_eq!(g[1].ts, 260.0);
         assert_eq!(g[1].cwd.as_deref(), Some("/x"));
         assert_eq!(g[1].prompts, s(&["p2", "p3", "p4"]));
+    }
+
+    #[test]
+    fn group_history_keeps_every_folder_of_a_session_the_last_one_last() {
+        let line = |dir: &str| format!("{{\"sessionId\":\"a\",\"project\":\"{dir}\",\"timestamp\":1}}\n");
+        let g = &group_history(&["/a", "/b", "/b", "/c", "/a"].map(line).concat())[0];
+        assert_eq!((g.folders.clone(), g.cwd.as_deref()), (s(&["/b", "/c", "/a"]), Some("/a")));
     }
 
     #[test]
