@@ -50,6 +50,6 @@ mod tests {
         let a = host.missing();
         let b = host.missing();
         assert_eq!(a, b);
-        assert!(a.iter().all(|m| super::super::probe::REQUIRED_BINARIES.contains(&m.as_str())));
+        assert!(a.iter().all(|m| super::super::probe::SETUP_BINARIES.contains(&m.as_str())));
     }
 }

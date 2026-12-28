@@ -1878,7 +1878,9 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
    These builds carry their own UI, so — unlike the PWA, which the agent itself
-   serves — they can say how to install an agent before one exists.
+   serves — they can say how to install an agent before one exists. On Linux and
+   macOS the agent is part of the app, and the same dialog only installs the
+   coding tools.
 
    Android curls the bundled binary out of this process over loopback, which
    Android does not isolate between apps. Windows cannot: under WSL2's default
@@ -1921,7 +1923,10 @@ const SHELL = { android: 'Termux', windows: 'WSL' };
 /// path: Termux ships no pkill unless procps is installed, and matching on a bare
 /// name would also take out an editor or `tail` that merely has cdash-agent.log
 /// open. The subshell keeps the loop variable out of the user's own shell.
-const setupScript = (fetch, port, kind, tools = []) => `${tools.length ? 'cdash_failed=\n' : ''}${fetch}${fetchFailureHint(kind)} &&
+///
+/// In WSL, ~/.local/bin is made before the agent starts: Ubuntu's and Debian's
+/// ~/.profile puts it first on the PATH, ahead of Windows' own, only if it exists.
+const setupScript = (fetch, port, kind, tools = []) => `${tools.length ? 'cdash_failed=\n' : ''}${kind === 'copy' ? 'mkdir -p "$HOME/.local/bin"\n' : ''}${fetch}${fetchFailureHint(kind)} &&
 chmod +x "$HOME/cdash-agent.new" &&
 mv -f "$HOME/cdash-agent.new" "$HOME/cdash-agent" &&
 ( for p in /proc/[0-9]*; do
@@ -1939,52 +1944,116 @@ fi
 CDASH
 ${kind === 'copy' ? '' : `# Patch existing guards too, so re-pasting repairs Termux certificate lookup.
 sed -i --follow-symlinks 's|^  nohup "$HOME/cdash-agent" |  SSL_CERT_FILE="\${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}" nohup "$HOME/cdash-agent" |' "$HOME/.bashrc" &&
-`}. "$HOME/.bashrc"${tools.length ? toolsScript(tools) : ''}`;
+`}. "$HOME/.bashrc"${tools.length ? toolsScript(kind, tools) : ''}`;
 
-/// Termux only: the coding tools ticked in the dialog, and what they need to run
-/// here. Codex and OpenCode are Termux packages. Claude Code is not open source,
-/// so Termux cannot carry it; this installer fetches it from Anthropic.
-const NEEDS = [
-  { cmd: 'tmux', check: 'tmux -V', install: 'pkg install -y tmux' },
-  { cmd: 'git', install: 'pkg install -y git' },
-  { cmd: 'node', install: 'pkg install -y nodejs' },
-];
-const TOOLS = [
-  { cmd: 'claude', signIn: 'claude auth login', install: 'curl -fsSL https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh | bash' },
-  { cmd: 'codex', signIn: 'codex login', install: 'pkg install -y codex' },
-  { cmd: 'opencode', signIn: 'opencode auth login', install: 'pkg install -y opencode' },
-];
-
-/// Whatever is already there is left alone: it may be running, or hand-made.
-/// Success is the tool starting, not the installer's exit status, which is 0
-/// when the curl in `curl | bash` fails. Termux packages do not say which version
-/// of a library they need, so on a phone with old packages an install succeeds and
-/// the program cannot link; only upgrading everything reliably fixes that. Runs
-/// last, and only once the agent is in place: minutes of package output would hide
-/// why the agent is missing. The subshell keeps its variables out of the user's
-/// own shell.
-const toolsScript = tools => `
-if [ -n "$cdash_failed" ]; then
-  echo "No coding tools were installed, because the agent was not. Tick them again when you copy the new command."
-else (
-  ready= failed=
-${[...NEEDS, ...TOOLS.filter(t => tools.includes(t.cmd))].map(({ cmd, check = `${cmd} --version`, install, signIn }) => `
-  command -v ${cmd} >/dev/null 2>&1 || ${install}
+/// The coding tools ticked in the dialog, and what they need to run. Codex and
+/// OpenCode are Termux packages. Claude Code is not open source, so Termux cannot
+/// carry it; this installer fetches it from Anthropic.
+/// Termux packages do not say which version of a library they need, so on a phone
+/// with old packages an install succeeds and the program cannot link; only
+/// upgrading everything reliably fixes that.
+const TERMUX = {
+  prepare: '',
+  needs: [
+    { cmd: 'tmux', check: 'tmux -V', install: 'pkg install -y tmux' },
+    { cmd: 'git', install: 'pkg install -y git' },
+    { cmd: 'node', install: 'pkg install -y nodejs' },
+  ],
+  coding: [
+    { cmd: 'claude', from: 'github.com/gtbuchanan/claude-code-termux', signIn: 'claude auth login', install: 'curl -fsSL https://raw.githubusercontent.com/gtbuchanan/claude-code-termux/main/install.sh | bash' },
+    { cmd: 'codex', from: 'github.com/termux/termux-packages', signIn: 'codex login', install: 'pkg install -y codex' },
+    { cmd: 'opencode', from: 'github.com/termux/termux-packages', signIn: 'opencode auth login', install: 'pkg install -y opencode' },
+  ],
+  repair: (cmd, check) => `
   case "$(${check} 2>&1)" in *"CANNOT LINK"*)
     echo "${cmd} needs newer Termux packages than this phone has. Upgrading all of them."
     pkg upgrade -y ;;
-  esac
-  if ${check} >/dev/null; then ${signIn ? `ready="$ready
+  esac`,
+  link: () => '',
+  hint: `If Termux was unable to locate a package, run termux-change-repo and pick another mirror first.
+If a program could not be linked, run pkg upgrade first.`,
+};
+
+/// Linux (WSL too) and macOS. tmux and git come from the system's package manager,
+/// everything else goes to ~/.local, which needs no password and is where the agent
+/// looks. Node is the official build: most distributions carry one older than the 22
+/// that Codex and OpenCode sessions need. WSL puts the Windows PATH behind its own,
+/// and a Windows `claude` or `npm` found there does not work in WSL.
+/// A tool found somewhere the agent may not look, such as nvm's folder, is linked.
+const npm = name => `npm install -g --prefix "$HOME/.local" ${name}`;
+const DESKTOP = {
+  prepare: `
+  mkdir -p "$HOME/.local/bin"
+  PATH="$HOME/.local/bin:/opt/homebrew/bin:$(printf %s "$PATH" | tr ":" "\\n" | grep -v "^/mnt/[a-z]/" | paste -sd: -)"
+  sudo=sudo; [ "$(id -u)" != 0 ] || sudo=
+  system_install() {
+    if [ "$(uname)" = Darwin ]; then
+      command -v brew >/dev/null || /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+      brew install "$1"
+    elif command -v apt-get >/dev/null; then $sudo apt-get update; $sudo apt-get install -y "$1"
+    elif command -v dnf >/dev/null; then $sudo dnf install -y "$1"
+    elif command -v pacman >/dev/null; then $sudo pacman -S --noconfirm "$1"
+    elif command -v zypper >/dev/null; then $sudo zypper --non-interactive install "$1"
+    else echo "Install $1 with your package manager."; fi
+  }
+  node_install() {
+    from=https://nodejs.org/dist/latest-v24.x to="$HOME/.local/share/cdash-node"
+    build="$(uname | tr A-Z a-z)-$(uname -m | sed "s/x86_64/x64/;s/aarch64/arm64/")"
+    file=$(curl -fsSL "$from/SHASUMS256.txt" | grep -o "node-v[0-9.]*-$build\\.tar\\.gz") &&
+    mkdir -p "$to" && curl -fsSL "$from/$file" | tar -xz --strip-components=1 -C "$to" &&
+    ln -sf "$to/bin/node" "$to/bin/npm" "$to/bin/npx" "$HOME/.local/bin/"
+  }
+`,
+  needs: [
+    { cmd: 'curl', install: 'system_install curl', retry: 'install curl' },
+    { cmd: 'tmux', check: 'tmux -V', install: 'system_install tmux', retry: 'install tmux' },
+    { cmd: 'git', install: 'system_install git', retry: 'install git' },
+    { cmd: 'node', check: 'node -e "process.exit(+(parseInt(process.versions.node) < 22))"', install: 'node_install', retry: 'install Node.js 22 or later, or update the one you have' },
+  ],
+  coding: [
+    { cmd: 'claude', from: 'claude.ai/install.sh', signIn: '$(command -v claude) auth login', install: 'curl -fsSL https://claude.ai/install.sh | bash' },
+    { cmd: 'codex', from: 'npmjs.com/package/@openai/codex', signIn: '$(command -v codex) login', install: npm('@openai/codex') },
+    { cmd: 'opencode', from: 'npmjs.com/package/@opencode/cli', signIn: '$(command -v opencode) auth login', install: npm('@opencode/cli') },
+  ],
+  repair: () => '',
+  link: cmd => `
+    at=$(command -v ${cmd})
+    case "$at" in "$HOME"/.local/bin/*|/usr/*|/bin/*|/opt/homebrew/*) ;; *) ln -sf "$at" "$HOME/.local/bin/${cmd}" ;; esac
+    `,
+  hint: 'Then paste the command again: it skips what is already there.',
+};
+
+/// Whatever is already there is left alone: it may be running, or hand-made.
+/// Success is the tool starting, not the installer's exit status, which is 0
+/// when the curl in `curl | bash` fails.
+const installSteps = ({ prepare, needs, coding, repair, link, hint }, tools) => `${prepare}
+  ready= failed=
+${[...needs, ...coding.filter(t => tools.includes(t.cmd))].map(({ cmd, check = `${cmd} --version`, install, retry = `try again with: ${install}`, signIn }) => `
+  command -v ${cmd} >/dev/null 2>&1 || ${install}${repair(cmd, check)}
+  if ${check} >/dev/null; then ${link(cmd)}${signIn ? `ready="$ready
   ${cmd}: sign in with: ${signIn}"` : ':'}; else failed="$failed
-  ${cmd}: try again with: ${install}"; fi`).join('\n')}
+  ${cmd}: ${retry.replace(/"/g, '\\"')}"; fi`).join('\n')}
 
   [ -z "$ready" ] || echo "
 Ready to use:$ready"
   [ -z "$failed" ] || echo "
 Not working (the error is above):$failed
-If Termux was unable to locate a package, run termux-change-repo and pick another mirror first.
-If a program could not be linked, run pkg upgrade first."
-) fi`;
+${hint}"
+`;
+
+/// The desktop steps run in bash whatever the terminal's shell is, on one single-quoted
+/// argument: they may not contain a single quote. stdin stays the terminal, for sudo
+/// and Homebrew to ask on.
+const desktopScript = tools => `bash -c '${installSteps(DESKTOP, tools)}'`;
+
+/// Runs last, and only once the agent is in place: minutes of package output would
+/// hide why the agent is missing. The subshell keeps its variables out of the user's
+/// own shell.
+const toolsScript = (kind, tools) => `
+if [ -n "$cdash_failed" ]; then
+  echo "No coding tools were installed, because the agent was not. Tick them again when you copy the new command."
+else ${kind === 'curl' ? `(${installSteps(TERMUX, tools)})` : desktopScript(tools)}
+fi`;
 
 /// `curl` out of the app's own loopback server, or `cp` from the Windows
 /// filesystem that WSL already mounts. The source is quoted — a Windows path
@@ -2013,11 +2082,14 @@ function showSetupScript() {
   if (!handoff) return;
   const { kind, source, port } = handoff;
   const tools = [...document.querySelectorAll('[name="setup-tool"]:checked')].map(box => box.value);
-  $('#setup-script').textContent = setupScript(fetchLine(kind, source), port, kind, tools);
+  $('#setup-tools').dataset.kind = kind;
+  for (const { cmd, from } of (kind === 'curl' ? TERMUX : DESKTOP).coding) $(`#setup-from-${cmd}`).textContent = from;
+  $('#setup-script').textContent = kind === 'none' ? desktopScript(tools) : setupScript(fetchLine(kind, source), port, kind, tools);
 }
 
-/// `mode` is 'down' (no agent answering) or 'update' (one answers, but not the
-/// one this app carries); `status` is the update dialog's first line. Unless
+/// `mode` is 'down' (no agent answering), 'update' (one answers, but not the
+/// one this app carries) or 'tools' (the app is the agent, and only the coding
+/// tools are to be installed); `status` is the first line of the last two. Unless
 /// the user `asked`, it never opens over a chat, which shows its own connection
 /// state; preparing it takes a while, so that is checked again at the end.
 async function showSetup(mode = 'down', status = '', asked = false) {
@@ -2025,15 +2097,15 @@ async function showSetup(mode = 'down', status = '', asked = false) {
   const blocked = () => dlg.open || (chatOpenName && !asked);
   if (blocked() || (mode === 'down' && setupDismissed)) return;
   dlg.dataset.mode = mode;
-  $('#setup-title').textContent = mode === 'update' ? 'Update the agent' : 'Can’t reach the agent';
+  $('#setup-title').textContent = { update: 'Update the agent', tools: 'Install coding tools' }[mode] ?? 'Can’t reach the agent';
   $('#setup-status').textContent = status;
-  $('#setup-retry').textContent = mode === 'update' ? 'Done' : 'Try again';
+  $('#setup-retry').textContent = mode === 'down' ? 'Try again' : 'Done';
   document.querySelectorAll('.shell-name').forEach(el => {
     el.textContent = SHELL[host] || 'your shell';
   });
   try {
-    handoff = await invoke('agent_handoff');
-    $('#setup-addr').textContent = `localhost:${handoff.port}`;
+    handoff = mode === 'tools' ? { kind: 'none' } : await invoke('agent_handoff');
+    if (handoff.port) $('#setup-addr').textContent = `localhost:${handoff.port}`;
     showSetupScript();
   } catch (e) {
     handoff = null;
@@ -2041,7 +2113,7 @@ async function showSetup(mode = 'down', status = '', asked = false) {
     // showing a command that fetches nothing.
     $('#setup-script').textContent = String(e?.message ?? e);
   }
-  $('#setup-tools').hidden = handoff?.kind !== 'curl'; // these are Termux packages
+  $('#setup-tools').hidden = !handoff;
   if (!blocked()) dlg.showModal();
 }
 
@@ -2071,7 +2143,7 @@ async function checkAgent() {
   if (agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
   agentChecked = true;
   try {
-    if (!SHELL[await hostPlatform()]) return; // the agent runs in process here
+    if (!SHELL[await hostPlatform()]) return await checkTools(); // the agent runs in process here
     const { bundled, running } = await agentBuilds();
     if (running !== bundled) {
       $('#more').classList.add('has-update');
@@ -2079,6 +2151,17 @@ async function checkAgent() {
       agentChecked = $('#setup').open;
     }
   } catch {}
+}
+
+/// The desktop apps on Linux and macOS: says so when nothing could be launched here.
+/// Once closed with ✕ it stays away: some people only open other computers in this app.
+async function checkTools() {
+  if (pageMode !== 'bundled' || store.get('cdash-tools-dismissed')) return;
+  const { missing } = await api('/api/hostinfo');
+  const has = cmd => !missing.includes(cmd);
+  if (has('tmux') && (has('claude') || (has('node') && (has('codex') || has('opencode'))))) return;
+  await showSetup('tools', 'Launching a session here needs tmux and at least one coding tool. Tick the ones you want, then paste the command into a terminal.');
+  agentChecked = $('#setup').open;
 }
 
 /// Wherever the page learns the builds, the ⋯ dot follows them: it shows only
@@ -2097,26 +2180,41 @@ $('#agent-update').onclick = async () => {
   } catch {}
   showSetup('update', status, true);
 };
-if (pageMode === 'bundled') hostPlatform().then(p => { if (SHELL[p]) $('#agent-update').hidden = false; });
+if (pageMode === 'bundled') hostPlatform().then(p => {
+  const row = $('#agent-update');
+  row.hidden = false;
+  if (SHELL[p]) return;
+  row.title = row.parentElement.lastChild.data = 'Install coding tools';
+  row.setAttribute('aria-label', row.title);
+  row.onclick = () => showSetup('tools', 'Tick the coding tools you want on this computer, then paste the command into a terminal.', true);
+});
 
 function markConnected() {
   setupDismissed = false;
-  // The update dialog is not about a lost connection, so reconnecting (which the
-  // paste itself causes) must not close it under the user.
+  // The other dialogs are not about a lost connection, so reconnecting (which the
+  // paste itself causes) must not close them under the user.
   const dlg = $('#setup');
-  if (dlg.open && dlg.dataset.mode !== 'update') dlg.close();
+  if (dlg.open && dlg.dataset.mode === 'down') dlg.close();
 }
 
 $('#setup-close').innerHTML = ICONS.x;
-$('#setup-close').onclick = () => { setupDismissed = true; $('#setup').close(); };
+$('#setup-close').onclick = () => {
+  setupDismissed = true;
+  if ($('#setup').dataset.mode === 'tools') store.set('cdash-tools-dismissed', '1');
+  $('#setup').close();
+};
 $('#setup-tools').onchange = showSetupScript;
-$('#setup-retry').onclick = () => { $('#setup').close(); poll(); };
+$('#setup-retry').onclick = () => {
+  if ($('#setup').dataset.mode === 'tools') agentChecked = false; // look again: it comes back while something is missing
+  $('#setup').close();
+  poll();
+};
 $('#setup').addEventListener('close', syncUpdateDot);
 $('#setup-copy').onclick = async () => {
   const text = $('#setup-script').textContent;
   try {
     await navigator.clipboard.writeText(text);
-    toast(`Copied \u2014 paste it into ${SHELL[host] || 'your shell'}`);
+    toast(`Copied \u2014 paste it into ${SHELL[host] || 'a terminal'}`);
   } catch {
     // Android WebView can refuse the async clipboard; selecting the block at
     // least makes a long-press copy one gesture.

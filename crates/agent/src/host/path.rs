@@ -6,10 +6,13 @@ const KNOWN_LOCATIONS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 
 /// Compose the child PATH: probed value first (so a user's own ordering wins),
 /// then the known-location backstop, then whatever we inherited. Deduped,
-/// first occurrence kept, empty segments dropped.
-pub fn compose_path(probed: Option<&str>, inherited: &str) -> String {
+/// first occurrence kept, empty segments dropped. `~/.local/bin` is where the
+/// setup command installs; it is listed before it exists, so what lands there
+/// is found without a restart.
+pub fn compose_path(probed: Option<&str>, home: &str, inherited: &str) -> String {
+    let local = format!("{home}/.local/bin");
     let mut out: Vec<&str> = Vec::new();
-    let sources = [probed.unwrap_or(""), &KNOWN_LOCATIONS.join(":"), inherited];
+    let sources = [probed.unwrap_or(""), &local, &KNOWN_LOCATIONS.join(":"), inherited];
     for src in sources {
         for seg in src.split(':') {
             if !seg.is_empty() && !out.contains(&seg) {
@@ -56,7 +59,7 @@ pub async fn probe_path(log: &LogBuffer) -> String {
         Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()),
     };
 
-    compose_path(probed.as_deref(), &inherited)
+    compose_path(probed.as_deref(), &std::env::var("HOME").unwrap_or_default(), &inherited)
 }
 
 #[cfg(test)]
@@ -65,7 +68,7 @@ mod tests {
 
     #[test]
     fn probed_path_comes_first_then_known_locations_then_inherited() {
-        let out = compose_path(Some("/home/u/.local/bin:/usr/bin"), "/usr/bin:/bin");
+        let out = compose_path(Some("/home/u/.local/bin:/usr/bin"), "/home/u", "/usr/bin:/bin");
         assert_eq!(
             out,
             "/home/u/.local/bin:/usr/bin:/opt/homebrew/bin:/usr/local/bin:/bin"
@@ -76,20 +79,20 @@ mod tests {
     fn a_failed_probe_still_gets_the_known_location_backstop() {
         // This is the whole point of the backstop: on a macOS GUI launch the
         // inherited PATH is exactly the minimal one the probe existed to fix.
-        let out = compose_path(None, "/usr/bin:/bin");
-        assert_eq!(out, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+        let out = compose_path(None, "/home/u", "/usr/bin:/bin");
+        assert_eq!(out, "/home/u/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
     }
 
     #[test]
     fn duplicates_are_removed_keeping_first_occurrence() {
-        let out = compose_path(Some("/usr/bin"), "/usr/bin:/bin:/usr/bin");
-        assert_eq!(out, "/usr/bin:/opt/homebrew/bin:/usr/local/bin:/bin");
+        let out = compose_path(Some("/usr/bin"), "/home/u", "/usr/bin:/bin:/usr/bin");
+        assert_eq!(out, "/usr/bin:/home/u/.local/bin:/opt/homebrew/bin:/usr/local/bin:/bin");
     }
 
     #[test]
     fn empty_segments_are_dropped() {
-        let out = compose_path(Some(""), "/bin::/usr/bin");
-        assert_eq!(out, "/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin");
+        let out = compose_path(Some(""), "/home/u", "/bin::/usr/bin");
+        assert_eq!(out, "/home/u/.local/bin:/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin");
     }
 
     #[tokio::test]
