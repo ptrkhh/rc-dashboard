@@ -63,7 +63,10 @@ impl GitCache {
             let out = runner
                 .run_with_timeout(
                     "git",
-                    &["-C", &dir_owned, "status", "--porcelain=v1", "-b"],
+                    // Without the flag git locks the index to store what it saw,
+                    // and one killed at the ceiling leaves `index.lock` behind,
+                    // which blocks the user's own commits.
+                    &["--no-optional-locks", "-C", &dir_owned, "status", "--porcelain=v1", "-b"],
                     // The explicit key: `git <dir>`, so two failing repositories
                     // produce two log lines rather than collapsing into one.
                     &format!("git {dir_owned}"),
@@ -136,13 +139,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_real_repository_is_populated_by_the_background_refresh() {
+    async fn a_real_repository_is_populated_by_the_background_refresh_and_its_index_left_alone() {
         let dir = std::env::temp_dir().join(format!("cdash-git-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let r = runner();
         let d = dir.to_str().unwrap();
         r.run("git", &["-C", d, "init", "-q"], "git-init").await;
+        std::fs::write(dir.join("f"), "x").unwrap();
+        r.run("git", &["-C", d, "add", "f"], "git-add").await;
+        // Same content, other time: a plain `git status` locks the index to note that.
+        let f = std::fs::File::options().write(true).open(dir.join("f")).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000)).unwrap();
+        let index = std::fs::read(dir.join(".git/index")).unwrap();
 
         let cache = Arc::new(GitCache::new());
         assert_eq!(cache.status_for(r.clone(), d, 1_000_000), None);
@@ -157,5 +166,6 @@ mod tests {
         }
         let out = got.expect("the background refresh must eventually populate the entry");
         assert!(out.starts_with("## "), "porcelain -b output starts with the branch header");
+        assert!(std::fs::read(dir.join(".git/index")).unwrap() == index, "a poll never writes the index, so it takes no lock");
     }
 }
