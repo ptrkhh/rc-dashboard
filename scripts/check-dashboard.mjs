@@ -144,6 +144,7 @@ async function answer(route, page) {
   if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
   if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: ['/proj/mobile-app'] });
   if (url.pathname === '/api/browse') return json({ path: url.searchParams.get('path') || '/proj', entries: NAMES.map(name => ({ name, path: `/proj/${name}` })), truncated: false });
+  if (url.pathname === '/api/chat/diff') return json(await page.diff || DIFF);
   if (url.pathname === '/api/logs') return json({ lines: ['the first line', 'the second line'] });
   if (url.pathname.startsWith('/api/')) return json({ error: 'not made up here' }, 404);
   const path = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -1188,6 +1189,64 @@ async function tools() {
   await page.locator('#servers').evaluate(d => d.show()); // as when a server's tab failed to open
   for (const s of ['#home', '#tabs', '#new-fab']) assert.equal(await page.locator(s).isVisible(), false, `${s} under the servers`);
   assert.deepEqual(page.errors, []);
+}
+
+/* ---------- Dialogs ---------- */
+const DIFF = { repo: true, folder: '/proj/storefront', files: [
+  { path: 'src/checkout/a-component-with-a-rather-long-name/useCheckoutForm.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1,2 +1,2 @@\n-  postcode: required,\n+  postcode: fullPostcode,\n   city: required,\n' },
+  { path: 'card.png', status: 'modified', additions: null, deletions: null },
+] };
+const fromMore = id => async page => { await page.locator('#more').click(); await page.locator(id).click(); };
+const fromChat = name => async page => { await inChat(page, CHECKOUT); await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: name }).click(); };
+const openChanges = async page => { await inChat(page, CHECKOUT); if (await page.locator('#chat-changes').isVisible()) await page.locator('#chat-changes').click(); else { await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: 'Changes' }).click(); } };
+const boxOf = (page, id) => page.locator(`${id} .dialog-body`).evaluate(e => { const { left, top, width, height, bottom } = e.getBoundingClientRect(); return { left, top, width, height, bottom }; });
+/* At the bottom of a phone, in the middle of a window, and with room for a finger. */
+async function dialogs(width, height) {
+  await Promise.all([
+    ['#picker', async page => { await page.locator('#new-fab').click(); await page.locator('#browse').click(); await page.locator('.pk-row').first().waitFor(); }],
+    ['#logs-dialog', fromMore('#logs-open')],
+    ['#remote', fromMore('#remote-toggle')],
+    ['#rename', fromChat('Rename')],
+    ['#chat-settings', async page => { await inChat(page, CHECKOUT); await page.locator('.chat-sub').click(); await page.locator('#chat-set-form').waitFor(); }],
+    ['#chat-sheet', async page => { await openChanges(page); await page.locator('.chat-diff-file').first().waitFor(); }],
+  ].map(async ([id, show]) => {
+    const page = await open(width, { height });
+    await show(page);
+    await page.locator(id).waitFor(); await still2(page);
+    const box = await boxOf(page, id);
+    if (width < 720) assert.deepEqual([box.left, box.width, Math.round(box.bottom)], [0, width, height], `${id} is a sheet`);
+    else assert.ok(Math.abs(box.left * 2 + box.width - width) < 2 && Math.abs(box.top + box.bottom - height) < 2, `${id} is in the middle: ${JSON.stringify(box)}`);
+    assert.ok(box.top >= 15, `${id} leaves some of the page in sight: ${box.top}`);
+    assert.deepEqual(await page.locator(id).evaluate(d => {
+      const { left, right } = d.getBoundingClientRect(), out = [];
+      for (const e of d.querySelectorAll('button, summary, textarea, input, label:has(> [type=checkbox])')) {
+        const r = e.getBoundingClientRect(), what = `${e.id || e.className || e.tagName} ${Math.round(r.width)} × ${Math.round(r.height)}`;
+        if (!e.checkVisibility() || e.type === 'checkbox') continue;
+        if (r.width < 44 || r.height < 44) out.push(`small: ${what}`);
+        if (r.left < left || r.right > right) out.push(`sticks out: ${what}`);
+      }
+      return out;
+    }), [], id);
+    assert.deepEqual(page.errors, []);
+  }));
+}
+/* Nothing moves under the finger while the changes load, unfold and fold. */
+async function oneHeight(width) {
+  const page = await open(width);
+  let arrive; page.diff = new Promise(r => { arrive = r; });
+  await openChanges(page);
+  await page.locator('#chat-sheet').waitFor(); await still2(page);
+  const before = await boxOf(page, '#chat-sheet'), first = page.locator('.chat-diff-file').first(), lines = first.locator('.chat-diff');
+  arrive(DIFF);
+  await first.waitFor();
+  assert.deepEqual(await boxOf(page, '#chat-sheet'), before, 'loaded');
+  const folded = await first.evaluate(e => e.offsetHeight);
+  await first.locator('summary').click();
+  await lines.waitFor(); await still2(page);
+  assert.ok(await first.evaluate(e => e.offsetHeight) > folded + 40, 'its lines are in sight');
+  assert.deepEqual(await boxOf(page, '#chat-sheet'), before, 'unfolded');
+  await first.locator('summary').click(); await still2(page);
+  await until(() => first.evaluate(e => e.offsetHeight), folded, 'folded again');
 }
 
 /* ---------- Search ---------- */
@@ -3097,6 +3156,8 @@ const checks = [
   ['Forward leaves the step of what was closed', forward],
   ...[390, 1280].map(width => [`Back closes only what is on top at ${width} px`, () => onTop(width)]),
   ['logs, servers', tools],
+  ...[[320, 640], [390, 844], [844, 390], [1280, 900]].map(([w, h]) => [`every dialog at ${w} × ${h} px`, () => dialogs(w, h)]),
+  ...[390, 1280].map(width => [`Changes keeps one height at ${width} px`, () => oneHeight(width)]),
   ['the panel follows a finger on the title line', pulls],
   ...[[320, 480], [390, 844], [720, 900], [844, 390], [1280, 900]].map(([w, h]) => [`the panel opens by its name and closes at ${w} × ${h} px`, () => panelOpens(w, h)]),
   ['the panel with the keyboard, the ⋯ menu and beside a chat', panelKeys],

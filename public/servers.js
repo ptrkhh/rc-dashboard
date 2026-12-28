@@ -115,7 +115,7 @@
       const here = dev?.address?.split('.')[0]; // the account lists a computer by the first part of its address
       for (const c of st.computers) {
         said.push(row(here && c.address === here ? `${c.name} (this device)` : c.name,
-          [button('Open', 'btn-primary', msg, () => opening(c)), iconButton('x', 'danger', 'Remove', c.name, msg, async () => remove(c))],
+          [button('Open', '', msg, () => opening(c)), iconButton('x', 'danger', 'Remove', c.name, msg, async () => remove(c))],
           iconButton('pencil', 'ghost', 'Rename', c.name, msg, async () => rename(c))));
       }
       said.push(group(button('Add a computer', '', msg, add)), lede(`Signed in as ${st.email}`),
