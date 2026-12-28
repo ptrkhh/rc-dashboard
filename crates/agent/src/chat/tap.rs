@@ -160,11 +160,13 @@ impl Tap {
         self.tasks.retain(|t| t["id"] != id);
     }
 
-    /// `<task-notification>` text, wherever it was recorded: a finished task ends.
+    /// `<task-notification>` text, wherever it was recorded: a finished task ends. An agent whose own
+    /// background work still runs is `completed` too, but may go on, and then notifies again.
     fn notified(&mut self, text: &str) {
         for chunk in text.split("<task-notification>").skip(1) {
             let done = between(chunk, "<status>", "</status>").is_some_and(|s| ["completed", "failed", "killed", "stopped"].contains(&s.trim()));
-            if let (true, Some(id)) = (done, between(chunk, "<task-id>", "</task-id>")) {
+            let waits = between(chunk, "<summary>", "</summary>").is_some_and(|s| s.trim().ends_with("is waiting on its own background work"));
+            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>")) {
                 self.end_task(id.trim());
             }
         }
@@ -237,7 +239,7 @@ impl Tap {
                     })
                     .collect();
                 out.push(self.todo_event());
-            } else if ["Bash", "Agent", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
+            } else if ["Bash", "Agent", "SendMessage", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
                 if self.calls.len() >= MAX_CALLS {
                     self.calls.clear(); // results that never came
                 }
@@ -260,6 +262,13 @@ impl Tap {
             "Agent" if res["isAsync"] == true => {
                 if let Some(id) = id_of(&res["agentId"]) {
                     self.start_task(id, "agent", input["description"].as_str().unwrap_or(""), r.timestamp.as_ref());
+                }
+            }
+            // A message to an agent that had ended or failed runs it again.
+            "SendMessage" => {
+                if let Some(id) = id_of(&res["resumedAgentId"]) {
+                    let title = input["summary"].as_str().or(input["message"].as_str()).unwrap_or("");
+                    self.start_task(id, "agent", title, r.timestamp.as_ref());
                 }
             }
             "TaskCreate" if ok => {
@@ -942,6 +951,31 @@ mod tests {
         let mut first = Tap::default();
         for l in FACTS.lines().take(4) { first.feed(l); }
         assert_eq!(first.tasks()[0], json!({"id":"bo29v19cm","kind":"shell","title":"Sleep a minute","started":"2026-11-13T10:00:05.000Z"}));
+    }
+    #[test]
+    fn a_resumed_agent_runs_again_and_one_that_waits_on_its_own_work_still_runs() {
+        let mut tap = Tap::default();
+        let ended = |status: &str, summary: &str, result: &str| json!({"type":"queue-operation","operation":"enqueue","content":format!(
+            "<task-notification>\n<task-id>ac01226bd47b85051</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n<result>{result}</result>\n</task-notification>")}).to_string();
+        let send = |tap: &mut Tap, input: Value, res: Value| {
+            tap.feed(&json!({"type":"assistant","uuid":"s1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"SendMessage","input":input}]}}).to_string());
+            tap.feed(&json!({"type":"user","uuid":"s2","timestamp":"2026-12-28T01:55:28.505Z","toolUseResult":res,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}).to_string());
+        };
+        let resumed = json!({"success":true,"message":"Resuming agent ac01226","resumedAgentId":"ac01226bd47b85051"});
+        let row = |title: &str| vec![json!({"id":"ac01226bd47b85051","kind":"agent","title":title,"started":"2026-12-28T01:55:28.505Z"})];
+
+        send(&mut tap, json!({"to":"other","message":"hi"}), json!({"success":true,"message":"Message queued for delivery"}));
+        assert!(tap.tasks().is_empty(), "a message that resumes nobody starts nothing");
+        send(&mut tap, json!({"to":"ac01226bd47b85051","summary":"Resume the clip","message":"Go on."}), resumed.clone());
+        assert_eq!(tap.tasks(), row("Resume the clip"));
+        tap.feed(&ended("completed", "Agent \"Clip\" is waiting on its own background work", "Interim."));
+        assert_eq!(tap.tasks(), row("Resume the clip"), "its shell still runs, and it notifies again");
+        tap.feed(&ended("completed", "Agent \"Clip\" finished", "It is waiting on its own background work"));
+        assert!(tap.tasks().is_empty(), "only the summary says that it waits, not what the agent wrote");
+        send(&mut tap, json!({"to":"ac01226bd47b85051","message":"Go on."}), resumed);
+        assert_eq!(tap.tasks(), row("Go on."), "a message without a summary");
+        tap.feed(&ended("failed", "Agent \"Clip\" failed", ""));
+        assert!(tap.tasks().is_empty());
     }
     #[test]
     fn what_a_session_keeps_is_bounded_and_odd_records_change_nothing() {
