@@ -319,6 +319,11 @@ Enter submitted it.
     the tap continues the branch from the record written before the
     boundary. A rewind row's detail line can also read `Code changes
     unknown`; the selector parser reads such rows as before.
+  - **Footer on 2.1.354** (2026-12-29). The selector ends with `↑/↓ to navigate
+    · enter to continue · esc to cancel` and the confirm screen with `enter to
+    confirm · esc to go back`, all lowercase. It shows as many rows as the pane
+    has room for. The headings, `↑ N more` markers, option labels and the digit
+    that confirms alone are as before.
   - **Dim text in the empty box.** A fresh session shows a placeholder and,
     after a turn, often a suggestion, both SGR 2 (`capture-pane -e`:
     `❯`, a no-break space, `ESC[2madd "two" to a.txtESC[0m`). Esc Esc still opens the
