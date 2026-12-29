@@ -51,7 +51,8 @@ fn selector(screen: &str) -> Option<(usize, String)> {
     let lines: Vec<&str> = screen.lines().collect();
     let head = lines.iter().rposition(|l| l.contains(SELECTOR_HEAD))?;
     lines[..head].iter().any(|l| l.trim() == "Rewind").then_some(())?;
-    let rows = &lines[head + 1..head + 1 + lines[head + 1..].iter().position(|l| l.contains("Enter to continue"))?];
+    // 2.1.325 writes `Enter to continue`, 2.1.354 `enter to continue`.
+    let rows = &lines[head + 1..head + 1 + lines[head + 1..].iter().position(|l| l.to_lowercase().contains("enter to continue"))?];
     let (mut above, mut shown) = (0, 0);
     for l in rows.iter().map(|l| l.trim()) {
         if let Some(entry) = l.strip_prefix('❯') {
@@ -496,7 +497,7 @@ mod tests {
                     if s.top + ROWS < rows {
                         out += &format!("     ↓ {} more\n", rows - s.top - ROWS);
                     }
-                    out += "   Enter to continue · Esc to cancel\n";
+                    out += "   ↑/↓ to navigate · enter to continue · esc to cancel\n";
                 }
                 View::Confirm => {
                     let quote = self.quote.clone().unwrap_or_else(|| self.entries[s.cursor].clone());
