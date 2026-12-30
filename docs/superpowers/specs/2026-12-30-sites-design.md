@@ -73,6 +73,8 @@ in the apps.
 | The site's page navigates the whole window away | Blocked by the frame's `sandbox` |
 | Another address of the same domain frames a site | Blocked by `frame-ancestors` |
 | Sign-in cookie set inside the frame | Kept: all addresses under the relay's domain are one site to a browser |
+| A site changes its own address while open, then Back | Back steps through the site's own pages first, then closes the view. The page is never reloaded (Chromium 159, WebKit 27.2) |
+| × after the same | `navigation.traverseTo(<entry before the view>)` closes it in one step. The site keeps its state and its place, also when opened again (Chromium, WebKit). Firefox: the test tool could not drive it |
 | JupyterLab at 390 px wide | Works, but its file panel covers most of the screen until it is closed |
 
 Also read from the kernel's tables in the development container, without any
@@ -119,6 +121,10 @@ dash, so the two forms cannot be confused.
   as today.
 - **Sites get at most 128 of a computer's 256 streams**, so the dashboard keeps
   room. Over that, the existing "Too many connections" page.
+- **The relay's own pages, when answering for a site's address,** carry
+  `Content-Security-Policy: frame-ancestors https://<label>.<relay-domain>`
+  instead of `X-Frame-Options: DENY`. Otherwise "isn't connected" and "Too many
+  connections" could not be read inside the dashboard.
 - The log line stays as it is: label, method, status, size. No port.
 
 ### Agent: telling a site's request from the dashboard's
@@ -140,11 +146,17 @@ with a URL to load.
 - Through the relay: `https://<label>-<port>.<relay-domain>/.cdash/enter?code=…`.
   The code works once, for that port, for 60 seconds, and is kept in memory.
 - `/.cdash/enter` swaps the code for the cookie `__Host-cdash_site`
-  (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`), then redirects to `/`. It
-  sends `Referrer-Policy: no-referrer`. The cookie opens that port only.
+  (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`), then redirects to `/`, or
+  answers 204 when the request is not a page load. It sends
+  `Referrer-Policy: no-referrer`. The cookie opens that port only. The code is
+  the proof here, so the rules under "Who may ask" do not apply to this path.
 - A site session belongs to the account session that opened it, and is valid
   only while that one is. Signing out, "sign out everywhere" and removing the
   computer end it.
+- **Ending it also cuts what is still open.** Checking the cookie per request is
+  not enough: a Jupyter tab opened with ↗ would keep running code after signing
+  out. Every site WebSocket and streamed answer checks its session again every
+  10 seconds and closes when it has ended.
 - Opening starts from the dashboard's own page, by a POST that passes the
   existing `Origin` check. A link on some other website therefore cannot open a
   port that was not already opened.
@@ -153,8 +165,12 @@ with a URL to load.
 
 **Ports that are refused**, in the list and when typed: the agent's own
 dashboard and hook ports, every port in `cdash-browsers.json`, and any port that
-answers as a browser's debugging port (`browser_ws_url` succeeds). A debugging
-port hands over every login in that browser.
+answers as a browser's debugging port. A debugging port hands over every login
+in that browser. The first two are checked on every request. The debugging-port
+check runs on opening and again on every page load, within the 300 ms of
+`PROBE_DEADLINE`, because a browser may start on a port that was opened earlier.
+It asks the same address the request will go to: today's `browser_ws_url` asks
+`127.0.0.1` only, and must learn `[::1]`.
 
 ### Agent: passing requests on
 
@@ -165,7 +181,9 @@ For a request with a valid site cookie:
    `Sec-Fetch-Site` is present it must be `same-origin` or `none`. Separately,
    anything but GET and HEAD, and any WebSocket upgrade that carries an
    `Origin`, must have the site's own `Origin`, the rule `origin_check` already
-   applies to the dashboard. `SameSite` alone does not keep out a page on
+   applies to the dashboard. Except for upgrades, `Sec-Fetch-Site: same-origin`
+   counts as well: a site that sends `Referrer-Policy: no-referrer` posts its
+   own forms with `Origin: null`. `SameSite` alone does not keep out a page on
    another computer's address.
 2. **Where to.** `127.0.0.1:<port>`, and `[::1]:<port>` if that is refused.
    Never another host, whatever the request says.
@@ -176,8 +194,9 @@ For a request with a valid site cookie:
 4. **Answer headers.**
    - `X-Frame-Options` is removed, `frame-ancestors` is taken out of every
      `Content-Security-Policy`, and one policy is added:
-     `frame-ancestors https://<label>.<relay-domain>`. Only this computer's
-     dashboard can frame the site. The rest of the site's own policy stays.
+     `frame-ancestors 'self' https://<label>.<relay-domain>`. Only this
+     computer's dashboard can frame the site, and the site its own pages. The
+     rest of the site's own policy stays.
    - A `Location` on `localhost`, `127.0.0.1` or `[::1]` at this port loses its
      host.
    - `Set-Cookie` loses its `Domain`, and `Clear-Site-Data` is removed: either
@@ -214,9 +233,8 @@ the button is tapped, not on the dashboard's regular polling.
 
 - **A Sites button in the chat's bar**, between Browser and Terminal. Under
   720 px it moves into the ⋯ menu, as Changes does.
-- It is shown when the page was opened through the relay, or on `localhost`, a
-  loopback address, or the Linux and macOS apps' own local page. Hidden
-  elsewhere.
+- It is shown when the page was opened through the relay, on `localhost` or a
+  loopback address, or as the apps' own local page. Hidden elsewhere.
 - Tapping opens the dashboard's usual menu: one row per site with its name and
   port, then **Other port…**, which asks for a number. With no sites, a line
   says "No sites running in this project" above it.
@@ -244,9 +262,24 @@ the button is tapped, not on the dashboard's regular polling.
     sign-in.
   - ↗ opens the site in its own tab, with a fresh code. In the apps it goes to
     the system browser, which has none of the app's cookies.
-  - × and the back button hide the view. **The page stays loaded** until the
-    dashboard itself is left, one per site opened, so closing loses nothing
-    and opening it again continues where it was.
+  - **× hides the view at once.** A site's own page changes land in the
+    window's history, so × cannot be `history.back()` as it is for Browser. It
+    goes to the entry before the view with `navigation.traverseTo`. Where a
+    browser lacks that, × falls back to `history.back()`. Every other place that
+    steps back out of what lies on top (`home/home.js`) must leave the same way.
+  - **Back steps through the site's own pages first,** then hides the view, as
+    in any browser.
+  - **The page stays loaded** until the dashboard itself is left, one per site
+    opened, so closing loses nothing and opening it again continues where it
+    was.
+- **When the sign-in ends while a site is loaded,** which every restart of the
+  agent causes, the dashboard must not reload by itself as `sessionLost` does
+  today: that would throw away unsaved edits. It says "You're signed out.
+  Reloading loses unsaved work in <site>." with **Sign in again**. In a browser
+  that opens the dashboard in a new tab, which signs in for both. Once this
+  page's requests succeed again, it gets a new code for each loaded site and
+  fetches `/.cdash/enter` in the background, so the site carries on without a
+  reload. In the apps, **Sign in again** reloads, after that warning.
 - The frame has
   `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"`
   and may use the clipboard and full screen. It has no permission to move the
@@ -256,6 +289,16 @@ the button is tapped, not on the dashboard's regular polling.
 `http://localhost:<port>/` and the browser loads the site directly. The agent is
 not in between, so a site whose `framed` is false, Jupyter among them, opens in
 its own tab instead.
+
+**In the apps:**
+
+- *The app's own local page never frames a site.* That page may call every app
+  function, so a site opens in the system browser instead, which is on the same
+  machine and needs no sign-in.
+- *A computer opened through the account* frames sites like the web does. Its
+  page may call a few harmless functions only. If a check under
+  [Order of work](#order-of-work) fails on a platform, sites open in the system
+  browser there too.
 
 ### Known limits
 
@@ -275,11 +318,16 @@ its own tab instead.
 
 ## Order of work
 
-1. **Relay:** the address form and the 128-stream share. Deployed first. An
-   agent of today that receives such a request treats it as its dashboard
-   without a session and sends the visitor to sign in, so nothing opens.
-2. **Agent and dashboard,** in one release. Against an old relay, the frame
-   shows the relay's "isn't connected" page.
+1. **Check the apps first,** with a throwaway page: on Android and a desktop
+   app, is the frame's navigation caught by `on_navigation`
+   (`tauri-app/src/servers.rs`), and can the framed page call an app function?
+   The answer decides between framing and the system browser per platform.
+2. **Relay:** the address form, the 128-stream share and its framable pages.
+   Deployed before the next step is released. An agent of today that receives
+   such a request treats it as its dashboard without a session and sends the
+   visitor to sign in, so nothing opens. A new agent behind an old relay cannot
+   open sites: the frame shows the browser's own "refused to connect".
+3. **Agent and dashboard,** in one release.
 
 ## Testing
 
@@ -291,18 +339,20 @@ its own tab instead.
   another port, an ended account session; each refused port; a foreign or
   missing `Origin` on POST and on an upgrade; `Sec-Fetch-Site: same-site`
   without a navigation; a server on `::1` only; every header rule above, both
-  ways; a large body streamed in both directions; a WebSocket with a
-  subprotocol; nothing listening.
+  ways; a site framing its own page; a form post with `Origin: null`; a large
+  body streamed in both directions; a WebSocket with a subprotocol; signing out
+  with a WebSocket open; a debugging port on `::1`, and one that starts on a port
+  opened earlier; nothing listening.
 - **The list:** a server started in the project, one outside it, one that is
   not HTTP, and a debugging port.
 - **Dashboard** (`test/*.test.mjs`): the menu's rows, a site name containing
-  HTML, when the button shows, closing and opening again keeps the same frame.
+  HTML, when the button shows, closing and opening again keeps the same frame,
+  and a 401 with a site loaded does not reload.
 - **By hand, before release:** Jupyter and a Vite site over the real relay, on
-  an Android phone in the browser and in the app, and in a desktop app. In the
-  apps, check that the frame's navigation is not caught by `on_navigation`
-  (`tauri-app/src/servers.rs`), that the frame gets no app functions, and
-  whether uploads and downloads work. An idle Jupyter and Vite page left for
-  5 minutes: Cloudflare closes a connection that is silent for 100 seconds.
+  an Android phone in the browser and in the app, and in a desktop app, uploads
+  and downloads included. Back and × in Firefox. An unsaved notebook across an
+  agent restart. An idle Jupyter and Vite page left for 5 minutes: Cloudflare
+  closes a connection that is silent for 100 seconds.
 
 ## Decided by the user
 
@@ -318,6 +368,11 @@ its own tab instead.
   to).
 - Sites goes into the ⋯ menu on a phone.
 - A closed site keeps running in the page, at the cost of some memory.
+- Back goes through the site's own pages before it closes the view; × closes it
+  at once.
+- After an agent restart the dashboard asks before reloading if a site is open.
+- On an app's own local page, sites open in the system browser.
+- Signing out cuts open sites within 10 seconds.
 - Browser debugging ports and the agent's own ports cannot be opened.
 - The list works on Linux first; elsewhere a port is typed.
 - Half of a computer's connections are the most that sites may use.
