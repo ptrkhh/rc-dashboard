@@ -476,7 +476,9 @@ impl Tap {
                     }
                     _ => return None,
                 };
-                let (text, attached) = clean(unwrap_message(kind, &raw));
+                // Attachments are bare; only another agent's message has its tag there too.
+                let message = if r.kind == "user" || kind == "peer" { unwrap_message(kind, &raw) } else { &raw };
+                let (text, attached) = clean(message);
                 files.extend(attached);
                 (src, text, files)
             }
@@ -1142,6 +1144,10 @@ mod tests {
             format!("It ends with:\n\n{end}\n\nRemove that."), "a message may quote the wrapping");
         assert_eq!(one("peer", "Another Claude session sent a message while you were working:\n<agent-message from=\"a1\">\nclose with </agent-message> please\n</agent-message>\n\nRules."),
             "close with </agent-message> please");
+        // An attachment is bare, so what looks like the wrapping was typed.
+        let quote = "The user sent a new message while you were working:\nWhat is this?\n\nThis is how Claude Code surfaces messages the user sends mid-turn.";
+        let typed = json!({"type":"attachment","uuid":"m","isSidechain":true,"attachment":{"type":"queued_command","prompt":quote,"origin":{"kind":"human"}}});
+        assert_eq!(prompts(Tap::sub(false), &format!("{task}\n{typed}")).pop(), said(&[("steer", quote)]).pop(), "shown whole");
     }
     #[test]
     fn only_a_notification_ends_a_subagents_background_task() {
