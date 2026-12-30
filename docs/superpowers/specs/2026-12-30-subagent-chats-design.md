@@ -1,0 +1,216 @@
+# Open and message a session's subagents
+
+Draft of 2026-12-30, waiting for approval. The look was approved on the same day, on a clickable mockup.
+
+**Why:** Claude Code, Codex and OpenCode split work over subagents. Each one is almost a session of its own, with a task,
+tool calls and replies, but the dashboard only says "3 running". To see what one does, or to tell it something, you need
+the Terminal, and on a phone that is hard work.
+
+**Done when:** from a phone, you open a running subagent, follow it live, scroll through what it did, tell it something and
+see it react, without opening the Terminal.
+
+## Design
+
+### Where subagents appear
+
+Only inside the chat. The main screen stays as it is: one session here had 136 subagents in a month.
+
+- **The line in the chat.** Every subagent has its own line where it was started: `Agent: Review auth code`, how long it
+  has run or ran, and a spinner while it works. Clicking it opens the subagent. Today these lines say only "Agent", or
+  "Agent ×3" for three in a row; they are no longer grouped.
+- **"2 running" opens a dropdown,** the same kind of menu as ⋯, in place of today's Running dialog. It lists the running
+  subagents, each with its time. Background commands are listed too, as plain rows, and count in the number as today. On
+  a phone the number is in the ⋯ menu, as today, and shows the list in the same spot.
+- **Finished subagents** are opened from their line in the chat. They are not in the dropdown.
+
+### A subagent's chat
+
+The same chat screen, with the same messages, tool lines, live updates and older messages on scrolling up.
+
+- **Top bar:** ←, its title, and "in *session's title* · Working" (or Finished). No Changes, Browser, Terminal or ⋯.
+- **First comes its task,** in a box headed "Task from the main session". Codex does not hand this out; there the box is
+  left out.
+- **The message field** says "Message this agent…". It has no paperclip and no command menu. Its draft is kept per
+  subagent.
+- **When it has finished,** a line above the field says "This agent has finished. The main session will pass your message
+  on." (Not for OpenCode, which takes it directly.)
+
+### How a message gets there
+
+| | Running | Finished |
+| :- | :- | :- |
+| **Claude Code** | directly; through the main session where that is not safe | through the main session |
+| **Codex** | through the main session | through the main session |
+| **OpenCode** | directly | directly |
+
+- **Directly, Claude Code:** the agent opens the subagent on Claude's screen, types, and goes back to the main screen. It
+  takes a little over a second, also while the main session is busy.
+- **Through the main session:** the main session gets a normal message that asks it to pass yours on word for word. This
+  shows in the main chat. It goes out at once, as "Send now" does, and does not wait for the turn to end.
+- **What you see at your message:** "Sending…", then nothing more; or "Asking the main session to pass it on…", then
+  "Passed on by the main session". When it did not get there, it says so and offers the same Edit and Send again as a
+  refused message in the main chat. No message disappears silently.
+- **The main session is not told of direct messages.** It may notice them in the subagent's report. Telling it each time
+  would cost quota.
+
+### The sidebar (second step)
+
+- **On a wide screen a subagent opens beside the main chat,** when the chat's area is at least 880 px wide (a window of
+  about 1240 px). The sidebar takes about a third of the window, and at least 360 px. Both chats are live, each with its
+  own field and draft. The open subagent's line is highlighted in the main chat.
+- **One at a time.** Clicking another line, or one in the dropdown, swaps it in.
+- **← in the sidebar goes to "Running agents",** the list from the dropdown, without the background commands. It stays
+  live, and says "No agents are running." when the last one is done. **×** closes the sidebar, from the list or from a
+  subagent.
+- **The main chat's top bar** keeps the running count and Terminal while the sidebar is open. The other buttons go into ⋯
+  and come back when it closes.
+- **A narrower window:** the subagent takes the main chat's place, and ← goes back to the main chat, as on a phone. A
+  window that is made narrower with a subagent open shows the subagent; with the list open, the main chat.
+- Closing the main chat, or opening another session, closes the sidebar.
+
+## Two steps, two PRs
+
+1. Everything above except the sidebar: at every size, a subagent takes the main chat's place.
+2. The sidebar. It branches off master once step 1 is merged.
+
+Step 1 starts when #128, #129 and #131 are merged: they change the same files (`chat/claude.rs`, `chat/hub.rs`,
+`chat/view.js`, `chat/store.js`).
+
+## Not part of this
+
+- Subagents on the main screen, and a coordinator or project feature of our own.
+- Starting or stopping a single subagent, or changing its model.
+- Attachments and commands to a subagent, and search inside its chat.
+- Notifications about subagents. A subagent's questions stay where they are today.
+- Subagents of a session that is not running. After Resume they open from their lines.
+
+## What must never happen
+
+- **A message reaches the wrong agent.** This includes one for the main session that is typed while a subagent is on
+  Claude's screen, also when someone opened that subagent by hand in the Terminal.
+- **A subagent is stopped by accident.** On its screen, Esc stops it. It is never pressed there.
+- **A message is typed into someone's unsent text.** The draft moves along to the subagent's field and would join the
+  message.
+
+## Constraints for the build
+
+### Shared
+
+- A subagent is addressed by its session's name and its own ID. The ID comes from the browser: check its form, and that it
+  belongs to that session, before it gets near a file path or a request.
+- Reuse the hub, the chat screen and the menu (`home/popup.js`). No second way to draw a conversation.
+- A subagent is read only while someone looks at it. Its transcript has a median of 1.6 MB here, and the largest has 79 MB.
+- With an agent too old for this, the lines and the running list behave as today.
+- `public/home/*.js` also draws the landing page's demo.
+
+### Claude Code (seen on 2.1.354)
+
+**Files.** `<session>/subagents/agent-<id>.jsonl`, with `agent-<id>.meta.json` beside it: `toolUseId` (the call that
+started it, so the line can be linked at once), `description`, `model`, `spawnDepth`, and `finished: true` at the end.
+
+- Every record has `isSidechain: true`, which the reader skips today.
+- The first `user` record is the task.
+- A direct message is an `attachment` of type `queued_command` with `origin.kind: "human"`, and without the `commandMode`
+  that the main chat's reader asks for.
+- A message that was passed on is a `user` record with `isMeta: true` and `origin.kind: "coordinator"`. Its text is wrapped:
+  "The coordinator sent a message while you were working:", the message, "Address this before completing your current
+  task." Show only the message.
+
+**The screen.** Under the input box is a list: `main`, then the subagents in the order they were started. `❯` is the
+cursor and `●` the one on screen:
+
+```
+──────────────────────────────────────────────────────────── Beta counter ─
+❯ Message @general-purpose…
+───────────────────────────────────────────────────────────────────────────
+  ◯ main
+  ◯ general-purpose  Running sleep 12 (3 of 12)      39s · ↓ 23.2k tokens
+❯ ● general-purpose  Beta counter                    26s · ↓ 23.0k tokens
+```
+
+- Down moves from the input box into the list, Enter opens the row under the cursor. On a subagent's screen, Down lands on
+  `main`, and Enter goes back.
+- **The row's text changes** while a subagent works, so it does not say which one it is. The name on the input box's border
+  stays its description. Read it before typing, and again after going back, when it must be gone.
+- `x` on a row stops that subagent.
+
+**When to go directly.** All of these, and otherwise through the main session:
+
+- It runs, and no other running subagent has the same description.
+- Its row is found and the border shows its description.
+- Claude's input takes keys: no dialog or question is open.
+- The message does not start with `/` or `!`. On a subagent's screen, Claude runs commands on the main session.
+
+With unsent text in Claude's input box the message is refused, as in the main chat ("Clear the Terminal input first"):
+passing it on types into the same box.
+
+Everything that types into the session goes one after the other: main messages, messages to subagents, rewind, settings and
+answers. If going back to the main screen fails, nothing is typed for the main session until it worked.
+
+**Passing on.** This wording worked, also for a finished subagent:
+
+> The user has a message for your subagent `<id>`. Pass it on with SendMessage, word for word, and do nothing else:
+
+### Codex (seen on 0.179.0)
+
+- Each subagent is a thread whose `parentThreadId` is the session. Its events already arrive on the session's connection
+  and are dropped there. `thread/read` with `includeTurns` returns what it did before.
+- Direct input is refused, running or finished: "direct app-server input is not allowed for multi-agent v2 sub-agents".
+- In the main thread, `subAgentActivity` items carry `agentThreadId` and a `kind`: `started`, `interacted` (a message was
+  passed on) or `completed`.
+- Neither its task nor a message that was passed on is in its own thread. Show the message from what the dashboard sent.
+- Passing on works while the main turn runs (`turn/steer`). For a finished subagent the wording has to ask for it to act.
+  With only "pass it on" it got the message and did nothing. This worked:
+
+> The user has a message for your subagent `<id>` (`<name>`). Pass it on word for word so that it acts on it now: use
+> followup_task if it has finished, send_message if it is still running. Do nothing else for it:
+
+### OpenCode (seen on 2.6.6)
+
+- Each subagent is a session whose `parentID` is the main one. The same `/prompt` call as for the main session takes a
+  message for it.
+- Tested only on an empty child session, because the model server was down. Check it with a working subagent first. If it
+  does not take messages while it works, its chat is read-only until it has finished, and says so.
+
+## Approaches
+
+**Showing a subagent**
+
+1. **Its own chat, on the existing chat screen** (chosen): live updates, tool lines and older messages come with it.
+2. A simple text view in a dialog: less work, but everything is drawn a second time, and there is no place to reply.
+
+**Sending to Claude Code**
+
+1. Always through the main session: one way for everything and nothing that breaks with a new version, but it waits for a
+   busy main session and costs a turn each time.
+2. **Directly while it runs, else through the main session** (chosen): fast, and when a new version changes the screen,
+   messages still arrive.
+3. Reading only: the smallest, but replying is half the point.
+
+**On a wide screen**
+
+1. The subagent takes the chat's place: this is step 1, and stays for narrow windows.
+2. **A sidebar** (chosen, step 2): both stay in view.
+
+## Left to the builder
+
+- How the page holds two chats at once. `chat/view.js` keeps one, and finds its elements by ID.
+- How a line gets its subagent's ID and time from each tool, and what the page and the agent call things between them.
+- How long to wait before a message counts as not passed on.
+- Subagents of subagents (4 of 676 here): they open from the line in the chat that started them. Messages go through the
+  main session. This was not tested; if it does not work, they are read-only.
+
+## Limits
+
+- Claude's screen shows the subagent for about a second while a message is typed. Someone in the Terminal sees that.
+- For Codex, messages you sent to a subagent are missing from its chat after the agent restarts. They are still in the main
+  chat.
+- The main session could reword a message, although it is asked not to. The dashboard cannot prevent that.
+
+## Checks
+
+- Recorded screens for finding, opening and leaving a subagent, and for each case that goes through the main session.
+- Recorded files for each kind of message above.
+- By hand, for each tool: open a running and a finished subagent and send to both; for Claude Code also with a busy main
+  session, two subagents of the same name, unsent text in the Terminal, and a subagent left open in the Terminal.
+- On a real phone before step 1 is merged.
