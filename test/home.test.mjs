@@ -94,8 +94,9 @@ function fakeDocument() {
 // `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
 // after what home.js adds when it loads and before what start() adds.
 // What a test puts on top is open (`onTop`) until it says that it has closed. After a reload nothing is.
+// With `nav` the browser has the Navigation API; 'refused', and it rejects every traversal.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
-function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief, back } = {}) {
+function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief, nav } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, limits = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
@@ -105,12 +106,24 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
     get state() { return entries[at]; },
     pushState(s) { entries.splice(++at, Infinity, s); onTop.add(Object.keys(s).at(-1)); },
     replaceState(s) { entries[at] = s; },
-    go(by) { queueMicrotask(() => { at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); fire('popstate'); }); },
+    go(by) { queueMicrotask(() => { const was = entries[at]; at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); if (entries[at] !== was) fire('popstate'); }); },
     back() { this.go(-1); },
+  };
+  // A frame's page is a step under the same state object: `go` counts it, the Navigation API does not.
+  const own = () => entries.filter((s, i) => !i || s !== entries[i - 1]);
+  const navigation = {
+    entries: () => own().map((_, key) => ({ key })),
+    get currentEntry() { return { index: own().indexOf(entries[at]) }; },
+    traverseTo(key) {
+      if (nav === 'refused') return { committed: Promise.reject(new Error('refused')), finished: Promise.reject(new Error('refused')) };
+      const to = entries.lastIndexOf(own()[key]);
+      queueMicrotask(() => { at = to; fire('popstate'); });
+      return { committed: Promise.resolve(), finished: Promise.resolve() };
+    },
   };
   doc.window = e => fire(e.type, e);
   const context = {
-    document: doc, history, queueMicrotask, getComputedStyle: e => ({ marginBottom: '6px', backgroundColor: e.classList.contains('open') ? 'raised' : 'none' }),
+    document: doc, history, queueMicrotask, ...(nav && { navigation }), PopStateEvent: class { constructor(type) { this.type = type; } }, dispatchEvent: e => fire(e.type, e), getComputedStyle: e => ({ marginBottom: '6px', backgroundColor: e.classList.contains('open') ? 'raised' : 'none' }),
     addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
     performance: { now: () => now - NOW }, matchMedia: () => ({ matches: calm }), requestAnimationFrame() {}, ResizeObserver: class { observe() {} },
     IntersectionObserver: class {
@@ -130,7 +143,7 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
   const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch', 'openRename', 'copy'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
   // `told` is when the bars of the chat and the Terminal are painted, `brief` which session has too few replies for Earlier, as its chat knows while it is open.
-  Object.assign(deps, { unsaved, over, stale, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name, back: back ?? (() => history.back()) });
+  Object.assign(deps, { unsaved, over, stale, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name });
   if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
   Object.assign(deps, {
@@ -188,6 +201,8 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
     // A click of a finger or a mouse, now.
     press: attr => list.querySelector(`[${attr}]`).dispatch('click', { detail: 1, timeStamp: now - NOW }),
     depth: () => at, entries,
+    frameStep: () => { const s = entries[at]; entries.splice(++at, Infinity, s); },
+    prune: () => { entries.splice(0, at); at = 0; },  // Chromium keeps 50 steps, a site's pages among them
     back: async () => { history.back(); await new Promise(setImmediate); },
     settled: () => new Promise(setImmediate),
     find: attr => list.querySelector(`[${attr}]`),
@@ -348,16 +363,52 @@ test('a chat opened from a notification waits for the Terminal, browser, setting
     assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${kind}: one Back closes it`);
   }
 });
-test('while a site shows, what opens waits for it to leave its own way', async () => {
-  let left = 0, p;
-  p = open({ back: () => { left++; p.history.go(-1); } });
-  p.history.back = () => assert.fail('one step back would only turn the site’s own page');
+test('a step back counts the dashboard’s own entries, not the pages a site added', async () => {
+  const p = open({ nav: true });
+  p.history.go = () => assert.fail('it would only turn the site’s own page');
   p.home.update(usual());
   p.tap('data-chat="checkout"');
   p.history.pushState({ ...p.history.state, site: 8888 }, '');
-  p.home.go({ chat: 'limits' });
+  p.frameStep(); p.frameStep();
+  p.home.go({ chat: 'limits' });  // a notification
   await p.settled();
-  assert.deepEqual([left, p.where(), p.depth()], [1, at(null, 'limits'), 1]);
+  assert.deepEqual([p.where(), p.history.state.site], [at(null, 'limits'), undefined]);
+  p.frameStep();  // the closed site adds a page
+  p.$('#chat-close').click();
+  await p.settled();
+  assert.deepEqual([p.where(), p.history.state.chat], [ALL, null]);
+  p.tap('data-chat="guest"');
+  await p.settled();
+  assert.deepEqual([p.where(), p.history.state.chat], [at(null, 'guest'), 'guest']);
+});
+test('where the step back is gone or refused, what lies on top closes and nothing stays on its way', async () => {
+  for (const nav of [true, 'refused']) {
+    const p = open({ nav });
+    p.home.update(usual());
+    p.tap('data-chat="checkout"');
+    p.history.pushState({ ...p.history.state, site: 8888 }, '');
+    if (nav === true) p.prune();
+    p.home.back();  // the site's ×
+    await p.settled();
+    assert.deepEqual({ ...p.history.state }, { ...at(null, 'checkout'), find: false }, `${nav}`);
+    p.$('#chat-close').click();
+    await p.settled();
+    assert.deepEqual([p.where(), p.history.state.chat], [ALL, null], `${nav}: the chat’s ×`);
+    p.home.go({ chat: 'limits' });
+    await p.settled();
+    assert.deepEqual([p.where(), p.history.state.chat], [at(null, 'limits'), 'limits'], `${nav}: and another opens`);
+  }
+});
+test('what waits for a step of ours is told once it has been taken', async () => {
+  const p = open({ nav: true });
+  p.home.update(usual());
+  p.history.pushState({ ...p.history.state, menu: true }, '');
+  p.onTop.delete('menu');
+  p.home.tidy();  // the menu has closed: its step back is on the way
+  let seen = 'not told';
+  p.home.settled().then(() => { seen = p.history.state.menu; });
+  await p.settled();
+  assert.equal(seen, undefined);
 });
 test('settings with unsaved edits stay, and the chat opens once they are closed', async () => {
   let edited = false;

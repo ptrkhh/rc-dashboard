@@ -1094,13 +1094,9 @@ test('a site’s frame is white as a browser tab, and a dark page in it paints i
   assert.match(css, /\.site-frames iframe \{[^}]*color-scheme: light;/);
 });
 
-test('a hidden site keeps its layout: JupyterLab collapses for good in a frame that lost its size', () => {
+test('a closed site is display: none: under `visibility: hidden` its script can still take the focus, and what is typed', () => {
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
-  for (const selector of ['#site\\[hidden\\]', '\\.site-frames iframe\\[hidden\\]']) {
-    const rule = css.match(new RegExp(`${selector} \\{([^}]*)\\}`))?.[1] ?? '';
-    assert.match(rule, /display: (flex|block) !important;/, selector);  // over `[hidden] { display: none !important; }`
-    assert.match(rule, /visibility: hidden;/, selector);
-  }
+  assert.doesNotMatch(css, /(#site|\.site-frames iframe)\[hidden\]/);  // left to `[hidden] { display: none !important; }`
 });
 
 test('the Sites button shows where sites can be opened, after asking once whether this is the relay', async () => {

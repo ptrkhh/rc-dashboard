@@ -2260,8 +2260,7 @@ const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty())
   || ($('#remote').open && !!$('#remote-body input')?.value.trim()) || (renameDlg.open && $('#rename-name').value.trim() !== renaming.name);
 // Before cdashHome.start: on Back the view has closed by the time home.js looks.
 cdashSites.start({ api, toast, popup: cdashPopup, askPort, openExternal, pageMode, platform: hostPlatform, transition: leave });
-const back = () => cdashSites.isOpen() ? cdashSites.leave() : history.back();
-cdashHome.start({ back, api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
+cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
 // Press and hold: a session, in the list or as the title of its chat, gives its ID, and the plus the favorite folders.

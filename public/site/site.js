@@ -7,7 +7,7 @@
   const view = $('site'), title = $('site-title'), status = $('site-status'), frames = $('site-frames');
   const sites = new Map();  // port → { frame, name }: what is still loaded
   let shown = null;         // { port, name } of the view, a new one for every open: a late answer sees that it is late
-  let opener, before, inApp = false, api, toast, popup, askPort, openExternal, pageMode, transition;
+  let opener, inApp = false, api, toast, popup, askPort, openExternal, pageMode, transition;
 
   const here = ({ pageMode, hostname, viaRelay }) => pageMode === 'bundled' || ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || Boolean(viaRelay);
   const isOpen = () => shown !== null;
@@ -29,21 +29,30 @@
   function show(port, name) {
     if (!shown) {
       opener = doc.activeElement;
-      before = g.navigation?.currentEntry?.key;
       g.history.pushState({ ...g.history.state, site: port }, '');  // Back closes the view, after the site's own pages
     }
     shown = { port, name };
+    const kept = sites.get(port)?.frame;
     for (const [p, s] of sites) s.frame.hidden = p !== port;
     title.textContent = `${name} · ${port}`;
     status.textContent = sites.has(port) ? '' : 'Opening…';
     view.hidden = false;
+    if (kept) nudge(kept);
     $('site-close').focus({ preventScroll: true });
     return shown;
+  }
+
+  // A frame that was `display: none` gets no resize when it is back, and JupyterLab stays collapsed without one.
+  function nudge(frame) {
+    frame.style.height = 'calc(100% - 1px)';
+    g.requestAnimationFrame(() => g.requestAnimationFrame(() => { frame.style.height = ''; }));
   }
 
   function hide() {
     if (!shown) return;
     shown = null;
+    // Still on its empty page: the first one would load on the step under the view, and a later × would take the site back to it.
+    for (const [port, { frame }] of sites) if (frame.contentDocument) { frame.remove(); sites.delete(port); }
     const back = opener;
     transition(() => {
       if (shown) return;  // opened again before the last picture was taken
@@ -52,10 +61,9 @@
     });
   }
 
-  // A site's own pages are in this history too, so one step back would only turn the site's page.
+  // A site's own pages are in this history too, so home.js counts only the dashboard's steps.
   function leave() {
-    if (!shown) return;
-    if (before && g.navigation) g.navigation.traverseTo(before); else g.history.back();
+    if (shown) g.cdashHome.back();
   }
 
   function newTab(url) {
@@ -134,7 +142,10 @@
     if (anchor.getAttribute('aria-busy')) return;
     anchor.setAttribute('aria-busy', 'true');
     let found;
-    try { found = await api(`/api/sites?name=${encodeURIComponent(session)}`, undefined, g.AbortSignal?.timeout?.(30000)); }
+    try {
+      found = await api(`/api/sites?name=${encodeURIComponent(session)}`, undefined, g.AbortSignal?.timeout?.(30000));
+      await g.cdashHome.settled();  // the menu this was tapped in may still be taking its step back
+    }
     catch (e) { return toast(e.message); }
     finally { anchor.removeAttribute('aria-busy'); }
     if (!still()) return;
@@ -143,9 +154,10 @@
       ...loaded().map(s => ({ ...item(s), also: { label: 'Close', run: () => shut(s.port) } })),
       ...found.sites.filter(s => !sites.has(s.port)).map(item),
     ];
+    const device = found.scope === 'device';
     popup.open(anchor, [
-      ...(found.scope === 'device' ? [{ note: 'Sites on this device' }] : []),
-      ...(rows.length ? rows : [{ note: 'No sites running in this project' }]),
+      ...(device && rows.length ? [{ note: 'Sites on this device' }] : []),
+      ...(rows.length ? rows : [{ note: `No sites running ${device ? 'on this device' : 'in this project'}` }]),
       { label: 'Other port…', run: () => askPort(typed) },
     ]);
   }

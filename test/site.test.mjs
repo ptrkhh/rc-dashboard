@@ -18,6 +18,7 @@ class Frame extends El {
     super('iframe');
     this.replaced = [];
     this.contentDocument = null;  // a site is another origin
+    this.style = {};
     this.contentWindow = { location: { replace: url => this.replaced.push(url) } };
   }
 }
@@ -34,13 +35,24 @@ const go = to => {
 const history = {
   get state() { return entries[at].state; },
   pushState(state) { entries.splice(++at, Infinity, entry(state)); },
+  replaceState(state) { entries[at].state = state; },
+  go(by) { go(at + by); },
   back() { go(at - 1); },
 };
+// The dashboard's own entries, without a frame's steps.
+const own = () => entries.filter((e, i) => !i || e.key !== entries[i - 1].key);
 const navigation = {
-  get currentEntry() { return { key: entries[at].key }; },
-  traverseTo(key) { go(entries.slice(0, at).findLastIndex(e => e.key === key)); },
+  entries: () => own().map(({ key }) => ({ key })),
+  get currentEntry() { return { key: entries[at].key, index: own().findIndex(e => e.key === entries[at].key) }; },
+  traverseTo(key) {
+    go(entries.slice(0, at).findLastIndex(e => e.key === key));
+    return { committed: Promise.resolve(), finished: Promise.resolve() };
+  },
 };
 const frameStep = () => { const { state, key } = entries[at]; entries.splice(++at, Infinity, entry(state, key)); };
+const prune = () => { entries.splice(0, at); at = 0; };  // Chromium keeps 50 steps, a site's pages among them
+let paints = [];
+const paint = () => paints.splice(0).forEach(f => f());
 
 let calls, tabs, blocked, ping, replies;
 const flush = () => new Promise(setImmediate);
@@ -49,6 +61,8 @@ Object.assign(globalThis, {
   history, navigation,
   document: { get activeElement() { return active; }, getElementById: id => ids[id], createElement: tag => tag === 'iframe' ? new Frame() : new El(tag) },
   addEventListener: (type, fn) => { listeners[type] = fn; },
+  dispatchEvent: e => listeners[e.type]?.(e), PopStateEvent: class { constructor(type) { this.type = type; } },
+  requestAnimationFrame: f => paints.push(f), matchMedia: () => ({ matches: false }),
   AbortSignal: { timeout: ms => `after ${ms} ms` },
   fetch: async (url, opts) => {
     calls.push(['fetch', url, opts]);
@@ -64,6 +78,7 @@ Object.assign(globalThis, {
   },
 });
 
+await import('../public/home/home.js');  // for its step back, which × uses
 await import('../public/site/site.js');
 const sites = globalThis.cdashSites;
 
@@ -97,7 +112,7 @@ test.beforeEach(async () => {
     for (const { port } of sites.loaded()) await close(port);
   }
   entries = [entry({ chat: 'cdash-a' })]; at = 0;
-  calls = []; tabs = []; blocked = false; ping = true; replies = []; active = null;
+  calls = []; tabs = []; blocked = false; ping = true; replies = []; active = null; paints = [];
   ids.term.hidden = ids.browser.hidden = true;
   start();
   calls = [];
@@ -153,6 +168,26 @@ test('the menu says so with no sites, and on a device that lists every site', as
   const note = 'No sites running in this project';
   assert.deepEqual((await shownMenu({ scope: 'project', sites: [] })).map(r => r.label ?? r.note), [note, 'Other port…']);
   assert.deepEqual((await shownMenu({ scope: 'device', sites: [{ port: 3000, name: 'A' }] })).map(r => r.label ?? r.note), ['Sites on this device', 'A  3000', 'Other port…']);
+  assert.deepEqual((await shownMenu({ scope: 'device', sites: [] })).map(r => r.label ?? r.note), ['No sites running on this device', 'Other port…'], 'one note, not two');
+});
+
+test('the menu waits for a step back that is under way, which would close it', async () => {
+  const home = globalThis.cdashHome, real = home.settled;
+  try {
+    for (const wanted of [true, false]) {
+      const way = later(), anchor = new El('button');
+      let still = true;
+      home.settled = () => way.promise;
+      calls = [];
+      const asked = sites.menu('cdash-a', anchor, () => still);
+      await flush();
+      assert.deepEqual([of('popup').length, anchor.getAttribute('aria-busy')], [0, 'true']);
+      still = wanted;
+      way.give();
+      await asked;
+      assert.equal(of('popup').length, wanted ? 1 : 0, 'asked again where the user is by then');
+    }
+  } finally { home.settled = real; }
 });
 
 test('the button is busy while the menu is asked for, and a second tap does nothing', async () => {
@@ -282,6 +317,47 @@ test('popstate without a site hides the view and leaves the frames', async () =>
   history.back();
   assert.deepEqual([sites.isOpen(), ids.site.hidden, frames().length], [false, true, 1]);
   assert.deepEqual(sites.loaded(), [{ port: 8888, name: 'JupyterLab' }]);
+});
+
+test('× where the entry before the view is gone still closes it', async () => {
+  await sites.open(8888, 'JupyterLab');
+  frameStep();
+  prune();
+  sites.leave();
+  await flush();
+  assert.deepEqual([sites.isOpen(), ids.site.hidden, step().site, step().menu], [false, true, undefined, undefined]);
+});
+
+test('a site closed before its first page has come is dropped, and opens afresh', async () => {
+  await sites.open(8888, 'JupyterLab');
+  const [first] = frames();
+  first.contentDocument = {};  // still the empty page: its own would load on the step under the view
+  history.back();
+  assert.deepEqual([frames().length, sites.loaded()], [0, []]);
+  await sites.open(8888, 'JupyterLab');
+  assert.ok(frames().length === 1 && frames()[0] !== first);
+  assert.equal(ids['site-status'].textContent, 'Opening…');
+});
+
+test('a loaded site that is shown again changes its size for a moment, so that its page lays out anew', async () => {
+  await sites.open(8888, 'JupyterLab');
+  const [jupyter] = frames();
+  paint(); paint();
+  assert.ok(!jupyter.style.height, 'a first showing needs none');
+  sites.leave();
+  await sites.open(5173, 'Shop');
+  sites.leave();
+  const shop = frames()[1];
+  for (const [port, frame, other] of [[8888, jupyter, shop], [5173, shop, jupyter]]) {
+    await sites.open(port, '');
+    assert.equal(frame.style.height, 'calc(100% - 1px)');
+    assert.ok(!other.style.height);
+    paint();
+    assert.equal(frame.style.height, 'calc(100% - 1px)', 'one painting may pass before the page is told');
+    paint();
+    assert.equal(frame.style.height, '');
+    sites.leave();
+  }
 });
 
 test('× after two pages inside the site ends on the entry before the view', async () => {
