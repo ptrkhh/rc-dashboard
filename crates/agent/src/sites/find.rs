@@ -110,16 +110,19 @@ async fn through_lsof(ctx: &Ctx, dir: &str) -> BTreeMap<u16, String> {
     found
 }
 
-/// The title of the website on `port`, if it has one; `None` if it is no website: a page, a
-/// redirect (not followed) or a wish to sign in.
+/// `None` if `port` holds no website: a page, a redirect (not followed) or a wish to sign in.
+/// Only a page that loads names its site, so nothing else is read.
 async fn ask(port: u16) -> Option<Option<String>> {
     let end = Instant::now() + ASK;
     let req = Request::get("/").header(HOST, format!("localhost:{port}")).header(ACCEPT, "text/html").body(Body::empty()).ok()?;
     let resp = timeout_at(end, send(port, req)).await.ok()?.ok()?;
     let status = resp.status();
+    if matches!(status.as_u16(), 401 | 403) || status.is_redirection() {
+        return Some(None);
+    }
     let kind = resp.headers().get(CONTENT_TYPE).map_or(&b""[..], |v| v.as_bytes());
     let html = kind.get(..9).is_some_and(|k| k.eq_ignore_ascii_case(b"text/html"));
-    if !(matches!(status.as_u16(), 401 | 403) || status.is_redirection() || status.is_success() && html) {
+    if !(status.is_success() && html) {
         return None;
     }
     // Piece by piece: a page that never ends still has a title in what did come.
@@ -206,7 +209,7 @@ fn title(html: &str) -> Option<String> {
     let mut parts = html[start..end].split('&');
     let mut text = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        let entities = [("amp;", '&'), ("lt;", '<'), ("gt;", '>'), ("quot;", '"'), ("apos;", '\''), ("#39;", '\'')];
+        let entities = [("amp;", '&'), ("lt;", '<'), ("gt;", '>'), ("quot;", '"'), ("apos;", '\''), ("#39;", '\''), ("#x27;", '\'')];
         let (c, rest) = entities.iter().find_map(|&(name, c)| Some((c, part.strip_prefix(name)?))).unwrap_or(('&', part));
         text.push(c);
         text.push_str(rest);
@@ -264,6 +267,7 @@ mod tests {
         is("<html><head><title>\n My  shop &amp; co </title>", "My shop & co");
         is("<TITLE lang=en>Shop</TITLE>", "Shop");
         is("<title>&lt;b&gt; &quot;a&quot; &apos;b&#39; &amp;lt; & &nbsp;</title>", "<b> \"a\" 'b' &lt; & &nbsp;");
+        is("<title>Pat&#x27;s shop</title>", "Pat's shop");
         is(&format!("<title>{}</title>", "é".repeat(200)), &"é".repeat(60));
         // Nothing that could turn the row around or hide in it.
         is("<title>a\u{202e}b\u{7}c\u{200f}d\u{2066}e\u{0}</title>", "abcde");
@@ -307,11 +311,11 @@ mod tests {
     async fn a_website_answers_with_a_page_a_redirect_or_a_sign_in() {
         let shop = "<title>Shop</title>";
         let (elsewhere, _closed) = saying(page("200 OK", "text/html", shop)).await;
-        let moved = format!("HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{elsewhere}/\r\ncontent-length: 0\r\n\r\n");
+        let moved = page(&format!("302 Found\r\nlocation: http://127.0.0.1:{elsewhere}/"), "text/html", "<title>Redirecting...</title>");
         for (answer, want) in [
             (page("200 OK", "text/html", shop), Some(Some("Shop"))),
             (page("200 OK", "Text/HTML; charset=utf-8", "hi"), Some(None)),
-            (page("401 Unauthorized", "text/plain", ""), Some(None)),
+            (page("401 Unauthorized", "text/html", "<title>401 Unauthorized</title>"), Some(None)),
             (page("403 Forbidden", "text/plain", ""), Some(None)),
             (moved, Some(None)),
             (page("200 OK", "application/json", "{}"), None),
@@ -363,7 +367,7 @@ mod tests {
         assert!(around.contains(&open) && around.is_sorted(), "{around:?}");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     mod running {
         use super::*;
         use crate::host::{cmd::Runner, init::Host, log::LogBuffer, sample::Sampler};
@@ -384,12 +388,32 @@ mod tests {
             \x20   c = s.accept()[0]\n\
             \x20   c.sendall(b'220 ready\\r\\n')\n\
             \x20   c.close()";
+        /// Says who connected, one line each.
+        const RECORDING: &str = "import socket\n\
+            s = socket.create_server(('127.0.0.1', 0))\n\
+            print('on port', s.getsockname()[1], flush=True)\n\
+            while True:\n\
+            \x20   c, peer = s.accept()\n\
+            \x20   print(peer[1], flush=True)\n\
+            \x20   c.close()";
         /// The web server, its socket held by a second process too, as a forking server's is.
         const FORKING: &str = "import http.server, os, sys\n\
             s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)\n\
             if os.fork() == 0:\n\
             \x20   sys.stdin.read()\n\
             \x20   os._exit(0)\n\
+            print('on port', s.server_port, flush=True)\n\
+            s.serve_forever()";
+
+        /// Answers every request with the status and the title it was started with.
+        const TITLED: &str = "import http.server, sys\n\
+            class H(http.server.BaseHTTPRequestHandler):\n\
+            \x20   def do_GET(self):\n\
+            \x20       self.send_response(int(sys.argv[1]))\n\
+            \x20       self.send_header('Content-Type', 'text/html')\n\
+            \x20       self.end_headers()\n\
+            \x20       self.wfile.write(('<title>%s</title>' % sys.argv[2]).encode())\n\
+            s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)\n\
             print('on port', s.server_port, flush=True)\n\
             s.serve_forever()";
 
@@ -414,7 +438,8 @@ mod tests {
         async fn python(ctx: &Ctx, cwd: &Path, args: &[&str]) -> (Child, u16) {
             let args = [&["-u"], args].concat();
             let mut child = ctx.runner.spawn_piped("python3", &args, cwd).unwrap();
-            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            // Borrowed: a test may read on.
+            let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
             let line = timeout(Duration::from_secs(20), lines.next_line()).await.unwrap().unwrap().unwrap();
             let port = line.split(" port ").nth(1).and_then(|s| s.split_whitespace().next()).unwrap();
             (child, port.parse().unwrap())
@@ -422,6 +447,11 @@ mod tests {
 
         async fn web(ctx: &Ctx, cwd: &Path) -> (Child, u16) {
             python(ctx, cwd, &["-m", "http.server", "0", "--bind", "127.0.0.1"]).await
+        }
+
+        /// macOS calls it `Python`.
+        fn is_python(name: &str) -> bool {
+            name.to_ascii_lowercase().starts_with("python")
         }
 
         fn site(port: u16, name: &str) -> Website {
@@ -449,12 +479,23 @@ mod tests {
             assert_eq!(found.iter().map(|s| s.port).collect::<Vec<_>>(), [a.min(b), a.max(b)], "by port, and not {c}");
             let name = |port| found.iter().find(|s| s.port == port).unwrap().name.as_str();
             assert_eq!(name(a), "My shop");
-            assert!(name(b).starts_with("python"), "the program's name, not {}", name(b));
+            assert!(is_python(name(b)), "the program's name, not {}", name(b));
             assert_eq!(sites(&ctx, &shop.join("web")).await.len(), 1);
 
             std::os::unix::fs::symlink(&shop, root.join("link")).unwrap();
             assert_eq!(sites(&ctx, &root.join("link")).await, found);
             assert!(sites(&ctx, &root.join("gone")).await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn only_a_page_that_loads_names_its_site() {
+            let (root, ctx) = project("named", &[]);
+            let shop = root.join("shop");
+            let (_a, a) = python(&ctx, &shop, &["-c", TITLED, "302", "Redirecting..."]).await;
+            let (_b, b) = python(&ctx, &shop, &["-c", TITLED, "401", "401 Unauthorized"]).await;
+            let found = sites(&ctx, &shop).await;
+            assert_eq!(found.iter().map(|s| s.port).collect::<Vec<_>>(), [a.min(b), a.max(b)]);
+            assert!(found.iter().all(|s| is_python(&s.name)), "{found:?}");
         }
 
         #[tokio::test]
@@ -469,17 +510,24 @@ mod tests {
             let (root, ctx) = project("others", &[
                 ("shop/index.html", "<title>Shop</title>"),
                 ("shop/browser/json/version", r#"{"webSocketDebuggerUrl":"ws://localhost/devtools/browser/x"}"#),
-                ("shop/mapped/index.html", "<title>Mapped</title>"),
             ]);
             let shop = root.join("shop");
             let (_a, a) = web(&ctx, &shop).await;
             let (_silent, _) = python(&ctx, &shop, &["-c", SILENT]).await;
             let (_other, _) = python(&ctx, &shop, &["-c", NOT_HTTP]).await;
             let (_browser, _) = web(&ctx, &shop.join("browser")).await;
-            let (_mapped, mapped) = web(&ctx, &shop.join("mapped")).await;
+            let (mut recording, mapped) = python(&ctx, &shop, &["-c", RECORDING]).await;
             std::fs::write(root.join("cdash-browsers.json"), format!(r#"{{"/elsewhere":{mapped}}}"#)).unwrap();
-            let found = timeout(Duration::from_secs(2), sites(&ctx, &shop)).await.unwrap();
+            // The two seconds hold on Linux: on macOS `lsof` takes its own time first.
+            let limit = Duration::from_secs(if cfg!(target_os = "linux") { 2 } else { 15 });
+            let found = timeout(limit, sites(&ctx, &shop)).await.unwrap();
             assert_eq!(found, [site(a, "Shop")]);
+
+            // Connections are taken in turn, so ours is heard of first only if none came before.
+            let ours = tokio::net::TcpStream::connect(("127.0.0.1", mapped)).await.unwrap();
+            let mut lines = BufReader::new(recording.stdout.as_mut().unwrap()).lines();
+            let first = timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+            assert_eq!(first, ours.local_addr().unwrap().port().to_string(), "the mapped port was connected to");
         }
     }
 }

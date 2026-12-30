@@ -900,6 +900,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sites_refuses_bad_names_and_unknown_sessions() {
+        let b = serve(cfg_for(tempdir("sites"))).await.unwrap();
+        for (name, status, error) in [("other", 400, "bad session name"), ("cdash-gone", 404, "no such session")] {
+            let (got, body) = http_get(&format!("http://{}/api/sites?name={name}", b.addr)).await;
+            assert_eq!((got, body), (status, format!(r#"{{"error":"{error}"}}"#)), "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn chat_media_is_served_only_by_hash_and_only_as_an_image() {
         let b = serve(cfg_for(tempdir("media"))).await.unwrap();
         let png = [crate::chat::media::tests::PNG, b"route"].concat();
