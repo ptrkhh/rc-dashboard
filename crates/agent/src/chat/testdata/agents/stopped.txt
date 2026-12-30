@@ -1,0 +1,10 @@
+● Working on it.
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Alpha loop                                                         17s · ↓ 24.8k tokens
+  ◯ general-purpose  Beta loop with quite a long descriptive name             stopped · 14s · ↓ 23.7k tokens
