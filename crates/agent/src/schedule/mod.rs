@@ -1,6 +1,7 @@
 //! Sessions that start by themselves. See
 //! `docs/superpowers/specs/2026-12-30-schedules-design.md`.
 
+pub mod clock;
 pub mod start;
 
 use crate::collect::codex::assert_default_effort;
@@ -216,7 +217,7 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
     }
 
     let time_zone = text(&mut input, "timeZone", "an IANA time zone name such as Asia/Jakarta", &mut wrong);
-    let zone = time_zone.as_deref().and_then(|n| TimeZone::get(n).ok()).filter(|z| !z.is_unknown());
+    let zone = time_zone.as_deref().and_then(zone);
     if let (Some(name), None) = (&time_zone, &zone) {
         wrong.push(format!("timeZone: \"{name}\" is not an IANA time zone name such as Asia/Jakarta"));
     }
@@ -263,14 +264,23 @@ fn shaped(s: &str, like: &str) -> bool {
         && s.bytes().zip(like.bytes()).all(|(b, l)| if l == b'0' { b.is_ascii_digit() } else { b == l })
 }
 
+fn zone(name: &str) -> Option<TimeZone> {
+    TimeZone::get(name).ok().filter(|z| !z.is_unknown())
+}
+
+fn date_time(s: &str) -> Option<DateTime> {
+    s.parse().ok().filter(|_| shaped(s, "0000-00-00T00:00"))
+}
+
+fn time(s: &str) -> Option<Time> {
+    s.parse().ok().filter(|_| shaped(s, "00:00"))
+}
+
 /// Days and times come out in order, each once. A time zone that is wrong itself cannot say what is past.
 fn check_when(mut when: When, zone: Option<&TimeZone>, now: i64) -> Result<When, String> {
     match &mut when {
         When::Once { once } => {
-            let at = once
-                .parse::<DateTime>()
-                .ok()
-                .filter(|_| shaped(once, "0000-00-00T00:00"))
+            let at = date_time(once)
                 .ok_or_else(|| format!("\"{once}\" is not a date and time; write YYYY-MM-DDTHH:MM"))?;
             if let Some(zone) = zone {
                 let past = zone.to_timestamp(at).ok().zip(Timestamp::from_millisecond(now).ok());
@@ -284,7 +294,7 @@ fn check_when(mut when: When, zone: Option<&TimeZone>, now: i64) -> Result<When,
             if days.is_empty() || times.is_empty() {
                 return Err("needs at least one day and one time".into());
             }
-            if let Some(t) = times.iter().find(|t| !shaped(t, "00:00") || t.parse::<Time>().is_err()) {
+            if let Some(t) = times.iter().find(|t| time(t).is_none()) {
                 return Err(format!("\"{t}\" is not a time; write HH:MM, 00:00 to 23:59"));
             }
             days.sort();
@@ -369,6 +379,15 @@ pub async fn save(claude_dir: &Path, d: Draft, now: i64) -> io::Result<Schedule>
     Ok(s)
 }
 
+/// A file edited by hand may hold a zone, a date or a time that is none, which no due time comes from.
+fn parses(s: &Schedule) -> bool {
+    zone(&s.time_zone).is_some()
+        && match &s.when {
+            When::Once { once } => date_time(once).is_some(),
+            When::Weekly { times, .. } => times.iter().all(|t| time(t).is_some()),
+        }
+}
+
 pub async fn load(claude_dir: &Path, id: &str) -> io::Result<Option<Schedule>> {
     let Some(folder) = folder(claude_dir, id) else { return Ok(None) };
     let text = match tokio::fs::read_to_string(folder.join("schedule.json")).await {
@@ -377,6 +396,9 @@ pub async fn load(claude_dir: &Path, id: &str) -> io::Result<Option<Schedule>> {
         Err(e) => return Err(e),
     };
     let mut s: Schedule = serde_json::from_str(&text)?;
+    if !parses(&s) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "its time zone, date or time does not read"));
+    }
     s.id = id.into(); // the folder names it, so a copied file never writes into another's
     Ok(Some(s))
 }
@@ -664,6 +686,31 @@ mod tests {
         let (good, broken) = load_all(&dir).await;
         assert_eq!(good.iter().map(|g| &g.id).collect::<Vec<_>>(), [&s.id]);
         assert_eq!(broken, ["0000000a", "deadbeef"]);
+    }
+
+    #[tokio::test]
+    async fn a_zone_date_or_time_that_is_none_does_not_load() {
+        let dir = tempdir("sched-hand");
+        let s = saved(&dir, &job(), 1).await;
+        let file = dir.join("cdash-schedules").join(&s.id).join("schedule.json");
+        let good = serde_json::to_value(&s).unwrap();
+        for (key, value) in [
+            ("timeZone", json!("Mars/Base")),
+            ("when", json!({"once": "2027-02-30T03:00"})),
+            ("when", json!({"days": ["mon"], "times": ["03:00", "25:00"]})),
+        ] {
+            let mut edited = good.clone();
+            edited[key] = value;
+            std::fs::write(&file, edited.to_string()).unwrap();
+            let e = load(&dir, &s.id).await.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{edited}");
+            assert_eq!(load_all(&dir).await, (vec![], vec![s.id.clone()]));
+        }
+        // A date that is past is none of these: it loads.
+        let mut edited = good.clone();
+        edited["when"] = json!({"once": "2020-01-01T00:00"});
+        std::fs::write(&file, edited.to_string()).unwrap();
+        assert!(load(&dir, &s.id).await.unwrap().is_some());
     }
 
     #[tokio::test]
