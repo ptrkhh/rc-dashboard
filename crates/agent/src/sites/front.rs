@@ -71,8 +71,7 @@ async fn answer(front: &Front, site: &Site, mut req: Request) -> Response {
     if req.uri().path() == "/.cdash/enter" {
         return enter(front, site, &req);
     }
-    let cookie = req.headers().get(COOKIE).and_then(|v| v.to_str().ok());
-    let session = read_cookie(cookie, SITE_COOKIE).and_then(|sid| front.ctx.sites.live(&sid, &site.origin));
+    let session = site_sid(req.headers()).and_then(|sid| front.ctx.sites.live(&sid, &site.origin));
     if req.uri().path() == "/.cdash/ping" {
         return ping(site, req.headers(), session.is_some());
     }
@@ -102,13 +101,21 @@ async fn answer(front: &Front, site: &Site, mut req: Request) -> Response {
     })
 }
 
+/// The site's cookie, out of every `Cookie` header's bytes: a site's script can set a neighbour that
+/// is not ASCII, and `to_str` would drop the whole header, ours with it.
+fn site_sid(headers: &HeaderMap) -> Option<String> {
+    let all: Vec<_> = headers.get_all(COOKIE).iter().map(|v| String::from_utf8_lossy(v.as_bytes())).collect();
+    read_cookie(Some(&all.join(";")), SITE_COOKIE)
+}
+
 /// Swaps a code for the site's cookie. The code is the proof, whoever sends it.
 fn enter(front: &Front, site: &Site, req: &Request) -> Response {
     let no_referrer = (REFERRER_POLICY, "no-referrer");
     let code = Query::<HashMap<String, String>>::try_from_uri(req.uri()).ok().and_then(|q| q.0.get("code").cloned());
     let Some(sid) = code.and_then(|code| front.ctx.sites.redeem(&code, &site.origin)) else {
+        // No log line: a stranger can send these, as with the 401.
         let text = "This link has expired or was already used.";
-        return ([no_referrer], refusal(&front.ctx, site, "code", text)).into_response();
+        return ([no_referrer], page(StatusCode::FORBIDDEN, site, text, "")).into_response();
     };
     // On this machine the dashboard and the site are two sites to the browser. The age only
     // caps the cookie: the sign-in behind the session is what ends it.

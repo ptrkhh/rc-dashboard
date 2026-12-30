@@ -201,6 +201,15 @@ async fn at(addr: &str, host: &str, method: &str, path: &str, headers: &[&str]) 
     send(addr, method, path, &all, None).await
 }
 
+/// A request written out by hand, for what reqwest will not send; the whole answer.
+async fn raw(addr: &str, request: String) -> String {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
 /// Opens `port` through the relay and takes the site's cookie.
 async fn entered(h: &H, dashboard: &str, port: u16) -> String {
     let opened: serde_json::Value = open_relayed(h, dashboard, port).await.json().await.unwrap();
@@ -336,6 +345,38 @@ async fn without_a_session_every_port_asks_for_the_dashboard() {
 }
 
 #[tokio::test]
+async fn the_cookie_is_found_among_cookies_that_are_not_ascii() {
+    let (h, s, ck) = opened().await;
+    let ours = &ck["Cookie: ".len()..];
+    let get = |path: &str, lines: &[String]| {
+        let lines: String = lines.iter().map(|c| format!("Cookie: {c}\r\n")).collect();
+        let host = relay_host(s.port);
+        raw(&h.relay, format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\n{lines}Connection: close\r\n\r\n"))
+    };
+    // A site's script can set such a neighbour, and a browser then sends it every time.
+    let theirs = "name=Jos\u{e9}".to_string();
+    let stale = "__Host-cdash_site=stale".to_string();
+    for lines in [
+        vec![format!("{theirs}; {ours}")],
+        vec![format!("{ours}; {theirs}")],
+        vec![theirs.clone(), ours.to_string()],
+        vec![ours.to_string(), theirs.clone()],
+        // The last duplicate wins, across headers too.
+        vec![stale.clone(), ours.to_string()],
+    ] {
+        let answer = get("/", &lines).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{lines:?}: {answer}");
+        let answer = get("/.cdash/ping", &lines).await;
+        assert!(answer.ends_with(r#"{"ok":true}"#), "{lines:?}: {answer}");
+    }
+    let seen = s.seen().len();
+    let lines = [ours.to_string(), stale];
+    assert!(get("/", &lines).await.starts_with("HTTP/1.1 401"));
+    assert!(get("/.cdash/ping", &lines).await.ends_with(r#"{"ok":false}"#));
+    assert_eq!(s.seen().len(), seen);
+}
+
+#[tokio::test]
 async fn only_the_site_itself_may_send_more_than_a_page_load() {
     let (h, s, ck) = opened().await;
     let host = relay_host(s.port);
@@ -404,14 +445,11 @@ async fn a_form_with_a_null_origin_from_the_site_itself_passes() {
 #[tokio::test]
 async fn the_site_is_asked_by_path_only() {
     let (h, s, ck) = opened().await;
-    let mut stream = tokio::net::TcpStream::connect(&h.relay).await.unwrap();
     let request = format!(
         "GET http://elsewhere.test/x?y=1 HTTP/1.1\r\nHost: {}\r\n{ck}\r\nConnection: close\r\n\r\n",
         relay_host(s.port)
     );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).await.unwrap();
+    let answer = raw(&h.relay, request).await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert_eq!(s.seen(), ["GET /x?y=1"]);
 }
@@ -575,7 +613,9 @@ async fn a_refusal_is_logged_by_its_category_only() {
     };
     assert!(lines().is_empty(), "{:?}", lines());
 
-    at(&h.relay, &host, "GET", "/.cdash/enter?code=secret", &[]).await;
+    // A stranger can send a bad code as often as they like: no line.
+    assert_eq!(at(&h.relay, &host, "GET", "/.cdash/enter?code=secret", &[]).await.status(), 403);
+    assert!(lines().is_empty(), "{:?}", lines());
     at(&h.relay, &host, "POST", "/secret/path", &[&ck, "Origin: https://secret.test"]).await;
     s.browser.store(true, Ordering::SeqCst);
     at(&h.relay, &host, "GET", "/secret", &[&ck, PAGE]).await;
@@ -585,7 +625,7 @@ async fn a_refusal_is_logged_by_its_category_only() {
     std::fs::write(h.dir.join("cdash-browsers.json"), format!("{{\"/work\":{}}}", s.port)).unwrap();
     at(&h.relay, &host, "GET", "/secret", &[&ck]).await;
 
-    let want = ["code", "sender", "debugging port", "origin", "bad port", "port", "port"];
+    let want = ["sender", "debugging port", "origin", "bad port", "port", "port"];
     assert_eq!(lines(), want.map(|c| format!("site refused: {c}")));
     assert!(s.seen().is_empty());
 }
