@@ -579,12 +579,17 @@ async fn run(
     let mut blind_sent = false;
     let mut warmed = false;
     let mut slow = false;
+    // The last read left some of the transcript unread.
+    let mut behind = false;
     let mut idle_since: Option<Instant> = None;
     let mut alive_at = Instant::now();
     let target = format!("={name}");
     loop {
-        // A client attaching wakes a slow wait at once.
-        let _ = tokio::time::timeout(if slow { SLOW_TICK } else { TICK }, shared.wake.notified()).await;
+        // Taken, so a read that fails is tried again after a wait.
+        if !std::mem::take(&mut behind) {
+            // A client attaching wakes a slow wait at once.
+            let _ = tokio::time::timeout(if slow { SLOW_TICK } else { TICK }, shared.wake.notified()).await;
+        }
         let file = session_file_for(&ctx.claude_dir, pid).await;
         let status = file.as_ref().and_then(|f| f.status.clone());
         if !matches!(status.as_deref(), Some("idle" | "shell")) {
@@ -652,7 +657,10 @@ async fn run(
                 #[cfg(test)]
                 shared.polls.fetch_add(1, Ordering::Relaxed);
                 match c.tail.poll().await {
-                    Ok(l) => l,
+                    Ok(l) => {
+                        behind = !c.tail.at_end();
+                        l
+                    }
                     Err(e) => {
                         ctx.host.log.push(format!("chat read failed {name}: {e}"));
                         Vec::new()
@@ -1122,6 +1130,17 @@ pub(crate) mod tests {
         let (_engine, mut rx) = start(ctx, "cdash-a".into(), 4242);
         let got = collect_until_ready(&mut rx).await;
         assert_eq!(got.iter().filter(|m| matches!(m, EngineMsg::Ev(_))).count(), 6, "the prompt after the blob is history");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_transcript_is_read_without_a_pause_between_reads() {
+        let (ctx, dir) = fixture_ctx("long");
+        let blob = format!(r#"{{"type":"api-request-blob","body":"{}"}}"#, "x".repeat(1024 * 1024));
+        write_transcript(&dir, "sid-1", &format!("{}{}", fixture_lines(1..10), format!("{blob}\n").repeat(20)));
+        let began = Instant::now();
+        let (_engine, mut rx) = start(ctx, "cdash-a".into(), 4242);
+        collect_until_ready(&mut rx).await;
+        assert!(began.elapsed() <= TICK * 3, "six reads took {:?}", began.elapsed());
     }
 
     #[tokio::test]

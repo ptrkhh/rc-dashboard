@@ -380,14 +380,20 @@
     ws.idle = setTimeout(() => drop(x, ws), [...ws.owes].some(k => /^(aside|uploaded|rewound) /.test(k)) ? 60000 : CONFIRM);
   }
 
-  // Older history is wanted at the top, or whenever the list is too short to scroll.
-  function needPage(more, paging, top, height, view) {
-    return more && !paging && (top < 40 || height <= view);
+  // Older history is wanted once the latest messages are in, from two screens before the top.
+  function needPage(s, paging, top, view) {
+    return s.more && s.head >= s.due && !paging && top < 2 * view;
   }
 
   function askPage(log) {
-    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight)) return;
-    c.paging = post(c.ws, { t: 'page', before: c.state.first });
+    if (!needPage(c.state, c.paging, log.scrollTop, log.clientHeight)) return;
+    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: 50 });
+  }
+
+  // How far the rows on the screen went, by the first of them that is still there: an older page can merge a row into one above it.
+  function moved(was, place) {
+    for (const [key, y] of was) { const now = place(key); if (now != null) return now - y; }
+    return 0;
   }
 
   // Thumbnails load over http(s) from the agent the socket reached: in the apps that is not the page's origin.
@@ -650,6 +656,8 @@
     const log = $('#chat-log');
     const height = log.scrollHeight;
     const top = log.scrollTop;
+    const edge = log.getBoundingClientRect().top, at = key => x.nodes.get(key)?.el.getBoundingClientRect();
+    const was = x.paged && !x.follow ? (x.rows || []).map(r => [r.key, at(r.key)]).filter(([, b]) => b?.bottom > edge).map(([key, b]) => [key, b.top]) : [];
     // Held messages live in the list above the composer, with their controls.
     const rows = cdashChatStore.rows(x.state).filter(r => !(r.kind === 'user' && r.status === 'held'));
     x.rows = rows;
@@ -695,7 +703,8 @@
     // Last: the held list and composer above change how tall the log is.
     if (x.paged) {
       x.paged = false;
-      log.scrollTop = top + (log.scrollHeight - height); // older rows went on top; keep the view still
+      // Older rows went on top; keep the view still. Newer ones can have come below in the same frame, so not by the height while reading.
+      log.scrollTop = x.follow ? top + (log.scrollHeight - height) : log.scrollTop + moved(was, key => at(key)?.top);
     } else if (x.follow) {
       log.scrollTop = log.scrollHeight;
     }
@@ -962,6 +971,7 @@
     focusNow,
     composerMode,
     needPage,
+    moved,
     resend,
     httpBase,
     open,

@@ -4,6 +4,7 @@
 (function (g) {
   const initial = () => ({
     epoch: null, tool: null, head: 0, first: 1, more: false,
+    due: 0,              // the head `hello` promised: until then the latest messages are still on their way
     working: false, waiting: false, ended: false, unreadable: false, held: [],
     events: new Map(),   // seq -> event
     streams: new Map(),  // message id -> text so far (deltas, never stored server-side)
@@ -63,6 +64,7 @@
         if (f.reset || f.epoch !== s.epoch) { clearConversation(s); s.first = f.first; }
         s.epoch = f.epoch;
         s.tool = f.tool;
+        s.due = f.head;
         s.more = s.first > 1;
         break;
       case 'reset':
