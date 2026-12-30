@@ -817,7 +817,6 @@ impl<E: Engine> Actor<E> {
             ClientFrame::Send { cid, text, files } => Some(frame(self.send(cid, &text, files).await)),
             ClientFrame::Upload { .. } => None,
             ClientFrame::Stop => {
-                self.queue.stop_all();
                 if self.working || !self.pending.is_empty() {
                     if let Err(e) = self.engine.stop().await {
                         self.log.push(format!("chat stop failed {}: {e}", self.name));
@@ -825,6 +824,8 @@ impl<E: Engine> Actor<E> {
                     }
                     self.stopped_at = Some(Instant::now());
                 }
+                // Only now: after a Stop that failed, held messages still leave by themselves.
+                self.queue.stop_all();
                 None
             }
             ClientFrame::Held { op: HeldOp::Remove, id } => {
@@ -1712,6 +1713,23 @@ mod tests {
         assert_eq!((next["status"].as_str(), next["error"].as_str()), (Some("sent"), None), "nothing is stopping");
         tokio::time::sleep(STOP_SETTLE + Duration::from_millis(300)).await;
         assert_eq!(*calls.lock().unwrap(), ["send:first:false", "stop", "send:second:false"], "no prompt was handed back");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_held_message_still_goes_by_itself_after_a_stop_that_failed() {
+        for (rig, last) in [(rig_failing(), "send:second:false"), (rig(), "stop")] {
+            let (hub, tx, calls) = rig;
+            hub.command(send("c1", "first")).await;
+            tx.send(engine_status(true, false)).await.unwrap();
+            tx.send(EngineMsg::Ev(prompt("u1", "first"))).await.unwrap();
+            settle(&hub, &tx).await;
+            assert_eq!(reply(hub.command(send("c2", "second")).await)["status"], "held");
+            hub.command(ClientFrame::Stop).await;
+            tx.send(EngineMsg::Ev(answer("k1"))).await.unwrap();
+            tx.send(turn_end("success")).await.unwrap();
+            tx.send(engine_status(false, false)).await.unwrap();
+            settle(&hub, &tx).await;
+            assert_eq!(calls.lock().unwrap().last().unwrap(), last);
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn nothing_is_pasted_while_a_stopped_prompt_may_still_be_handed_back() {

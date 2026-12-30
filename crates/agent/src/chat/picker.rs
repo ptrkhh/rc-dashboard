@@ -3,6 +3,7 @@
 //! to the pickers, pasted, or refused with a pointer.
 
 use super::claude::TmuxTui;
+use super::rewind::DRAFT;
 use super::{screen, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::lookup::session_file_for;
@@ -256,19 +257,26 @@ pub async fn input_open(ctx: &Ctx, pid: i32) -> bool {
 
 /// Clears a picker command left in the input box, once no dialog is open
 /// (a turn's input box takes the clear) and the main session is on screen.
-/// The flag stays until it worked.
-pub async fn clear_leftover(ctx: &Ctx, name: &str, pid: i32, leftover: &Leftover) {
-    let Some(text) = leftover.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+/// The flag stays until it worked; an error says that the text is still there
+/// and that nothing may be typed onto it.
+pub async fn clear_leftover(ctx: &Ctx, name: &str, pid: i32, leftover: &Leftover) -> Result<(), String> {
+    let Some(text) = leftover.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return Ok(()) };
     if !input_open(ctx, pid).await {
-        return;
+        return Err(DRAFT.into());
     }
     let cleared = match screen::home(&TmuxTui { ctx, name, pid, leftover }).await {
         Ok(()) => tmux_io::clear_input(&ctx.runner, name, &text).await,
         e => e,
     };
     match cleared {
-        Ok(()) => *leftover.lock().unwrap_or_else(|e| e.into_inner()) = None,
-        Err(e) => ctx.host.log.push(format!("chat clear failed {name}: {e}")),
+        Ok(()) => {
+            *leftover.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Ok(())
+        }
+        Err(e) => {
+            ctx.host.log.push(format!("chat clear failed {name}: {e}"));
+            Err(DRAFT.into())
+        }
     }
 }
 
@@ -280,13 +288,13 @@ pub async fn type_setting(ctx: &Arc<Ctx>, name: &str, pid: i32, cmd: &str, value
     let title = CONFIRMS.iter().find(|(c, _)| *c == cmd).map(|(_, t)| *t);
     let text = format!("/{cmd} {value}");
     idle(ctx, pid).await?;
-    clear_leftover(ctx, name, pid, leftover).await;
+    clear_leftover(ctx, name, pid, leftover).await?;
     tmux_io::paste_raw(&ctx.runner, name, &text).await?;
     tokio::time::sleep(tmux_io::PASTE_PAUSE).await;
     if let Err(e) = idle(ctx, pid).await {
         // Behind a dialog the text waits; the next send or picker clears it.
         *leftover.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
-        clear_leftover(ctx, name, pid, leftover).await;
+        let _ = clear_leftover(ctx, name, pid, leftover).await;
         return Err(e);
     }
     tmux_io::key(&ctx.runner, name, "Enter").await?;

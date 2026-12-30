@@ -230,7 +230,7 @@ async fn walk(tui: &impl Tui, listed: &[Listed], target: usize, mut pos: usize, 
 }
 
 /// Polls the screen until `f` finds something, for up to `within`.
-pub(super) async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T>) -> Option<T> {
+async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + within;
     loop {
         if let Some(v) = tui.screen().await.ok().and_then(|s| f(&s)) {

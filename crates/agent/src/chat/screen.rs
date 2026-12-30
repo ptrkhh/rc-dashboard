@@ -3,12 +3,18 @@
 //! Seen on Claude Code 2.1.354, see
 //! `docs/superpowers/specs/2026-12-30-subagent-chats-design.md`.
 
-use super::rewind::{watch, Tui, DRAFT, POLL, STEP_WAIT};
+use super::rewind::{Tui, DRAFT, POLL, STEP_WAIT};
 use super::tmux_io::PASTE_PAUSE;
+use std::time::Duration;
 use tokio::time::Instant;
 
 pub const NOT_HOME: &str = "Claude's screen shows a subagent. Go back to the main session in Terminal first";
 pub const UNREADABLE: &str = "Claude's screen could not be read. Try again or use Terminal";
+/// How long the list must stay as it is once it changed in another way than the
+/// key does. Longer than Claude takes to draw, so the key's own effect is in it.
+const SETTLE: Duration = Duration::from_millis(500);
+/// How long the screen may go on changing after one key.
+const RESTLESS: Duration = Duration::from_secs(3);
 /// shortcut: a row further down than this is not reached, raise it when somebody runs that many subagents.
 const KEYS_MAX: usize = 100;
 /// How many rows are opened to find one subagent.
@@ -29,20 +35,31 @@ pub struct List {
     pub below: usize,
 }
 
-/// The line with the input box's `❯` and the one with its lower border. A box
-/// has a border right above it too, so a `❯` of the conversation is none.
-fn input_box(lines: &[&str]) -> Option<(usize, usize)> {
-    let low = lines.iter().rposition(|l| !l.trim().is_empty() && l.trim().chars().all(|c| c == '─'))?;
-    let top = lines[..low].iter().rposition(|l| l.starts_with('❯'))?;
-    (top > 0 && lines[top - 1].trim_end().ends_with('─')).then_some((top, low))
+impl List {
+    /// How many rows there are, `main` with them.
+    fn total(&self) -> usize {
+        self.above + self.rows + self.below
+    }
 }
 
-/// One row, `❯ ● main`: whether the cursor is on it, whether it is on screen, and the rest.
+/// The line with the input box's lower border: the last one of nothing else.
+fn lower_border(lines: &[&str]) -> Option<usize> {
+    lines.iter().rposition(|l| !l.trim().is_empty() && l.trim().chars().all(|c| c == '─'))
+}
+
+/// The line with the input box's `❯`. It has a border right above it too, so a
+/// `❯` of the conversation is none.
+fn input_box(lines: &[&str]) -> Option<usize> {
+    let top = lines[..lower_border(lines)?].iter().rposition(|l| l.starts_with('❯'))?;
+    (top > 0 && lines[top - 1].trim_end().ends_with('─')).then_some(top)
+}
+
+/// One row, `❯ ● main`: whether the cursor is on it, whether it is on screen, and
+/// the rest. A `●` at the edge of the screen is the conversation's.
 fn row(line: &str) -> Option<(bool, bool, &str)> {
     let cursor = line.starts_with('❯');
-    let l = line.trim_start_matches('❯').trim_start();
-    let shown = l.starts_with('●');
-    Some((cursor, shown, l.strip_prefix(['●', '◯'])?.trim()))
+    let l = line.strip_prefix(['❯', ' '])?.trim_start();
+    Some((cursor, l.starts_with('●'), l.strip_prefix(['●', '◯'])?.trim()))
 }
 
 /// The number in `↑ 2 more` or `↓ 2 more` at the end of a line.
@@ -50,11 +67,13 @@ fn more(line: &str, arrow: &str) -> Option<usize> {
     line.rsplit_once(arrow)?.1.trim().strip_suffix(" more")?.parse().ok()
 }
 
-/// The list and the line it starts on.
+/// The list and the line it starts on. The box can be cut off in a short pane:
+/// its lower border is enough. The last `main` counts, a status line above the
+/// list can read the same, and it stands alone, unlike a kind of agent called that.
 fn find(lines: &[&str]) -> Option<(usize, List)> {
-    let (_, low) = input_box(lines)?;
-    let is_main = |l: &str| row(l).is_some_and(|(.., name)| name.split_whitespace().next() == Some("main"));
-    let start = (low + 1..lines.len()).find(|&i| is_main(lines[i]))?;
+    let low = lower_border(lines)?;
+    let is_main = |l: &str| row(l).and_then(|(.., name)| name.strip_prefix("main")).is_some_and(|rest| rest.is_empty() || more(rest, "↑").is_some());
+    let start = (low + 1..lines.len()).rfind(|&i| is_main(lines[i]))?;
     let rows: Vec<_> = lines[start..].iter().map_while(|l| row(l)).collect();
     let above = more(lines[start], "↑").unwrap_or(0);
     let below = lines.get(start + rows.len()).and_then(|l| more(l, "↓")).unwrap_or(0);
@@ -81,7 +100,7 @@ pub fn above_list(screen: &str) -> Vec<&str> {
 /// the main screen what `/rename` called the session.
 pub fn border(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
-    let (top, _) = input_box(&lines)?;
+    let top = input_box(&lines)?;
     let name = lines[top - 1].trim().trim_matches('─').trim();
     (!name.is_empty()).then(|| name.to_string())
 }
@@ -106,40 +125,92 @@ pub fn fits(border: &str, title: &str) -> Fit {
     }
 }
 
-/// The box writes to a subagent and is empty.
-fn empty_for_subagent(screen: &str) -> bool {
+/// The first line of what is in the box: typed text, or what Claude shows while it is empty.
+fn in_box(screen: &str) -> Option<&str> {
     let lines: Vec<&str> = screen.lines().collect();
-    input_box(&lines).is_some_and(|(top, _)| lines[top].trim_start_matches('❯').trim_start().starts_with(PLACEHOLDER))
+    input_box(&lines).map(|top| lines[top].trim_start_matches('❯').trim())
 }
 
-/// The main session is on screen and takes keys. A dialog has no list and
-/// counts as home: it is the main session's, as without subagents.
+/// The box writes to a subagent and is empty.
+fn empty_for_subagent(screen: &str) -> bool {
+    in_box(screen).is_some_and(|t| t.starts_with(PLACEHOLDER))
+}
+
+/// The main session is on screen and takes keys. A dialog that is already open
+/// counts as home, as without subagents: Esc then closes what the user sees, also
+/// with a subagent behind it. The end of a list without its box is not home: the
+/// pane is too short to say who is on screen.
 pub fn at_home(screen: &str) -> bool {
     match list(screen) {
         Some(l) => l.cursor.is_none() && l.shown == Some(0),
-        None => !empty_for_subagent(screen),
+        None => {
+            let last = screen.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
+            !empty_for_subagent(screen) && row(last).is_none() && more(last, "↓").is_none()
+        }
     }
 }
 
-/// Presses `key` on the screen that showed `was` and waits until the cursor or
-/// the subagent on screen changed. `None` when nothing did: a second press could
-/// land somewhere else, as Up does in the input box, where it brings back an old prompt.
+/// Presses `key` on the screen that showed `was` and waits for its effect. A row
+/// that leaves moves the cursor too, and taking that for the effect would make the
+/// next key one too many: Enter could then land in a subagent's input box. So
+/// after any other change it waits until the list has settled. `None` when nothing
+/// changed: a second press could land somewhere else, as Up does in the input box,
+/// where it brings back an old prompt.
 async fn step(tui: &impl Tui, was: List, key: &str) -> Option<()> {
-    let at = |l: List| (l.cursor, l.shown);
+    let state = |l: List| (l.cursor, l.shown, l.total());
+    let (cursor, shown) = match (key, was.cursor) {
+        ("Enter", c) => (c, c),
+        ("Up", c) => (c.and_then(|c| c.checked_sub(1)), was.shown),
+        (_, c) => (Some(c.map_or(0, |c| c + 1)), was.shown),
+    };
+    let effect = Some((cursor, shown, was.total()));
     tui.press(key).await.ok()?;
-    watch(tui, STEP_WAIT, |s| (list(s).map(at) != Some(at(was))).then_some(())).await
+    let start = Instant::now();
+    let (mut last, mut since) = (Some(state(was)), None);
+    loop {
+        if let Ok(s) = tui.screen().await {
+            let now = list(&s).map(state);
+            if since.is_none() && now == effect {
+                return Some(());
+            }
+            if now != last {
+                (last, since) = (now, Some(Instant::now()));
+            }
+        }
+        if since.is_some_and(|t| t.elapsed() >= SETTLE) {
+            return Some(());
+        }
+        if start.elapsed() >= if since.is_some() { RESTLESS } else { STEP_WAIT } {
+            return None;
+        }
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// Brings the main session back on screen and the cursor into its input box,
 /// whoever left it otherwise. At home already it presses nothing, and neither
 /// on a screen that it cannot read.
 pub async fn home(tui: &impl Tui) -> Result<(), String> {
+    back(tui, false).await
+}
+
+/// `home`; `seen` when the list was on screen before.
+async fn back(tui: &impl Tui, mut seen: bool) -> Result<(), String> {
+    let mut subagent = None;
     for _ in 0..KEYS_MAX {
         let screen = tui.screen().await.map_err(|_| UNREADABLE)?;
+        let Some(l) = list(&screen) else {
+            // A dialog that opened meanwhile hides the list, and maybe a subagent behind it. Only a box that is not a subagent's is home.
+            let mains = in_box(&screen).is_some() && (subagent.is_none() || border(&screen) != subagent);
+            return if at_home(&screen) && (!seen || mains) { Ok(()) } else { Err(NOT_HOME.into()) };
+        };
         if at_home(&screen) {
             return Ok(());
         }
-        let Some(l) = list(&screen) else { break };
+        seen = true;
+        if l.shown != Some(0) {
+            subagent = border(&screen);
+        }
         let key = match l.cursor {
             None => "Down",
             Some(0) if l.shown != Some(0) => "Enter",
@@ -152,10 +223,15 @@ pub async fn home(tui: &impl Tui) -> Result<(), String> {
     Err(NOT_HOME.into())
 }
 
-/// Opens row `to` of the list and returns the screen it then shows.
+/// Opens row `to` of the list and returns the screen it then shows; the present
+/// one when the list has no such row any more.
 async fn open(tui: &impl Tui, to: usize) -> Option<String> {
     for _ in 0..KEYS_MAX {
-        let l = list(&tui.screen().await.ok()?)?;
+        let screen = tui.screen().await.ok()?;
+        let l = list(&screen)?;
+        if to >= l.total() {
+            return Some(screen);
+        }
         let key = match l.cursor {
             Some(c) if c == to => "Enter",
             Some(c) if c > to => "Up",
@@ -180,7 +256,7 @@ pub async fn type_to(tui: &impl Tui, guess: usize, title: &str, cut_ok: bool, te
         return Err(DRAFT.into());
     }
     let Some(l) = list(&tui.screen().await.map_err(|_| UNREADABLE)?) else { return Ok(false) };
-    let end = l.above + l.rows + l.below;
+    let end = l.total();
     let on_screen = |s: &str| {
         let named = border(s).map_or(Fit::No, |b| fits(&b, title));
         // The main session can have the same name.
@@ -198,8 +274,8 @@ pub async fn type_to(tui: &impl Tui, guess: usize, title: &str, cut_ok: bool, te
     if found {
         let pasted = tui.paste(text).await;
         tokio::time::sleep(PASTE_PAUSE).await;
-        // Someone in the Terminal can have opened another one. A paste that arrived took the cursor to the box.
-        let arrived = |s: String| on_screen(&s) && list(&s).is_some_and(|l| l.cursor.is_none());
+        // Someone in the Terminal can have opened another one. A paste that arrived took the cursor to the box and is in it.
+        let arrived = |s: String| on_screen(&s) && list(&s).is_some_and(|l| l.cursor.is_none()) && !empty_for_subagent(&s) && in_box(&s) != Some("");
         if pasted.is_ok() && tui.screen().await.is_ok_and(arrived) {
             sent = tui.press("Enter").await.map(|()| true);
         }
@@ -212,7 +288,7 @@ pub async fn type_to(tui: &impl Tui, guess: usize, title: &str, cut_ok: bool, te
             }
         }
     }
-    match (sent, home(tui).await) {
+    match (sent, back(tui, true).await) {
         (Ok(false), Err(e)) => Err(e),
         // Sent is sent, and the next key goes home first anyway.
         (sent, _) => sent,
@@ -224,7 +300,6 @@ mod tests {
     use super::*;
     use crate::chat::tmux_io::input_text;
     use std::sync::Mutex;
-    use std::time::Duration;
 
     const MAIN: &str = include_str!("testdata/agents/main.txt");
     const HOME: &str = include_str!("testdata/agents/home.txt");
@@ -278,8 +353,44 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct Model {
+    #[test]
+    fn a_pane_too_short_for_the_box_is_not_home_with_a_subagent_on_screen() {
+        let last = |s: &str, n: usize| {
+            let lines: Vec<&str> = s.lines().collect();
+            lines[lines.len() - n..].join("\n")
+        };
+        for s in [LIST_ON_MAIN, LIST_SCROLLED, BACK_IN_LIST, OPEN, QUEUED, NARROW_OPEN] {
+            for n in 1..=s.lines().count() {
+                assert!(!at_home(&last(s, n)), "the last {n} lines:\n{}", last(s, n));
+            }
+        }
+        for s in [MAIN, HOME, NARROW, NESTED, STOPPED] {
+            let border = s.lines().rev().position(|l| l.starts_with('─')).unwrap() + 1;
+            for n in border..=s.lines().count() {
+                assert!(at_home(&last(s, n)), "the lower border is enough, {n} lines:\n{}", last(s, n));
+            }
+        }
+    }
+    #[test]
+    fn a_status_line_or_a_kind_of_agent_called_main_is_not_the_main_session() {
+        let status = QUEUED.replace("\n\n  ◯ main", "\n  ● main\n\n  ◯ main");
+        assert_eq!(list(&status), list(QUEUED));
+        assert!(!at_home(&status));
+        let kind = STOPPED.replace("  ● main", "  ◯ main").replace("  ◯ general-purpose  Alpha loop", "  ● main  Alpha loop");
+        assert_eq!(list(&kind).map(|l| (l.shown, l.rows)), Some((Some(1), 3)));
+        assert!(!at_home(&kind));
+    }
+
+    /// What covers the list, and maybe the box.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Over {
+        Dialog,
+        /// The list is gone, the box is not.
+        NoList,
+    }
+
+    #[derive(Clone, Default)]
+    struct View {
         /// The names on the border, main's first: empty unless `/rename` gave it one.
         names: Vec<String>,
         cursor: Option<usize>,
@@ -288,12 +399,22 @@ mod tests {
         top: usize,
         /// The one input box: what is typed there moves along with the view.
         text: String,
+        over: Option<Over>,
+    }
+
+    #[derive(Default)]
+    struct Model {
+        now: View,
+        /// Earlier views, each with the moment it ended.
+        past: Vec<(Instant, View)>,
         /// Each key and where the cursor was: `Enter 0` on main, `Enter box` in the input box.
         keys: Vec<String>,
         /// What was sent, and to whom.
         got: Vec<(String, String)>,
         /// So many reads of the screen fail from now on.
         unread: usize,
+        leaves_at: Option<Instant>,
+        left: bool,
     }
 
     /// Claude with the list of subagents, drawn and moved as 2.1.354 does.
@@ -305,15 +426,22 @@ mod tests {
         dead: bool,
         /// Somebody opens this row right after the paste.
         switch: Option<usize>,
-        /// A paste does not arrive.
+        /// A paste takes the cursor to the box, but its text does not arrive.
         lost: bool,
         /// So many reads of the screen fail right after the paste.
         blind: usize,
         /// Somebody types this as soon as a subagent is on screen.
         types: Option<&'static str>,
+        /// The screen shows everything this much later.
+        delay: Duration,
+        /// So long after so many keys, this row leaves the list; one on screen stays until it is not.
+        leaves: Option<(usize, Duration, usize)>,
+        /// After so many keys this covers the list.
+        covers: Option<(usize, Over)>,
         m: Mutex<Model>,
     }
 
+    const FOUR: [&str; 4] = ["Alpha", "Bravo", "Charlie", "Delta"];
     const SEVEN: [&str; 7] = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf"];
     /// Subagents in view at once.
     const VISIBLE: usize = 5;
@@ -321,55 +449,83 @@ mod tests {
     impl FakeClaude {
         fn new(titles: &[&str]) -> Self {
             let names = std::iter::once(&"").chain(titles).map(|t| t.to_string()).collect();
-            Self { m: Mutex::new(Model { names, ..Model::default() }), ..Self::default() }
+            Self { m: Mutex::new(Model { now: View { names, ..View::default() }, ..Model::default() }), ..Self::default() }
         }
         /// Starts with `shown` on screen, the cursor on `cursor` and `text` in the box.
         fn at(self, shown: usize, cursor: Option<usize>, text: &str) -> Self {
             {
-                let mut m = self.m.lock().unwrap();
-                (m.shown, m.cursor, m.text) = (shown, cursor, text.into());
-                m.scroll();
+                let v = &mut self.m.lock().unwrap().now;
+                (v.shown, v.cursor, v.text) = (shown, cursor, text.into());
+                v.scroll();
             }
             self
         }
-        fn draw(&self, styled: bool) -> String {
-            let m = self.m.lock().unwrap();
-            let name = &m.names[m.shown];
+        /// The model at this moment: a row whose time has come is gone.
+        fn model(&self) -> std::sync::MutexGuard<'_, Model> {
+            let mut m = self.m.lock().unwrap();
+            if let Some((keys, after, row)) = self.leaves {
+                if m.leaves_at.is_none() && m.keys.len() >= keys {
+                    m.leaves_at = Some(Instant::now() + after);
+                }
+                if m.leaves_at.is_some_and(|at| at <= Instant::now()) && !m.left && m.now.shown != row {
+                    m.left = true;
+                    let at = m.leaves_at.unwrap();
+                    m.change(at).leave(row);
+                }
+            }
+            m
+        }
+        fn draw(&self, v: &View, styled: bool) -> String {
+            if v.over == Some(Over::Dialog) {
+                return format!("● Working on it.\n\n{}\n Bash command\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", "─".repeat(60));
+            }
+            let name = &v.names[v.shown];
             let name = match self.cut {
                 Some(n) if name.chars().count() > n => format!("{}…", name.chars().take(n).collect::<String>()),
                 _ => name.clone(),
             };
             let border = if name.is_empty() { "─".repeat(60) } else { format!("{} {name} ─", "─".repeat(20)) };
-            let text = match (m.text.as_str(), m.shown) {
+            let text = match (v.text.as_str(), v.shown) {
                 ("", 0) => String::new(),
                 ("", _) if styled => "\x1b[2mMessage @general-purpose…\x1b[0m".into(),
                 ("", _) => "Message @general-purpose…".into(),
                 (t, _) => t.replace('\n', "\n  "),
             };
-            let foot = if m.cursor.is_some() { "↑/↓ to select" } else { "⏵⏵ bypass permissions on (shift+tab to cycle)" };
+            let foot = if v.cursor.is_some() { "↑/↓ to select" } else { "⏵⏵ bypass permissions on (shift+tab to cycle)" };
             let mut out = format!("● Working on it.\n\n{border}\n❯\u{a0}{text}\n{}\n  {foot}\n\n", "─".repeat(60));
-            let last = (m.top + VISIBLE).min(m.names.len() - 1);
-            for i in std::iter::once(0).chain(m.top + 1..=last).filter(|_| m.names.len() > 1) {
-                let (c, s) = (if m.cursor == Some(i) { '❯' } else { ' ' }, if m.shown == i { '●' } else { '◯' });
-                out += &match (i, m.top) {
+            if v.names.len() == 1 || v.over == Some(Over::NoList) {
+                return out;
+            }
+            let last = (v.top + VISIBLE).min(v.names.len() - 1);
+            for i in std::iter::once(0).chain(v.top + 1..=last) {
+                let (c, s) = (if v.cursor == Some(i) { '❯' } else { ' ' }, if v.shown == i { '●' } else { '◯' });
+                out += &match (i, v.top) {
                     (0, 0) => format!("{c} {s} main\n"),
                     (0, n) => format!("{c} {s} main                    ↑ {n} more\n"),
                     _ => format!("{c} {s} general-purpose  Running sleep 6    30s · ↓ 23.9k tokens\n"),
                 };
             }
-            if last + 1 < m.names.len() {
-                out += &format!("  ↓ {} more\n", m.names.len() - 1 - last);
+            if last + 1 < v.names.len() {
+                out += &format!("  ↓ {} more\n", v.names.len() - 1 - last);
             }
             out
         }
+        /// What is on screen now, `delay` behind the model.
+        fn drawn(&self, styled: bool) -> String {
+            let m = self.model();
+            let v = m.past.iter().find(|(end, _)| *end + self.delay > Instant::now()).map_or(&m.now, |(_, v)| v);
+            self.draw(v, styled)
+        }
+        /// The main session is on screen with the cursor in the box, whatever is drawn yet.
         fn is_home(&self) -> bool {
-            at_home(&self.draw(false))
+            let m = self.model();
+            (m.now.shown, m.now.cursor, m.now.over) == (0, None, None)
         }
         fn keys(&self) -> Vec<String> {
             self.m.lock().unwrap().keys.clone()
         }
         fn text(&self) -> String {
-            self.m.lock().unwrap().text.clone()
+            self.m.lock().unwrap().now.text.clone()
         }
         fn got(&self) -> Vec<(String, String)> {
             self.m.lock().unwrap().got.clone()
@@ -380,15 +536,32 @@ mod tests {
     }
 
     impl Model {
+        /// The view to change; the one before it ended at `at`.
+        fn change(&mut self, at: Instant) -> &mut View {
+            self.past.push((at, self.now.clone()));
+            &mut self.now
+        }
+    }
+
+    impl View {
         fn scroll(&mut self) {
             if let Some(c) = self.cursor.filter(|&c| c > 0) {
                 self.top = self.top.clamp(c.saturating_sub(VISIBLE), c - 1);
             }
+            self.top = self.top.min((self.names.len() - 1).saturating_sub(VISIBLE));
+        }
+        /// The rows below move up, and the cursor and `●` with them.
+        fn leave(&mut self, row: usize) {
+            self.names.remove(row);
+            self.shown -= usize::from(self.shown > row);
+            self.cursor = self.cursor.map(|c| (c - usize::from(c > row)).min(self.names.len() - 1));
+            self.scroll();
         }
     }
 
     impl Tui for FakeClaude {
         async fn screen(&self) -> Result<String, String> {
+            tokio::time::sleep(Duration::from_millis(3)).await; // what a tmux call takes
             {
                 let mut m = self.m.lock().unwrap();
                 if m.unread > 0 {
@@ -396,53 +569,59 @@ mod tests {
                     return Err("tmux capture-pane failed".into());
                 }
             }
-            Ok(self.draw(false))
+            Ok(self.drawn(false))
         }
         async fn press(&self, key: &str) -> Result<(), String> {
-            let mut m = self.m.lock().unwrap();
-            let on = m.cursor.map_or("box".into(), |c| c.to_string());
+            let mut m = self.model();
+            let on = m.now.cursor.map_or("box".into(), |c| c.to_string());
             m.keys.push(format!("{key} {on}"));
             if self.dead {
                 return Ok(());
             }
-            match (key, m.cursor) {
-                ("Down", None) => m.cursor = Some(0),
-                ("Down", Some(c)) => m.cursor = Some((c + 1).min(m.names.len() - 1)),
-                ("Up", Some(0)) => m.cursor = None,
-                ("Up", Some(c)) => m.cursor = Some(c - 1),
-                ("Up", None) => m.text = "an earlier prompt".into(),
+            let pressed = m.keys.len();
+            let v = m.change(Instant::now());
+            match (key, v.cursor) {
+                ("Down", None) => v.cursor = Some(0),
+                ("Down", Some(c)) => v.cursor = Some((c + 1).min(v.names.len() - 1)),
+                ("Up", Some(0)) => v.cursor = None,
+                ("Up", Some(c)) => v.cursor = Some(c - 1),
+                ("Up", None) => v.text = "an earlier prompt".into(),
                 ("Enter", Some(c)) => {
-                    m.shown = c;
+                    v.shown = c;
                     if let Some(t) = self.types.filter(|_| c > 0) {
-                        m.text = t.into();
+                        v.text = t.into();
                     }
                 }
                 ("Enter", None) => {
-                    let sent = (m.names[m.shown].clone(), std::mem::take(&mut m.text));
+                    let sent = (v.names[v.shown].clone(), std::mem::take(&mut v.text));
                     m.got.push(sent);
                 }
-                ("Escape" | "x", c) => assert!(m.shown == 0 && c.is_none(), "{key} would stop a subagent or do nothing"),
+                ("Escape" | "x", c) => assert!(v.shown == 0 && c.is_none(), "{key} would stop a subagent or do nothing"),
                 _ => panic!("{key} is not a key for this screen"),
             }
-            m.scroll();
+            m.now.scroll();
+            if let Some((_, over)) = self.covers.filter(|(keys, _)| pressed == *keys) {
+                m.now.over = Some(over);
+            }
             Ok(())
         }
         async fn paste(&self, text: &str) -> Result<(), String> {
-            let mut m = self.m.lock().unwrap();
+            let mut m = self.model();
             m.keys.push("paste".into());
             m.unread = self.blind;
+            let v = m.change(Instant::now());
+            v.cursor = None;
             if !self.lost {
-                m.cursor = None;
-                m.text += text;
-                m.shown = self.switch.unwrap_or(m.shown);
+                v.text += text;
+                v.shown = self.switch.unwrap_or(v.shown);
             }
             Ok(())
         }
         async fn input(&self) -> Option<String> {
-            input_text(&self.draw(true))
+            input_text(&self.drawn(true))
         }
         async fn clear(&self, _text: &str) {
-            self.m.lock().unwrap().text.clear();
+            self.model().change(Instant::now()).text.clear();
         }
         fn leave(&self, _text: &str) {}
         async fn status(&self) -> (Option<String>, Option<String>) {
@@ -454,8 +633,8 @@ mod tests {
     async fn home_comes_back_from_everywhere() {
         // As recorded: seven subagents, the seventh open and the list scrolled to it.
         let golf = FakeClaude::new(&SEVEN).at(7, Some(7), "");
-        assert_eq!(list(&golf.draw(false)), list(OPEN));
-        assert_eq!(list(&FakeClaude::new(&SEVEN).draw(false)), list(MAIN));
+        assert_eq!(list(&golf.drawn(false)), list(OPEN));
+        assert_eq!(list(&FakeClaude::new(&SEVEN).drawn(false)), list(MAIN));
         for (shown, cursor) in [(0, None), (0, Some(0)), (0, Some(3)), (7, Some(7)), (7, None), (2, Some(7))] {
             let c = FakeClaude::new(&SEVEN).at(shown, cursor, "half a thought");
             assert_eq!(home(&c).await, Ok(()), "{shown} {cursor:?}");
@@ -473,6 +652,76 @@ mod tests {
             let started = Instant::now();
             assert_eq!(home(&c).await, Err(NOT_HOME.into()));
             assert!(started.elapsed() <= Duration::from_secs(3) && c.keys().len() <= 30, "{:?}", c.keys());
+        }
+    }
+    /// Every moment at which a row can leave: after so many keys, so much later, seen with this delay.
+    fn timings(keys: usize) -> impl Iterator<Item = (usize, Duration, Duration)> {
+        let ms = Duration::from_millis;
+        (0..=keys).flat_map(move |k| (0..=60).step_by(10).flat_map(move |after| [10, 30, 50, 80].into_iter().map(move |delay| (k, ms(after), ms(delay)))))
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_row_that_leaves_on_the_way_home_brings_no_enter_into_a_subagents_box() {
+        let mut wrong = Vec::new();
+        for (cursor, row) in [(Some(4), 1), (Some(4), 3), (None, 1), (Some(2), 1), (Some(2), 2), (Some(2), 3)] {
+            for (keys, after, delay) in timings(6) {
+                let c = FakeClaude { leaves: Some((keys, after, row)), delay, ..FakeClaude::new(&FOUR) }.at(4, cursor, "half a thought");
+                let r = home(&c).await;
+                if !(r == Ok(()) && c.is_home() && c.got().is_empty() && c.text() == "half a thought") {
+                    wrong.push((cursor, row, keys, after, delay, r, c.got(), c.keys()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} timings, first {:?}", wrong.len(), wrong[0]);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_row_that_leaves_while_type_to_looks_brings_the_text_to_nobody_else() {
+        let (mut wrong, mut sent, mut all) = (Vec::new(), 0, 0);
+        // Charlie is the third; guessed right, too low and too high, from home and from Delta's screen.
+        for (guess, row, shown) in [(3, 1, 0), (3, 2, 0), (3, 4, 0), (2, 1, 0), (2, 4, 0), (4, 1, 0), (4, 4, 0), (3, 1, 4), (4, 2, 4)] {
+            for (keys, after, delay) in timings(9) {
+                let c = FakeClaude { leaves: Some((keys, after, row)), delay, ..FakeClaude::new(&FOUR) }.at(shown, None, "");
+                let r = type_to(&c, guess, "Charlie", false, "hello").await;
+                let got = c.got();
+                let right = if r == Ok(true) { got == [("Charlie".into(), "hello".into())] } else { r == Ok(false) && got.is_empty() };
+                if !(right && c.is_home() && c.text().is_empty()) {
+                    wrong.push((guess, row, shown, keys, after, delay, r.clone(), got, c.keys()));
+                }
+                all += 1;
+                sent += usize::from(r == Ok(true));
+            }
+        }
+        assert!(wrong.is_empty(), "{} timings, first {:?}", wrong.len(), wrong[0]);
+        assert!(sent * 10 > all * 8, "it still finds its way: {sent} of {all}");
+        // Somebody's unsent text on a subagent's screen reaches nobody.
+        for (keys, after, delay) in timings(6) {
+            let c = FakeClaude { leaves: Some((keys, after, 1)), delay, ..FakeClaude::new(&FOUR) }.at(4, Some(4), "half a thought");
+            assert_eq!(type_to(&c, 3, "Charlie", false, "hello").await, Err(DRAFT.into()), "{keys} {after:?} {delay:?}");
+            assert!(c.got().is_empty() && c.text() == "half a thought", "{keys} {after:?} {delay:?} {:?}", c.keys());
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_dialog_that_opens_on_the_way_does_not_count_as_home() {
+        for keys in 1..=3 {
+            let c = FakeClaude { covers: Some((keys, Over::Dialog)), ..FakeClaude::new(&SEVEN) }.at(2, None, "");
+            assert_eq!(home(&c).await, Err(NOT_HOME.into()), "after {keys} keys");
+            assert_eq!(c.keys().len(), keys, "no key into the dialog");
+        }
+        let c = FakeClaude { covers: Some((4, Over::Dialog)), ..FakeClaude::new(&SEVEN) };
+        assert_eq!(type_to(&c, 3, "Charlie", false, "hello").await, Err(NOT_HOME.into()), "nor for type_to");
+        assert!(c.keys().len() == 4 && c.got().is_empty(), "{:?}", c.keys());
+        // Open at the first look it is what Esc in the Terminal would close.
+        let c = FakeClaude::new(&SEVEN).at(2, None, "");
+        c.m.lock().unwrap().now.over = Some(Over::Dialog);
+        assert_eq!(home(&c).await, Ok(()));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn when_the_list_goes_the_box_says_who_is_on_screen() {
+        // Golf's box, empty or with a draft, is not home; the main session's is, also after /rename.
+        for (shown, text, name, r) in [(7, "", "", Err(NOT_HOME.to_string())), (7, "half a thought", "", Err(NOT_HOME.to_string())), (0, "half a thought", "", Ok(())), (0, "", "my-session", Ok(()))] {
+            let c = FakeClaude { covers: Some((1, Over::NoList)), ..FakeClaude::new(&SEVEN) }.at(shown, Some(3), text);
+            c.m.lock().unwrap().now.names[0] = name.into();
+            assert_eq!(home(&c).await, r, "{shown} {text}");
+            assert_eq!(c.keys(), ["Up 3"]);
         }
     }
     #[tokio::test(start_paused = true)]
@@ -509,6 +758,14 @@ mod tests {
             assert_eq!(c.got(), [("Charlie".into(), "hello".into())]);
             assert!(c.is_home());
         }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn type_to_still_tries_the_rows_before_when_the_last_one_leaves() {
+        // Six keys and an Enter lead to the guess, Foxtrot; then Golf's row goes.
+        let c = FakeClaude { leaves: Some((8, Duration::ZERO, 7)), ..FakeClaude::new(&SEVEN) };
+        assert_eq!(type_to(&c, 6, "Bravo", false, "hello").await, Ok(true), "{:?}", c.keys());
+        assert_eq!(c.got(), [("Bravo".into(), "hello".into())]);
+        assert!(c.is_home());
     }
     #[tokio::test(start_paused = true)]
     async fn type_to_leaves_when_nobody_fits() {
@@ -563,7 +820,7 @@ mod tests {
     async fn a_session_named_like_a_subagent_is_not_that_subagent() {
         for titles in [&["Alpha", "Bravo"][..], &[]] {
             let c = FakeClaude::new(titles);
-            c.m.lock().unwrap().names[0] = "Golf".into();
+            c.m.lock().unwrap().now.names[0] = "Golf".into();
             assert_eq!(type_to(&c, 1, "Golf", false, "hello").await, Ok(false));
             assert!(c.got().is_empty() && c.is_home());
         }

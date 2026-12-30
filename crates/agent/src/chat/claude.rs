@@ -217,7 +217,7 @@ impl Engine for ClaudeEngine {
             picker::Route::Paste => {
                 screen::home(&self.tui()).await?;
                 let ours = self.shared.leftover.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-                picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await;
+                picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await?;
                 let (runner, name) = (&self.ctx.runner, self.name.as_str());
                 // A Terminal draft, or text left before an agent restart, would join the message.
                 // ponytail: not read right after our own clear, which Claude may not have redrawn yet.
@@ -311,7 +311,7 @@ impl Engine for ClaudeEngine {
         let tui = self.tui();
         screen::home(&tui).await?;
         // Text left in the box would make Esc Esc clear it instead of opening the dialog.
-        picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await;
+        picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await?;
         rewind::drive(&tui, &branch, target, files).await?;
         // Claude writes nothing until the next prompt; until then the selector lists only the prompts before the target.
         {
@@ -483,7 +483,7 @@ impl ClaudeEngine {
     /// else by the next send.
     async fn leave(&self, typed: String) {
         *self.shared.leftover.lock().unwrap_or_else(|e| e.into_inner()) = Some(typed);
-        picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await;
+        let _ = picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await;
     }
 
     pub fn live(&self) -> LiveRef {
@@ -525,7 +525,7 @@ impl Tui for TmuxTui<'_> {
     /// Cleared now when the box takes keys, else before the next send.
     async fn clear(&self, text: &str) {
         self.leave(text);
-        picker::clear_leftover(self.ctx, self.name, self.pid, self.leftover).await;
+        let _ = picker::clear_leftover(self.ctx, self.name, self.pid, self.leftover).await;
     }
     fn leave(&self, text: &str) {
         *self.leftover.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
@@ -1293,7 +1293,7 @@ pub(crate) mod tests {
 
     /// A pane with a subagent on screen. `capture-pane` prints the first of the
     /// screens on the way home; each `send-keys` goes on to the next, unless `stuck`.
-    /// Without the file `screen-0` it fails.
+    /// Without the file `screen-0` it fails, and at the read whose number is in `fails`.
     fn on_a_subagent(tag: &str, status: &str, stuck: bool) -> (ClaudeEngine, PathBuf) {
         let (ctx, dir) = fixture_with(tag, "");
         write_session(&dir, &json!({"sessionId":"sid-1","cwd":"/proj","status":status}).to_string());
@@ -1304,9 +1304,10 @@ pub(crate) mod tests {
             std::fs::write(dir.join(format!("screen-{i}")), s).unwrap();
         }
         std::fs::write(dir.join("at"), "0").unwrap();
+        std::fs::write(dir.join("fails"), "").unwrap();
         let script = format!(
             "#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}' || exit 1\nprintf '%s\\n' \"$*\" >> tmux-args\nread i < at\ncase \"$1\" in\n\
-             capture-pane) cat \"screen-$i\" || exit 1 ;;\n\
+             capture-pane) echo x >> reads; [ \"$(grep -c x reads)\" = \"$(cat fails)\" ] && exit 1; cat \"screen-$i\" || exit 1 ;;\n\
              send-keys) [ -f \"screen-$((i + 1))\" ] && echo $((i + 1)) > at ;;\n\
              esac\nexit 0\n",
             dir.display()
@@ -1340,8 +1341,7 @@ pub(crate) mod tests {
             }
             _ => {
                 *e.shared.leftover.lock().unwrap() = Some("/model haiku".into());
-                picker::clear_leftover(&e.ctx, &e.name, e.pid, &e.shared.leftover).await;
-                Ok(())
+                picker::clear_leftover(&e.ctx, &e.name, e.pid, &e.shared.leftover).await
             }
         }
     }
@@ -1377,6 +1377,22 @@ pub(crate) mod tests {
         install_stub(&dir, "tmux", &script);
         assert_eq!(act(&engine(&ctx, Duration::from_secs(2)), "send").await, Err(UNREADABLE.into()));
         assert_eq!(typed(&dir), [""; 0]);
+    }
+    #[tokio::test]
+    async fn nothing_is_pasted_onto_a_leftover_that_could_not_be_cleared() {
+        for what in ["send", "set"] {
+            let (e, dir) = on_a_subagent(&format!("{what}-onto"), "idle", false);
+            // At home already; the second look, before the clear, fails.
+            std::fs::write(dir.join("at"), "3").unwrap();
+            std::fs::write(dir.join("fails"), "2").unwrap();
+            *e.shared.leftover.lock().unwrap() = Some("/model haiku".into());
+            let r = if what == "send" { act(&e, "send").await } else { e.set("effort", &json!("high")).await };
+            assert_eq!(r, Err(rewind::DRAFT.into()), "{what}");
+            assert_eq!(typed(&dir), [""; 0], "{what}");
+            // Kept, so the next one clears it and goes through.
+            act(&e, "send").await.unwrap();
+            assert_eq!(typed(&dir), ["C-u", "paste", "Enter"], "{what}");
+        }
     }
     #[tokio::test]
     async fn a_refused_value_leaves_the_terminal_as_it_is() {
