@@ -453,3 +453,60 @@ Observed 2026-11-16; not a supported contract.
 - **Day rows.** A transcript whose first half was dated a day earlier, resumed
   with `claude --resume`, showed one day separator between the two days and
   none before the first.
+
+## Scheduled runs (Claude Code 2.1.354, codex-cli 0.179.0, OpenCode 2.6.6)
+
+Observed 2026-12-30; not a supported contract.
+
+### The first message of a brand-new session
+
+`crates/agent/tests/first_message_live.rs` launches a session, sends one message
+the moment its chat is ready and waits for the end of the turn. Five of five
+passed in each tool, the three tools side by side. From the start of the launch:
+
+| | Turn seen to begin | Turn over |
+|---|---|---|
+| Claude Code, haiku | 1.3 s | 1.6 to 1.8 s |
+| Codex, gpt-6-luna at low | 3.9 to 4.4 s | 5.2 to 6.4 s |
+| OpenCode | 2.4 s | 2.7 to 2.8 s |
+
+- OpenCode ran with its real server and TUI, but no model of this computer
+  answered that day: its first model's address was pointed at a local stand-in
+  that says "pong".
+- Codex failed at first. Its bridge writes its pid about 2 s after the launch;
+  until then the pane was read as Claude, and the Claude chat kept for it never
+  got ready. The same was fixed for OpenCode in #94.
+
+### Refusing what Claude would ask
+
+With `--dangerously-skip-permissions`, `"permissions":{"ask":["Bash(touch:*)"]}`
+in `--settings` and this hook, both beside `"tui":"fullscreen"`:
+
+```json
+{"hooks":{"PermissionRequest":[{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'"}]}]}}
+```
+
+- A `touch` was refused at once in the main session and in a subagent. The tool
+  result is an error whose text is `message`, no file appeared, and the turn
+  went on to its end.
+- `AskUserQuestion` still showed its question.
+- The subagent ran in the background although a foreground one was asked for.
+  The turn ended, and Claude began another by itself when the subagent was done.
+
+### Questions and MCP forms
+
+What the session list showed. The form came from a made-up stdio server whose
+tool sends `elicitation/create`.
+
+| | A question | An MCP form |
+|---|---|---|
+| Claude Code | "Needs you" with a card; without the permission hook "Waiting for you in Terminal." | "Needs you": "Waiting for you in Terminal." |
+| Codex | "Needs you" with a card (`request_user_input_async`); the turn ends and the card stays | never shown: Codex answers `{"action":"decline"}` itself within 1 ms and the turn goes on |
+| OpenCode | "Needs you" with a card | **"Working", for as long as the form is open** |
+
+OpenCode's TUI does show the form. Its `form.created` event and `/api/form` give
+it `"sessionID":"global"` and `"metadata":{"kind":"mcp-elicitation"}`, and
+`/api/session/<sid>/form` leaves it out. `opencode-remote.mjs` only takes forms
+of its own session, so it never sees this one.
+
+"Waiting for you in Terminal." comes 5 s after the wait began (`ASK_AFTER`).

@@ -208,6 +208,11 @@ async fn idle(ctx: &Ctx, pid: i32) -> Result<(), String> {
     idle_gate(session_file_for(&ctx.claude_dir, pid).await.and_then(|f| f.status).as_deref())
 }
 
+/// Claude's own status says it waits for a prompt.
+pub(crate) async fn is_idle(ctx: &Ctx, pid: i32) -> bool {
+    idle(ctx, pid).await.is_ok()
+}
+
 async fn read_footer(ctx: &Ctx, name: &str) -> Option<&'static str> {
     footer_mode(&tmux_io::capture(&ctx.runner, name).await.ok()?)
 }
