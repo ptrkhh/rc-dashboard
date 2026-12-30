@@ -192,6 +192,8 @@ with a URL to load.
   "Open this from the dashboard", and a link to it that opens in a new tab,
   because the dashboard cannot be framed. It is the same for every port, so a
   stranger does not learn which ones are refused.
+  What is no page load gets the same page as a 503: JupyterLab takes any other
+  status for a dead kernel, and every restart of the agent ends these sessions.
 
 **Ports that are refused**, in the list and when typed: the agent's own
 dashboard and hook ports, every port in `cdash-browsers.json`, and any port that
@@ -378,6 +380,11 @@ for a place like any other.
   step back in the history, or the chat's own Back would lead into the site.
 - On `localhost`, a cookie that a site sets from a script is not kept inside the
   dashboard. ↗ opens the site where it is.
+- On `localhost`, Chromium sends no cookie from a shared worker inside the
+  dashboard. Vite waits for its server with one, so after a lost connection its
+  page does not reload itself: ⟳ does, and ↗ is not affected. Through the relay,
+  where both addresses are one site to the browser, it should work (tried with a
+  stand-in server only).
 - Logins that return to a registered `localhost` address will not come back to
   the site's relay address.
 - Traffic passes Cloudflare and the relay operator, like the dashboard's.
