@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 await import('../public/home/sessions.js');
+await import('../public/transport/backoff.js');
 const { cdashSessions } = globalThis;
 
 test('app.js is wrapped so a second evaluation cannot throw', () => {
@@ -1540,4 +1541,150 @@ test('holding a session for half a second copies its ID, and the plus opens the 
   on.contextmenu({ target: target(true), preventDefault: () => prevented++ });
   on.contextmenu({ target: target(false), preventDefault: () => prevented++ });
   assert.equal(prevented, 1, 'the long-press menu is suppressed on titles only');
+});
+
+// sessionLost, api, and the listeners that ask again, as app.js has them.
+function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const part = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
+  const h = { renews: 0, reloads: 0, opened: [], toasts: [], action: null, asked: [], polled: [], loaded, note: new Map(), shown: false, hidden: false };
+  const timers = [], on = {};
+  const box = { textContent: '', classList: { contains: () => h.shown, remove: () => { h.shown = false; } } };
+  const context = {
+    pageMode, live: null,
+    cdashBackoff: globalThis.cdashBackoff,
+    cdashSites: { loaded: () => h.loaded.map((name, i) => ({ port: 8888 + i, name })), renew: () => { h.renews++; return new Promise(() => {}); } },  // never done: api must not wait for it
+    fetch: () => new Promise(give => h.asked.push(status => give({ ok: status < 400, status, json: async () => (status < 400 ? {} : { error: 'unauthorized' }) }))),
+    sessionStorage: { getItem: k => h.note.get(k) ?? null, setItem: (k, v) => h.note.set(k, v) },
+    location: { reload: () => h.reloads++ },
+    window: { open: (...args) => h.opened.push(args) },
+    toast: (msg, action) => { h.toasts.push(msg); h.action = action; h.shown = true; box.textContent = action ? `${msg} ${action.label}` : msg; },
+    $: () => box,
+    document: { get hidden() { return h.hidden; }, addEventListener: (type, fn) => { on[type] = fn; } },
+    addEventListener: (type, fn) => { on[type] = fn; },
+    setTimeout: f => timers.push(f),
+    poll: () => h.polled.push(context.api('/api/sessions').catch(() => {})),
+  };
+  runInNewContext([
+    part('/* Through the relay, a 401', 'let listed ='),
+    part("document.addEventListener('visibilitychange', () => {\n  if (!document.hidden)", '/* ---------- Agent setup'),
+    'this.api = api;',
+  ].join(';\n'), context);
+  const flush = async () => { await new Promise(setImmediate); timers.splice(0).forEach(f => f()); };
+  // Sends a request, and gives what answers it. Its error is toasted, as most callers do.
+  h.ask = () => {
+    const done = context.api('/api/sessions').then(() => 'ok', e => { context.toast(e.message); return e.message; });
+    const give = h.asked.at(-1);
+    return async status => { give(status); const got = await done; await flush(); return got; };
+  };
+  h.answer = async status => { h.asked.at(-1)(status); await flush(); };  // the last one sent, such as a poll's
+  h.fire = async type => { on[type]?.(); await flush(); };
+  return h;
+}
+const SIGNED_OUT = "You're signed out. Reloading loses unsaved work in ";
+
+test('a 401 with no site loaded reloads once, as before', async () => {
+  const h = signInHarness({ loaded: [] });
+  await h.ask()(401);
+  await h.ask()(401);
+  assert.deepEqual([h.reloads, h.note.size, h.toasts], [1, 1, ['unauthorized', 'unauthorized']], 'a reload under way is not asked for again');
+});
+
+test('a 401 with a site loaded keeps the page, and says so over the caller’s own words', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  assert.deepEqual([h.reloads, h.note.size, h.toasts.at(-1), h.action.label], [0, 0, `${SIGNED_OUT}JupyterLab.`, 'Sign in again']);
+  h.action.run();
+  assert.deepEqual([h.opened, h.reloads], [[['/']], 0]);
+  const remote = signInHarness({ pageMode: 'remote' });
+  await remote.ask()(401);
+  remote.action.run();
+  assert.deepEqual([remote.opened, remote.reloads], [[], 1]);
+});
+
+test('it names every loaded site', async () => {
+  for (const [loaded, names] of [[['JupyterLab', 'My shop'], 'JupyterLab and My shop'], [['A', 'B', 'C'], 'A, B and C']]) {
+    const h = signInHarness({ loaded });
+    await h.ask()(401);
+    assert.equal(h.toasts.at(-1), `${SIGNED_OUT}${names}.`);
+  }
+});
+
+test('a 401 while it already says so leaves the toast and its button under the pointer', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  h.toasts.length = 0;
+  await h.fire('focus');  // a tap on the button, from inside a site, focuses the window first
+  await h.answer(401);
+  assert.deepEqual(h.toasts, []);
+  h.shown = false;  // its 10 seconds are over
+  await h.fire('focus');
+  await h.answer(401);
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`], 'and then it is said again');
+});
+
+test('once an answer succeeds again the toast no longer says signed out, and another one stays', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  await h.ask()(200);
+  assert.equal(h.shown, false);
+  await h.ask()(401);
+  const other = h.ask();
+  await h.fire('focus');
+  await other(503);  // toasts its own words
+  await h.answer(200);
+  assert.deepEqual([h.shown, h.renews], [true, 2]);
+});
+
+test('when the last site is closed while signed out, the next 401 does as before', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  h.loaded = [];
+  await h.ask()(401);
+  assert.equal(h.reloads, 1);
+});
+
+test('the first answer that succeeds after such a 401 renews the sites, once', async () => {
+  const h = signInHarness();
+  const early = h.ask(), one = h.ask(), two = h.ask();
+  await one(401);
+  await early(200);
+  assert.equal(h.renews, 0, 'sent before the 401: it says nothing about now');
+  await two(401);
+  await h.ask()(500);
+  assert.equal(h.renews, 0);
+  await h.ask()(200);
+  await h.ask()(200);
+  assert.equal(h.renews, 1);
+});
+
+test('a page shown again renews after its next answer, which never waits for it', async () => {
+  const h = signInHarness();
+  await h.ask()(200);
+  assert.equal(h.renews, 0);
+  const early = h.ask();
+  h.hidden = true; await h.fire('visibilitychange');
+  h.hidden = false; await h.fire('visibilitychange');
+  await early(200);
+  assert.equal(h.renews, 0, 'sent before the page was shown');
+  await h.answer(200);
+  await h.ask()(200);
+  assert.deepEqual([h.polled.length, h.renews], [1, 1]);
+});
+
+test('while signed out a focused window asks again, and only then', async () => {
+  const h = signInHarness();
+  await h.fire('focus');
+  h.hidden = false; await h.fire('visibilitychange');  // shown again is not signed out
+  await h.fire('focus');
+  assert.equal(h.polled.length, 1);
+  await h.answer(401);
+  await h.fire('focus');
+  assert.equal(h.polled.length, 2);
+  h.hidden = false; await h.fire('visibilitychange');  // and stays signed out over being shown
+  await h.fire('focus');
+  assert.equal(h.polled.length, 4);
+  await h.answer(200);
+  await h.fire('focus');
+  assert.deepEqual([h.polled.length, h.renews], [4, 1]);
 });

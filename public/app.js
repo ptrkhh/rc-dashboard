@@ -348,8 +348,26 @@ const invoke = (...a) => {
    for a new sign-in; a 401 straight after that reload says so instead of looping. */
 let reloading = false;
 const RELOAD_KEY = 'cdash-reload-at';
+/* A restart of the agent ends the sites' sessions with the dashboard's own. Set while the loaded
+   sites may be cut off: the next answer that succeeds renews them. Only an answer to a request sent
+   since counts, so it is a new object each time. `out`: this page saw the 401. */
+let renewDue = null;
+const SIGNED_OUT = "You're signed out.";
 function sessionLost() {
   if (reloading) return;
+  const names = cdashSites.loaded().map(s => s.name);
+  if (names.length) { // a reload would throw their unsaved work away, so the user chooses
+    renewDue = { out: true };
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+    const text = `${SIGNED_OUT} Reloading loses unsaved work in ${list}.`;
+    // Later: the caller's own "unauthorized" would take its place. And not anew while it shows: the tap on
+    // its button can itself ask again, and the button would be swapped under the pointer.
+    setTimeout(() => {
+      if ($('#toast').classList.contains('show') && $('#toast').textContent.startsWith(text)) return;
+      toast(text, { label: 'Sign in again', run: () => pageMode === 'web' ? window.open('/') : location.reload() });
+    });
+    return;
+  }
   let last = null, kept = true;
   try { last = sessionStorage.getItem(RELOAD_KEY); last = last == null ? null : Number(last); } catch { kept = false; }
   const now = Date.now();
@@ -381,6 +399,7 @@ async function api(path, body, signal) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
+  const due = renewDue; // as it was when this was sent
   const res = await fetch(path, { ...opts, signal }).catch(() => { throw new Error(NO_ANSWER); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -389,6 +408,11 @@ async function api(path, body, signal) {
     err.status = res.status;
     err.data = data;
     throw err;
+  }
+  if (due && due === renewDue) {
+    renewDue = null;
+    if ($('#toast').textContent.startsWith(SIGNED_OUT)) $('#toast').classList.remove('show'); // no longer so
+    cdashSites.renew(); // not awaited: the caller has its answer
   }
   return data;
 }
@@ -1899,9 +1923,14 @@ function listen() {
   live.sync();
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) poll();
+  if (!document.hidden) {
+    renewDue = { out: renewDue?.out }; // the agent may have restarted, and another tab signed in, while this one saw nothing
+    poll();
+  }
   live?.sync();
 });
+// A sign-in in a new window beside this one, as an installed dashboard opens it, never hides this page.
+addEventListener('focus', () => { if (renewDue?.out) poll(); });
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
    These builds carry their own UI, so — unlike the PWA, which the agent itself

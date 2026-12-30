@@ -18,7 +18,7 @@ function dashboard(session = {}, overrides = {}) {
   let off = 0; // how far the device's clock was set
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, cdashSessions: globalThis.cdashSessions, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, cdashSessions: globalThis.cdashSessions, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web', renewDue: null,
     document: { hidden: false, body: { classList: { toggle: (c, on) => { body[on ? 'add' : 'delete'](c); } } }, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,

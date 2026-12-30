@@ -66,7 +66,11 @@ Object.assign(globalThis, {
   AbortSignal: { timeout: ms => `after ${ms} ms` },
   fetch: async (url, opts) => {
     calls.push(['fetch', url, opts]);
-    if (url.endsWith('/.cdash/ping')) { if (ping instanceof Error) throw ping; return { json: async () => ({ ok: ping }) }; }
+    if (url.endsWith('/.cdash/ping')) {
+      const ok = typeof ping === 'function' ? ping(url) : ping;
+      if (ok instanceof Error) throw ok;
+      return { json: async () => ({ ok }) };
+    }
     return {};
   },
   open: (...args) => {
@@ -467,4 +471,70 @@ test('no site opens over the Terminal or the browser', async () => {
     assert.deepEqual([sites.isOpen(), at, of('api').length], [false, 0, 0], over);
     ids[over].hidden = true;
   }
+});
+
+const pings = port => `https://pc-${port}.relay.test/.cdash/ping`;
+async function twoSites() {
+  await sites.open(8888, 'JupyterLab');
+  await sites.open(5173, 'Shop');
+  sites.leave();
+  calls = [];
+  return frames().map(f => [f, f.src, f.hidden]);
+}
+const untouched = was => {
+  assert.deepEqual(frames().map(f => [f, f.src, f.hidden]), was);
+  assert.deepEqual(frames().map(f => f.replaced), [[], []]);
+  assert.deepEqual([toasts(), sites.isOpen(), of('window.open')], [[], false, []]);
+};
+
+test('renew: a new code for every loaded site that no longer answers, all at once, and no frame is touched', async () => {
+  const was = await twoSites(), first = later();
+  replies.push(first.promise);
+  ping = false;
+  const renewing = sites.renew();
+  await flush();
+  assert.deepEqual(of('api').map(c => c.slice(1)), [['/api/sites/open', { port: 8888 }], ['/api/sites/open', { port: 5173 }]], 'the second does not wait for the first');
+  first.fail(new Error('That port can’t be opened here.'));
+  await renewing;
+  assert.deepEqual(of('fetch').map(c => c[1]).filter(url => url.includes('enter')), [address(5173).enter], 'the one that failed stops no other');
+  untouched(was);
+  calls = [];
+  await sites.renew();
+  assert.deepEqual(of('fetch').map(c => c[1]).filter(url => url.includes('enter')), [address(8888).enter, address(5173).enter]);
+  assert.deepEqual(of('fetch')[0].slice(1), [pings(8888), { credentials: 'include', signal: undefined }], 'asked first whether it still answers');
+  untouched(was);
+});
+
+test('renew: a site that still answers is left alone, so the agent does not probe it', async () => {
+  const was = await twoSites();
+  await sites.renew();
+  assert.deepEqual([of('api'), of('fetch').map(c => c[1])], [[], [pings(8888), pings(5173)]]);
+  calls = [];
+  ping = url => url !== pings(5173);
+  await sites.renew();
+  assert.deepEqual(of('api'), [['api', '/api/sites/open', { port: 5173 }]]);
+  untouched(was);
+});
+
+test('renew: a second call while one runs starts no other, and one after it does', async () => {
+  await twoSites();
+  const first = later();
+  replies.push(first.promise);
+  ping = false;
+  const running = [sites.renew(), sites.renew()];
+  await flush();
+  assert.equal(of('api').length, 2);
+  first.give(address(8888));
+  await Promise.all(running);
+  calls = [];
+  await sites.renew();
+  assert.equal(of('api').length, 2);
+});
+
+test('renew: on this machine its ping has 3 seconds too', async () => {
+  replies.push({ url: 'http://8888.localhost:7433/', enter: 'http://8888.localhost:7433/.cdash/enter?code=c', direct: 'http://localhost:8888/' });
+  await sites.open(8888, 'JupyterLab');
+  calls = [];
+  await sites.renew();
+  assert.deepEqual(of('fetch'), [['fetch', 'http://8888.localhost:7433/.cdash/ping', { credentials: 'include', signal: 'after 3000 ms' }]]);
 });

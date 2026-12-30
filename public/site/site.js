@@ -5,7 +5,7 @@
   const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
   const doc = g.document, $ = id => doc.getElementById(id);
   const view = $('site'), title = $('site-title'), status = $('site-status'), frames = $('site-frames');
-  const sites = new Map();  // port → { frame, name }: what is still loaded
+  const sites = new Map();  // port → { frame, name, url, direct }: what is still loaded
   let shown = null;         // { port, name } of the view, a new one for every open: a late answer sees that it is late
   let opener, inApp = false, api, toast, popup, askPort, openExternal, pageMode, transition;
 
@@ -13,17 +13,33 @@
   const isOpen = () => shown !== null;
   const loaded = () => [...sites].map(([port, s]) => ({ port, name: s.name }));
 
+  // Whether the site answers this browser with its cookie. On this machine (`direct`) a browser may not
+  // know the name. Through the relay there is no limit: it may wait for a place.
+  async function ping(url, direct) {
+    try {
+      const res = await g.fetch(`${url}.cdash/ping`, { credentials: 'include', signal: direct ? g.AbortSignal?.timeout?.(3000) : undefined });
+      return (await res.json()).ok === true;
+    } catch { return false; }
+  }
+
   // A new code, swapped for the cookie in the background so that it stays out of the history, and whether the cookie was kept.
   async function signIn(port) {
     const at = await api('/api/sites/open', { port });
     let ok = false;
     if (at.url) try {
       await g.fetch(at.enter, { mode: 'no-cors', credentials: 'include' });
-      // On this machine a browser may not know the name. Through the relay there is no limit: it may wait for a place.
-      const ping = await g.fetch(`${at.url}.cdash/ping`, { credentials: 'include', signal: at.direct ? g.AbortSignal?.timeout?.(3000) : undefined });
-      ok = (await ping.json()).ok === true;
+      ok = await ping(at.url, at.direct);
     } catch {}
     return { ...at, ok };
+  }
+
+  // A restart of the agent ends the sites' sessions. Each site that no longer answers gets a new code, so it
+  // carries on without a reload. One that answers is not asked for: the agent would probe it, which it logs.
+  let renewing = null;
+  function renew() {
+    return renewing ??= Promise.all([...sites].map(async ([port, { url, direct }]) => {
+      try { if (!await ping(url, direct)) await signIn(port); } catch {}  // silent, and the others still get theirs
+    })).finally(() => { renewing = null; });
   }
 
   function show(port, name) {
@@ -94,7 +110,7 @@
     frame.title = name;
     frame.onload = () => { if (shown?.port === port) status.textContent = ''; };
     frame.src = at.url;
-    sites.set(port, { frame, name });
+    sites.set(port, { frame, name, url: at.url, direct: at.direct });
     frames.append(frame);
   }
 
@@ -172,5 +188,5 @@
     g.addEventListener('popstate', () => { if (!g.history.state?.site) hide(); });
   }
 
-  g.cdashSites = { here, start, menu, open, isOpen, leave, loaded };
+  g.cdashSites = { here, start, menu, open, isOpen, leave, loaded, renew };
 })(typeof globalThis === 'undefined' ? this : globalThis);
