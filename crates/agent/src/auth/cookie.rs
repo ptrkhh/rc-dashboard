@@ -8,6 +8,8 @@ pub const COOKIE_NAME_SECURE: &str = "__Host-cdash_sid";
 /// Used only under `CDASH_ALLOW_INSECURE_COOKIE=1`, where `Secure` is dropped
 /// and the prefix must go with it.
 pub const COOKIE_NAME_INSECURE: &str = "cdash_sid";
+/// The session of one local site; see `sites::sessions`.
+pub const SITE_COOKIE: &str = "__Host-cdash_site";
 
 /// Last-wins on duplicates, deterministic, and never panics. This is the one
 /// piece of hand-rolled parsing on attacker-influenced input; it is exempt
@@ -32,6 +34,13 @@ pub fn set_cookie(name: &str, sid: &str, ttl: Duration, secure: bool) -> String 
     c
 }
 
+/// `other_site`, for every site on the local port: the browser counts its frame as another site than the
+/// dashboard, and only such a cookie is sent there.
+pub fn set_site_cookie(sid: &str, ttl: Duration, other_site: bool) -> String {
+    let c = set_cookie(SITE_COOKIE, sid, ttl, true);
+    if other_site { c.replace("SameSite=Lax", "SameSite=None") + "; Partitioned" } else { c }
+}
+
 pub fn clear_cookie(name: &str, secure: bool) -> String {
     set_cookie(name, "", Duration::from_secs(0), secure)
 }
@@ -41,6 +50,19 @@ mod tests {
     use super::*;
 
     const N: &str = COOKIE_NAME_SECURE;
+
+    #[test]
+    fn a_site_cookie_is_lax_unless_the_site_counts_as_another() {
+        let ttl = Duration::from_secs(60);
+        assert_eq!(
+            set_site_cookie("abc", ttl, false),
+            "__Host-cdash_site=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=60; Secure"
+        );
+        assert_eq!(
+            set_site_cookie("abc", ttl, true),
+            "__Host-cdash_site=abc; HttpOnly; SameSite=None; Path=/; Max-Age=60; Secure; Partitioned"
+        );
+    }
 
     #[test]
     fn a_single_pair_is_read() {

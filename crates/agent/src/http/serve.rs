@@ -434,6 +434,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
 
     let h = host::init::init().await;
     let mut ctx = Ctx::new(h, cfg.claude_dir, cfg.disk_extra);
+    ctx.port = Some(addr.port());
     let hook_listener = match hook_listener {
         Some(Ok(l)) => {
             ctx.hook_port = Some(l.local_addr()?.port());
@@ -572,6 +573,7 @@ pub(crate) mod tests {
         let b = serve(cfg_for(tempdir("bound"))).await.unwrap();
         assert_ne!(b.addr.port(), 0, "port 0 must resolve to a real port");
         assert!(b.addr.ip().is_loopback());
+        assert_eq!(b.ctx.port, Some(b.addr.port()));
     }
 
     #[tokio::test]
