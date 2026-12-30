@@ -97,7 +97,7 @@ class Codex {
     this.child.on('error', onError);
     this.child.stdin.on('error', onError);
     this.child.on('exit', () => {
-      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(Error('Codex app-server exited')); }
+      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(Object.assign(Error('Codex app-server exited'), { unknown: true })); }
       this.pending.clear();
       if (!this.closing) onError(Error('Codex app-server exited'));
     });

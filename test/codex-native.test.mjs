@@ -69,6 +69,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(['turn/steer','turn/interrupt','thread/settings/update','thread/compact/start','review/start'].includes(m.method))send({});
  if(m.method==='model/list')send({data:[{model:'gpt-check',displayName:'GPT Check',hidden:false,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'low'},{model:'gpt-mini',displayName:'GPT Mini',hidden:false,supportedReasoningEfforts:[{reasoningEffort:'low'}],defaultReasoningEffort:'low'}],nextCursor:null});
  if(m.method==='skills/list')send({data:[{cwd:'/p',errors:[],skills:[{name:'lint',description:'Run lint',enabled:true,path:'/p/.codex/skills/lint/SKILL.md',scope:'repo'}]}]});
+ if(m.method==='turn/start'&&process.env.CDASH_CHECK_FAILURE==='prompt-exit'){process.stdout.write(JSON.stringify({method:'turn/started',params:{turn:{id:'t3'}}})+'\\n');setTimeout(()=>process.exit(1),200);return;}
  if(m.method==='turn/start')send({turn:{id:m.params.threadId==='side-1'?'st1':'t3',status:'inProgress'}});
  if(m.method==='thread/fork'){const go=()=>fs.existsSync(process.env.CDASH_CHECK_ROOT+'/hold-fork')?setTimeout(go,30):send({thread:{id:'side-1'}});go();}
  if(['thread/inject_items','thread/unsubscribe'].includes(m.method))send({});
@@ -798,5 +799,17 @@ test('a Codex side question answers at once, and a cancel during a slow fork clo
   assert.equal(f.rpc('thread/inject_items'), undefined);
   assert.equal(f.rpc('turn/start'), undefined, 'a cancelled side question never starts a turn');
   assert.ok(!c.lines.some(l => l.t === 'aside'), 'a cancelled question sends nothing');
+  c.close();
+});
+
+// With no turn under way the supervisor closes the feed before it can answer, and the agent sees the dropped connection.
+test('a prompt whose turn began before the app server died is marked unknown', { timeout: 30000 }, async t => {
+  const f = await fixture(t, 'prompt-exit', process.platform, true);
+  await f.wait(() => f.native()?.chat_sock);
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => c.lines.some(l => l.t === 'ready'));
+  c.write({ t: 'send', cid: 'c1', text: 'go' });
+  await until(() => c.lines.some(l => l.t === 'ack'));
+  assert.deepEqual(c.lines.find(l => l.t === 'ack'), { t: 'ack', cid: 'c1', ok: false, error: 'Codex app-server exited', unknown: true });
   c.close();
 });

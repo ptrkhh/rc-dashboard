@@ -228,6 +228,13 @@ else {
  if(req.method==='POST'&&/\\/(agent|model|command)$/.test(path)){res.writeHead(204);return res.end();}
  const mcp=process.env.CDASH_TEST_MCP_FORMS;if(path==='/api/session/global/form'&&fs.existsSync(mcp))return send(res,{data:JSON.parse(fs.readFileSync(mcp,'utf8'))});
  if(path.endsWith('/form')||path.endsWith('/permission'))return send(res,{data:[]});
+ if(path.endsWith('/prompt')&&body.text==='drop')return req.socket.destroy();
+ if(path.endsWith('/prompt')&&body.text.startsWith('http ')){res.writeHead(Number(body.text.slice(5)));return res.end();}
+ if(path.endsWith('/prompt')&&body.text==='cut'){res.writeHead(200,{'content-length':'100'});res.write('{');return setTimeout(()=>req.socket.destroy(),50);}
+ if(path.endsWith('/prompt')&&body.text==='garbled')return res.end('{');
+ if(path.endsWith('/prompt')&&body.text==='huge')return res.end(' '.repeat(9*1024*1024));
+ if(path.endsWith('/prompt')&&body.text==='unmatched')return send(res,{data:{id:'msg_other'}});
+ if(path.endsWith('/prompt')&&body.text==='stop listening'){server.close();setTimeout(()=>server.closeAllConnections(),50);}
  if(path.endsWith('/prompt'))return send(res,{data:{id:body.id,sessionID:'ses_fixture',type:'user'}});
  if(path.endsWith('/interrupt'))return send(res,{data:true});
  if(path.endsWith('/generate')&&body.prompt.endsWith('slow'))return res.on('close',()=>log({kind:'aborted',path}));
@@ -628,5 +635,31 @@ test('an OpenCode side question is one generate call with the /btw preamble', { 
   await res(c, 4);
   assert.ok(!c.lines.some(l => l.t === 'aside' && l.id === 'q2'));
   assert.ok(!c.lines.some(l => l.t === 'ev' && JSON.stringify(l.ev).includes('what did I ask?')), 'the side question never reaches the conversation');
+  c.close();
+});
+
+test('a failed prompt is marked unknown unless nothing can have arrived', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => c.lines.some(l => l.t === 'ready'));
+  const send = async text => {
+    c.write({ t: 'send', cid: text, text });
+    await until(() => c.lines.some(l => l.t === 'ack' && l.cid === text));
+    const { ok, error, unknown } = c.lines.find(l => l.t === 'ack' && l.cid === text);
+    return [ok, error, unknown];
+  };
+  // The server read the whole prompt before each of these.
+  assert.deepEqual(await send('drop'), [false, 'OpenCode API request failed', true]);
+  assert.deepEqual(await send('http 500'), [false, 'OpenCode API returned HTTP 500', true]);
+  assert.deepEqual(await send('cut'), [false, 'OpenCode API response failed', true]);
+  assert.deepEqual(await send('garbled'), [false, 'Invalid OpenCode API JSON response', true]);
+  assert.deepEqual(await send('huge'), [false, 'OpenCode API response too large', true]);
+  assert.deepEqual(await send('unmatched'), [false, 'OpenCode returned an unmatched prompt', true]);
+  // Nothing arrived: the server said no, or there was none.
+  assert.deepEqual(await send('http 400'), [false, 'OpenCode API returned HTTP 400', undefined]);
+  assert.deepEqual(await send('stop listening'), [true, undefined, undefined]);
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual(await send('nobody home'), [false, 'OpenCode API request failed', undefined]);
   c.close();
 });

@@ -294,7 +294,7 @@ export class ChatFeed {
       const r = await this.#send(m.text, { steer: !!m.steer, cid: m.cid, files: Array.isArray(m.files) ? m.files.filter(f => typeof f?.path === 'string') : [] });
       ack = { t: 'ack', cid: m.cid, ok: true, ...(r?.done ? { done: true } : {}) };
     } catch (e) {
-      ack = { t: 'ack', cid: m.cid, ok: false, error: String(e?.message ?? e) };
+      ack = { t: 'ack', cid: m.cid, ok: false, error: String(e?.message ?? e), ...(e?.unknown ? { unknown: true } : {}) };
     }
     if (!socket.destroyed) socket.write(JSON.stringify(ack) + '\n');
   }

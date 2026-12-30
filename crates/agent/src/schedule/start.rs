@@ -49,8 +49,6 @@ async fn send(hub: &Hub, text: &str) -> Result<i64, String> {
             }
         }
         // Counted as sent, or the job could run twice; `turn_began` decides.
-        // shortcut: an error the tool's supervisor passes on (`OpenCode API request failed`, `Codex app-server exited`)
-        // counts as a refusal, though the tool may have the text; mark such acks in chat-feed.mjs if a run shows one.
         _ if ack["error"] == NO_ANSWER => Ok(sent),
         _ => Err(format!("The session refused the message: {}", ack["error"].as_str().unwrap_or("session ended"))),
     }
@@ -249,6 +247,16 @@ mod tests {
         let sent = sending_first(&ctx);
         lines.next_line().await.unwrap().unwrap();
         drop((lines, w));
+        assert_eq!(sent.await.unwrap().err(), None);
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_the_tool_may_have_got_the_text_counts_as_sent() {
+        let (ctx, mut lines, mut w) = codex_chat("first-unknown").await;
+        let sent = sending_first(&ctx);
+        lines.next_line().await.unwrap().unwrap();
+        let ack = b"{\"t\":\"ack\",\"cid\":\"first\",\"ok\":false,\"error\":\"OpenCode API returned HTTP 500\",\"unknown\":true}\n";
+        w.write_all(ack).await.unwrap();
         assert_eq!(sent.await.unwrap().err(), None);
     }
 

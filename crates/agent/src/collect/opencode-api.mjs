@@ -22,23 +22,24 @@ export class OpenCode {
       response = await fetch(this.url + path, { method, redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout), headers: { authorization: `Basic ${Buffer.from(`opencode:${this.password}`).toString('base64')}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     } catch (cause) {
       if (signal?.aborted) throw cause;
-      throw new Error('OpenCode API request failed');
+      // `unknown`: the server may have the request. A chat send reports it, and a schedule then counts its message as sent.
+      throw Object.assign(new Error('OpenCode API request failed'), { unknown: cause.cause?.code !== 'ECONNREFUSED' });
     }
-    if (!response.ok) { const error = new Error(`OpenCode API returned HTTP ${response.status}`); error.status = response.status; throw error; }
+    if (!response.ok) { const error = new Error(`OpenCode API returned HTTP ${response.status}`); error.status = response.status; error.unknown = response.status >= 500; throw error; }
     if (response.status === 204) return;
     const chunks = []; let size = 0;
     const max = /^\/api\/session\/[^/?]+\/message(?:[/?]|$)/.test(path) ? this.rowMax : this.bodyMax;
     try {
       for await (const chunk of response.body) {
         size += chunk.length;
-        if (size > max) throw new Error('OpenCode API response too large');
+        if (size > max) throw Object.assign(new Error('OpenCode API response too large'), { unknown: true });
         chunks.push(chunk);
       }
     } catch (error) {
       if (error.message === 'OpenCode API response too large' || signal?.aborted) throw error;
-      throw new Error('OpenCode API response failed');
+      throw Object.assign(new Error('OpenCode API response failed'), { unknown: true });
     }
-    try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw new Error('Invalid OpenCode API JSON response'); }
+    try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Object.assign(new Error('Invalid OpenCode API JSON response'), { unknown: true }); }
   }
   async messages(sid, { maxPages = 100 } = {}) {
     const messages = [], cursors = new Set(); let cursor;

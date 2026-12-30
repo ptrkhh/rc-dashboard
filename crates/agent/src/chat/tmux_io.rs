@@ -308,11 +308,17 @@ pub(crate) mod tests {
             let script = format!("#!/bin/sh\necho \"$1\" >> '{}/tmux-args'\n[ \"$1\" != send-keys ] || {enter}\n", dir.display());
             let runner = Runner::new(install_stub(&dir, "tmux", &script), Arc::new(LogBuffer::new()));
             let pasting = tokio::spawn(async move { paste(&runner, "cdash-a", "hi").await });
-            let args = dir.join("tmux-args");
-            eventually("Enter is pressed", || std::fs::read_to_string(&args).is_ok_and(|a| a.contains("send-keys"))).await;
-            tokio::time::pause();
+            // Only for the silent one: a paused clock would also run out on a stub that is still starting.
+            let silent = error == NO_ANSWER;
+            if silent {
+                let args = dir.join("tmux-args");
+                eventually("Enter is pressed", || std::fs::read_to_string(&args).is_ok_and(|a| a.contains("send-keys"))).await;
+                tokio::time::pause();
+            }
             assert_eq!(pasting.await.unwrap(), Err(error.to_string()), "{tag}");
-            tokio::time::resume();
+            if silent {
+                tokio::time::resume();
+            }
         }
     }
 

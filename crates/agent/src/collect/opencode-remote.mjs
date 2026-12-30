@@ -25,7 +25,7 @@ export async function submitPrompt(client, state, remoteId, text, save, files = 
   const path = `/api/session/${encodeURIComponent(state.sid)}`;
   try {
     const result = await client.request(`${path}/prompt`, { method: 'POST', body: { id: entry.id, text, delivery: 'steer', ...(files.length ? { files } : {}) } });
-    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw new Error('OpenCode returned an unmatched prompt');
+    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw Object.assign(new Error('OpenCode returned an unmatched prompt'), { unknown: true });
   } catch (error) {
     if (error.status !== 409) throw error;
     const inbox = (await client.request(`${path}/inbox`))?.data;

@@ -83,7 +83,7 @@ impl NativeEngine {
             Ok(Err(_)) => Err("not connected".into()),
             Err(_) => {
                 self.shared.reqs.lock().unwrap_or_else(|e| e.into_inner()).remove(&rid);
-                Err("no answer from the session".into())
+                Err(NO_ANSWER.into())
             }
         }
     }
@@ -284,7 +284,16 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
                     let cid = v["cid"].as_str().unwrap_or_default();
                     let waiter = shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
                     if let Some(w) = waiter {
-                        let result = if v["ok"] == true { Ok(if v["done"] == true { Sent::Done } else { Sent::Confirmed }) } else { Err(v["error"].as_str().unwrap_or("not sent").to_string()) };
+                        let error = v["error"].as_str().unwrap_or("not sent");
+                        let result = if v["ok"] == true {
+                            Ok(if v["done"] == true { Sent::Done } else { Sent::Confirmed })
+                        } else if v["unknown"] == true {
+                            // The tool may have the text, so its reason does not stand for a refusal; kept here.
+                            log.push(format!("chat send unanswered {name}: {error}"));
+                            Err(NO_ANSWER.into())
+                        } else {
+                            Err(error.to_string())
+                        };
                         let _ = w.send(result);
                     }
                     continue;
