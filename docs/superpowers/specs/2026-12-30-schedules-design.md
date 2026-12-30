@@ -312,6 +312,11 @@ except the question and plan tools, which must reach the user. Tried with Claude
 2.1.354: in a new session with nobody attached, a command under an "ask" rule
 was refused and the turn went on to its end.
 
+The settings stay for the life of the session, also after the user took it over.
+So the command first asks tmux whether the session still carries the run's mark.
+Once that is gone, the prompt reaches the user as in any session. When tmux does
+not answer, it refuses.
+
 A question shows under "Needs you" as today, and "Needs your answer" goes out.
 So does a form of an MCP server, such as Composio, even where it can only be
 answered in Terminal. Codex is the exception: with these permissions it declines
@@ -396,6 +401,10 @@ whoever can write to `CLAUDE_DIR`.
   these.
 - **A question lost in a restart.** When the computer restarts while a run waits
   for the user, its question is in Earlier and is not asked again.
+- **Hooks switched off.** With `disableAllHooks` in the user's own Claude settings
+  the refusal does not run, and a prompt that Claude always asks waits in
+  Terminal. The row then says so. Overriding that setting would switch on hooks
+  the user does not want.
 - **A run that hangs** only shows as "Working", until the next one is skipped
   because of it.
 - **Instructions that lean on the setup chat.** Doing the job once in that chat
