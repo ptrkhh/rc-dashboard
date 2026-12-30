@@ -994,8 +994,9 @@ impl<E: Engine> Actor<E> {
 
     // ponytail: an older page blocks this hub while the source is re-read, O(transcript) per page for Claude; move it off the actor if it shows.
     async fn page(&self, before: u64, limit: Option<usize>) -> Value {
-        let limit = limit.unwrap_or(PAGE_MAX).min(PAGE_MAX);
         let end = (before as usize).saturating_sub(1).min(self.head());
+        // Past the window each page reads the whole source again, which takes as long for a few events as for a full page.
+        let limit = if end <= self.base { PAGE_MAX } else { limit.unwrap_or(PAGE_MAX).min(PAGE_MAX) };
         let start = end.saturating_sub(limit);
         let own = |p: usize| self.extra.iter().find(|(q, _)| *q == p).map(|(_, v)| v);
         let number = |p: usize| (p - self.extra.iter().filter(|(q, _)| *q < p).count()) as u64;
@@ -2018,7 +2019,7 @@ mod tests {
         for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
         settle(&hub, &tx).await;
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 101, limit: Some(50) }).await.unwrap()).unwrap();
-        assert_eq!((page["events"][0]["seq"].as_u64(), page["events"][0]["ev"]["n"].as_u64()), (Some(51), Some(51)), "re-read from the source");
+        assert_eq!((page["events"][0]["seq"].as_u64(), page["events"][0]["ev"]["n"].as_u64()), (Some(1), Some(1)), "re-read from the source, a full page for one read");
         let epoch = serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["epoch"].as_str().unwrap().to_string();
         let old = hub.subscribe(Some(10), Some(epoch)).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&old.backlog[0]).unwrap()["reset"], true);

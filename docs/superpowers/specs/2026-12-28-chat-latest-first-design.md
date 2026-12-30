@@ -8,7 +8,8 @@ events at once, because the still empty list counted as too short to scroll.
 
 - The agent gives a fresh client the last 30 events (`BACKLOG`), then `state`. Also after a rewind, which reloads the chat.
 - The page asks for older events only once it has everything up to the `head` that `hello` named.
-- It asks for 50 at a time, from two screens before the top. The row being read stays where it is.
+- It asks for 50 at a time, from two screens before the top. The row being read stays where it is, also when a reply
+  lands below it in the same frame.
 - No new frames. An older page pages 200 at a time from the 30 it gets; an older agent still sends 200.
 
 ## Approaches
@@ -21,5 +22,5 @@ events at once, because the still empty list counted as too short to scroll.
 ## Not changed
 
 - A reconnect still sends all that was missed, in order: it continues a chat that is already on the screen.
-- Events that left the agent's memory (more than 2000 back) are read from the transcript again for each page. With 50 per
-  page that is four times as often, which can show in a transcript of hundreds of MB.
+- Events that left the agent's memory (more than 2000 back) are read from the transcript again for each page, and the chat
+  waits for it: 1.2 s at 493 MB, for 50 events as for 200. So such a page still holds 200, whatever the page asks for.

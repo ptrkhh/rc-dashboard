@@ -1152,7 +1152,7 @@ test('older history is asked for while the list cannot scroll, and Send again ke
   globalThis.document = undefined;
   await import('../public/chat/store.js');
   await import('../public/chat/view.js');
-  const { needPage, resend, httpBase } = globalThis.cdashChat;
+  const { needPage, moved, resend, httpBase } = globalThis.cdashChat;
   assert.equal(httpBase('wss://h.example:8443/api/chat?name=a'), 'https://h.example:8443', 'thumbnails come from the agent the socket reached');
   assert.equal(httpBase('ws://127.0.0.1:41234/api/chat?name=a'), 'http://127.0.0.1:41234');
   assert.equal(httpBase('wss://h/prefix/api/chat?name=a&after=3'), 'https://h/prefix', "a profile's path prefix stays");
@@ -1164,6 +1164,8 @@ test('older history is asked for while the list cannot scroll, and Send again ke
   assert.equal(needPage(at({ more: false }), false, 0, 600), false, 'nothing older');
   assert.equal(needPage(at(), true, 0, 600), false, 'one page at a time');
   assert.equal(needPage(at(), false, 0, 0), false, 'a hidden list does not load the whole history');
+  assert.equal(moved([['e50', 10], ['e52', 60]], k => ({ e44: 300, e52: 400 })[k]), 340, 'the first row merged into an older one: the next one says how far');
+  assert.equal(moved([], () => 5), 0);
   const s = { mine: [{ cid: 'c1', text: 'hi', status: 'unconfirmed', seq: null }] };
   assert.equal(resend(s, 'c1', () => false), false);
   assert.deepEqual(s.mine.map(m => m.cid), ['c1'], 'offline: the row and its text stay');
