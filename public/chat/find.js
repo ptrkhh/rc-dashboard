@@ -33,10 +33,10 @@
   // `at` is the position of the current match, `older` what the agent found, `short` that it could not read all.
   const initial = () => ({ q: '', at: null, id: 0, older: [], answered: false, short: false });
   const anew = { at: null, older: [] };
-  const ask = f => Object.assign(f, { id: f.id + 1, answered: false, short: false });
-  const type = (f, q) => Object.assign(ask(f), anew, { q: fold(q).trim() });
+  const renew = f => Object.assign(f, { id: f.id + 1, answered: false, short: false });
+  const type = (f, q) => Object.assign(renew(f), anew, { q: fold(q).trim() });
   // After `hello` or `reset`: the answer may have gone with the socket. Positions hold unless the chat is sent anew, which can be under the same epoch.
-  const again = (f, frame) => Object.assign(ask(f), (frame.t === 'reset' || frame.reset) && anew);
+  const again = (f, frame) => Object.assign(renew(f), (frame.t === 'reset' || frame.reset) && anew);
   // The agent drops a frame whose id is a number.
   const request = (f, s) => f.q && s.more && s.find ? { t: 'find', id: String(f.id), text: f.q, before: s.first } : null;
   const found = (f, frame) => { if (frame.id === String(f.id)) Object.assign(f, { older: frame.seqs, answered: true, short: !frame.ok }); };
@@ -72,5 +72,160 @@
     return (all.length ? `${all.indexOf(f.at) + 1} of ${all.length}` : 'No matches') + (unread ? ', older messages not searched' : '');
   }
 
-  g.cdashFind = { fold, ranges, initial, type, again, request, found, hits, step, wants, status };
+  /* ---------- The bar ---------- */
+  const $ = s => document.querySelector(s);
+  const BLOCK = 'p, li, pre, td, th, h1, h2, h3, h4, h5, h6, div';
+  const NOT_SAID = 'button, .chat-files, .chat-actions';
+  let io = null;        // from view.js: chat() is the open one, its `find` the search while the bar is open; send, schedule
+  let timer = 0;
+  let back = null;      // what had the focus before the bar
+  let outlined = null;  // a match that has no highlight
+  const inRow = new WeakMap();  // row element -> { q, found }: a row that changes is a new element
+
+  // The hits in a row as [node, offset, end node, end offset]. Words of two blocks or lines do not run together.
+  function rowHits(row, q) {
+    if (inRow.get(row)?.q === q) return inRow.get(row).found;
+    const nodes = [], parts = [], add = (node, text) => { nodes.push(node); parts.push(text); };
+    const walk = document.createTreeWalker(row, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, n => n.nodeType === 1 && n.matches(NOT_SAID) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    let block = null;
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.nodeType === 1) { if (n.localName === 'br') add(null, ' '); continue; }
+      const within = n.parentElement.closest(BLOCK);
+      if (within !== block) add(null, ' ');
+      block = within;
+      add(n, n.data);
+    }
+    const found = ranges(parts, q).map(([p, i, end, j]) => [nodes[p], i, nodes[end], j]);
+    inRow.set(row, { q, found });
+    return found;
+  }
+
+  function paint(name, found) {
+    if (!found.length) { CSS.highlights.delete(name); return; }
+    const all = new Highlight();
+    // Static ones: thousands of live ranges would make every change of the page slow.
+    for (const [startContainer, startOffset, endContainer, endOffset] of found) all.add(new StaticRange({ startContainer, startOffset, endContainer, endOffset }));
+    CSS.highlights.set(name, all);
+  }
+
+  function show(rest, now, outline) {
+    if (g.CSS?.highlights) { paint('chat-find', rest); paint('chat-find-now', now); }
+    if (outlined !== outline) { outlined?.classList.remove('chat-found'); outline?.classList.add('chat-found'); }
+    outlined = outline;
+  }
+
+  // The first hit a third down the log, and in sight in a code block or table that scrolls sideways.
+  function goTo(row, hit) {
+    const log = $('#chat-log'), range = document.createRange();
+    if (hit) { range.setStart(hit[0], hit[1]); range.setEnd(hit[2], hit[3]); } else range.selectNode(row);
+    const wide = hit?.[0].parentElement.closest('pre, table');
+    if (wide) {
+      const at = range.getBoundingClientRect(), box = wide.getBoundingClientRect();
+      if (at.left < box.left || at.right > box.right) wide.scrollLeft += at.left - box.left - box.width / 3;
+    }
+    log.scrollTop += range.getBoundingClientRect().top - log.getBoundingClientRect().top - log.clientHeight / 3;
+  }
+
+  // After each render of the chat. True when it went to a match: once per move, so that scrolling by hand is not fought.
+  function render(x) {
+    const f = x.find;
+    if (!f) return false;
+    const said = status(f, x.state), n = $('#chat-find-n');
+    if (n.textContent !== said) n.textContent = said;
+    const rest = [];
+    let now = [];
+    const row = x.nodes.get('e' + f.at)?.el;
+    for (const seq of hits(f, x.state)) {
+      const el = x.nodes.get('e' + seq)?.el;
+      if (!el) continue;
+      if (el === row) now = rowHits(el, f.q); else rest.push(...rowHits(el, f.q));
+    }
+    show(rest, now, row && !(now.length && g.CSS?.highlights) ? row : null);
+    if (f.at == null && (f.answered || !request(f, x.state))) f.go = false;  // what comes later is not gone to
+    if (!f.go || !row) return false;
+    f.go = false;
+    goTo(row, now[0]);
+    return true;
+  }
+
+  function ask() {
+    clearTimeout(timer);
+    const x = io.chat(), frame = x?.find && request(x.find, x.state);
+    if (frame) io.send(frame);
+  }
+
+  function open() {
+    const x = io.chat(), input = $('#chat-find-q');
+    if (!x) return;
+    if (!x.find) {
+      back = document.activeElement;
+      x.find = initial();
+      input.value = '';
+      $('#chat-find').hidden = false;
+    }
+    input.focus();
+    input.select();
+    io.schedule();
+  }
+
+  function close() {
+    const x = io?.chat(), bar = $('#chat-find'), mine = bar.contains(document.activeElement);
+    clearTimeout(timer);
+    if (x) x.find = null;
+    bar.hidden = true;
+    $('#chat-find-n').textContent = '';
+    show([], [], null);
+    if (x && mine) back?.focus({ preventScroll: true });
+    back = null;
+  }
+
+  // `go` asks render() to bring the current match into sight, once its row is there.
+  function move(by) {
+    const x = io.chat();
+    if (!x?.find) return;
+    step(x.find, x.state, by);
+    x.find.go = true;
+    io.schedule();
+  }
+
+  // Once the store has taken the frame.
+  function onFrame(x, frame) {
+    if (!x.find) return;
+    if (frame.t === 'found') found(x.find, frame);
+    if (frame.t !== 'hello' && frame.t !== 'reset') return;
+    again(x.find, frame);
+    if (x.find.at == null) x.find.go = true;
+    ask();
+  }
+
+  function wire(deps) {
+    io = deps;
+    const input = $('#chat-find-q');
+    $('#chat-search').addEventListener('click', open);
+    $('#chat-find-up').addEventListener('click', () => move(-1));
+    $('#chat-find-down').addEventListener('click', () => move(1));
+    $('#chat-find-x').addEventListener('click', close);
+    input.addEventListener('input', () => {
+      const x = io.chat();
+      if (!x?.find) return;
+      type(x.find, input.value).go = true;
+      clearTimeout(timer);
+      timer = setTimeout(ask, 300);
+      io.schedule();
+    });
+    $('#chat-find').addEventListener('keydown', e => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter' && e.target === input) { e.preventDefault(); move(e.shiftKey ? 1 : -1); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    });
+    document.addEventListener('keydown', e => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key?.toLowerCase() !== 'f') return;
+      if (!io.chat() || !$('#term').hidden || !$('#browser').hidden || $('dialog[open]')) return;
+      if (document.activeElement === input) return;  // once more: the browser's own
+      e.preventDefault();
+      open();
+    });
+  }
+
+  g.cdashFind = { fold, ranges, initial, type, again, request, found, hits, step, wants, status, wire, open, close, onFrame, render };
 })(typeof globalThis === 'undefined' ? this : globalThis);

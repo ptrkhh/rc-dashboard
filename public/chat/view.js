@@ -73,7 +73,7 @@
     }, true);
     log.addEventListener('scroll', () => {
       if (!c) return;
-      c.follow = log.scrollHeight - log.scrollTop - log.clientHeight < NEAR;
+      c.follow = atEnd(log);
       $('#chat-jump').hidden = c.follow;
       askPage(log);
     });
@@ -112,6 +112,7 @@
       toggleActions(e.target.dataset.row);
     });
     cdashMenu.wire(sendFrame, () => c?.state ?? null);
+    cdashFind.wire({ chat: () => c, send: f => post(c.ws, f), schedule });
     $('#chat-sheet-close').addEventListener('click', () => $('#chat-sheet').close());
     $('#chat-changes').addEventListener('click', () => { if (c) cdashSheets.openDiff(c); });
     $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
@@ -120,7 +121,7 @@
     $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
     // Only CSS knows what the bar has room for. The rest is in the menu.
     $('#chat-more').addEventListener('click', () => {
-      const x = c, rest = [['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
+      const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
       x?.opts.menu($('#chat-more'), rest.map(([b, run]) => ({ label: b.textContent, run: () => { if (c === x) run(x); } })));
     });
     log.addEventListener('click', e => {
@@ -222,6 +223,7 @@
       end: el('button', 'chat-end'), endAs: '',  // "End session" under the last reply, and its second step
       asked: {},  // the paragraph that asks, in which reply
       cards: '',  // the IDs of the open ones
+      find: null,  // the search, while its bar is open
     };
     c.end.type = 'button';
     c.end.hidden = true;
@@ -276,6 +278,7 @@
     if ($('#chat-viewer').open) $('#chat-viewer').close();
     cdashAttach.renderChips(null);
     cdashMenu.reset();
+    cdashFind.close();
   }
 
   // The socket in use stays so until the new one has said `hello`.
@@ -329,6 +332,7 @@
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
       cdashChatStore.apply(x.state, f);
+      cdashFind.onFrame(x, f);
       const hadAsks = prevAsks > 0 && x.state.asks.length === 0;
       if (x.state.waiting && (!wasWaiting || hadAsks)) { x.state.waitSince = Date.now(); setTimeout(() => { if (c === x) schedule(); }, 550); } // "Answer in Terminal" waits 500 ms for a card
       schedule();
@@ -380,14 +384,17 @@
     ws.idle = setTimeout(() => drop(x, ws), [...ws.owes].some(k => /^(aside|uploaded|rewound) /.test(k)) ? 60000 : CONFIRM);
   }
 
-  // Older history is wanted once the latest messages are in, from two screens before the top.
-  function needPage(s, paging, top, view) {
-    return s.more && s.head >= s.due && !paging && top < 2 * view;
+  const atEnd = log => log.scrollHeight - log.scrollTop - log.clientHeight < NEAR;
+
+  // Older history is wanted once the latest messages are in, from two screens before the top or for a match in it.
+  function needPage(s, paging, top, view, wanted = false) {
+    return s.more && s.head >= s.due && !paging && (wanted || top < 2 * view);
   }
 
   function askPage(log) {
-    if (!needPage(c.state, c.paging, log.scrollTop, log.clientHeight)) return;
-    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: 50 });
+    const wanted = !!c.find && cdashFind.wants(c.find, c.state);
+    if (!needPage(c.state, c.paging, log.scrollTop, log.clientHeight, wanted)) return;
+    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: wanted ? 200 : 50 });
   }
 
   // How far the rows on the screen went, by the first of them that is still there: an older page can merge a row into one above it.
@@ -708,6 +715,7 @@
     } else if (x.follow) {
       log.scrollTop = log.scrollHeight;
     }
+    if (cdashFind.render(x)) x.follow = atEnd(log);
     $('#chat-jump').hidden = x.follow;
     askPage(log);
   }
