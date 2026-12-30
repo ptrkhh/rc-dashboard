@@ -504,11 +504,22 @@ tool sends `elicitation/create`.
 |---|---|---|
 | Claude Code | "Needs you" with a card; without the permission hook "Waiting for you in Terminal." | "Needs you": "Waiting for you in Terminal." |
 | Codex | "Needs you" with a card (`request_user_input_async`); the turn ends and the card stays | never shown: Codex answers `{"action":"decline"}` itself within 1 ms and the turn goes on |
-| OpenCode | "Needs you" with a card | **"Working", for as long as the form is open** |
+| OpenCode | "Needs you" with a card | "Needs you", with a card when every field is text or a choice, else "Waiting for you in Terminal." |
 
-OpenCode's TUI does show the form. Its `form.created` event and `/api/form` give
-it `"sessionID":"global"` and `"metadata":{"kind":"mcp-elicitation"}`, and
-`/api/session/<sid>/form` leaves it out. `opencode-remote.mjs` only takes forms
-of its own session, so it never sees this one.
+OpenCode files a form of an MCP server under the session id `"global"`, with
+`"metadata":{"kind":"mcp-elicitation","server","message"}`:
+
+- `form.created`, `form.replied` and `form.cancelled` carry that id. The form is
+  listed at `/api/session/global/form` and answered at
+  `/api/session/global/form/<id>/reply`; under the conversation's own id the
+  list is empty and the reply is a 404. Until the dashboard read that list too,
+  the row said "Working" for as long as the form was open.
+- Nothing in it names the conversation. One a subagent caused, or a `/new`
+  conversation in the terminal, looks the same.
+- Each `opencode serve` keeps its own. A second server, also in the same folder,
+  got neither the event nor the form, and answered a reply with 404. So all of
+  them belong to the pane whose server has them.
+- A field without a title gets its key as title. A yes/no field has the type
+  `boolean`, which no card can answer.
 
 "Waiting for you in Terminal." comes 5 s after the wait began (`ASK_AFTER`).

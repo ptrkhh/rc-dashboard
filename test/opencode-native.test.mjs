@@ -226,6 +226,7 @@ else {
  if(path==='/api/agent')return send(res,{data:[{id:'build',name:'build',mode:'primary',hidden:false},{id:'plan',name:'plan',mode:'primary',hidden:false},{id:'explore',name:'explore',mode:'subagent',hidden:false},{id:'title',name:'title',mode:'primary',hidden:true}]});
  if(path==='/api/model')return send(res,{data:[{providerID:'fixture',id:'model',name:'Model',variants:[{id:'high'}],limit:{context:200000}},{providerID:'fixture',id:'other',name:'Other',variants:[]}]});
  if(req.method==='POST'&&/\\/(agent|model|command)$/.test(path)){res.writeHead(204);return res.end();}
+ const mcp=process.env.CDASH_TEST_MCP_FORMS;if(path==='/api/session/global/form'&&fs.existsSync(mcp))return send(res,{data:JSON.parse(fs.readFileSync(mcp,'utf8'))});
  if(path.endsWith('/form')||path.endsWith('/permission'))return send(res,{data:[]});
  if(path.endsWith('/prompt'))return send(res,{data:{id:body.id,sessionID:'ses_fixture',type:'user'}});
  if(path.endsWith('/interrupt'))return send(res,{data:true});
@@ -238,7 +239,7 @@ else {
 `, { mode: 0o700 });
   await writeFile(join(dir, 'claude'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(process.env.CDASH_TEST_LOG,JSON.stringify({kind:'claude'})+'\\n');process.exit(1);`, { mode: 0o700 });
   const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--state', state, '--name', 'cdash-fixture', ...args], {
-    cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), CDASH_TEST_MCP_FORMS: join(dir, 'mcp-forms'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
   child.stdout.on('data', b => { output += b; });
@@ -402,6 +403,44 @@ test('a card for a form settled while the bridge restarts is dropped by the new 
   await writeFile(join(f.dir, 'fail-msg'), '1');                // the next history read fails: the bridge stops and is replaced
   await f.emit({ type: 'session.execution.succeeded', data: { sessionID: f.native().sid } });
   await until(() => asksNow(c).length === 0);                    // GET form lists nothing: settled in the TUI meanwhile
+  c.close();
+});
+
+// What an MCP server asks for, as OpenCode 2.6.6 files it: under "global", not under the conversation.
+const mcpForm = (id, ...fields) => ({ id, sessionID: 'global', title: 'mail is requesting input', metadata: { kind: 'mcp-elicitation', server: 'mail', message: 'Send the reply?' }, fields });
+const waits = c => c.lines.findLast(l => l.t === 'state')?.waiting;
+test('a form of an MCP server needs the user, with a card or in Terminal, until it is settled', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => c.lines.some(l => l.t === 'ready'));
+  await f.emit({ type: 'form.created', data: { form: { ...form('frm_other'), sessionID: 'ses_other' } } });
+  await f.emit({ type: 'form.created', data: { form: mcpForm('frm_text', { key: 'to', type: 'string', title: 'To', required: true }, { key: 'cc', type: 'string', title: 'Copy to' }) } });
+  await until(() => asksNow(c).length > 0);
+  assert.deepEqual(asksNow(c), [{ id: 'frm_text', kind: 'question', tool: 'opencode', questions: [
+    { id: 'to', header: 'To', question: 'Send the reply?', multi: false, other: true, secret: false, options: [] },
+    { id: 'cc', header: 'Copy to', question: 'Copy to', multi: false, other: true, secret: false, options: [] }] }], "another session's form is not this one's");
+  await until(() => waits(c) === true);
+  c.write({ t: 'req', rid: 1, op: 'answer', id: 'frm_text', answer: { answers: { to: { text: 'Ann' }, cc: { text: 'Bo' } } } });
+  assert.equal((await res(c, 1)).ok, true);
+  assert.deepEqual(f.posted('/api/session/global/form/frm_text/reply'), { answer: { to: 'Ann', cc: 'Bo' } });
+  await f.emit({ type: 'form.replied', data: { id: 'frm_text', sessionID: 'global', answer: {} } });
+  await until(() => waits(c) === false);
+  await f.emit({ type: 'form.created', data: { form: mcpForm('frm_yes', { key: 'confirm', type: 'boolean', title: 'Send it', required: true }) } });
+  await until(() => waits(c) === true);
+  assert.deepEqual(asksNow(c), [], 'no card can answer it');
+  await f.emit({ type: 'form.cancelled', data: { id: 'frm_yes', sessionID: 'global' } });
+  await until(() => waits(c) === false);
+  c.close();
+});
+test('a form of an MCP server that is still open shows again after the bridge restarts', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  await writeFile(join(f.dir, 'mcp-forms'), JSON.stringify([mcpForm('frm_open', { key: 'to', type: 'string', title: 'To' })]));
+  await writeFile(join(f.dir, 'fail-msg'), '1');                // the next history read fails: the bridge stops and is replaced
+  await f.emit({ type: 'session.execution.succeeded', data: { sessionID: f.native().sid } });
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => asksNow(c)[0]?.id === 'frm_open' && waits(c) === true);
   c.close();
 });
 
