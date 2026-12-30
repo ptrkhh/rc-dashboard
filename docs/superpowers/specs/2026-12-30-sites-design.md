@@ -60,13 +60,14 @@ chat's project and opens one inside the dashboard, on a phone or a laptop.
 A small stand-in for the relay and the agent, told apart by `Host`, on
 `dash.rc.localhost` and `dash-<port>.rc.localhost`, in headless Chromium with
 JupyterLab 4.7.0 and Vite 8.4.6. Never over the real relay, on a real phone, or
-in the apps.
+in the apps. The rows from "Requests at once" on were added the same day, in a
+review of the plan.
 
 | Question | Result |
 |---|---|
 | Does `<label>-<port>.<relay-domain>` reach the relay today? | Yes: valid certificate, and the relay's own "isn't connected" page. `<port>.<label>.<relay-domain>` fails the TLS handshake |
 | JupyterLab in a frame, headers untouched | Refused: it sends `frame-ancestors 'self'` |
-| JupyterLab in a frame, with the header changes below | Loads in about 1 s locally, runs a cell, saves to disk. 89 requests, 2 WebSockets, at most 6 requests at once |
+| JupyterLab in a frame, with the header changes below | Loads in about 1 s locally, runs a cell, saves to disk. 89 requests, 2 WebSockets, at most 6 requests at once (the browser's own limit over HTTP/1.1, not the site's) |
 | Vite in a frame | Loads, and an edited file shows without a reload |
 | Where Vite listens | On `::1` only. A forwarder that tries just `127.0.0.1` gets "connection refused" |
 | The site's page reads a dashboard API with the visitor's cookies | Blocked by the browser (no CORS header) |
@@ -74,11 +75,19 @@ in the apps.
 | Another address of the same domain frames a site | Blocked by `frame-ancestors` |
 | Sign-in cookie set inside the frame | Kept: all addresses under the relay's domain are one site to a browser |
 | A site changes its own address while open, then Back | Back steps through the site's own pages first, then closes the view. The page is never reloaded (Chromium 159, WebKit 27.2) |
-| × after the same | `navigation.traverseTo(<entry before the view>)` closes it in one step. The site keeps its state and its place, also when opened again (Chromium, WebKit). Firefox: the test tool could not drive it |
+| × after the same | `navigation.traverseTo(<entry before the view>)` closes it in one step. The site keeps its state and its place, also when opened again (Chromium, WebKit; for whole page loads see the last rows). Firefox: the test tool could not drive it |
 | `8888.localhost` framed by a dashboard on `localhost`, both through one port | Chromium: works, and keeps a `SameSite=None; Secure; Partitioned` cookie; a `Lax` one is not sent. WebKit: the frame loads, but keeps no cookie over plain HTTP |
 | Signing in by a background request, then framing; and doing it again while the site is loaded | Works in Chromium and WebKit with ordinary domain names. Unsaved edits stay (Chromium) |
 | Trying every local port from 1024 up | 0.7 s in the development container, 21 answered |
 | JupyterLab at 390 px wide | Works, but its file panel covers most of the screen until it is closed |
+| Requests at once through Cloudflare | Its edge allows 256 per connection, read from the real relay's address. A page that imports 300 files had 256 under way at once (Chromium). With 128 places and the rest refused, 94 were refused and the page never ran. With the rest waiting, it ran |
+| How long a file waits for a place | Simulated, 300 files of 30 KB, 256 asked at once, 128 places. At 5 Mbit/s none waits over 10 s; at 3 Mbit/s 99 do. With 60 s none is refused, also at 5 Mbit/s with files of 60 KB |
+| JupyterLab's own sign-in, framed on `localhost` | Its cookies as they come: 403, "XSRF cookie does not match". Made `SameSite=None; Secure; Partitioned`: works in Chromium, in the frame and in its own tab. WebKit keeps them in neither form |
+| × on a site that loads whole pages | Chromium: the page and the typed text stay. WebKit: the same, unless the site was already loaded when the chat was opened. Then it goes back to the page it was on at that time, and typed text is lost |
+| Loading a framed site anew | A new frame element never asks about unsaved work. `location.replace` in the same frame does (Chromium, WebKit) |
+| Clipboard | Once the dashboard may read it, every framed site reads it without a question. Without `clipboard-read`, Ctrl+V still pastes (Chromium) |
+| The dashboard's service worker | Keeps the answer of `/.cdash/ping` and gives it again when the site's address cannot be reached (Chromium) |
+| A popup of the site moves the dashboard's window; a page load through a site's own service worker | Blocked by the browser; still arrives as `navigate` (both Chromium and WebKit) |
 
 Also read from the kernel's tables in the development container, without any
 extra tool: 20 of 21 listening ports could be matched to a program and its
@@ -123,7 +132,9 @@ dash, so the two forms cannot be confused.
   else under the domain stays "not connected". `Host` is passed on unchanged,
   as today.
 - **Sites get at most 128 of a computer's 256 streams**, so the dashboard keeps
-  room. Over that, the existing "Too many connections" page.
+  room. Over that, a request waits up to 60 seconds for a place, and then gets the
+  existing "Too many connections" page. Refused at once, a development site with
+  many files would not run: one missing file stops them all.
 - **The relay's own pages, when answering for a site's address,** carry
   `Content-Security-Policy: frame-ancestors https://<label>.<relay-domain>`
   instead of `X-Frame-Options: DENY`. Otherwise "isn't connected" and "Too many
@@ -144,9 +155,12 @@ goes through the same code, Jupyter included, and through Docker's one published
 port. Names under `.localhost` always mean the same machine. There:
 
 - If the dashboard asks for no sign-in, neither does the site: whoever reaches
-  one reaches the other. Every other rule below still applies.
-- If it does, the site cookie is `SameSite=None; Secure; Partitioned`, because
-  browsers treat `8888.localhost` and `localhost` as two sites.
+  one reaches the other. Every other rule below still applies. The site cookie is
+  set all the same: it tells whether this browser keeps cookies there.
+- The site cookie, and every cookie the site sets in an answer, is
+  `SameSite=None; Secure; Partitioned`, because browsers treat `8888.localhost`
+  and `localhost` as two sites. Without it Jupyter's own sign-in fails in the
+  frame. "Who may ask" below still keeps other pages out.
 - The framing policy and the `Origin` rule name the local addresses instead.
 
 ### Agent: opening a site
@@ -174,12 +188,15 @@ with a URL to load.
   existing `Origin` check. A link on some other website therefore cannot open a
   port that was not already opened.
 - **A site's address without a valid cookie** answers 401 with a short page:
-  "Open this from the dashboard", and a link to it.
+  "Open this from the dashboard", and a link to it that opens in a new tab,
+  because the dashboard cannot be framed. It is the same for every port, so a
+  stranger does not learn which ones are refused.
 
 **Ports that are refused**, in the list and when typed: the agent's own
 dashboard and hook ports, every port in `cdash-browsers.json`, and any port that
 answers as a browser's debugging port. A debugging port hands over every login
-in that browser. The first two are checked on every request. The debugging-port
+in that browser. The first two are checked on every request that needs no
+sign-in or has a valid one. The debugging-port
 check runs on opening and again on every page load, within the 300 ms of
 `PROBE_DEADLINE`, because a browser may start on a port that was opened earlier.
 It asks the same address the request will go to: today's `browser_ws_url` asks
@@ -214,7 +231,11 @@ For a request with a valid site cookie:
      host.
    - `Set-Cookie` loses its `Domain`, and `Clear-Site-Data` is removed: either
      could reach the cookies of the other addresses.
-   - The existing `no_store` layer applies, so Cloudflare keeps nothing.
+   - `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control` and `Surrogate-Control`
+     are removed: Cloudflare obeys them before `Cache-Control`. An answer with
+     `no-cache` and neither `private` nor `no-store` also gets `private`, because
+     Cloudflare keeps a copy of a plain `no-cache` one. The existing `no_store`
+     layer does the rest, so Cloudflare keeps nothing.
 5. **Bodies are streamed** both ways, never collected. A WebSocket is a byte
    pipe after its 101, so subprotocols pass through untouched.
 6. **Nothing answering** is a 503 page: "Nothing is running on port 8888. Start
@@ -267,7 +288,8 @@ the button is tapped, not on the dashboard's regular polling.
                                  └──────────────────────────┘
 ```
 
-- **The view** covers the window like Browser and reuses its frame and bar:
+- **The view** covers the window like Browser and reuses its frame and bar. It
+  shows at once, with "Opening…" until the site is there:
 
 ```
 ┌────────────────────────────────────────────┐
@@ -279,7 +301,8 @@ the button is tapped, not on the dashboard's regular polling.
 
   - ← goes back a page in the site, as in Browser's bar.
   - ⟳ opens the site again from its first page, with a fresh code, so it also
-    cures an ended sign-in. The dashboard cannot see which page a site is on.
+    cures an ended sign-in. The dashboard cannot see which page a site is on. It
+    loads in the same frame, so a site that asks about unsaved work can ask.
   - ↗ opens the site in its own tab, with a fresh code. In the apps it goes to
     the system browser, which has none of the app's cookies.
   - **× hides the view at once.** A site's own page changes land in the
@@ -291,7 +314,7 @@ the button is tapped, not on the dashboard's regular polling.
     in any browser.
   - **The page stays loaded** until the dashboard itself is left, one per site
     opened, so closing loses nothing and opening it again continues where it
-    was.
+    was. Safari has an exception (see [Known limits](#known-limits)).
 - **When the sign-in ends while a site is loaded,** which every restart of the
   agent causes, the dashboard must not reload by itself as `sessionLost` does
   today: that would throw away unsaved edits. It says "You're signed out.
@@ -302,15 +325,20 @@ the button is tapped, not on the dashboard's regular polling.
   reload. In the apps, **Sign in again** reloads, after that warning.
 - The frame has
   `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"`
-  and may use the clipboard and full screen. It has no permission to move the
-  whole window.
+  and may write to the clipboard and go full screen. It has no permission to move
+  the whole window, nor to read the clipboard from a script: the browser would ask
+  in the dashboard's name, and one yes would count for every site. Pasting by hand
+  works without it.
+- The dashboard's service worker leaves `/.cdash/` alone, as it does `/api/`.
 
 **On the computer itself** (`localhost`), `POST /api/sites/open` answers an
 address under `http://<port>.localhost:<dashboard port>/`, and the site opens
 inside the dashboard as it does everywhere else. Where that cannot work, it
 opens `http://localhost:<port>/` in a new tab: a browser that does not know names
-under `.localhost` (older Safari), or Safari when the dashboard asks for a
-sign-in. The page finds out by one small request before it frames anything.
+under `.localhost` (older Safari), or one that keeps no cookie there (Safari). The
+page finds out by one small request before it frames anything. That request has
+3 seconds here. Through the relay it has no limit of its own, because it may wait
+for a place like any other.
 
 **In the apps:**
 
@@ -329,6 +357,13 @@ sign-in. The page finds out by one small request before it frames anything.
   server's own proxy setting is the usual cure.
 - `localhost` is where the agent runs. With the Docker image that is the
   container.
+- In Safari, × can take a site that loads whole pages back to the page it was on
+  when the chat was opened, and lose what was typed since. It happens when the
+  site was already loaded at that time. A site that only changes its own
+  address, as JupyterLab does once signed in, keeps its page and the typed
+  text.
+- On `localhost`, a cookie that a site sets from a script is not kept inside the
+  dashboard. ↗ opens the site where it is.
 - Logins that return to a registered `localhost` address will not come back to
   the site's relay address.
 - Traffic passes Cloudflare and the relay operator, like the dashboard's.
@@ -352,8 +387,9 @@ sign-in. The page finds out by one small request before it frames anything.
 ## Testing
 
 - **Relay:** the routing table with the new form, and what is close to it: port
-  0, 65536, a leading zero, no digits, a second dash, upper case. 128 site
-  streams held open while the dashboard still answers.
+  0, 65536, a leading zero, no digits, a second dash, upper case. All of the
+  sites' places held while the dashboard still answers, and a request that waits
+  for one and gets it.
 - **Agent, through the relay-facing router with a real small HTTP server:**
   no cookie, another port's cookie, a used code, an expired code, a code for
   another port, an ended account session; each refused port; a foreign or
@@ -362,17 +398,19 @@ sign-in. The page finds out by one small request before it frames anything.
   ways; a site framing its own page; a form post with `Origin: null`; a large
   body streamed in both directions; a WebSocket with a subprotocol; signing out
   with a WebSocket open; the same through `<port>.localhost` on the local port,
-  with and without a sign-in; a debugging port on `::1`, and one that starts on a port
+  with and without a sign-in, a site's own cookies included; a debugging port on `::1`, and one that starts on a port
   opened earlier; nothing listening.
 - **The list:** a server started in the project, one outside it, one that is
   not HTTP, and a debugging port.
 - **Dashboard** (`test/*.test.mjs`): the menu's rows, a site name containing
   HTML, when the button shows, closing and opening again keeps the same frame,
-  Close removes it,
+  Close removes it unless the user stays,
   and a 401 with a site loaded does not reload.
 - **By hand, before release:** Jupyter and a Vite site over the real relay, on
   an Android phone in the browser and in the app, and in a desktop app, uploads
-  and downloads included. Back and × in Firefox. An unsaved notebook across an
+  and downloads included. Back and × in Firefox, and a site
+  on `localhost` there. A development site with more than
+  300 files. An unsaved notebook across an
   agent restart. An idle Jupyter and Vite page left for 5 minutes: Cloudflare
   closes a connection that is silent for 100 seconds.
 
@@ -397,7 +435,10 @@ sign-in. The page finds out by one small request before it frames anything.
 - Signing out cuts open sites within 10 seconds.
 - Browser debugging ports and the agent's own ports cannot be opened.
 - On Android the list shows every site on the device, not only the project's.
-- Half of a computer's connections are the most that sites may use.
+- Half of a computer's connections are the most that sites may use. More wait.
+- A site cannot read the clipboard from a script. Pasting by hand works.
+- In Safari, × can lose typed text in a site that loads whole pages (see
+  [Known limits](#known-limits)).
 
 ## Left to the builder
 
