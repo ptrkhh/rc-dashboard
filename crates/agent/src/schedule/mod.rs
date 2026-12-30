@@ -313,10 +313,14 @@ fn check_when(mut when: When, zone: Option<&TimeZone>, now: i64) -> Result<When,
 
 const ROOT: &str = "cdash-schedules";
 
+/// What a schedule or a run is named by: 8 lowercase hex characters.
+pub fn is_id(id: &str) -> bool {
+    id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The folder of a schedule; `None` for what is no id, so that no other path is ever built from one.
 fn folder(claude_dir: &Path, id: &str) -> Option<PathBuf> {
-    let is_id = id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    is_id.then(|| claude_dir.join(ROOT).join(id))
+    is_id(id).then(|| claude_dir.join(ROOT).join(id))
 }
 
 fn missing() -> io::Error {

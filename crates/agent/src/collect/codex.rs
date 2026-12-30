@@ -214,6 +214,7 @@ pub async fn launch(
     model: Option<&str>,
     effort: &str,
     previous: Option<CodexSession>,
+    run: Option<&str>,
 ) -> Result<String, Refused> {
     for program in ["codex", "node"] {
         if !has_binary(&ctx.host.path, program) {
@@ -364,6 +365,9 @@ pub async fn launch(
     if !super::settings::remote_control(ctx).await {
         args.push("--no-remote-control");
     }
+    if let Some(run) = run {
+        args.extend_from_slice(&[";", "set-option", "-t", &name, "@cdash_schedule", run]);
+    }
     ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;
     ctx.host.log.push(format!("launch Codex → {name}"));
     Ok(name)
@@ -400,7 +404,7 @@ pub async fn resume(
         effort: t.effort,
         ..Default::default()
     };
-    let name = launch(ctx, &dir, model.as_deref(), &effort, Some(previous)).await?;
+    let name = launch(ctx, &dir, model.as_deref(), &effort, Some(previous), None).await?;
     ctx.unpurge(sid);
     Ok(Some(name))
 }
@@ -810,10 +814,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_is_marked_in_the_same_tmux_call() {
+        let (dir, ctx) = codex_ctx("run");
+        let path = dir.to_str().unwrap();
+        crate::collect::spawn::launch_session(&ctx, path, "codex:gpt-b", "low", None).await.unwrap();
+        let name = crate::collect::spawn::launch_run(&ctx, path, "codex:gpt-b", "low", None, "0123abcd").await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        let launches: Vec<_> = args.lines().filter(|l| l.starts_with("new-session")).collect();
+        assert!(!launches[0].contains("@cdash_schedule"), "{args}");
+        assert!(launches[1].ends_with(&format!(" ; set-option -t {name} @cdash_schedule 0123abcd")), "{args}");
+    }
+
+    #[tokio::test]
     async fn an_old_codex_version_is_refused_before_creating_a_session() {
         let (dir, ctx) = codex_ctx("old-cli");
         install_stub(&dir, "codex", "#!/bin/sh\necho codex-cli 0.161.0\n");
-        let error = launch(&ctx, dir.to_str().unwrap(), Some("gpt-b"), "low", None).await.unwrap_err();
+        let error = launch(&ctx, dir.to_str().unwrap(), Some("gpt-b"), "low", None, None).await.unwrap_err();
         assert!(matches!(error, Refused::BadRequest(ref m) if m.contains("0.162.1")));
         assert!(!dir.join("tmux-args").exists());
         assert!(!root(&ctx).exists());
@@ -941,7 +957,7 @@ mod tests {
                     default_effort: "low".into(),
                 }],
             ));
-            let err = launch(&ctx, dir.to_str().unwrap(), Some("gpt-check"), "low", None)
+            let err = launch(&ctx, dir.to_str().unwrap(), Some("gpt-check"), "low", None, None)
                 .await
                 .unwrap_err();
             let reason = if installed { "codex login" } else { "not installed" };

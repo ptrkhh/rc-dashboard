@@ -373,6 +373,7 @@ pub async fn launch(
     model: &str,
     variant: Option<&str>,
     previous: Option<OpenCodeSession>,
+    run: Option<&str>,
 ) -> Result<String, Refused> {
     assert_path(dir)?;
     if !tokio::fs::metadata(dir)
@@ -442,6 +443,9 @@ pub async fn launch(
     if !super::settings::remote_control(ctx).await {
         args.push("--no-remote-control");
     }
+    if let Some(run) = run {
+        args.extend_from_slice(&[";", "set-option", "-t", &name, "@cdash_schedule", run]);
+    }
     ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;
     ctx.host.log.push(format!("launch OpenCode → {name}"));
     Ok(name)
@@ -498,6 +502,7 @@ pub async fn resume(
         &selected,
         chosen_variant.as_deref(),
         Some(previous),
+        None,
     )
     .await?;
     ctx.unpurge(sid);
@@ -581,12 +586,12 @@ mod tests {
         let (dir, ctx) = fixture("launch", true);
         let model = "nvidia/deepseek-ai/deepseek-v4.1-flash";
         assert!(
-            launch(&ctx, dir.to_str().unwrap(), model, Some("missing"), None)
+            launch(&ctx, dir.to_str().unwrap(), model, Some("missing"), None, None)
                 .await
                 .is_err()
         );
         assert!(!dir.join("tmux-args").exists());
-        launch(&ctx, dir.to_str().unwrap(), model, Some("deep"), None)
+        launch(&ctx, dir.to_str().unwrap(), model, Some("deep"), None, None)
             .await
             .unwrap();
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
@@ -613,11 +618,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_is_marked_in_the_same_tmux_call() {
+        let (dir, ctx) = fixture("run", true);
+        let (path, model) = (dir.to_str().unwrap(), "opencode:nvidia/deepseek-ai/deepseek-v4.1-flash");
+        crate::collect::spawn::launch_session(&ctx, path, model, "", None).await.unwrap();
+        let name = crate::collect::spawn::launch_run(&ctx, path, model, "", None, "0123abcd").await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        let launches: Vec<_> = args.lines().filter(|l| l.starts_with("new-session")).collect();
+        assert!(!launches[0].contains("@cdash_schedule"), "{args}");
+        assert!(launches[1].ends_with(&format!(" ; set-option -t {name} @cdash_schedule 0123abcd")), "{args}");
+    }
+
+    #[tokio::test]
     async fn a_claude_configuration_that_cannot_be_read_stops_no_opencode_session() {
         let (dir, ctx) = fixture("trust-broken", true);
         std::fs::create_dir_all(&ctx.claude_dir).unwrap();
         std::fs::write(ctx.claude_dir.join(".claude.json"), "{,}").unwrap();
-        launch(&ctx, dir.to_str().unwrap(), "nvidia/deepseek-ai/deepseek-v4.1-flash", None, None).await.unwrap();
+        launch(&ctx, dir.to_str().unwrap(), "nvidia/deepseek-ai/deepseek-v4.1-flash", None, None, None).await.unwrap();
         assert!(std::fs::read_to_string(dir.join("tmux-args")).unwrap().contains("new-session"));
         assert_eq!(std::fs::read_to_string(ctx.claude_dir.join(".claude.json")).unwrap(), "{,}");
     }
@@ -626,10 +643,10 @@ mod tests {
     async fn with_remote_control_off_the_bridge_is_told_to_run_without_its_runner() {
         let (dir, ctx) = fixture("rc-off", true);
         let model = "nvidia/deepseek-ai/deepseek-v4.1-flash";
-        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
+        launch(&ctx, dir.to_str().unwrap(), model, None, None, None).await.unwrap();
         std::fs::create_dir_all(&ctx.claude_dir).unwrap();
         crate::collect::settings::set_remote_control(&ctx.claude_dir, false).await.unwrap();
-        launch(&ctx, dir.to_str().unwrap(), model, None, None).await.unwrap();
+        launch(&ctx, dir.to_str().unwrap(), model, None, None, None).await.unwrap();
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         let flagged: Vec<_> = args.lines().map(|l| l.ends_with(" --no-remote-control")).collect();
         assert_eq!(flagged, [false, true], "{args}");
@@ -663,7 +680,7 @@ mod tests {
     async fn without_claude_installed_the_bridge_skips_the_claude_runner() {
         let (dir, ctx) = fixture("no-claude", true);
         std::fs::remove_file(dir.join("bin/claude")).unwrap();
-        launch(&ctx, dir.to_str().unwrap(), "nvidia/deepseek-ai/deepseek-v4.1-flash", None, None).await.unwrap();
+        launch(&ctx, dir.to_str().unwrap(), "nvidia/deepseek-ai/deepseek-v4.1-flash", None, None, None).await.unwrap();
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         assert!(args.trim_end().ends_with(" --no-remote-control"), "{args}");
     }
@@ -746,7 +763,7 @@ mod tests {
         for version in ["opencode v1.9.0", "opencode v2.1.3", "opencode v3.0.0"] {
             install_stub(&dir, "opencode", &format!("#!/bin/sh\necho {version}\n"));
             assert!(
-                launch(&ctx, dir.to_str().unwrap(), "nvidia/model", None, None)
+                launch(&ctx, dir.to_str().unwrap(), "nvidia/model", None, None, None)
                     .await
                     .is_err()
             );
@@ -801,7 +818,7 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(
-            launch(&ctx, dir.to_str().unwrap(), "nvidia/model", None, None)
+            launch(&ctx, dir.to_str().unwrap(), "nvidia/model", None, None, None)
                 .await
                 .is_err()
         );
