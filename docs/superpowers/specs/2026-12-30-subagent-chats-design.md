@@ -1,6 +1,10 @@
 # Open and message a session's subagents
 
-Draft of 2026-12-30, waiting for approval. The look was approved on the same day, on a clickable mockup.
+Draft of 2026-12-30, waiting for approval. The look was approved on the same day, on a clickable mockup:
+[wide window with the dropdown](2026-12-30-subagent-chats-mockup/wide.png),
+[the list in the sidebar](2026-12-30-subagent-chats-mockup/list.png), [phone](2026-12-30-subagent-chats-mockup/phone.png).
+The names in it are made up. The mockup itself is `subagent-sidebar-v4.html` under `.superpowers/brainstorm/` in the main
+checkout (git-ignored).
 
 **Why:** Claude Code, Codex and OpenCode split work over subagents. Each one is almost a session of its own, with a task,
 tool calls and replies, but the dashboard only says "3 running". To see what one does, or to tell it something, you need
@@ -22,6 +26,9 @@ Only inside the chat. The main screen stays as it is: one session here had 136 s
   subagents, each with its time. Background commands are listed too, as plain rows, and count in the number as today. On
   a phone the number is in the ⋯ menu, as today, and shows the list in the same spot.
 - **Finished subagents** are opened from their line in the chat. They are not in the dropdown.
+- **Subagents the main session waits for** also open from their line. As today, they are not in the list or the number:
+  here those are short web lookups. The main session cannot pass anything on until they are done, so while they run they
+  can be read but not written to, and the line above the field says so.
 
 ### A subagent's chat
 
@@ -29,9 +36,14 @@ The same chat screen, with the same messages, tool lines, live updates and older
 
 - **Top bar:** ←, its title, and "in *session's title* · Working" (or Finished). No Changes, Browser, Terminal or ⋯.
 - **First comes its task,** in a box headed "Task from the main session". Codex does not hand this out; there the box is
-  left out.
+  left out. What the main session or another agent tells it later stands in the same kind of box, headed "From the main
+  session" or "From another agent". What you wrote is a bubble, as in the main chat, also when it was passed on.
 - **The message field** says "Message this agent…". It has no paperclip and no command menu. Its draft is kept per
   subagent.
+- **While the main session waits for your answer** to a question or a permission, nothing can be typed. The line above the
+  field says so, with a button to the main chat, and the message stays in the field.
+- **← goes back to the chat it was opened from,** which for a subagent of a subagent is another subagent. The phone's own
+  Back does the same.
 - **When it has finished,** a line above the field says "This agent has finished. The main session will pass your message
   on." (Not for OpenCode, which takes it directly.)
 
@@ -46,10 +58,15 @@ The same chat screen, with the same messages, tool lines, live updates and older
 - **Directly, Claude Code:** the agent opens the subagent on Claude's screen, types, and goes back to the main screen. It
   takes a little over a second, also while the main session is busy.
 - **Through the main session:** the main session gets a normal message that asks it to pass yours on word for word. This
-  shows in the main chat. It goes out at once, as "Send now" does, and does not wait for the turn to end.
-- **What you see at your message:** "Sending…", then nothing more; or "Asking the main session to pass it on…", then
-  "Passed on by the main session". When it did not get there, it says so and offers the same Edit and Send again as a
-  refused message in the main chat. No message disappears silently.
+  shows in the main chat. It goes out at once, as "Send now" does: a busy main session passes it on after the command it is
+  running, not after its whole turn.
+- **What you see at your message:**
+  - Directly: "Sending…", then "Waiting for the agent to read it" once it is typed in, then nothing more. An agent reads
+    its messages between two steps, which here usually took about 3 s and at most 2.5 minutes. So there is no time limit
+    while it runs, and no Send again that would deliver it twice.
+  - Passed on: "Asking the main session to pass it on…", then "Passed on by the main session".
+  - Not delivered: it says why and offers Edit and Send again, as a refused message in the main chat does. That is also what
+    happens when the agent finishes before reading it. It is not passed on by itself then: it could arrive twice.
 - **The main session is not told of direct messages.** It may notice them in the subagent's report. Telling it each time
   would cost quota.
 
@@ -110,11 +127,14 @@ started it, so the line can be linked at once), `description`, `model`, `spawnDe
 
 - Every record has `isSidechain: true`, which the reader skips today.
 - The first `user` record is the task.
-- A direct message is an `attachment` of type `queued_command` with `origin.kind: "human"`, and without the `commandMode`
-  that the main chat's reader asks for.
-- A message that was passed on is a `user` record with `isMeta: true` and `origin.kind: "coordinator"`. Its text is wrapped:
-  "The coordinator sent a message while you were working:", the message, "Address this before completing your current
-  task." Show only the message.
+- A message comes in one of two forms. `origin.kind` says from whom: `human` (typed directly), `coordinator` (the main
+  session) or `peer` (another agent).
+  - An `attachment` of type `queued_command`, the usual form while it runs. It has no `commandMode`, which the main chat's
+    reader asks for. The text is bare.
+  - A `user` record with `isMeta: true`, mostly after it had finished. The text is wrapped: "The coordinator sent a message
+    while you were working:", the message, "Address this before completing your current task." Show only the message.
+- A typed message is in the file only once the agent has read it. Until then only the screen shows it, as `1 queued` in the
+  agent's row.
 
 **The screen.** Under the input box is a list: `main`, then the subagents in the order they were started. `❯` is the
 cursor and `●` the one on screen:
@@ -136,16 +156,19 @@ cursor and `●` the one on screen:
 
 **When to go directly.** All of these, and otherwise through the main session:
 
-- It runs, and no other running subagent has the same description.
-- Its row is found and the border shows its description.
-- Claude's input takes keys: no dialog or question is open.
+- It runs, and no other subagent of the session has the same description, finished ones included: their rows can stay for a
+  while.
+- Its row is found and the border shows its description, before the text is pasted and again before Enter. If the agent
+  finished in between, the text is now in the main session's box: take it out, and do not press Enter.
 - The message does not start with `/` or `!`. On a subagent's screen, Claude runs commands on the main session.
 
-With unsent text in Claude's input box the message is refused, as in the main chat ("Clear the Terminal input first"):
-passing it on types into the same box.
+Where the main chat refuses a message, so does this, because passing it on types into the same box: while a dialog or
+question is open, and with unsent text in Claude's input box ("Clear the Terminal input first").
 
-Everything that types into the session goes one after the other: main messages, messages to subagents, rewind, settings and
-answers. If going back to the main screen fails, nothing is typed for the main session until it worked.
+**Everything that presses keys** goes one after the other: main messages, messages to subagents, Stop, rewind, settings and
+answers. If a subagent is on Claude's screen, whoever put it there, each of them first goes back to the main screen. If
+that fails, it does nothing and says so. **Stop needs this most:** today it presses Esc without looking, which with a
+subagent on the screen stops that subagent and not the main session.
 
 **Passing on.** This wording worked, also for a finished subagent:
 
@@ -196,9 +219,9 @@ answers. If going back to the main screen fails, nothing is typed for the main s
 
 - How the page holds two chats at once. `chat/view.js` keeps one, and finds its elements by ID.
 - How a line gets its subagent's ID and time from each tool, and what the page and the agent call things between them.
-- How long to wait before a message counts as not passed on.
-- Subagents of subagents (4 of 676 here): they open from the line in the chat that started them. Messages go through the
-  main session. This was not tested; if it does not work, they are read-only.
+- When a message counts as not passed on: at the latest when the main session's turn ends without it.
+- Messages to subagents of subagents (4 of 676 here): through the main session. This was not tested; if it does not work,
+  they are read-only.
 
 ## Limits
 
@@ -212,5 +235,6 @@ answers. If going back to the main screen fails, nothing is typed for the main s
 - Recorded screens for finding, opening and leaving a subagent, and for each case that goes through the main session.
 - Recorded files for each kind of message above.
 - By hand, for each tool: open a running and a finished subagent and send to both; for Claude Code also with a busy main
-  session, two subagents of the same name, unsent text in the Terminal, and a subagent left open in the Terminal.
+  session, two subagents of the same name, unsent text in the Terminal, and a subagent left open in the Terminal, there
+  also with Stop.
 - On a real phone before step 1 is merged.
