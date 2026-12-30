@@ -426,6 +426,11 @@ test('a form of an MCP server needs the user, with a card or in Terminal, until 
   assert.deepEqual(f.posted('/api/session/global/form/frm_text/reply'), { answer: { to: 'Ann', cc: 'Bo' } });
   await f.emit({ type: 'form.replied', data: { id: 'frm_text', sessionID: 'global', answer: {} } });
   await until(() => waits(c) === false);
+  await f.emit({ type: 'form.created', data: { form: mcpForm('frm_tui', { key: 'to', type: 'string', title: 'To' }) } });
+  await until(() => asksNow(c)[0]?.id === 'frm_tui' && waits(c) === true);
+  await f.emit({ type: 'form.replied', data: { id: 'frm_tui', sessionID: 'global', answer: { to: 'Ann' } } }); // answered in Terminal
+  await until(() => waits(c) === false);
+  assert.deepEqual(asksNow(c), [], 'its card is gone');
   await f.emit({ type: 'form.created', data: { form: mcpForm('frm_yes', { key: 'confirm', type: 'boolean', title: 'Send it', required: true }) } });
   await until(() => waits(c) === true);
   assert.deepEqual(asksNow(c), [], 'no card can answer it');

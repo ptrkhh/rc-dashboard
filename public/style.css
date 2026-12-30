@@ -850,7 +850,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-cards:empty { display: none; }
 .chat-card { flex: none; display: flex; flex-direction: column; gap: 12px; padding: 17px 18px; background: var(--wash); border-radius: var(--r-lg); }
 .chat-card-head { font-size: var(--fs-md); font-weight: 600; color: var(--you-ink); }
-.chat-card-text { font-size: 17px; font-weight: 650; letter-spacing: -0.014em; line-height: 1.35; overflow-wrap: anywhere; }
+.chat-card-text { font-size: 17px; font-weight: 650; letter-spacing: -0.014em; line-height: 1.35; white-space: pre-line; overflow-wrap: anywhere; }
 .chat-card-q { display: flex; flex-direction: column; gap: 12px; }
 .chat-card-head + .chat-card-text { margin-top: -8px; }
 /* Choices are a list: full width, left aligned, the detail under the label. The setup dialog has some too. */

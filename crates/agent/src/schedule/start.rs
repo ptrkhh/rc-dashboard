@@ -38,8 +38,11 @@ async fn send(hub: &Hub, text: &str) -> Result<i64, String> {
         Some("sent" | "done") => Ok(sent),
         Some("held") => {
             // The hub would send it once that turn is over, after this was reported as failed.
-            hub.command(ClientFrame::Held { op: HeldOp::Remove, id: ack["id"].as_str().unwrap_or_default().into() }).await;
-            Err("The session was busy, so the message was not sent.".into())
+            let id = ack["id"].as_str().unwrap_or_default().into();
+            match hub.command(ClientFrame::Held { op: HeldOp::Remove, id }).await {
+                Some(_) => Err("The session was busy, so the message was not sent.".into()),
+                None => Ok(sent), // that turn is over already, and the hub sent it
+            }
         }
         _ => Err(format!("The session refused the message: {}", ack["error"].as_str().unwrap_or("session ended"))),
     }
@@ -76,6 +79,7 @@ mod tests {
     use super::*;
     use crate::chat::claude::tests::{fixture_lines, fixture_with, write_session, write_transcript};
     use crate::chat::tmux_io::tests::eventually;
+    use std::future::Future;
     use std::path::Path;
 
     const IDLE: &str = r#"{"sessionId":"sid-1","cwd":"/proj","status":"idle"}"#;
@@ -111,25 +115,49 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_held_message_is_taken_back() {
-        let (ctx, dir) = fixture_with("first-held", PANE);
-        write_transcript(&dir, "sid-1", &fixture_lines(1..8)); // a turn still open
+    /// A session with a turn still open.
+    async fn busy(tag: &str) -> (Hub, std::path::PathBuf) {
+        let (ctx, dir) = fixture_with(tag, PANE);
+        write_transcript(&dir, "sid-1", &fixture_lines(1..8));
         write_session(&dir, BUSY);
         let hub = hub_for(&ctx, "cdash-a").await.unwrap();
         hub.subscribe(None, None).await;
         while !hub.now().is_some_and(|n| n.busy) {
             sleep(Duration::from_millis(20)).await;
         }
+        (hub, dir)
+    }
+
+    /// Ends that turn, which is when the hub sends what it holds.
+    fn end_turn(dir: &Path) {
+        write_transcript(dir, "sid-1", &fixture_lines(1..10));
+        write_session(dir, IDLE);
+    }
+
+    #[tokio::test]
+    async fn a_held_message_is_taken_back() {
+        let (hub, dir) = busy("first-held").await;
         assert_eq!(send(&hub, "go").await, Err("The session was busy, so the message was not sent.".into()));
-        // The turn ends, which is when the hub sends what it holds.
-        write_transcript(&dir, "sid-1", &fixture_lines(1..10));
-        write_session(&dir, IDLE);
+        end_turn(&dir);
         while hub.now().is_none_or(|n| n.busy) {
             sleep(Duration::from_millis(20)).await;
         }
         sleep(Duration::from_secs(1)).await;
         assert_eq!(pastes(&dir), 0);
+    }
+
+    #[tokio::test]
+    async fn a_held_message_that_left_before_it_was_taken_back_was_sent() {
+        let (hub, dir) = busy("first-released").await;
+        let mut sending = std::pin::pin!(send(&hub, "go"));
+        // Polled once: the hub has the message, and nobody read yet that it is held.
+        let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(Future::poll(sending.as_mut(), cx))).await;
+        assert!(polled.is_pending());
+        hub.folder().await; // answered after the message was held
+        assert_eq!(pastes(&dir), 0);
+        end_turn(&dir);
+        eventually("the hub sends it", || pastes(&dir) > 0).await;
+        assert!(sending.await.is_ok());
     }
 
     #[tokio::test]

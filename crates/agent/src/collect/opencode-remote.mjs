@@ -169,7 +169,7 @@ export class RemoteBridge {
     if (event.type === 'permission.asked' || event.type === 'permission.replied') { await this.syncPermissions(); return; }
     if (event.type === 'session.execution.started') {
       this.state.working = true; this.completedSinceStart = false;
-      await this.remote.state('running');
+      if (!this.forms.size) await this.remote.state('running');
       if (!this.activity) await this.startActivity();
       await this.save();
       return;
@@ -207,10 +207,7 @@ export class RemoteBridge {
   }
   async openForms() {
     const own = (await this.client.request(`${this.path}/form`)).data;
-    const mcp = (await this.client.request('/api/session/global/form').catch(error => {
-      if (error.status === 404) return { data: [] }; // a server without that list: chat must go on
-      throw error;
-    })).data;
+    const mcp = (await this.client.request('/api/session/global/form')).data;
     if (!Array.isArray(own) || !Array.isArray(mcp)) throw new Error('Invalid OpenCode form list');
     return [...own, ...mcp].filter(form => this.ownsForm(form.sessionID));
   }

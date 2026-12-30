@@ -268,8 +268,8 @@ impl Hub {
     }
 
     /// The reply for `send`, `page`, `answer`, `set`, `menu`, `rewind` and
-    /// `rewind_undo`; `None` for the rest (`ws.rs` routes `aside` through
-    /// [`Hub::aside`]).
+    /// `rewind_undo`, and for a `held` message that was removed before it left;
+    /// `None` for the rest (`ws.rs` routes `aside` through [`Hub::aside`]).
     pub async fn command(&self, frame: ClientFrame) -> Option<Frame> {
         let (reply, rx) = oneshot::channel();
         self.cmds.send(Cmd::Client { frame, reply }).await.ok()?;
@@ -774,10 +774,7 @@ impl<E: Engine> Actor<E> {
                 }
                 None
             }
-            ClientFrame::Held { op: HeldOp::Remove, id } => {
-                self.queue.take(&id);
-                None
-            }
+            ClientFrame::Held { op: HeldOp::Remove, id } => self.queue.take(&id).map(|h| frame(json!({"t":"removed","id":h.id}))),
             ClientFrame::Held { op: HeldOp::Now, id } => {
                 if let Some(e) = self.refusal() {
                     // Kept in the queue: Enter into a dialog would answer it.
