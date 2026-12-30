@@ -463,6 +463,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
         .layer(axum::Extension(stop_rx.clone()))
         .layer(axum::Extension(routes::LocalPort(addr.port())));
     crate::chat::notify::spawn(Arc::clone(&ctx), stop_rx.clone());
+    crate::schedule::runner::spawn(Arc::clone(&ctx), stop_rx.clone());
     // ponytail: one sweeper per serve() call; an embedder that restarts the server in-process starts a second one, which is harmless.
     tokio::spawn(crate::chat::media::sweep_daily());
     let hook = hook_listener.map(|l| {

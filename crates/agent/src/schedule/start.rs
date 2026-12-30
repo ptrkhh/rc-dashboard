@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
-const READY_WITHIN: Duration = Duration::from_secs(90);
-const TURN_WITHIN: Duration = Duration::from_secs(60);
+pub(super) const READY_WITHIN: Duration = Duration::from_secs(90);
+pub(super) const TURN_WITHIN: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
 
 /// Sends `text` to a session that was just launched, as a browser would. The chat, and when it was sent, in

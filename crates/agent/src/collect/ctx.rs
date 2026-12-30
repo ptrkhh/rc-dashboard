@@ -80,6 +80,8 @@ pub struct Ctx {
     pub focus: Mutex<HashMap<String, usize>>,
     /// Finished, failed and needs-an-answer notes from every hub.
     pub notes: tokio::sync::broadcast::Sender<crate::chat::notify::Note>,
+    /// The scheduled runs this agent starts and follows.
+    pub schedules: crate::schedule::runner::Shared,
     /// Counts up whenever the session list would show something new.
     pub changes: tokio::sync::watch::Sender<u64>,
     /// Pids of headless `claude` processes the agent started itself.
@@ -134,6 +136,7 @@ impl Ctx {
             chats: tokio::sync::Mutex::new(HashMap::new()),
             focus: Mutex::new(HashMap::new()),
             notes: tokio::sync::broadcast::channel(64).0,
+            schedules: crate::schedule::runner::Shared::default(),
             changes: tokio::sync::watch::channel(0).0,
             own_pids: Mutex::new(HashSet::new()),
             ending_pids: Mutex::new(HashMap::new()),

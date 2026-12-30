@@ -84,6 +84,6 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str) -> Result<hub::Hub, Refused> {
     Ok(hub)
 }
 
-fn last_component(dir: &str) -> Option<String> {
+pub(crate) fn last_component(dir: &str) -> Option<String> {
     std::path::Path::new(dir).file_name().map(|n| n.to_string_lossy().into_owned())
 }

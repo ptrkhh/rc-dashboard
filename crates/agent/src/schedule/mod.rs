@@ -3,6 +3,7 @@
 
 pub mod clock;
 pub mod rules;
+pub mod runner;
 pub mod start;
 
 use crate::collect::codex::assert_default_effort;
@@ -98,6 +99,7 @@ pub struct Run {
     pub sid: Option<String>,
     pub outcome: Option<Outcome>,
     pub reason: Option<String>,
+    /// When it ended: the newest end the user was told of, also while a later turn runs.
     pub ended: Option<i64>,
     /// It waits for the user now.
     #[serde(default)]
@@ -105,6 +107,7 @@ pub struct Run {
     /// It waited for the user once, and went on.
     #[serde(default)]
     pub answered: bool,
+    /// Followed until it is closed or the user's.
     #[serde(default)]
     pub open: bool,
 }

@@ -3,6 +3,7 @@
 use super::clock::{clock, latest_due, local, same_day};
 use super::{Outcome, Run, Schedule, State};
 use crate::chat::hub;
+use crate::chat::turn::Turn;
 
 /// How late a run may start when running late is off: the agent's own delay.
 const ON_TIME_MINUTES: u32 = 2;
@@ -81,12 +82,20 @@ pub fn progress(run: &Run, now: &hub::Now) -> Progress {
         as_before()
     } else if user_wrote || waited {
         Progress::Regular
-    } else if turn.error.is_some() {
-        Progress::Ended(Outcome::Failed, turn.error.clone())
-    } else if turn.question.is_some() {
-        Progress::Ended(Outcome::Asked, turn.question.clone())
     } else {
-        Progress::Ended(Outcome::Finished, None)
+        let (outcome, reason) = ending(turn);
+        Progress::Ended(outcome, reason)
+    }
+}
+
+/// How the last turn ended, and its error or question.
+pub fn ending(turn: &Turn) -> (Outcome, Option<String>) {
+    if turn.error.is_some() {
+        (Outcome::Failed, turn.error.clone())
+    } else if turn.question.is_some() {
+        (Outcome::Asked, turn.question.clone())
+    } else {
+        (Outcome::Finished, None)
     }
 }
 
@@ -101,7 +110,7 @@ pub fn closable(runs: &[Run]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::chat::hub::Now;
-    use crate::chat::turn::{Blocked, Need, Turn, TurnReader};
+    use crate::chat::turn::{Blocked, Need, TurnReader};
     use crate::parse::transcript::timestamp_ms;
     use crate::schedule::clock::tests::{jakarta, ms};
     use crate::schedule::{Late, When};
