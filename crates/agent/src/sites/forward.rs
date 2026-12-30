@@ -6,29 +6,38 @@ use axum::{
     body::Body,
     http::{
         header::{CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, COOKIE, HOST, LOCATION, ORIGIN, REFERER, SET_COOKIE, UPGRADE},
-        HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode,
+        HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Version,
     },
 };
 use cdash_tunnel::http::{has_token, pipe, strip_hop_by_hop};
 use futures_util::{stream, StreamExt};
 use hyper_util::rt::TokioIo;
+use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 use tokio::net::TcpStream;
 
-/// Nothing accepts on the port, or it broke off before an answer.
+/// Nothing accepts on the port, it broke off before an answer, or the sign-in ended while one was awaited.
 #[derive(Debug)]
 pub struct Unanswered;
 
 /// Tries 127.0.0.1, then [::1]. The request's target must be origin-form.
 pub async fn send(port: u16, req: Request<Body>) -> Result<Response<Body>, Unanswered> {
+    send_until(port, req, std::future::pending()).await
+}
+
+/// `send`, but the connection is dropped when `end` resolves, whatever it is doing then.
+async fn send_until(port: u16, req: Request<Body>, end: impl Future<Output = ()> + Send + 'static) -> Result<Response<Body>, Unanswered> {
     let stream = match TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
         Ok(stream) => stream,
         Err(_) => TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.map_err(|_| Unanswered)?,
     };
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|_| Unanswered)?;
     tokio::spawn(async move {
-        let _ = conn.with_upgrades().await;
+        tokio::select! {
+            _ = conn.with_upgrades() => {}
+            _ = end => {}
+        }
     });
     let resp = sender.send_request(req).await.map_err(|_| Unanswered)?;
     Ok(resp.map(Body::new))
@@ -190,7 +199,15 @@ pub async fn forward(site: &Site, live: Live, recheck: Duration, mut req: Reques
     strip_hop_by_hop(req.headers_mut(), upgrade);
     to_site(req.headers_mut(), site);
 
-    let mut resp = send(site.port, req).await?;
+    // The connection ends with the sign-in too, or an upload would go on reaching the site.
+    let mut resp = tokio::select! {
+        resp = send_until(site.port, req, ended(Live::clone(&live), recheck)) => resp?,
+        // Connecting is not in that task, and hangs when a stuck site's backlog is full.
+        _ = ended(Live::clone(&live), recheck) => return Err(Unanswered),
+    };
+    // hyper answers the visitor in this version, and in HTTP/1.0 a body of unknown length ends
+    // by closing: a cut one would look whole.
+    *resp.version_mut() = Version::HTTP_11;
     let switching = resp.status() == StatusCode::SWITCHING_PROTOCOLS;
     strip_hop_by_hop(resp.headers_mut(), switching);
     from_site(resp.headers_mut(), site);
@@ -241,8 +258,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-    use tokio::sync::Notify;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{oneshot, Notify};
     use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
@@ -394,15 +411,44 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let (mut s, _) = listener.accept().await.unwrap();
-            let (mut got, mut buf) = (Vec::new(), [0; 1024]);
-            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = s.read(&mut buf).await.unwrap();
-                assert!(n > 0);
-                got.extend_from_slice(&buf[..n]);
-            }
+            request_head(&mut s).await;
             s.write_all(answer).await.unwrap();
         });
         port
+    }
+
+    async fn request_head(s: &mut TcpStream) {
+        let (mut got, mut buf) = (Vec::new(), [0; 1024]);
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut buf).await.unwrap();
+            assert!(n > 0);
+            got.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    /// A site that says `answer` to its one visitor and reads on. It tells when it has
+    /// the request, and when the connection closes.
+    async fn holding(answer: &'static [u8]) -> (u16, oneshot::Receiver<()>, oneshot::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ((asked, is_asked), (closed, is_closed)) = (oneshot::channel(), oneshot::channel());
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            request_head(&mut s).await;
+            s.write_all(answer).await.unwrap();
+            let _ = asked.send(());
+            let mut buf = [0; 4096];
+            while s.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+            let _ = closed.send(());
+        });
+        (port, is_asked, is_closed)
+    }
+
+    /// A sign-in the test can end.
+    fn switch() -> (Arc<AtomicBool>, Live) {
+        let on = Arc::new(AtomicBool::new(true));
+        let seen = Arc::clone(&on);
+        (on, Arc::new(move || seen.load(Ordering::SeqCst)))
     }
 
     fn at(port: u16) -> Site {
@@ -543,18 +589,21 @@ mod tests {
 
     #[tokio::test]
     async fn an_open_websocket_and_an_endless_answer_end_with_the_session() {
-        let on = Arc::new(AtomicBool::new(true));
-        let live: Live = {
-            let on = Arc::clone(&on);
-            Arc::new(move || on.load(Ordering::SeqCst))
-        };
-        let port = front(serve(lab()).await, live).await;
-        let (mut ws, mut body) = timeout(Duration::from_secs(5), async {
+        let (on, live) = switch();
+        let port = front(serve(lab()).await, Live::clone(&live)).await;
+        // With no length and no chunks, only an HTTP/1.1 answer to the visitor can show a cut.
+        let (old, ..) = holding(b"HTTP/1.0 200 OK\r\n\r\nfirst").await;
+        let old = front(old, live).await;
+        let (mut ws, mut bodies) = timeout(Duration::from_secs(5), async {
             let ws = open_socket(port).await;
-            let req = Request::builder().uri("/endless").body(Body::empty()).unwrap();
-            let mut body = send(port, req).await.unwrap().into_body().into_data_stream();
-            assert_eq!(body.next().await.unwrap().unwrap(), "first");
-            (ws, body)
+            let mut bodies = Vec::new();
+            for port in [port, old] {
+                let req = Request::builder().uri("/endless").body(Body::empty()).unwrap();
+                let mut body = send(port, req).await.unwrap().into_body().into_data_stream();
+                assert_eq!(body.next().await.unwrap().unwrap(), "first");
+                bodies.push(body);
+            }
+            (ws, bodies)
         })
         .await
         .unwrap();
@@ -562,10 +611,39 @@ mod tests {
         on.store(false, Ordering::SeqCst);
         timeout(Duration::from_secs(1), async {
             assert!(!matches!(ws.next().await, Some(Ok(_))), "the socket is still open");
-            assert!(matches!(body.next().await, Some(Err(_))), "a cut answer must not look complete");
+            for body in &mut bodies {
+                assert!(matches!(body.next().await, Some(Err(_))), "a cut answer must not look complete");
+            }
         })
         .await
         .expect("still open a second after the session ended");
+    }
+
+    #[tokio::test]
+    async fn a_request_still_under_way_ends_with_the_session() {
+        let upload = || Body::from_stream(stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from_static(&[7; 4096]))));
+        for (case, answer, body) in [
+            ("no answer yet", &b""[..], Body::empty()),
+            ("an upload with no answer yet", b"", upload()),
+            // Nothing reads this answer: the connection has to end by itself.
+            ("an upload after the answer began", b"HTTP/1.1 200 OK\r\n\r\n", upload()),
+        ] {
+            let (port, asked, closed) = holding(answer).await;
+            let (on, live) = switch();
+            let req = Request::builder().method("POST").uri("/").body(body).unwrap();
+            let waiting = tokio::spawn(async move { forward(&at(port), live, Duration::from_millis(50), req).await });
+            timeout(Duration::from_secs(5), asked).await.unwrap().unwrap();
+            on.store(false, Ordering::SeqCst);
+            timeout(Duration::from_secs(1), async {
+                let resp = waiting.await.unwrap();
+                assert_eq!(resp.is_ok(), !answer.is_empty(), "{case}");
+                closed.await.unwrap();
+                resp
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{case}: still open a second after the session ended"))
+            .ok();
+        }
     }
 
     #[tokio::test]
