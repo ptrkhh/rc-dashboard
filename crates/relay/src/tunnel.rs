@@ -11,7 +11,8 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use cdash_tunnel::{
-    close_with, pump, verify, ws_config, Assigned, Nonce, Proof, BAD_OPENING, MAX_TEXT, SERVICE_DOWN, UNKNOWN_KEY,
+    close_with, http::has_token, pump, verify, ws_config, Assigned, Nonce, Proof, BAD_OPENING, MAX_TEXT, SERVICE_DOWN,
+    UNKNOWN_KEY,
 };
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
@@ -23,7 +24,7 @@ use tokio_tungstenite::{
 };
 use tokio_yamux::{Config, Session};
 
-use crate::{route::has_token, Relay};
+use crate::Relay;
 
 type Ws = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
