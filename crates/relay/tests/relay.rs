@@ -19,6 +19,8 @@ const A: &str = "abcdefghij";
 const B: &str = "klmnopqrst";
 const HOST_A: &str = "abcdefghij.relay.test";
 const HOST_B: &str = "klmnopqrst.relay.test";
+/// A website on port 8888 of computer A.
+const SITE_A: &str = "abcdefghij-8888.relay.test";
 
 /// Where the brief says "within 1 s" the test allows this: it is there to tell a 100 ms
 /// re-check from the 600 s default or the 10 s bound, and a slow CI machine must not fail it.
@@ -419,8 +421,12 @@ async fn open_ws(relay: &TestRelay) -> tokio_tungstenite::WebSocketStream<TcpStr
 }
 
 async fn open_ws_at(relay: &TestRelay, path: &str) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    open_ws_on(relay, HOST_A, path).await
+}
+
+async fn open_ws_on(relay: &TestRelay, host: &str, path: &str) -> tokio_tungstenite::WebSocketStream<TcpStream> {
     let tcp = TcpStream::connect(relay.addr).await.unwrap();
-    let (ws, resp) = timeout(BOUND, tokio_tungstenite::client_async(format!("ws://{HOST_A}{path}"), tcp))
+    let (ws, resp) = timeout(BOUND, tokio_tungstenite::client_async(format!("ws://{host}{path}"), tcp))
         .await
         .unwrap()
         .expect("the upgrade goes through");
@@ -480,6 +486,102 @@ async fn streams_per_computer_are_capped() {
     for _ in 0..5 {
         assert_eq!(visit_when_free(&mut v).await.0, StatusCode::OK);
     }
+}
+
+#[tokio::test]
+async fn a_site_address_reaches_its_computer_with_host_intact() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut v = Visitor::open(&relay).await;
+    let (status, _, body) = v.get(SITE_A, "/").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
+    assert_eq!(v.post(SITE_A, "/echo", "hi").await.2, format!("{SITE_A}|hi"), "the computer reads the port from Host");
+
+    let mut ws = open_ws_on(&relay, SITE_A, "/ws").await;
+    ws.send(Message::text("hi")).await.unwrap();
+    assert_eq!(timeout(BOUND, ws.next()).await.unwrap().unwrap().unwrap(), Message::text("hi"));
+}
+
+fn one_site_stream() -> Limits {
+    Limits { streams_per_computer: 3, site_streams_per_computer: 1, ..Limits::default() }
+}
+
+#[tokio::test]
+async fn sites_leave_room_for_the_dashboard() {
+    let relay = start_relay(Limits { site_wait: Duration::from_millis(50), ..one_site_stream() }).await;
+    let _a = linked(&relay, A, 1).await;
+    let _held = open_ws_on(&relay, SITE_A, "/ws").await;
+
+    let mut v = Visitor::open(&relay).await;
+    // Another port: the share is the computer's, not one site's.
+    let (status, _, body) = v.get("abcdefghij-3000.relay.test", "/").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("Too many connections to this computer."), "{body}");
+    assert_eq!(log_line(&relay, "abcdefghij GET 503 ").await, "abcdefghij GET 503 -", "no port in the log");
+    assert_eq!(v.get(HOST_A, "/").await.2, "host-1");
+}
+
+#[tokio::test]
+async fn a_site_request_waits_for_a_place() {
+    let relay = start_relay(one_site_stream()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut held = open_ws_on(&relay, SITE_A, "/ws").await;
+
+    let mut v = Visitor::open(&relay).await;
+    let waiting = tokio::spawn(async move { v.get(SITE_A, "/").await });
+    // Time for the request to reach the relay and find the share taken.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished(), "answered while the share was taken");
+
+    held.close(None).await.unwrap();
+    while let Ok(Some(Ok(_))) = timeout(BOUND, held.next()).await {}
+    drop(held);
+    let (status, _, body) = waiting.await.unwrap();
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "host-1"));
+}
+
+#[tokio::test]
+async fn three_hundred_requests_at_once_all_arrive() {
+    let relay = start_relay(Limits::default()).await;
+    let _a = linked(&relay, A, 1).await;
+    let mut visitors = Vec::new();
+    for _ in 0..300 {
+        visitors.push(Visitor::open(&relay).await);
+    }
+    let answers = futures_util::future::join_all(visitors.iter_mut().map(|v| v.get(SITE_A, "/slow"))).await;
+    let refused = answers.iter().filter(|a| a.0 != StatusCode::OK).count();
+    assert_eq!(refused, 0, "of {}", answers.len());
+}
+
+#[tokio::test]
+async fn the_relays_pages_can_be_framed_by_that_computers_dashboard_only() {
+    let relay = start_relay(Limits { streams_per_computer: 1, ..Limits::default() }).await;
+    let mut v = Visitor::open(&relay).await;
+    let framed_by_dashboard = |headers: &HeaderMap| {
+        assert!(headers.get("x-frame-options").is_none(), "{headers:?}");
+        assert_eq!(headers["content-security-policy"], "frame-ancestors https://abcdefghij.relay.test");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_no_cors(headers);
+    };
+
+    // Not connected.
+    let (status, headers, body) = v.get(SITE_A, "/").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("This computer isn't connected"), "{body}");
+    framed_by_dashboard(&headers);
+    assert_eq!(v.get(HOST_A, "/").await.1["x-frame-options"], "DENY");
+
+    // Too many: the one stream is the dashboard's.
+    let _a = linked(&relay, A, 1).await;
+    let _held = open_ws(&relay).await;
+    let (status, headers, body) = v.get(SITE_A, "/").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("Too many connections"), "{body}");
+    framed_by_dashboard(&headers);
+    let (_, headers, body) = v.get(HOST_A, "/").await;
+    assert!(body.contains("Too many connections"), "{body}");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert!(headers.get("content-security-policy").is_none(), "{headers:?}");
 }
 
 #[tokio::test]

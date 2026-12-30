@@ -15,6 +15,8 @@ struct Live {
     control: Control,
     /// One permit per stream open through this tunnel.
     streams: Arc<Semaphore>,
+    /// One permit per stream a site of this computer holds, on top of its `streams` one.
+    sites: Arc<Semaphore>,
     close: oneshot::Sender<u16>,
 }
 
@@ -37,20 +39,23 @@ impl Tunnels {
     }
 
     /// A tunnel already there is told it was `REPLACED`. `streams` is how many streams
-    /// may be open through this one at once. Returns this one's generation.
-    pub fn insert(&self, label: &str, key: &str, control: Control, close: oneshot::Sender<u16>, streams: usize) -> u64 {
+    /// may be open through this one at once, `sites` how many of those for its websites.
+    /// Returns this one's generation.
+    pub fn insert(&self, label: &str, key: &str, control: Control, close: oneshot::Sender<u16>, streams: usize, sites: usize) -> u64 {
         let mut state = self.state();
         state.next_gen += 1;
         let gen = state.next_gen;
-        let live = Live { gen, key: key.into(), control, streams: Arc::new(Semaphore::new(streams)), close };
+        let (streams, sites) = (Arc::new(Semaphore::new(streams)), Arc::new(Semaphore::new(sites)));
+        let live = Live { gen, key: key.into(), control, streams, sites, close };
         if let Some(old) = state.live.insert(label.into(), live) {
             let _ = old.close.send(REPLACED);
         }
         gen
     }
 
-    pub fn get(&self, label: &str) -> Option<(Control, Arc<Semaphore>)> {
-        self.state().live.get(label).map(|l| (l.control.clone(), l.streams.clone()))
+    /// The live tunnel's control, its streams and its sites' share of them.
+    pub fn get(&self, label: &str) -> Option<(Control, Arc<Semaphore>, Arc<Semaphore>)> {
+        self.state().live.get(label).map(|l| (l.control.clone(), l.streams.clone(), l.sites.clone()))
     }
 
     /// Only while `gen` is the live one: an old tunnel ending must not unregister its successor.

@@ -115,7 +115,8 @@ async fn open(relay: Relay, mut ws: Ws) {
     let polling = tokio::spawn(async move { while let Some(Ok(_stream)) = session.next().await {} });
     // Registered before the agent hears its address, so a request sent the moment
     // it knows the address finds the tunnel.
-    let gen = relay.tunnels.insert(&label, &proof.key, control, close, limits.streams_per_computer);
+    let (streams, sites) = (limits.streams_per_computer, limits.site_streams_per_computer);
+    let gen = relay.tunnels.insert(&label, &proof.key, control, close, streams, sites);
     let assigned = Assigned { address: format!("{label}.{}", relay.cfg.domain) };
     let told = ws.send(Message::text(serde_json::to_string(&assigned).unwrap_or_default())).await;
     if told.is_ok() {
