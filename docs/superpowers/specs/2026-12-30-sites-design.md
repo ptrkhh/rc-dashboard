@@ -363,6 +363,11 @@ for a place like any other.
   site was already loaded at that time. A site that only changes its own
   address, as JupyterLab does once signed in, keeps its page and the typed
   text.
+- After × and opening the same site again, Back and ← no longer turn the site's own
+  pages (seen in Chromium 159). Each page visited since then takes one press that
+  changes nothing; then the view closes. The page and the typed text stay. The
+  browser records a new step without the frame that was already there, and × must
+  step back in the history, or the chat's own Back would lead into the site.
 - On `localhost`, a cookie that a site sets from a script is not kept inside the
   dashboard. ↗ opens the site where it is.
 - Logins that return to a registered `localhost` address will not come back to
