@@ -221,10 +221,11 @@ Example, 03:00 with a limit of 30: the computer is back at 03:20, it runs. Back
 at 03:40, it is skipped.
 
 **The previous run is still going,** meaning the turn that the schedule started
-still runs. The new one is skipped with that reason, and **Run now** is refused. When one run holds up
-several, the first skip of each day is notified: an hourly job does not flood,
-and a daily one that is stuck does not go quiet after its first night. A
-previous run that waits for the user does not hold it up.
+still runs. The new one is skipped with that reason, and **Run now** is
+refused. When one run holds up several, the first skip of each day is notified:
+an hourly job does not flood, and a daily one that is stuck does not go quiet
+after its first night. A previous run that waits for the user does not hold it
+up.
 
 **Clock changes.** A time that does not exist that day runs at the shifted
 time; one that comes twice runs once. The `time` crate has no time zone rules,
