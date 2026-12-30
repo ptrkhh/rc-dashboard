@@ -494,6 +494,10 @@ in `--settings` and this hook, both beside `"tui":"fullscreen"`:
 - `AskUserQuestion` still showed its question. `ExitPlanMode` was not tried.
 - The subagent ran in the background although a foreground one was asked for.
   The turn ended, and Claude began another by itself when the subagent was done.
+- The hook command sees `TMUX_PANE` and reaches its pane's tmux: with the run's mark it refused beside the
+  question hook (nothing on its port), after `set-option -u` the same session showed the prompt (haiku).
+- tmux 3.3a: `show-options -qv` prints nothing and exits 0 also for a pane that is not there, so the command asks
+  `display-message` for `#{pane_id}|#{@cdash_schedule}`: for such a pane the id comes back empty.
 
 ### Questions and MCP forms
 

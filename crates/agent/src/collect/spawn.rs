@@ -138,8 +138,11 @@ pub async fn poll_rc_link(
 }
 
 /// A scheduled run's `PermissionRequest` entry: what would ask is refused, as nobody can answer. A command,
-/// so it holds without the agent. The question and plan tools must still reach the user.
-const REFUSE: &str = r#"{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'"}]}"#;
+/// so it holds without the agent. The question and plan tools must still reach the user. The settings outlive the
+/// run, so it says nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
+// `show-options -q` and `display-message` both exit 0 for a pane that is not there, so the pane id must come back.
+// The watchdog is for a tmux that does not answer: Claude asks when a hook times out, and macOS has no `timeout`.
+const REFUSE: &str = r##"{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"[ -n \"$TMUX_PANE\" ] && a=$(tmux display-message -p -t \"$TMUX_PANE\" \"#{pane_id}|#{@cdash_schedule}\" & p=$!; (sleep 5; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p && kill $w) && [ \"$a\" = \"$TMUX_PANE|\" ] || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'"}]}"##;
 
 /// The `--settings` JSON for a dashboard launch, with the permission hook when
 /// the hook listener runs, and with `REFUSE` for a scheduled run.
@@ -1386,9 +1389,7 @@ mod tests {
         assert_eq!(alone[0]["matcher"], "^(?!(AskUserQuestion|ExitPlanMode)$).*");
         assert_eq!(alone[0]["hooks"][0]["type"], "command");
         let command = alone[0]["hooks"][0]["command"].as_str().unwrap();
-        #[allow(clippy::disallowed_types)] // test-only: the shell Claude would run it with
-        let out = std::process::Command::new("sh").args(["-c", command]).output().unwrap();
-        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let said: serde_json::Value = serde_json::from_str(&run_hook(command, &[("PATH", "/no/such/cdash")])).unwrap();
         assert_eq!(said, serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
             "behavior": "deny",
             "message": "Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.",
@@ -1398,6 +1399,46 @@ mod tests {
         assert_eq!(both.len(), 2);
         assert_eq!(both[0], asks(hook_settings(Some((23275, "cdash-p-1200-abc")), false, false))[0]);
         assert_eq!(both[1], alone[0]);
+    }
+
+    /// What a hook command says to Claude, run by a shell with only this environment.
+    fn run_hook(command: &str, env: &[(&str, &str)]) -> String {
+        #[allow(clippy::disallowed_types)] // test-only: the shell Claude would run it with
+        let out = std::process::Command::new("/bin/sh").args(["-c", command]).env_clear().envs(env.iter().copied()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_refusal_ends_only_when_tmux_says_the_mark_is_gone() {
+        let v: serde_json::Value = serde_json::from_str(&hook_settings(None, true, true)).unwrap();
+        let command = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap();
+        let d = tempdir("refusal");
+        // A tmux that answers only the one question, about pane %7.
+        let tmux = |answer: &str| {
+            let stub = format!("#!/bin/sh\n[ \"$*\" = 'display-message -p -t %7 #{{pane_id}}|#{{@cdash_schedule}}' ] || exit 9\n{answer}\n");
+            let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", &stub));
+            let started = Instant::now();
+            (run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")]), started.elapsed())
+        };
+        let refused = |said: &str| said.contains(r#""behavior":"deny""#);
+        let (said, took) = tmux("echo '%7|'");
+        assert_eq!(said, "", "gone: Claude asks as usual");
+        assert!(took < Duration::from_secs(4), "nothing it started may keep Claude waiting: {took:?}");
+        for (case, answer) in [
+            ("the mark is there", "echo '%7|0123abcd'"),
+            ("no such pane", "echo '|'"),
+            ("no answer", "exit 0"),
+            ("tmux fails", "echo '%7|'; exit 1"),
+            ("tmux is slow", "exec sleep 30"),
+        ] {
+            let (said, took) = tmux(answer);
+            assert!(refused(&said) && took < Duration::from_secs(20), "{case}: {said:?} after {took:?}");
+        }
+        let empty = d.join("empty").display().to_string();
+        assert!(refused(&run_hook(command, &[("PATH", &empty), ("TMUX_PANE", "%7")])), "no tmux at all");
+        let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '|'\n"));
+        assert!(refused(&run_hook(command, &[("PATH", &path)])), "no TMUX_PANE");
     }
 
     #[test]
@@ -1425,6 +1466,12 @@ mod tests {
             assert!(!launch.contains("CDASH_HOOK_TOKEN") && !launch.contains("@cdash_hook") && launch.contains("--remote-control "));
         }
         assert_eq!(ctx.host.log.lines().iter().filter(|l| l.contains("hook off:")).count(), 1);
+        // A run is refused without the hook too: the refusal needs no listener.
+        let name = launch_run(&ctx, d.to_str().unwrap(), "haiku", "low", None, "0123abcd").await.unwrap();
+        let log = tmux_log(&d);
+        let run = log.lines().filter(|l| l.starts_with("new-session")).nth(2).unwrap();
+        assert!(run.contains(&format!("--settings {} ", hook_settings(None, true, true))), "{run}");
+        assert!(run.ends_with(&format!(" ; set-option -t {name} @cdash_schedule 0123abcd")), "{run}");
     }
 
     #[tokio::test]
