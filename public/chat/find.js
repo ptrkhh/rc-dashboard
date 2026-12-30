@@ -225,7 +225,7 @@
     });
     document.addEventListener('keydown', e => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key?.toLowerCase() !== 'f') return;
-      if (!io.chat() || !$('#term').hidden || !$('#browser').hidden || $('dialog[open]')) return;
+      if (!io.chat() || !$('#term').hidden || !$('#browser').hidden || !$('#site').hidden || $('dialog[open]')) return;
       if (document.activeElement === input) return;  // once more: the browser's own
       e.preventDefault();
       open();

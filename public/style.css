@@ -704,6 +704,7 @@ html:has(.site:not([hidden])) { overflow: hidden; }
 @container chat (max-width: 560px) { #chat-running { display: none; } }
 @container chat (max-width: 340px) { #chat-search { display: none; } }
 @media (max-width: 719.98px) { #chat-changes, #chat-sites { display: none; } }
+@container chat (max-width: 460px) { #chat-changes, #chat-sites { display: none; } }  /* the same beside the main screen in a small window */
 .chat-bar [aria-busy] { opacity: 0.5; cursor: progress; }  /* asking for the list of sites */
 
 .chat-find {

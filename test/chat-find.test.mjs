@@ -159,3 +159,21 @@ test('a page that cannot be read ends the wait for it', () => {
   assert.deepEqual(F.hits(f, s), [5]);
   assert.equal(F.status(f, s), '1 of 1, older messages not searched');
 });
+test('Ctrl+F leaves the key to the browser while the Terminal, the browser or a site covers the chat', () => {
+  const shown = new Set(), els = {};
+  let keydown, open = 0, prevented = 0;
+  const el = s => els[s] ??= { get hidden() { return !shown.has(s); }, set hidden(v) {}, addEventListener() {}, focus() {}, select() {} };
+  globalThis.document = { querySelector: s => (s === 'dialog[open]' ? null : el(s)), addEventListener: (_, f) => { keydown = f; }, activeElement: null };
+  try {
+    F.wire({ chat: () => ({}), schedule: () => { open++; } });
+    const press = () => keydown({ ctrlKey: true, key: 'f', preventDefault: () => { prevented++; } });
+    for (const over of ['#term', '#browser', '#site']) {
+      shown.add(over);
+      press();
+      assert.deepEqual([open, prevented], [0, 0], over);
+      shown.delete(over);
+    }
+    press();
+    assert.deepEqual([open, prevented], [1, 1]);
+  } finally { delete globalThis.document; }
+});

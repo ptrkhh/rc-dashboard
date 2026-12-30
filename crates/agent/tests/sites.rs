@@ -324,12 +324,24 @@ async fn without_a_session_every_port_asks_for_the_dashboard() {
     let mut bodies = Vec::new();
     // A site, one of the agent's own ports and a dead one look the same to a stranger.
     let (_dead, dead) = dead_port();
+    // What is no page load gets the same page as a 503: a script, a form elsewhere, a WebSocket.
+    let other: [(&str, &[&str]); 4] = [
+        ("GET", &[]),
+        ("GET", &["Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", PAGE]),
+        ("POST", &[]),
+        ("GET", &["Connection: Upgrade", "Upgrade: websocket", "Sec-Fetch-Mode: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]),
+    ];
+    let asks: [(&str, &[&str]); 2] = [("GET", &[PAGE]), ("POST", &["Sec-Fetch-Mode: navigate"])];
     for port in [s.port, h.local.addr.port(), dead] {
-        for method in ["GET", "POST"] {
-            let r = at(&h.relay, &relay_host(port), method, "/api/sessions", &[PAGE, "Cookie: __Host-cdash_site=nope"]).await;
-            assert_eq!(r.status(), 401, "{method} {port}");
-            assert_framed_by_the_dashboard_only(&r);
-            bodies.push(r.text().await.unwrap());
+        for (status, asks) in [(401, &asks[..]), (503, &other[..])] {
+            for (method, headers) in asks {
+                let mut all = vec!["Cookie: __Host-cdash_site=nope"];
+                all.extend_from_slice(headers);
+                let r = at(&h.relay, &relay_host(port), method, "/api/sessions", &all).await;
+                assert_eq!(r.status(), status, "{method} {port} {headers:?}");
+                assert_framed_by_the_dashboard_only(&r);
+                bodies.push(r.text().await.unwrap());
+            }
         }
     }
     // The dashboard's own cookie is not a site's.
@@ -527,7 +539,7 @@ async fn the_agents_own_ports_and_mapped_browsers_are_refused() {
     assert_framed_by_the_dashboard_only(&r);
     assert!(r.text().await.unwrap().contains("This port can't be opened here."));
     // A stranger is not told.
-    assert_eq!(at(&h.relay, &relay_host(s.port), "GET", "/", &[]).await.status(), 401);
+    assert_eq!(at(&h.relay, &relay_host(s.port), "GET", "/", &[]).await.status(), 503);
     assert!(s.seen().is_empty(), "{:?}", s.seen());
 }
 
@@ -599,7 +611,7 @@ async fn nothing_of_a_site_is_cacheable() {
     }
     assert_not_cacheable(&at(&h.relay, &host, "GET", "/.cdash/ping", &[&ck]).await, "ping");
     assert_not_cacheable(&at(&h.relay, &host, "GET", "/.cdash/enter?code=x", &[]).await, "bad code");
-    assert_not_cacheable(&at(&h.relay, &host, "GET", "/app.js", &[]).await, "401");
+    assert_not_cacheable(&at(&h.relay, &host, "GET", "/app.js", &[]).await, "no session");
     assert_not_cacheable(&at(&h.relay, &host, "POST", "/app.js", &[&ck]).await, "403");
 }
 
@@ -667,7 +679,7 @@ async fn the_same_works_on_the_local_port() {
         let r = at(&a, &host, "GET", "/", &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate"]).await;
         assert_eq!(r.status(), if open { 200 } else { 401 });
         let r = at(&a, &host, "GET", "/x", &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: no-cors"]).await;
-        assert_eq!(r.status(), if open { 403 } else { 401 });
+        assert_eq!(r.status(), if open { 403 } else { 503 });
         assert_eq!(s.seen().len(), usize::from(open));
 
         let r = at(&a, &host, "GET", &enter_path(&v), &[]).await;
@@ -689,7 +701,7 @@ async fn the_same_works_on_the_local_port() {
             let r = send(&a, "POST", "/api/logout", &dash, Some(("application/json", "{}"))).await;
             assert_eq!(r.status(), 200);
             let before = s.seen().len();
-            assert_eq!(at(&a, &host, "GET", "/", &[&ck]).await.status(), 401);
+            assert_eq!(at(&a, &host, "GET", "/", &[&ck]).await.status(), 503);
             assert_eq!(s.seen().len(), before);
         }
     }

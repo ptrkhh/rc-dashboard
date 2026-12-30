@@ -1086,6 +1086,8 @@ test('the Sites button starts hidden between Browser and Terminal, and on a phon
   assert.ok(at('id="chat-browser"') < at('id="chat-sites"') && at('id="chat-sites"') < at('id="chat-term"'));
   assert.match(html, /<button id="chat-sites"[^>]*\shidden/);
   assert.match(read('style.css'), /@media \(max-width: 719\.98px\) \{ #chat-changes, #chat-sites \{ display: none; \} \}/);
+  // Also beside the main screen in a small window, where all buttons would leave two letters of the title.
+  assert.match(read('style.css'), /@container chat \(max-width: 460px\) \{ #chat-changes, #chat-sites \{ display: none; \} \}/);
   assert.match(read('chat/view.js'), /\['#chat-sites', x => x\.opts\.sites\(\$\('#chat-more'\)\)\]/);
 });
 

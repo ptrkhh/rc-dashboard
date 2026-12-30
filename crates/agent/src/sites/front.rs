@@ -78,7 +78,10 @@ async fn answer(front: &Front, site: &Site, mut req: Request) -> Response {
     let open = || matches!(front.door, Door::LocalOpen).then(|| Arc::new(|| true) as Live);
     let Some(live) = session.or_else(open) else {
         let link = format!("<p><a href=\"{}\" target=\"_blank\">Open the dashboard</a>", site.framers[0]);
-        return page(StatusCode::UNAUTHORIZED, site, "Open this from the dashboard", &link);
+        // 503 to what is no page load: JupyterLab takes any other status for a dead kernel, also once signed in again.
+        let load = page_load(req.method(), req.headers());
+        let status = if load { StatusCode::UNAUTHORIZED } else { StatusCode::SERVICE_UNAVAILABLE };
+        return page(status, site, "Open this from the dashboard", &link);
     };
     let port_refusal = |category| refusal(&front.ctx, site, category, "This port can't be opened here.");
     if refused(&front.ctx, site.port).await {
