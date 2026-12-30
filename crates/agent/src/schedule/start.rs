@@ -1,6 +1,6 @@
 //! The first message of a session nobody watches.
 
-use crate::chat::hub::{ClientFrame, Hub};
+use crate::chat::hub::{ClientFrame, HeldOp, Hub};
 use crate::chat::{hub_for, picker, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::sessions::now_ms;
@@ -19,13 +19,7 @@ pub async fn first_message(ctx: &Arc<Ctx>, name: &str, text: &str) -> Result<i64
     let hub = timeout(READY_WITHIN, ready(ctx, name))
         .await
         .map_err(|_| format!("The session did not get ready within {} seconds.", READY_WITHIN.as_secs()))?;
-    let sent = now_ms() as i64;
-    let ack = hub.command(ClientFrame::Send { cid: "first".into(), text: text.into(), files: Vec::new() }).await;
-    let ack: Value = ack.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default();
-    if !matches!(ack["status"].as_str(), Some("sent" | "done")) {
-        let why = ack["error"].as_str().or(ack["status"].as_str()).unwrap_or("session ended");
-        return Err(format!("The session refused the message: {why}"));
-    }
+    let sent = send(&hub, text).await?;
     let began = async {
         while !hub.now().is_some_and(|n| n.busy || n.turn.started.is_some_and(|t| t >= sent as f64)) {
             sleep(POLL).await;
@@ -33,6 +27,22 @@ pub async fn first_message(ctx: &Arc<Ctx>, name: &str, text: &str) -> Result<i64
     };
     timeout(TURN_WITHIN, began).await.map_err(|_| "No turn began after the message was sent.")?;
     Ok(sent)
+}
+
+/// When the message was sent, in epoch ms.
+async fn send(hub: &Hub, text: &str) -> Result<i64, String> {
+    let sent = now_ms() as i64;
+    let ack = hub.command(ClientFrame::Send { cid: "first".into(), text: text.into(), files: Vec::new() }).await;
+    let ack: Value = ack.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default();
+    match ack["status"].as_str() {
+        Some("sent" | "done") => Ok(sent),
+        Some("held") => {
+            // The hub would send it once that turn is over, after this was reported as failed.
+            hub.command(ClientFrame::Held { op: HeldOp::Remove, id: ack["id"].as_str().unwrap_or_default().into() }).await;
+            Err("The session was busy, so the message was not sent.".into())
+        }
+        _ => Err(format!("The session refused the message: {}", ack["error"].as_str().unwrap_or("session ended"))),
+    }
 }
 
 /// The session's chat, once it takes a message.
@@ -64,7 +74,7 @@ async fn takes_input(ctx: &Ctx, name: &str, hub: &Hub) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::claude::tests::{fixture_with, write_session};
+    use crate::chat::claude::tests::{fixture_lines, fixture_with, write_session, write_transcript};
     use crate::chat::tmux_io::tests::eventually;
     use std::path::Path;
 
@@ -84,17 +94,42 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_waits_until_claude_is_idle() {
-        let (ctx, dir) = fixture_with("first-idle", PANE);
+        // Without a status the hub sees no turn: only Claude's own word tells that it is not ready.
+        for (tag, not_yet) in [("first-busy", BUSY), ("first-no-status", r#"{"sessionId":"sid-1","cwd":"/proj"}"#)] {
+            let (ctx, dir) = fixture_with(tag, PANE);
+            write_transcript(&dir, "sid-1", "");
+            write_session(&dir, not_yet);
+            let sent = sending(&ctx, "go");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(pastes(&dir), 0, "{tag}: typed before Claude was idle");
+            let idle_at = now_ms() as i64;
+            write_session(&dir, IDLE);
+            eventually("the message is typed", || pastes(&dir) > 0).await;
+            write_session(&dir, BUSY); // the turn it starts
+            assert!(sent.await.unwrap().unwrap() >= idle_at);
+            assert_eq!(pastes(&dir), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_message_is_taken_back() {
+        let (ctx, dir) = fixture_with("first-held", PANE);
+        write_transcript(&dir, "sid-1", &fixture_lines(1..8)); // a turn still open
         write_session(&dir, BUSY);
-        let sent = sending(&ctx, "go");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(pastes(&dir), 0, "typed while Claude was busy");
-        let idle_at = now_ms() as i64;
+        let hub = hub_for(&ctx, "cdash-a").await.unwrap();
+        hub.subscribe(None, None).await;
+        while !hub.now().is_some_and(|n| n.busy) {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(send(&hub, "go").await, Err("The session was busy, so the message was not sent.".into()));
+        // The turn ends, which is when the hub sends what it holds.
+        write_transcript(&dir, "sid-1", &fixture_lines(1..10));
         write_session(&dir, IDLE);
-        eventually("the message is typed", || pastes(&dir) > 0).await;
-        write_session(&dir, BUSY); // the turn it starts
-        assert!(sent.await.unwrap().unwrap() >= idle_at);
-        assert_eq!(pastes(&dir), 1);
+        while hub.now().is_none_or(|n| n.busy) {
+            sleep(Duration::from_millis(20)).await;
+        }
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(pastes(&dir), 0);
     }
 
     #[tokio::test]

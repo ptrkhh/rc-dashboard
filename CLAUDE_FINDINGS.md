@@ -473,9 +473,11 @@ passed in each tool, the three tools side by side. From the start of the launch:
 - OpenCode ran with its real server and TUI, but no model of this computer
   answered that day: its first model's address was pointed at a local stand-in
   that says "pong".
-- Codex failed at first. Its bridge writes its pid about 2 s after the launch;
-  until then the pane was read as Claude, and the Claude chat kept for it never
-  got ready. The same was fixed for OpenCode in #94.
+- Codex failed at first. Its state file has no pid until node has started, about
+  40 ms after the launch. A chat asked for in that moment, as here, read the
+  pane as Claude, and the Claude chat kept for it never got ready. The chat
+  socket itself is there after about 1.6 s. The same was fixed for OpenCode in
+  #94.
 
 ### Refusing what Claude would ask
 
@@ -489,7 +491,7 @@ in `--settings` and this hook, both beside `"tui":"fullscreen"`:
 - A `touch` was refused at once in the main session and in a subagent. The tool
   result is an error whose text is `message`, no file appeared, and the turn
   went on to its end.
-- `AskUserQuestion` still showed its question.
+- `AskUserQuestion` still showed its question. `ExitPlanMode` was not tried.
 - The subagent ran in the background although a foreground one was asked for.
   The turn ended, and Claude began another by itself when the subagent was done.
 

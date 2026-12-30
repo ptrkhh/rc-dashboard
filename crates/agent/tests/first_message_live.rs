@@ -31,10 +31,18 @@ impl Drop for Session {
     }
 }
 
-fn new_folder(tag: &str) -> PathBuf {
+/// A new empty folder, gone when the test ends.
+struct Folder(PathBuf);
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn new_folder(tag: &str) -> Folder {
     let dir = std::env::temp_dir().join(format!("cdash-first-{tag}-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    dir
+    Folder(dir)
 }
 
 async fn real_ctx() -> Arc<Ctx> {
@@ -66,7 +74,7 @@ async fn pong(ctx: &Arc<Ctx>, dir: &Path, model: &str) {
 #[ignore = "starts a real session"]
 async fn claude_takes_its_first_message() {
     let ctx = real_ctx().await;
-    pong(&ctx, &new_folder("claude"), "haiku").await;
+    pong(&ctx, &new_folder("claude").0, "haiku").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -77,12 +85,12 @@ async fn codex_takes_its_first_message() {
     // The bridge runs the agent's own executable as its proxy, which here would be this test: `node` corrects that.
     let bin = new_folder("codex-bin");
     let node = format!("#!/bin/sh\nPATH=${{PATH#*:}} CDASH_CODEX_AGENT='{}' exec node \"$@\"\n", env!("CARGO_BIN_EXE_cdash-agent"));
-    std::fs::write(bin.join("node"), node).unwrap();
-    std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(bin.0.join("node"), node).unwrap();
+    std::fs::set_permissions(bin.0.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let host = init::init().await;
-    let path = format!("{}:{}", bin.display(), host.path);
+    let path = format!("{}:{}", bin.0.display(), host.path);
     let host = Host { runner: Runner::new(path.clone(), Arc::clone(&host.log)), path, ..host };
-    pong(&Arc::new(Ctx::new(host, claude_dir_from_env(), None)), &dir, "codex").await;
+    pong(&Arc::new(Ctx::new(host, claude_dir_from_env(), None)), &dir.0, "codex").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -90,6 +98,6 @@ async fn codex_takes_its_first_message() {
 async fn opencode_takes_its_first_message() {
     let ctx = real_ctx().await;
     let dir = new_folder("opencode");
-    let model = opencode::models(&ctx, dir.to_str().unwrap()).await.unwrap().swap_remove(0).value;
-    pong(&ctx, &dir, &model).await;
+    let model = opencode::models(&ctx, dir.0.to_str().unwrap()).await.unwrap().swap_remove(0).value;
+    pong(&ctx, &dir.0, &model).await;
 }

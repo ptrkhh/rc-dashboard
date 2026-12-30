@@ -147,8 +147,8 @@ pub async fn terminal_supported(ctx: &Ctx, name: &str) -> bool {
 pub async fn snapshot(ctx: &Ctx, name: &str, pid: i32) -> Option<CodexSession> {
     let s: CodexSession =
         serde_json::from_str(&read_if(&root(ctx).join(format!("{name}.json"))).await?).ok()?;
-    // An archived snapshot must not claim a later pane that reused its name. The bridge writes its pid
-    // seconds after launch; read as Claude until then, the pane's chat hub never got ready.
+    // An archived snapshot must not claim a later pane that reused its name. A new one has no pid until
+    // node has started; read as Claude in that moment, the pane kept a chat hub that never got ready.
     if s.pid.is_some_and(|p| p != pid) { return None; }
     // Native metadata belongs to the supervisor, so an RC outage cannot freeze
     // it. The worker separately owns its remote delivery checkpoint.
@@ -588,7 +588,7 @@ mod tests {
         let (dir, ctx) = codex_ctx("starting");
         install_stub(&dir, "tmux", "#!/bin/sh\necho '42||'\n"); // pane pid 42, not a bare terminal
         std::fs::create_dir_all(root(&ctx)).unwrap();
-        // What launch() writes before tmux starts the bridge, which adds its pid and socket once Codex is up.
+        // What launch() writes before tmux starts the bridge. That adds its pid first, its chat socket once Codex is up.
         std::fs::write(root(&ctx).join("cdash-test.json"), r#"{"dir":"/tmp","native_terminal":true}"#).unwrap();
         assert!(snapshot(&ctx, "cdash-test", 42).await.is_some_and(|s| s.chat_sock.is_none()));
         assert!(crate::chat::hub_for(&ctx, "cdash-test").await.is_err(), "no chat until the bridge serves it");
