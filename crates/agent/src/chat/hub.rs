@@ -24,8 +24,9 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-/// Events a fresh client gets before it has to page.
-pub const BACKLOG: usize = 200;
+/// Events a fresh client gets before it has to page: few, so the latest
+/// messages show at once over a slow link.
+pub const BACKLOG: usize = 30;
 pub const PAGE_MAX: usize = 200;
 /// Events a hub keeps in memory; older pages are re-read from the source.
 pub const WINDOW: usize = 2000;
@@ -239,7 +240,6 @@ impl Hub {
             hooks,
             ended: false,
             unreadable: false,
-            ready: false,
             turn_ok: false,
             stopped_at: None,
             last_ev: Instant::now(),
@@ -425,7 +425,6 @@ struct Actor<E> {
     hooks: bool,
     ended: bool,
     unreadable: bool,
-    ready: bool,
     /// The last turn ended on its own, so the next held message may go.
     turn_ok: bool,
     stopped_at: Option<Instant>,
@@ -434,7 +433,7 @@ struct Actor<E> {
     waiters: Vec<(Option<u64>, Option<String>, oneshot::Sender<Subscription>)>,
     last_state: String,
     notes: Option<Sink>,
-    /// Past the replayed history: only live turn ends notify.
+    /// Past the replayed history: only then are clients answered, and only live events reach them or notify.
     live: bool,
     /// The newest record event came live, not from the replayed history.
     heard: bool,
@@ -473,7 +472,7 @@ impl<E: Engine> Actor<E> {
                 },
                 cmd = cmds.recv() => match cmd {
                     Some(Cmd::Subscribe { after, epoch, reply }) => {
-                        if self.ready {
+                        if self.live {
                             let sub = self.subscription(after, epoch);
                             self.watch().await;
                             let _ = reply.send(sub);
@@ -605,8 +604,8 @@ impl<E: Engine> Actor<E> {
         backlog
     }
 
-    /// Keeps the first `len` events in memory and reloads every client as a
-    /// new one would load. Pending messages and the queue stay.
+    /// Keeps the first `len` events in memory and reloads every client.
+    /// Pending messages and the queue stay.
     fn cut_to(&mut self, len: usize) {
         if len >= self.log_events.len() {
             return;
@@ -620,6 +619,13 @@ impl<E: Engine> Actor<E> {
             // ponytail: a checklist older than the window is not found again; keep a list per position if that shows.
             self.todo = self.log_events.iter().rposition(is_todo).map(|i| (self.base + i + 1, self.log_events[i]["items"].clone()));
         }
+        if self.live {
+            self.reload();
+        }
+    }
+
+    /// Every attached client loads the conversation as a new one would.
+    fn reload(&mut self) {
         self.epoch = new_epoch();
         if self.out.receiver_count() == 0 {
             return;
@@ -632,7 +638,9 @@ impl<E: Engine> Actor<E> {
     fn append(&mut self, ev: Value) {
         self.log_events.push_back(ev);
         let seq = self.head();
-        self.broadcast(self.ev_frame(seq));
+        if self.live {
+            self.broadcast(self.ev_frame(seq));
+        }
         if self.log_events.len() > WINDOW {
             self.log_events.pop_front();
             self.base += 1;
@@ -669,8 +677,9 @@ impl<E: Engine> Actor<E> {
             EngineMsg::Usage(v) => self.usage = v,
             EngineMsg::Tasks(t) => self.tasks = t,
             EngineMsg::Ready => {
-                self.ready = true;
-                self.live = true;
+                if !std::mem::replace(&mut self.live, true) {
+                    self.reload();
+                }
                 // Codex and OpenCode replay a conversation without its turn ends.
                 if self.tool != "claude" && !self.running() {
                     self.reader.feed(&json!({"type":"result","subtype":"success"}), None);
@@ -993,8 +1002,9 @@ impl<E: Engine> Actor<E> {
 
     // ponytail: an older page blocks this hub while the source is re-read, O(transcript) per page for Claude; move it off the actor if it shows.
     async fn page(&self, before: u64, limit: Option<usize>) -> Value {
-        let limit = limit.unwrap_or(PAGE_MAX).min(PAGE_MAX);
         let end = (before as usize).saturating_sub(1).min(self.head());
+        // Past the window each page reads the whole source again, which takes as long for a few events as for a full page.
+        let limit = if end <= self.base { PAGE_MAX } else { limit.unwrap_or(PAGE_MAX).min(PAGE_MAX) };
         let start = end.saturating_sub(limit);
         let own = |p: usize| self.extra.iter().find(|(q, _)| *q == p).map(|(_, v)| v);
         let number = |p: usize| (p - self.extra.iter().filter(|(q, _)| *q < p).count()) as u64;
@@ -1529,21 +1539,39 @@ mod tests {
         assert!(c == ["begin:one", "end:one", "begin:two", "end:two"] || c == ["begin:two", "end:two", "begin:one", "end:one"]);
     }
     #[tokio::test]
-    async fn paging_returns_older_events_and_reset_starts_a_new_conversation() {
+    async fn paging_returns_older_events() {
         let (hub, tx, _) = rig();
         for i in 0..(BACKLOG + 50) { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
         settle(&hub, &tx).await;
-        let mut sub = hub.subscribe(None, None).await.unwrap();
+        let sub = hub.subscribe(None, None).await.unwrap();
         let hello: Value = serde_json::from_str(&sub.backlog[0]).unwrap();
         assert_eq!(hello["first"], 51);
+        assert_eq!(sub.backlog.len(), 32, "hello, the last 30 events, state: a chat opens on its latest messages");
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 51, limit: Some(30) }).await.unwrap()).unwrap();
         assert_eq!((page["events"].as_array().unwrap().len(), page["events"][0]["seq"].as_u64(), page["more"].as_bool()), (30, Some(21), Some(true)));
+    }
+    #[tokio::test]
+    async fn a_chat_whose_session_changes_conversation_loads_the_latest_messages_once_it_is_read() {
+        let (hub, tx, _) = rig();
+        let mut sub = hub.subscribe(None, None).await.unwrap();
         tx.send(EngineMsg::Reset).await.unwrap();
-        tx.send(EngineMsg::Ev(prompt("n1", "new"))).await.unwrap();
+        for i in 0..(BACKLOG + 50) { tx.send(EngineMsg::Ev(prompt(&format!("n{i}"), "x"))).await.unwrap(); }
+        tx.send(EngineMsg::Ev(cut(Some("n70")))).await.unwrap(); // a rewind in its history
+        let opening = tokio::spawn({ let hub = hub.clone(); async move { hub.subscribe(None, None).await.unwrap() } });
+        settle(&hub, &tx).await;
+        assert_eq!(frames(&mut sub).iter().map(|f| f["t"].clone()).collect::<Vec<_>>(), ["reset"], "nothing old goes by while it is read");
+        assert!(!opening.is_finished(), "a chat opened meanwhile waits for it too");
+        tx.send(EngineMsg::Ready).await.unwrap();
         settle(&hub, &tx).await;
         let f = frames(&mut sub);
-        assert_eq!(f[0]["t"], "reset");
-        assert_eq!(f[1]["seq"], 1);
+        assert_eq!((f[0]["t"].as_str(), f[0]["reset"].as_bool(), f[0]["first"].as_u64(), f[0]["head"].as_u64()), (Some("hello"), Some(true), Some(42), Some(71)));
+        assert_eq!((f.len(), f[31]["t"].as_str()), (32, Some("state")));
+        let mut opened = opening.await.unwrap();
+        assert_eq!(opened.backlog.len(), 32);
+        assert!(frames(&mut opened).is_empty(), "it gets them once");
+        tx.send(EngineMsg::Ev(answer("k1"))).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(frames(&mut sub)[0]["seq"], 72);
     }
     #[tokio::test]
     async fn an_unreadable_session_says_so_and_types_nothing() {
@@ -2016,7 +2044,7 @@ mod tests {
         for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
         settle(&hub, &tx).await;
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 101, limit: Some(50) }).await.unwrap()).unwrap();
-        assert_eq!((page["events"][0]["seq"].as_u64(), page["events"][0]["ev"]["n"].as_u64()), (Some(51), Some(51)), "re-read from the source");
+        assert_eq!((page["events"][0]["seq"].as_u64(), page["events"][0]["ev"]["n"].as_u64()), (Some(1), Some(1)), "re-read from the source, a full page for one read");
         let epoch = serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["epoch"].as_str().unwrap().to_string();
         let old = hub.subscribe(Some(10), Some(epoch)).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&old.backlog[0]).unwrap()["reset"], true);
@@ -2115,6 +2143,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&s.backlog[0]).unwrap()["head"], 0, "snapshots are not events");
         assert_eq!(hub.folder().await.as_deref(), Some("/w"));
         tx.send(EngineMsg::Reset).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
         settle(&hub, &tx).await;
         let st = last_state(&hub.subscribe(None, None).await.unwrap());
         assert_eq!((st["usage"].clone(), st["tasks"].clone(), hub.folder().await), (Value::Null, json!([]), None));
@@ -2171,6 +2200,7 @@ mod tests {
         assert_eq!(todo_now().await, Value::Null);
         tx.send(EngineMsg::Ev(todo("t3", "third"))).await.unwrap();
         tx.send(EngineMsg::Reset).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
         settle(&hub, &tx).await;
         assert_eq!(todo_now().await, Value::Null);
     }
