@@ -55,6 +55,7 @@ crate::guarded_routes! {
     get "/api/hostinfo" => routes::get_hostinfo,
     get "/api/term" => routes::get_term,
     get "/api/browser" => routes::get_browser,
+    get "/api/sites" => routes::get_sites,
     get "/api/chat" => routes::get_chat,
     get "/api/chat/diff" => routes::get_chat_diff,
     get "/api/chat/media/{ref}" => routes::get_chat_media,

@@ -7,6 +7,7 @@ use crate::collect::sessions::{collect_sessions, RESUMABLE_CEILING, RESUMABLE_MA
 use crate::collect::validate::{BadRequest, Refused};
 use crate::parse::search::Query as SearchQuery;
 use crate::sites::address::{local_origin, relay_origin};
+use crate::sites::find::{find, Found};
 use crate::sites::front::{debugging, refused, Door};
 use crate::sites::sessions::Live;
 use axum::extract::{Query, State};
@@ -515,6 +516,31 @@ pub async fn get_term(
     Ok(ws.on_upgrade(move |socket| bridge(ctx, name, cols, rows, socket)))
 }
 
+/// The pane's own path, the one /api/sessions used to show the Browser button.
+async fn session_dir(ctx: &Ctx, name: &str) -> Option<String> {
+    let panes = ctx
+        .runner
+        .run("tmux", &["list-panes", "-a", "-F", crate::parse::tmux::PANE_FORMAT], "tmux list-panes")
+        .await;
+    crate::parse::tmux::parse_tmux_panes(&panes).into_iter().find(|p| p.name == name).map(|p| p.path)
+}
+
+/// The websites a session's project is running, looked for when its Sites button is tapped.
+pub async fn get_sites(State(ctx): State<Arc<Ctx>>, Query(q): Query<HashMap<String, String>>) -> Result<Json<Found>, ApiError> {
+    let refuse = |category: &str, status: StatusCode, message: &str| {
+        ctx.host.log.push(format!("sites refused: {category}"));
+        ApiError { status, message: message.into() }
+    };
+    let name = q.get("name").cloned().unwrap_or_default();
+    if assert_kill_name(&name).is_err() {
+        return Err(refuse("name", StatusCode::BAD_REQUEST, "bad session name"));
+    }
+    let Some(dir) = session_dir(&ctx, &name).await else {
+        return Err(refuse("session", StatusCode::NOT_FOUND, "no such session"));
+    };
+    Ok(Json(find(&ctx, &dir).await))
+}
+
 /// A session's browser tab over a WebSocket. Every check runs before the
 /// upgrade; the browser sees only a failed handshake, so each refusal logs its
 /// fixed category. Nothing the caller sent (Origin, name) is ever logged.
@@ -533,12 +559,7 @@ pub async fn get_browser(
     if assert_kill_name(&name).is_err() {
         return Err(refuse("name", StatusCode::BAD_REQUEST, "bad session name"));
     }
-    // The pane's own path, the one /api/sessions used to show the button.
-    let panes = ctx
-        .runner
-        .run("tmux", &["list-panes", "-a", "-F", crate::parse::tmux::PANE_FORMAT], "tmux list-panes")
-        .await;
-    let Some(dir) = crate::parse::tmux::parse_tmux_panes(&panes).into_iter().find(|p| p.name == name).map(|p| p.path) else {
+    let Some(dir) = session_dir(&ctx, &name).await else {
         return Err(refuse("session", StatusCode::NOT_FOUND, "no such session"));
     };
     let map = crate::collect::browser::read_port_map(&ctx.claude_dir).await;
