@@ -4,8 +4,9 @@
 pub mod start;
 
 use crate::collect::codex::assert_default_effort;
-use crate::collect::fsio::{read_if, write_atomic_private};
-use crate::collect::validate::{assert_effort, assert_model, assert_path, EFFORTS, MODELS};
+use crate::collect::fsio::write_atomic_private;
+use crate::collect::validate::{assert_effort, assert_model, assert_path, model_tool, Tool};
+use crate::collect::validate::{CODEX_PREFIX, EFFORTS, MODELS, OPENCODE_PREFIX};
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -81,6 +82,7 @@ pub enum Outcome {
     Stopped,
 }
 
+/// A field added later needs a default, or the files of today stop reading.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -95,7 +97,9 @@ pub struct Run {
     pub outcome: Option<Outcome>,
     pub reason: Option<String>,
     pub ended: Option<i64>,
+    #[serde(default)]
     pub blocked: bool,
+    #[serde(default)]
     pub open: bool,
 }
 
@@ -105,6 +109,7 @@ pub struct State {
     /// The last due time handled.
     pub handled: i64,
     /// Newest last.
+    #[serde(default)]
     pub runs: Vec<Run>,
 }
 
@@ -129,8 +134,13 @@ fn take<T: DeserializeOwned>(input: &mut Map<String, Value>, key: &str) -> Optio
     input.remove(key).filter(|v| !v.is_null()).map(serde_json::from_value)
 }
 
-fn text(input: &mut Map<String, Value>, key: &str) -> String {
-    take(input, key).and_then(Result::ok).unwrap_or_default()
+/// A text that has to be there. What is none is reported, with what belongs there.
+fn text(input: &mut Map<String, Value>, key: &str, needs: &str, wrong: &mut Vec<String>) -> Option<String> {
+    let text = take(input, key).and_then(Result::ok);
+    if text.is_none() {
+        wrong.push(format!("{key}: needs text: {needs}"));
+    }
+    text
 }
 
 /// The schedule in `json`, or everything that is wrong with it, each message led by its field.
@@ -148,43 +158,47 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
         }
     };
 
-    let name = text(&mut input, "name");
-    if name.trim().is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
-        wrong.push(format!("name: needs 1 to {MAX_NAME} characters on one line"));
+    let one_line = format!("1 to {MAX_NAME} characters on one line");
+    let name = text(&mut input, "name", &one_line, &mut wrong);
+    let unfit = |n: &str| n.trim().is_empty() || n.chars().count() > MAX_NAME || n.chars().any(char::is_control);
+    if name.as_deref().is_some_and(unfit) {
+        wrong.push(format!("name: needs {one_line}"));
     }
 
-    let dir = text(&mut input, "dir");
-    if assert_path(&dir).is_err() {
-        wrong.push(format!("dir: \"{dir}\" is not an absolute path; give the full path of a folder"));
-    } else if !Path::new(&dir).is_dir() {
-        wrong.push(format!("dir: {dir} is not a folder on this computer"));
+    let dir = text(&mut input, "dir", "the full path of a folder", &mut wrong);
+    if let Some(dir) = &dir {
+        if assert_path(dir).is_err() {
+            wrong.push(format!("dir: \"{dir}\" is not an absolute path; give the full path of a folder"));
+        } else if !Path::new(dir).is_dir() {
+            wrong.push(format!("dir: {dir} is not a folder on this computer"));
+        }
     }
 
-    let model = text(&mut input, "model");
-    let catalog = model.split_once(':').is_some_and(|(tool, m)| matches!(tool, "codex" | "opencode") && !m.is_empty());
-    if !catalog && assert_model(&model).is_err() {
-        let names = MODELS.join(", ");
-        wrong.push(format!("model: \"{model}\" is not one of {names}, codex:<model>, opencode:<model>"));
+    let models = format!("one of {}, {CODEX_PREFIX}<model>, {OPENCODE_PREFIX}<model>", MODELS.join(", "));
+    let model = text(&mut input, "model", &models, &mut wrong);
+    let tool = model_tool(model.as_deref().unwrap_or_default());
+    let catalog = matches!(tool, Tool::OpenCode(m) | Tool::Codex(Some(m)) if !m.is_empty());
+    if !catalog && model.as_deref().is_some_and(|m| assert_model(m).is_err()) {
+        let got = model.as_deref().unwrap_or_default();
+        wrong.push(format!("model: \"{got}\" is not {models}"));
     }
 
     // The catalog of a named Codex or OpenCode model decides its effort and variant when a run starts.
+    let bare = tool == Tool::Codex(None);
+    let fits = |e: &str| if bare { assert_default_effort(e).is_ok() } else { assert_effort(e).is_ok() };
+    let efforts = EFFORTS.iter().copied().filter(|e| fits(e)).collect::<Vec<_>>().join(", ");
     let effort = match take::<String>(&mut input, "effort") {
         None => None,
         Some(Ok(e)) if e.is_empty() => None,
         Some(Ok(e)) => {
-            let fits = match model.as_str() {
-                _ if catalog => true,
-                "codex" => assert_default_effort(&e).is_ok(),
-                _ => assert_effort(&e).is_ok(),
-            };
-            if !fits {
-                let max = if model == "codex" { "; max needs codex:<model>" } else { "" };
-                wrong.push(format!("effort: \"{e}\" is not one of {}{max}", EFFORTS.join(", ")));
+            if !catalog && !fits(&e) {
+                let max = if bare { format!("; max needs {CODEX_PREFIX}<model>") } else { String::new() };
+                wrong.push(format!("effort: \"{e}\" is not one of {efforts}{max}"));
             }
             Some(e)
         }
         Some(Err(_)) => {
-            wrong.push(format!("effort: needs one of {} as text, or leave it out", EFFORTS.join(", ")));
+            wrong.push(format!("effort: needs one of {efforts} as text, or leave it out"));
             None
         }
     };
@@ -193,7 +207,7 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
         None
     });
 
-    let instructions = text(&mut input, "instructions");
+    let instructions: String = take(&mut input, "instructions").and_then(Result::ok).unwrap_or_default();
     if instructions.trim().is_empty() {
         wrong.push(format!("instructions: needs the text of the job, at most {MAX_INSTRUCTIONS} bytes"));
     } else if instructions.len() > MAX_INSTRUCTIONS {
@@ -201,10 +215,10 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
         wrong.push(format!("instructions: {got} bytes; at most {MAX_INSTRUCTIONS} are allowed"));
     }
 
-    let time_zone = text(&mut input, "timeZone");
-    let zone = TimeZone::get(&time_zone).ok().filter(|z| !z.is_unknown());
-    if zone.is_none() {
-        wrong.push(format!("timeZone: \"{time_zone}\" is not an IANA time zone name such as Asia/Jakarta"));
+    let time_zone = text(&mut input, "timeZone", "an IANA time zone name such as Asia/Jakarta", &mut wrong);
+    let zone = time_zone.as_deref().and_then(|n| TimeZone::get(n).ok()).filter(|z| !z.is_unknown());
+    if let (Some(name), None) = (&time_zone, &zone) {
+        wrong.push(format!("timeZone: \"{name}\" is not an IANA time zone name such as Asia/Jakarta"));
     }
 
     let when = take::<When>(&mut input, "when")
@@ -233,8 +247,10 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
 
     match (when, late) {
         (Ok(when), Some(late)) if wrong.is_empty() => {
+            // Nothing is wrong, so all of these are there.
+            let (name, dir, model) = (name.unwrap_or_default(), dir.unwrap_or_default(), model.unwrap_or_default());
             // The zone's own spelling: any case is found.
-            let time_zone = zone.as_ref().and_then(TimeZone::iana_name).map_or(time_zone, str::to_owned);
+            let time_zone = zone.as_ref().and_then(TimeZone::iana_name).map(str::to_owned).or(time_zone).unwrap_or_default();
             Ok(Draft { id, name, dir, model, effort, variant, instructions, when, time_zone, late })
         }
         _ => Err(wrong),
@@ -292,31 +308,44 @@ fn missing() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "no such schedule")
 }
 
-async fn write(claude_dir: &Path, s: &Schedule) -> io::Result<()> {
-    let file = folder(claude_dir, &s.id).ok_or_else(missing)?.join("schedule.json");
-    write_atomic_private(&file, &serde_json::to_string_pretty(s)?).await
+async fn write(folder: &Path, s: &Schedule) -> io::Result<()> {
+    write_atomic_private(&folder.join("schedule.json"), &serde_json::to_string_pretty(s)?).await
 }
 
-/// A new, empty folder for a new schedule, private to the user.
-async fn create(claude_dir: &Path) -> io::Result<String> {
+fn new_id() -> io::Result<String> {
     let mut bytes = [0u8; 4];
     getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-    let id = format!("{:08x}", u32::from_ne_bytes(bytes));
+    Ok(format!("{:08x}", u32::from_ne_bytes(bytes)))
+}
+
+/// The folder of a new schedule, private to the user. It gets its name once the file is in it.
+async fn create(claude_dir: &Path, s: &Schedule) -> io::Result<()> {
+    let root = claude_dir.join(ROOT);
+    let new = root.join(format!("{}.new", s.id));
     let mut private = tokio::fs::DirBuilder::new();
     private.mode(0o700);
-    private.recursive(true).create(claude_dir.join(ROOT)).await?;
-    private.recursive(false).create(claude_dir.join(ROOT).join(&id)).await?;
-    Ok(id)
+    private.recursive(true).create(&root).await?;
+    private.recursive(false).create(&new).await?;
+    let mut made = write(&new, s).await;
+    if made.is_ok() {
+        made = tokio::fs::rename(&new, root.join(&s.id)).await; // never over a schedule: its folder is not empty
+    }
+    if made.is_err() {
+        let _ = tokio::fs::remove_dir_all(&new).await;
+    }
+    made
 }
 
 /// Writes the schedule whole. An existing one keeps its switch, a new one is on.
+// shortcut: a `save` and a `switch` from two processes within milliseconds overwrite each other, lock the folder if that shows.
 pub async fn save(claude_dir: &Path, d: Draft, now: i64) -> io::Result<Schedule> {
+    let new = d.id.is_none();
     let (id, on) = match d.id {
         Some(id) => {
             let old = load(claude_dir, &id).await?.ok_or_else(missing)?;
             (id, old.on)
         }
-        None => (create(claude_dir).await?, true),
+        None => (new_id()?, true),
     };
     let s = Schedule {
         id,
@@ -332,7 +361,11 @@ pub async fn save(claude_dir: &Path, d: Draft, now: i64) -> io::Result<Schedule>
         on,
         since: now,
     };
-    write(claude_dir, &s).await?;
+    if new {
+        create(claude_dir, &s).await?;
+    } else {
+        write(&folder(claude_dir, &s.id).ok_or_else(missing)?, &s).await?;
+    }
     Ok(s)
 }
 
@@ -362,6 +395,8 @@ pub async fn load_all(claude_dir: &Path) -> (Vec<Schedule>, Vec<String>) {
     for id in ids {
         match load(claude_dir, &id).await {
             Ok(Some(s)) => good.push(s),
+            // Deleted since it was listed.
+            Ok(None) if !tokio::fs::try_exists(claude_dir.join(ROOT).join(&id)).await.unwrap_or(true) => {}
             _ => broken.push(id),
         }
     }
@@ -374,7 +409,7 @@ pub async fn switch(claude_dir: &Path, id: &str, on: bool, now: i64) -> io::Resu
         s.since = now;
     }
     s.on = on;
-    write(claude_dir, &s).await
+    write(&folder(claude_dir, id).ok_or_else(missing)?, &s).await
 }
 
 pub async fn delete(claude_dir: &Path, id: &str) -> io::Result<()> {
@@ -385,11 +420,15 @@ pub async fn delete(claude_dir: &Path, id: &str) -> io::Result<()> {
     tokio::fs::remove_dir_all(gone).await
 }
 
-/// The default when there is none that can be read.
-pub async fn load_state(claude_dir: &Path, id: &str) -> State {
-    let Some(folder) = folder(claude_dir, id) else { return State::default() };
-    let text = read_if(&folder.join("state.json")).await;
-    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// The default only when there is no file: one that cannot be read may hold runs that are done.
+pub async fn load_state(claude_dir: &Path, id: &str) -> io::Result<State> {
+    let Some(folder) = folder(claude_dir, id) else { return Ok(State::default()) };
+    match tokio::fs::read_to_string(folder.join("state.json")).await {
+        // Not `?`: serde's own conversion calls a cut-off file `UnexpectedEof`.
+        Ok(text) => serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Nothing happens when the schedule was deleted: the folder is never made here.
@@ -518,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_text_says_so() {
+        let dir = tempdir("sched-text");
+        for field in ["name", "dir", "model", "timeZone"] {
+            for value in [json!(["opus"]), Value::Null] {
+                let got = errors(&dir, &with(field, value));
+                assert!(got.len() == 1 && got[0].starts_with(&format!("{field}: needs text: ")), "{got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bare_codex_does_not_offer_max() {
+        let dir = tempdir("sched-max");
+        let mut j = with("model", json!("codex"));
+        j["effort"] = json!("max");
+        assert_eq!(errors(&dir, &j), ["effort: \"max\" is not one of low, medium, high, xhigh; max needs codex:<model>"]);
+        j["effort"] = json!(3);
+        assert_eq!(errors(&dir, &j), ["effort: needs one of low, medium, high, xhigh as text, or leave it out"]);
+    }
+
+    #[test]
     fn two_bad_fields_give_two_messages() {
         let dir = tempdir("sched-two");
         let mut j = with("name", json!(""));
@@ -607,6 +667,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_first_save_that_fails_leaves_nothing() {
+        let dir = tempdir("sched-first");
+        let s = saved(&dir, &job(), 1).await;
+        let root = dir.join("cdash-schedules");
+        let names = || std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        assert_eq!(names(), [s.id.as_str()]);
+        // Its name is taken, so the new folder cannot get it.
+        assert!(create(&dir, &Schedule { name: "other".into(), ..s.clone() }).await.is_err());
+        assert_eq!(names(), [s.id.as_str()]);
+        assert_eq!(load(&dir, &s.id).await.unwrap(), Some(s));
+    }
+
+    #[tokio::test]
+    async fn what_is_being_made_or_is_gone_is_not_broken() {
+        let dir = tempdir("sched-gone");
+        let root = dir.join("cdash-schedules");
+        std::fs::create_dir_all(root.join("0000000a.new")).unwrap();
+        std::fs::create_dir_all(root.join("0000000b.deleted")).unwrap();
+        // Listed, but no folder is there: what a delete during the listing leaves to see.
+        std::os::unix::fs::symlink(dir.join("gone"), root.join("0000000c")).unwrap();
+        assert_eq!(load_all(&dir).await, (vec![], vec![]));
+    }
+
+    #[tokio::test]
+    async fn a_state_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = tempdir("sched-state");
+        let s = saved(&dir, &job(), 1).await;
+        let file = dir.join("cdash-schedules").join(&s.id).join("state.json");
+        assert_eq!(load_state(&dir, &s.id).await.unwrap(), State::default(), "no file yet");
+        for text in ["{", "", "null", r#"{"runs":[]}"#] {
+            std::fs::write(&file, text).unwrap();
+            let e = load_state(&dir, &s.id).await.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{text:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap(); // cannot be read, whoever asks
+        assert!(load_state(&dir, &s.id).await.is_err());
+        std::fs::remove_dir(&file).unwrap();
+
+        std::fs::write(&file, r#"{"handled":7}"#).unwrap();
+        assert_eq!(load_state(&dir, &s.id).await.unwrap(), State { handled: 7, runs: vec![] });
+        std::fs::write(&file, r#"{"handled":7,"runs":[{"id":"a","started":3}],"later":1}"#).unwrap();
+        let old = load_state(&dir, &s.id).await.unwrap();
+        assert_eq!(old.runs, [Run { id: "a".into(), started: 3, ..Run::default() }]);
+    }
+
+    #[tokio::test]
     async fn files_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempdir("sched-private");
@@ -626,7 +733,7 @@ mod tests {
         let s = saved(&dir, &job(), 1).await;
         let state = State { handled: 7, runs: vec![Run { id: "a".into(), outcome: Some(Outcome::Asked), ..Run::default() }] };
         save_state(&dir, &s.id, &state).await.unwrap();
-        assert_eq!(load_state(&dir, &s.id).await, state);
+        assert_eq!(load_state(&dir, &s.id).await.unwrap(), state);
         let d = check(&dir, &with("id", json!(s.id)).to_string(), NOW).unwrap();
 
         delete(&dir, &s.id).await.unwrap();
@@ -635,7 +742,7 @@ mod tests {
         assert!(switch(&dir, &s.id, true, 2).await.is_err());
         assert_eq!(std::fs::read_dir(dir.join("cdash-schedules")).unwrap().count(), 0);
         assert_eq!(load(&dir, &s.id).await.unwrap(), None);
-        assert_eq!(load_state(&dir, &s.id).await, State::default());
+        assert_eq!(load_state(&dir, &s.id).await.unwrap(), State::default());
     }
 
     #[tokio::test]
@@ -646,7 +753,7 @@ mod tests {
         std::fs::create_dir(dir.join("x")).unwrap();
         std::fs::write(dir.join("x/state.json"), r#"{"handled":7,"runs":[]}"#).unwrap();
         assert_eq!(load(&dir, "../x").await.unwrap(), None);
-        assert_eq!(load_state(&dir, "../x").await, State::default());
+        assert_eq!(load_state(&dir, "../x").await.unwrap(), State::default());
         save_state(&dir, "../x", &State::default()).await.unwrap();
         assert!(switch(&dir, "../x", true, 1).await.is_err());
         assert!(delete(&dir, "../x").await.is_err());

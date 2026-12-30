@@ -3,7 +3,8 @@ use super::fsio::write_atomic_keeping_mode;
 use super::lookup::{rc_link_for, session_file_for};
 use super::sessions::collect_sessions;
 use super::validate::{
-    assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
+    assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, model_tool,
+    Refused, Tool,
 };
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
 use std::path::{Path, PathBuf};
@@ -323,15 +324,13 @@ pub async fn launch_session(
     let resolved = tokio::fs::canonicalize(dir).await.ok().filter(|p| p.is_dir()).and_then(|p| p.into_os_string().into_string().ok());
     let typed = dir;
     let dir = resolved.as_deref().unwrap_or(typed);
-    if let Some(model) = model.strip_prefix("opencode:") {
-        assert_path(typed)?; // a resolved path is always absolute
-        return super::opencode::launch(ctx, dir, model, variant, None).await;
-    }
-    if model == "codex" {
-        return super::codex::launch(ctx, dir, None, effort, None).await;
-    }
-    if let Some(model) = model.strip_prefix("codex:") {
-        return super::codex::launch(ctx, dir, Some(model), effort, None).await;
+    match model_tool(model) {
+        Tool::OpenCode(model) => {
+            assert_path(typed)?; // a resolved path is always absolute
+            return super::opencode::launch(ctx, dir, model, variant, None).await;
+        }
+        Tool::Codex(model) => return super::codex::launch(ctx, dir, model, effort, None).await,
+        Tool::Other => {}
     }
     let terminal = model == "terminal";
     if !terminal {
