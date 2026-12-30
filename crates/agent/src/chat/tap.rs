@@ -8,6 +8,7 @@ use super::CAP;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 /// Only the fields the rules read; serde skips the rest, so a multi-megabyte
 /// `api-request-blob` costs a scan, not an allocation.
@@ -107,14 +108,21 @@ pub struct Tap {
     calls: Vec<Call>,
     todo: Vec<Item>,
     tasks: Vec<Value>,
-    /// Subagents' descriptions by id, for those that are started again.
-    titles: Vec<(String, String)>,
+    /// The subagents, for those that are started again or go on unlisted.
+    known: Vec<Known>,
     cwd: Option<String>,
     model: Option<String>,
     /// input, output, cache_read, cache_write; the message id last counted.
     tokens: Option<[u64; 4]>,
     counted: Option<String>,
     used: Option<u64>,
+}
+
+struct Known {
+    id: String,
+    title: String,
+    /// The hash of its last queued notification.
+    note: Option<u64>,
 }
 
 struct Item {
@@ -203,14 +211,16 @@ impl Tap {
     /// `<task-notification>` text, wherever it was recorded: a finished task ends. An agent whose own
     /// background work still runs is `completed` too, but may go on, and then notifies again. So does one that read
     /// a message as it ended: no record says that it went on, so it ends unlisted. `first` is false for a notification
-    /// that was in an earlier record too.
+    /// that was in an earlier record too. Claude sometimes queues the same one twice within a second: that is one end.
     fn notified(&mut self, text: &str, first: bool) -> Vec<Value> {
         let mut out = Vec::new();
         for chunk in text.split("<task-notification>").skip(1) {
             let done = between(chunk, "<status>", "</status>").is_some_and(|s| ["completed", "failed", "killed", "stopped"].contains(&s.trim()));
             let waits = between(chunk, "<summary>", "</summary>").is_some_and(|s| s.trim().ends_with("is waiting on its own background work"));
             if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>").map(str::trim)) {
-                let unlisted = first && self.titles.iter().any(|(known, _)| known == id);
+                let note = BuildHasherDefault::<DefaultHasher>::default().hash_one(chunk);
+                let known = self.known.iter_mut().find(|k| first && k.id == id);
+                let unlisted = known.is_some_and(|k| k.note.replace(note) != Some(note));
                 out.extend(self.end_task(id).or_else(|| unlisted.then(|| agent_event("ended", id))));
             }
         }
@@ -309,10 +319,10 @@ impl Tap {
             "Agent" => {
                 let Some(id) = id_of(&res["agentId"]) else { return };
                 let title = input["description"].as_str().unwrap_or("");
-                if self.titles.len() >= MAX_AGENTS {
-                    self.titles.remove(0);
+                if self.known.len() >= MAX_AGENTS {
+                    self.known.remove(0);
                 }
-                self.titles.push((id.clone(), clip(title, 80)));
+                self.known.push(Known { id: id.clone(), title: clip(title, 80), note: None });
                 if res["isAsync"] == true {
                     out.extend(self.start_task(id, "agent", title, r.timestamp.as_ref(), Some(&call)));
                 } else {
@@ -324,7 +334,7 @@ impl Tap {
                 // `to` may be a name; the result says whose.
                 let Some(id) = [&res["pin"]["id"], &res["resumedAgentId"], &input["to"]].into_iter().find_map(id_of) else { return };
                 out.push(agent_event("told", &id));
-                let known = self.titles.iter().find(|(known, _)| *known == id).map(|(_, title)| title.clone());
+                let known = self.known.iter().find(|k| k.id == id).map(|k| k.title.clone());
                 let title = known.unwrap_or_else(|| input["summary"].as_str().or(input["message"].as_str()).unwrap_or("").to_string());
                 // It had ended or failed, and runs again.
                 if !res["resumedAgentId"].is_null() {
@@ -1134,7 +1144,7 @@ mod tests {
     }
     /// As Claude Code 2.1.354 writes it, first queued and then handed to the main session.
     fn notification(id: &str, ts: &str, status: &str) -> [String; 2] {
-        let text = format!("<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>toolu_a</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"Alpha loop\" finished</summary>\n</task-notification>");
+        let text = format!("<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>toolu_a</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"Alpha loop\" finished</summary>\n<result>Counted until {ts}.</result>\n</task-notification>");
         [json!({"type":"queue-operation","operation":"enqueue","timestamp":ts,"content":text}).to_string(),
          json!({"type":"attachment","uuid":"n","timestamp":T[5],"attachment":{"type":"queued_command","commandMode":"task-notification","prompt":text}}).to_string()]
     }
@@ -1173,16 +1183,23 @@ mod tests {
     #[test]
     fn an_agent_that_read_a_message_as_it_ended_ends_again() {
         // No record says that it went on: a second notification comes without a start.
-        let lines = [&in_background()[..], &notification(ALPHA, T[2], "completed")[..], &notification(ALPHA, T[4], "completed")[..]].concat();
+        // Claude sometimes queues the same notification twice within a second.
+        let mut twice: Value = serde_json::from_str(&notification(ALPHA, T[2], "completed")[0]).unwrap();
+        twice["timestamp"] = json!(T[3]);
+        let [queued, read] = notification(ALPHA, T[2], "completed");
+        let lines = [&in_background()[..], &[queued, twice.to_string(), read], &notification(ALPHA, T[4], "completed")[..]].concat();
         let ends = |tap: &mut Tap, lines: &[String]| agents(tap, lines).iter().filter(|e| e["state"] == "ended").map(|e| e["ts"].clone()).collect::<Vec<_>>();
         assert_eq!(ends(&mut Tap::default(), &lines), [T[2], T[4]], "each end once, though each notification is there twice");
         assert_eq!(ends(&mut Tap::default(), &notification("b46d9p935", T[2], "completed")), [""; 0], "not one of its agents");
         // In a subagent's own record a notification is there once, as a message.
-        let mut note: Value = serde_json::from_str(&notification(ALPHA, "", "completed")[1]).unwrap();
-        note["attachment"]["origin"] = json!({"kind":"task-notification"});
+        let note = |ts: &str| {
+            let mut note: Value = serde_json::from_str(&notification(ALPHA, ts, "completed")[1]).unwrap();
+            note["attachment"]["origin"] = json!({"kind":"task-notification"});
+            note.to_string()
+        };
         let mut tap = Tap::sub(false);
         tap.feed(SUBAGENT.lines().next().unwrap());
-        assert_eq!(ends(&mut tap, &[&in_background()[..], &[note.to_string(), note.to_string()]].concat()), [T[5], T[5]]);
+        assert_eq!(ends(&mut tap, &[&in_background()[..], &[note(T[2]), note(T[4])]].concat()), [T[5], T[5]]);
     }
     #[test]
     fn a_background_command_is_no_agent() {
@@ -1290,7 +1307,7 @@ mod tests {
         for i in 0..=MAX_AGENTS {
             agents(&mut tap, &[call("t", "Agent", T[0], json!({"description":"x".repeat(500)})), returned("t", T[1], json!({"agentId":format!("a{i}")}))]);
         }
-        assert_eq!((tap.titles.len(), tap.titles[0].0.as_str(), tap.titles[0].1.len()), (MAX_AGENTS, "a1", 80), "the oldest goes first");
+        assert_eq!((tap.known.len(), tap.known[0].id.as_str(), tap.known[0].title.len()), (MAX_AGENTS, "a1", 80), "the oldest goes first");
         let odd = [r#"{"type":"user","toolUseResult":7,"message":{"content":[{"type":"tool_result","tool_use_id":5}]}}"#, r#"{"type":"attachment","attachment":{"type":"task_status","status":"running","taskId":[]}}"#, r#"{"type":"queue-operation","operation":"enqueue","content":"<task-notification><status>killed"}"#];
         for l in odd { tap.feed(l); }
         assert_eq!(tap.tasks().len(), MAX_TASKS);

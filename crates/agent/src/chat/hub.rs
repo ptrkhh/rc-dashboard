@@ -1277,6 +1277,10 @@ impl<E: Engine> Actor<E> {
             return;
         }
         self.ended = true;
+        self.working = false;
+        if self.sub.is_object() {
+            (self.sub["running"], self.sub["to"]) = (json!(false), json!("no"));
+        }
         self.asks.clear();
         self.tasks.clear();
         self.know(|a| {

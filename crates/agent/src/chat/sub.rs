@@ -2,7 +2,7 @@
 //! pass a message on.
 
 use super::claude::{self, Tail, TICK};
-use super::hub::{Attachment, Engine, EngineMsg, Hub, Sent};
+use super::hub::{Agents, Attachment, Engine, EngineMsg, Hub, Sent};
 use super::native::ACK_WAIT;
 use super::tap::Tap;
 use crate::collect::ctx::Ctx;
@@ -54,11 +54,16 @@ pub async fn metas(dir: &Path) -> Vec<Meta> {
     out
 }
 
-/// The subagents that `Agent` calls without a result wait for, of those made since `since` (epoch ms): an older one was
-/// left open by a Claude that was killed. `linked` keeps whom each call started, as far as the metadata was read.
+/// Whether something started at `ts` is this Claude's, which runs since `since` (epoch ms): the record never says that
+/// what a killed one had started is over.
+fn is_ours(ts: &Value, since: f64) -> bool {
+    timestamp_ms(ts).is_none_or(|at| at >= since)
+}
+
+/// The subagents that `Agent` calls without a result wait for, of those made since `since` (epoch ms). `linked` keeps whom each call started, as far as the metadata was read.
 pub(super) async fn waits(tap: &Tap, since: f64, dir: &Path, linked: &mut HashMap<String, String>) -> Vec<Value> {
     let mut open = tap.open_agents();
-    open.retain(|(.., at)| timestamp_ms(&json!(at)).is_none_or(|at| at >= since));
+    open.retain(|(.., at)| is_ours(&json!(at), since));
     // The record names the subagent only with its result.
     // shortcut: reads all metadata files each tick until the call has its own (a few ms for 136); remember the ones seen if sessions get thousands.
     if open.iter().any(|(call, ..)| !linked.contains_key(call)) {
@@ -82,7 +87,7 @@ pub fn direct(metas: &[Meta], id: &str) -> Option<bool> {
 const UNWATCHED: Duration = Duration::from_secs(60);
 /// How often it is looked up whether a running subagent still has a name of its own.
 const NAMES_EVERY: Duration = Duration::from_secs(1);
-/// Subagents start subagents no deeper than this.
+/// Subagents start subagents no deeper than this. The limit also ends a circle of parents.
 const DEEPEST: usize = 5;
 
 /// The running hub of a session's subagent, started on first use. Its files are found by what is in the session's own
@@ -94,8 +99,10 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str, id: &str) -> Result<Hub, Refuse
         return Err(Refused::BadRequest("this session's subagents cannot be opened".into()));
     };
     // Its record says who runs and which messages are the user's; one without a conversation never has any.
-    if !tokio::time::timeout(ACK_WAIT, main.ready()).await.unwrap_or(false) {
-        return Err(no_agent());
+    match tokio::time::timeout(ACK_WAIT, main.ready()).await {
+        Ok(true) => {}
+        Ok(false) => return Err(no_agent()),
+        Err(_) => return Err(Refused::BadRequest("the session is still being read; try again in a moment".into())),
     }
     let transcript = claude::lock(&live).transcript.clone().ok_or_else(no_agent)?;
     let metas = metas(&folder(&transcript)).await;
@@ -250,9 +257,11 @@ impl SubEngine {
             let has = |list: &[Value]| list.iter().any(|a| a["id"] == self.id.as_str());
             let ended = known.iter().filter_map(|a| timestamp_ms(&json!(a.ended.get(&self.id)?))).reduce(f64::max);
             // Whatever is older than its last end, or than this Claude, is over.
-            let since = claude::lock(&live).started.unwrap_or(0.0).max(ended.unwrap_or(0.0));
-            let running = known.iter().any(|a| has(&a.running) || has(&a.waits)) || (ended.is_some() && read > Some(since));
-            // When it was stopped, its record says nothing of the end of what it had started.
+            let claude = claude::lock(&live).started.unwrap_or(0.0);
+            let since = claude.max(ended.unwrap_or(0.0));
+            let listed = |a: &Agents| a.running.iter().any(|t| t["id"] == self.id.as_str() && is_ours(&t["started"], claude));
+            let running = known.iter().any(|a| listed(a) || has(&a.waits)) || (ended.is_some() && read > Some(since));
+            // Once it is over, its record says nothing more of what it had started. A shell of one that failed can run on for minutes; it is not shown.
             let (waits, tasks) = if running { (waits(&tap, since, &dir, &mut linked).await, tap.tasks()) } else { Default::default() };
             if running && names_at.is_none_or(|at| at.elapsed() >= NAMES_EVERY) {
                 own_name = direct(&metas(&dir).await, &self.id).is_some();
@@ -511,11 +520,11 @@ mod tests {
         assert_eq!(r.refusal("a1").await, "this session's subagents cannot be opened");
     }
     #[tokio::test(start_paused = true)]
-    async fn a_session_without_a_conversation_has_no_agents() {
-        let r = rig("none").await;
+    async fn a_session_that_is_still_being_read_says_so() {
+        let r = rig("reading").await;
         r.agent("a1", alpha(), &task());
         r.tell([EngineMsg::Reset]).await;
-        assert_eq!(r.refusal("a1").await, "no such agent in this session", "nothing was read since, so nobody knows who runs");
+        assert_eq!(r.refusal("a1").await, "the session is still being read; try again in a moment", "so nobody knows yet who runs");
         r.tell([EngineMsg::Ready]).await;
         r.open("a1").await;
     }
@@ -610,6 +619,23 @@ mod tests {
         // This Claude was started later: the one that read it was killed.
         r.main.claude.as_ref().unwrap().lock().unwrap().started = timestamp_ms(&json!(T[6]));
         runs(&hub, false).await;
+    }
+    #[tokio::test(start_paused = true)]
+    async fn after_a_resume_the_killed_claudes_agents_do_not_run() {
+        let r = rig("resumed").await;
+        r.agent("a1", alpha(), &starts_a2(true));
+        r.agent("a2", nested(), &task());
+        let since = |ts: &str| EngineMsg::Tasks(vec![json!({"id":"a1","kind":"agent","title":"x","started":ts})]);
+        r.tell([since(T[1])]).await;
+        let (parent, hub) = (r.open("a1").await, r.open("a2").await);
+        assert_eq!((runs(&parent, true).await["to"].take(), runs(&hub, true).await["to"].take()), (json!("agent"), json!("main")));
+        // Its record never says that they ended.
+        r.main.claude.as_ref().unwrap().lock().unwrap().started = timestamp_ms(&json!(T[2]));
+        assert_eq!(runs(&parent, false).await["to"], "main");
+        runs(&hub, false).await;
+        assert_eq!(state(&r.main).await["tasks"][0]["id"], "a1", "the main chat's own list stays as it is");
+        r.tell([since(T[3])]).await;
+        assert_eq!(runs(&parent, true).await["to"], "agent", "started again since");
     }
     /// `a1` started `a2`: with `launched` it works in the background, else `a1` waits for it.
     fn starts_a2(launched: bool) -> String {
@@ -766,15 +792,21 @@ mod tests {
     async fn clear_in_the_main_session_ends_it() {
         let r = rig("clear").await;
         r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
         let upload = media::uploads_dir(&r.name).unwrap().join("0123456789abcdef/a.txt");
         std::fs::create_dir_all(upload.parent().unwrap()).unwrap();
         std::fs::write(&upload, "x").unwrap();
         let ends = |hub: Hub| tokio::time::timeout(Duration::from_secs(30), async move {
             let mut live = hub.subscribe(None, None).await.unwrap().live;
-            while serde_json::from_str::<Value>(&live.recv().await.unwrap()).unwrap()["ended"] != true {}
+            let last = loop {
+                let f: Value = serde_json::from_str(&live.recv().await.unwrap()).unwrap();
+                if f["ended"] == true { break f; }
+            };
             while !hub.is_closed() { tokio::time::sleep(Duration::from_millis(5)).await; }
+            assert_eq!((&last["working"], &last["sub"]["running"], &last["sub"]["to"]), (&json!(false), &json!(false), &json!("no")), "nothing runs in it and nothing can be sent");
         });
         let hub = r.open("a1").await;
+        assert_eq!(runs(&hub, true).await["to"], "agent");
         let (_, end) = tokio::join!(async { tokio::time::sleep(Duration::from_secs(1)).await; r.talks("sid-2") }, ends(hub));
         end.expect("another conversation ends it");
         tokio::time::sleep(Duration::from_secs(1)).await;
