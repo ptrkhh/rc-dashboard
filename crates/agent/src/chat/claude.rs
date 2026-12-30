@@ -6,6 +6,7 @@ use super::hub::{place_cut, says, Answer, AsideChunk, Attachment, Engine, Engine
 use super::media;
 use super::picker;
 use super::rewind::{self, Tui};
+use super::screen;
 use super::tap::{is_cut, Listed, Tap};
 use super::tmux_io;
 use crate::collect::ctx::Ctx;
@@ -214,6 +215,7 @@ impl Engine for ClaudeEngine {
         match picker::route(text) {
             // A paste cannot be confirmed by the TUI; the transcript confirms it.
             picker::Route::Paste => {
+                screen::home(&self.tui()).await?;
                 let ours = self.shared.leftover.lock().unwrap_or_else(|e| e.into_inner()).is_some();
                 picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await;
                 let (runner, name) = (&self.ctx.runner, self.name.as_str());
@@ -266,6 +268,7 @@ impl Engine for ClaudeEngine {
     /// Only values from the session's own lists reach the pane.
     async fn set(&self, what: &str, value: &Value) -> Result<(), String> {
         let (ctx, name, pid) = (&self.ctx, self.name.as_str(), self.pid);
+        screen::home(&self.tui()).await?;
         match what {
             "plan" => {
                 let on = value.as_bool().ok_or("plan takes true or false")?;
@@ -292,16 +295,18 @@ impl Engine for ClaudeEngine {
     }
 
     async fn stop(&self) -> Result<(), String> {
+        // With a subagent on screen, Esc would stop that one.
+        screen::home(&self.tui()).await?;
         tmux_io::escape(&self.ctx.runner, &self.name).await
     }
 
     async fn rewind(&self, uuid: &str, files: bool) -> Result<String, String> {
         let branch = lock(&self.live).branch.clone();
         let target = branch.iter().position(|p| p.uuid == uuid).ok_or("this prompt cannot be rewound from chat; use Terminal")?;
-        let leftover = &self.shared.leftover;
+        let tui = self.tui();
+        screen::home(&tui).await?;
         // Text left in the box would make Esc Esc clear it instead of opening the dialog.
-        picker::clear_leftover(&self.ctx, &self.name, self.pid, leftover).await;
-        let tui = TmuxTui { ctx: &self.ctx, name: &self.name, pid: self.pid, leftover };
+        picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await;
         rewind::drive(&tui, &branch, target, files).await?;
         // Claude writes nothing until the next prompt; until then the selector lists only the prompts before the target.
         {
@@ -313,7 +318,11 @@ impl Engine for ClaudeEngine {
     }
 
     async fn clear_input(&self, text: &str) {
-        if let Err(e) = tmux_io::clear_input(&self.ctx.runner, &self.name, text).await {
+        let cleared = match screen::home(&self.tui()).await {
+            Ok(()) => tmux_io::clear_input(&self.ctx.runner, &self.name, text).await,
+            e => e,
+        };
+        if let Err(e) = cleared {
             self.ctx.host.log.push(format!("chat clear failed {}: {e}", self.name));
         }
     }
@@ -428,6 +437,10 @@ impl Engine for ClaudeEngine {
 }
 
 impl ClaudeEngine {
+    fn tui(&self) -> TmuxTui<'_> {
+        TmuxTui { ctx: &self.ctx, name: &self.name, pid: self.pid, leftover: &self.shared.leftover }
+    }
+
     /// Replays the whole transcript through a fresh tap and places its cuts
     /// as the hub does, so positions match the hub's and an abandoned branch
     /// never comes back; a later cut can still remove earlier events. `keep`
@@ -483,12 +496,12 @@ impl ClaudeEngine {
     }
 }
 
-/// The pane, for driving the rewind dialog.
-struct TmuxTui<'a> {
-    ctx: &'a Ctx,
-    name: &'a str,
-    pid: i32,
-    leftover: &'a picker::Leftover,
+/// The pane, for driving the rewind dialog and the list of subagents.
+pub(super) struct TmuxTui<'a> {
+    pub ctx: &'a Ctx,
+    pub name: &'a str,
+    pub pid: i32,
+    pub leftover: &'a picker::Leftover,
 }
 
 impl Tui for TmuxTui<'_> {
@@ -497,6 +510,9 @@ impl Tui for TmuxTui<'_> {
     }
     async fn press(&self, key: &str) -> Result<(), String> {
         tmux_io::key(&self.ctx.runner, self.name, key).await
+    }
+    async fn paste(&self, text: &str) -> Result<(), String> {
+        tmux_io::paste_raw(&self.ctx.runner, self.name, text).await
     }
     async fn input(&self) -> Option<String> {
         tmux_io::input_text(&tmux_io::capture_styled(&self.ctx.runner, self.name).await.ok()?)
@@ -808,7 +824,8 @@ pub(crate) mod tests {
     use crate::chat::hub::Answer;
     use crate::chat::hub::Kind;
     use crate::chat::hub::{ClientFrame, Hub, WINDOW};
-    use crate::chat::tmux_io::tests::{chip_stub, eventually, stub_tmux, tempfile_path};
+    use crate::chat::screen::NOT_HOME;
+    use crate::chat::tmux_io::tests::{chip_stub, eventually, install_stub, stub_tmux, tempfile_path};
     use crate::host::cmd::Runner;
     use crate::host::log::LogBuffer;
     use serde_json::{json, Value};
@@ -1266,6 +1283,91 @@ pub(crate) mod tests {
             shared,
             chip_wait: wait,
             aside_max: ASIDE_MAX,
+        }
+    }
+
+    /// A pane with a subagent on screen. `capture-pane` prints the first of the
+    /// screens on the way home; each `send-keys` goes on to the next, unless `stuck`.
+    fn on_a_subagent(tag: &str, status: &str, stuck: bool) -> (ClaudeEngine, PathBuf) {
+        let (ctx, dir) = fixture_with(tag, "");
+        write_session(&dir, &json!({"sessionId":"sid-1","cwd":"/proj","status":status}).to_string());
+        let open = include_str!("testdata/agents/queued.txt");
+        let on_main = open.replace("  ◯ main", "❯ ◯ main");
+        let screens = [open, &on_main, include_str!("testdata/agents/back-in-list.txt"), include_str!("testdata/agents/home.txt")];
+        for (i, s) in screens.iter().take(if stuck { 1 } else { 4 }).enumerate() {
+            std::fs::write(dir.join(format!("screen-{i}")), s).unwrap();
+        }
+        std::fs::write(dir.join("at"), "0").unwrap();
+        let script = format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}' || exit 1\nprintf '%s\\n' \"$*\" >> tmux-args\nread i < at\ncase \"$1\" in\n\
+             capture-pane) cat \"screen-$i\" ;;\n\
+             send-keys) [ -f \"screen-$((i + 1))\" ] && echo $((i + 1)) > at ;;\n\
+             esac\nexit 0\n",
+            dir.display()
+        );
+        install_stub(&dir, "tmux", &script);
+        (engine(&ctx, Duration::from_secs(2)), dir)
+    }
+    /// The keys and pastes that reached the pane, a repeated key once.
+    fn typed(dir: &Path) -> Vec<String> {
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap_or_default();
+        let key = |l: &str| match l.strip_prefix("send-keys -t =cdash-a: ") {
+            Some(keys) => keys.split(' ').next().map(String::from),
+            None => l.starts_with("paste-buffer").then(|| "paste".to_string()),
+        };
+        args.lines().filter_map(key).collect()
+    }
+    /// Runs `what` on an engine as the hub does.
+    async fn act(e: &ClaudeEngine, what: &str) -> Result<(), String> {
+        match what {
+            "send" => e.send("hello", false, "c1", &[]).await.map(drop),
+            "set" => e.set("plan", &json!(false)).await,
+            "rewind" => {
+                let p = Listed { uuid: "u1".into(), text: "hi".into(), raw: "hi".into(), pasted: false, images: false, after_compact: false };
+                e.live.lock().unwrap().branch = vec![p];
+                e.rewind("u1", false).await.map(drop)
+            }
+            "clear_input" => {
+                e.clear_input("hi").await;
+                Ok(())
+            }
+            _ => {
+                *e.shared.leftover.lock().unwrap() = Some("/model haiku".into());
+                picker::clear_leftover(&e.ctx, &e.name, e.pid, &e.shared.leftover).await;
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_with_a_subagent_on_screen_goes_home_first() {
+        let (e, dir) = on_a_subagent("stop-home", "busy", false);
+        e.stop().await.unwrap();
+        assert_eq!(typed(&dir), ["Down", "Enter", "Up", "Escape"]);
+    }
+    #[tokio::test]
+    async fn stop_that_cannot_get_home_presses_no_escape_and_says_so() {
+        let (e, dir) = on_a_subagent("stop-stuck", "busy", true);
+        assert_eq!(e.stop().await, Err(NOT_HOME.into()));
+        assert_eq!(typed(&dir), ["Down"]);
+    }
+    #[tokio::test]
+    async fn send_set_and_rewind_go_home_first() {
+        // The rewind is refused once it is home: this session is busy.
+        for (what, status, then) in [("send", "idle", &["paste", "Enter"][..]), ("set", "idle", &[]), ("rewind", "busy", &[]), ("clear_input", "idle", &["C-u"]), ("leftover", "idle", &["C-u"])] {
+            let (e, dir) = on_a_subagent(&format!("{what}-home"), status, false);
+            let r = act(&e, what).await;
+            assert_eq!(r, if what == "rewind" { Err(picker::BUSY.into()) } else { Ok(()) }, "{what}");
+            assert_eq!(typed(&dir), [&["Down", "Enter", "Up"], then].concat(), "{what}");
+            assert_eq!(*e.shared.leftover.lock().unwrap(), None);
+            let (e, dir) = on_a_subagent(&format!("{what}-stuck"), status, true);
+            let r = act(&e, what).await;
+            assert_eq!(typed(&dir), ["Down"], "{what}: nothing more once home cannot be reached");
+            match what {
+                "clear_input" => {}
+                "leftover" => assert!(e.shared.leftover.lock().unwrap().is_some(), "cleared before the next send"),
+                _ => assert_eq!(r, Err(NOT_HOME.into()), "{what}"),
+            }
         }
     }
 

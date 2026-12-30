@@ -280,8 +280,8 @@ impl Hub {
     }
 
     /// The reply for `send`, `page`, `find`, `answer`, `set`, `menu`, `rewind` and
-    /// `rewind_undo`; `None` for the rest (`ws.rs` routes `aside` through
-    /// [`Hub::aside`]).
+    /// `rewind_undo`, and for a `stop` that failed; `None` for the rest (`ws.rs`
+    /// routes `aside` through [`Hub::aside`]).
     pub async fn command(&self, frame: ClientFrame) -> Option<Frame> {
         let (reply, rx) = oneshot::channel();
         self.cmds.send(Cmd::Client { frame, reply }).await.ok()?;
@@ -821,6 +821,7 @@ impl<E: Engine> Actor<E> {
                 if self.working || !self.pending.is_empty() {
                     if let Err(e) = self.engine.stop().await {
                         self.log.push(format!("chat stop failed {}: {e}", self.name));
+                        return Some(frame(json!({"t":"stop","error":e})));
                     }
                     self.stopped_at = Some(Instant::now());
                 }
@@ -1189,6 +1190,7 @@ impl<E: Engine> Actor<E> {
 mod tests {
     use super::*;
     use crate::chat::notify::Note;
+    use crate::chat::screen::NOT_HOME;
     use crate::collect::ctx::{Ctx, FocusGuard};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
@@ -1202,7 +1204,8 @@ mod tests {
         slow: Option<Duration>,
         /// The last event number the source still has.
         has: u64,
-        fail_rewind: bool,
+        /// Rewind and Stop do not work.
+        fails: bool,
     }
     impl Engine for FakeEngine {
         async fn send(&self, text: &str, steer: bool, _cid: &str, files: &[Attachment]) -> Result<Sent, String> {
@@ -1222,7 +1225,7 @@ mod tests {
         }
         async fn stop(&self) -> Result<(), String> {
             self.calls.lock().unwrap().push("stop".into());
-            Ok(())
+            if self.fails { Err(NOT_HOME.into()) } else { Ok(()) }
         }
         async fn clear_input(&self, text: &str) {
             self.calls.lock().unwrap().push(format!("clear:{text}"));
@@ -1243,7 +1246,7 @@ mod tests {
         }
         async fn rewind(&self, uuid: &str, files: bool) -> Result<String, String> {
             self.calls.lock().unwrap().push(format!("rewind:{uuid}:{files}"));
-            if self.fail_rewind { Err("rewind failed; use Terminal".into()) } else { Ok(format!("text of {uuid}")) }
+            if self.fails { Err("rewind failed; use Terminal".into()) } else { Ok(format!("text of {uuid}")) }
         }
         async fn rewind_undo(&self) -> Result<(), String> {
             self.calls.lock().unwrap().push("undo".into());
@@ -1271,11 +1274,11 @@ mod tests {
         notes: Option<Sink>,
         ready: bool,
         has: u64,
-        fail_rewind: bool,
+        fails: bool,
     ) -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
         let calls = Calls::default();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
-        let engine = FakeEngine { calls: calls.clone(), sent, slow, has, fail_rewind };
+        let engine = FakeEngine { calls: calls.clone(), sent, slow, has, fails };
         let log = Arc::new(crate::host::log::LogBuffer::new());
         let hub = Hub::spawn_with("claude", engine, rx, log, name.into(), notes);
         if ready {
@@ -1290,7 +1293,7 @@ mod tests {
     fn rig_accepting() -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
         build("cdash-a", None, Sent::Confirmed, None, true, u64::MAX, false)
     }
-    fn rig_failing_rewind() -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
+    fn rig_failing() -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
         build("cdash-a", None, Sent::Unconfirmed, None, true, u64::MAX, true)
     }
     fn rig_sending(sent: Sent) -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
@@ -1696,6 +1699,21 @@ mod tests {
         assert!(f.iter().any(|x| x["ev"]["subtype"] == "queued" && x["ev"]["cid"] == "c1"));
     }
     #[tokio::test(start_paused = true)]
+    async fn a_failed_stop_is_told_to_the_page() {
+        let (hub, tx, calls) = rig_failing();
+        hub.command(send("c1", "first")).await;
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(EngineMsg::Ev(prompt("u1", "first"))).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(reply(hub.command(ClientFrame::Stop).await), json!({"t":"stop","error":NOT_HOME}));
+        tx.send(engine_status(false, false)).await.unwrap();
+        settle(&hub, &tx).await;
+        let next = reply(hub.command(send("c2", "second")).await);
+        assert_eq!((next["status"].as_str(), next["error"].as_str()), (Some("sent"), None), "nothing is stopping");
+        tokio::time::sleep(STOP_SETTLE + Duration::from_millis(300)).await;
+        assert_eq!(*calls.lock().unwrap(), ["send:first:false", "stop", "send:second:false"], "no prompt was handed back");
+    }
+    #[tokio::test(start_paused = true)]
     async fn nothing_is_pasted_while_a_stopped_prompt_may_still_be_handed_back() {
         let (hub, tx, calls) = rig();
         hub.command(send("c1", "first")).await;
@@ -2091,7 +2109,7 @@ mod tests {
     #[tokio::test]
     async fn a_replayed_codex_conversation_still_asks_and_a_reset_says_nothing_until_it_is_read() {
         let (tx, rx) = mpsc::channel(64);
-        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fail_rewind: false };
+        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fails: false };
         let hub = Hub::spawn_with("codex", engine, rx, Arc::new(LogBuffer::new()), "cdash-a".into(), None);
         tx.send(EngineMsg::Ready).await.unwrap();
         tx.send(EngineMsg::Reset).await.unwrap();
@@ -2105,7 +2123,7 @@ mod tests {
     #[tokio::test]
     async fn a_replayed_turn_that_waits_for_an_answer_has_not_ended() {
         let (tx, rx) = mpsc::channel(64);
-        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fail_rewind: false };
+        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fails: false };
         let hub = Hub::spawn_with("opencode", engine, rx, Arc::new(LogBuffer::new()), "cdash-a".into(), None);
         tx.send(engine_status(false, true)).await.unwrap(); // OpenCode is not `working` while it waits
         let mut asked = says("k1", "Shall I?");
@@ -2377,7 +2395,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_failed_unknown_or_steered_rewind_leaves_the_conversation_alone() {
-        let (hub, tx, calls) = rig_failing_rewind();
+        let (hub, tx, calls) = rig_failing();
         log6(&hub, &tx).await;
         let failed = reply(hub.command(rewind("u2")).await);
         assert_eq!((failed["ok"].as_bool(), failed["error"].as_str()), (Some(false), Some("rewind failed; use Terminal")));
@@ -2534,7 +2552,7 @@ mod tests {
     async fn codex_and_opencode_settings_change_mid_turn() {
         let calls = Calls::default();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
-        let engine = FakeEngine { calls: calls.clone(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fail_rewind: false };
+        let engine = FakeEngine { calls: calls.clone(), sent: Sent::Confirmed, slow: None, has: u64::MAX, fails: false };
         let hub = Hub::spawn_with("codex", engine, rx, Arc::new(crate::host::log::LogBuffer::new()), "cdash-c".into(), None);
         tx.send(EngineMsg::Ready).await.unwrap();
         tx.send(EngineMsg::Status { working: true, waiting: false, waiting_for: None }).await.unwrap();

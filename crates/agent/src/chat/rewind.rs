@@ -7,10 +7,11 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::time::Instant;
 
-const POLL: Duration = Duration::from_millis(50);
+pub(super) const POLL: Duration = Duration::from_millis(50);
 const ESC_GAP: Duration = Duration::from_millis(250);
 const OPEN_WAIT: Duration = Duration::from_secs(2);
-const STEP_WAIT: Duration = Duration::from_secs(1);
+/// How long the screen may take to show what a key did.
+pub(super) const STEP_WAIT: Duration = Duration::from_secs(1);
 const IDLE_WAIT: Duration = Duration::from_secs(2);
 /// How long after `idle` Claude may take to put the rewound prompt back in the box.
 const BOX_WAIT: Duration = Duration::from_secs(1);
@@ -26,6 +27,10 @@ pub trait Tui: Sync {
     /// The pane's visible text.
     fn screen(&self) -> impl Future<Output = String> + Send;
     fn press(&self, key: &str) -> impl Future<Output = Result<(), String>> + Send;
+    /// Paste into the input box, without Enter.
+    fn paste(&self, _text: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err("not supported".to_string()) }
+    }
     /// What is typed on the input box's first line; `None` when no box shows.
     fn input(&self) -> impl Future<Output = Option<String>> + Send;
     /// Empty the input box Claude put the rewound prompt back into.
@@ -225,7 +230,7 @@ async fn walk(tui: &impl Tui, listed: &[Listed], target: usize, mut pos: usize, 
 }
 
 /// Polls the screen until `f` finds something, for up to `within`.
-async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T>) -> Option<T> {
+pub(super) async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + within;
     loop {
         if let Some(v) = f(&tui.screen().await) {

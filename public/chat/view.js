@@ -329,6 +329,7 @@
       }
       if (f.t === 'uploaded') { x.uploads.onFrame(f); return; }
       if (f.t === 'rewound') { rewound(f); return; }
+      if (f.t === 'stop') { x.opts.toast?.(f.error); return; }  // comes only when Stop failed
       if (f.t === 'aside') { cdashSheets.onFrame(x, f); return; }
       if (f.t === 'page') { x.paging = false; x.paged = true; }
       const wasWaiting = x.state.waiting;
