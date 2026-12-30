@@ -292,8 +292,8 @@ impl Tap {
     }
 
     fn result_facts(&mut self, r: &Rec, b: &Value, out: &mut Vec<Value>) {
-        let Some(at) = self.calls.iter().position(|c| b["tool_use_id"] == c.id.as_str()) else { return };
-        let Call { id: call, name, input, at } = self.calls.remove(at);
+        let Some(i) = self.calls.iter().position(|c| b["tool_use_id"] == c.id.as_str()) else { return };
+        let Call { id: call, name, input, at } = self.calls.remove(i);
         let res = r.tool_use_result.as_ref().unwrap_or(&Value::Null);
         let ok = b["is_error"].as_bool() != Some(true);
         match name.as_str() {
@@ -1140,7 +1140,7 @@ mod tests {
     fn in_background() -> [String; 2] {
         [call("toolu_a", "Agent", T[0], json!({"description":"Alpha loop","prompt":"Count."})), returned("toolu_a", T[1], json!({"isAsync":true,"status":"async_launched","agentId":ALPHA}))]
     }
-    fn waited_for() -> [String; 2] {
+    fn in_foreground() -> [String; 2] {
         [call("toolu_a", "Agent", T[0], json!({"description":"Alpha loop","prompt":"Count."})), returned("toolu_a", T[1], json!({"status":"completed","agentId":ALPHA,"content":[]}))]
     }
     /// The `agent` events, without what every event of the chat has.
@@ -1176,7 +1176,7 @@ mod tests {
     #[test]
     fn an_agent_the_session_waited_for_starts_and_ends_with_its_result() {
         let mut tap = Tap::default();
-        assert_eq!(agents(&mut tap, &waited_for()), [
+        assert_eq!(agents(&mut tap, &in_foreground()), [
             json!({"state":"started","agent":ALPHA,"call":"toolu_a","title":"Alpha loop","ts":T[0],"uuid":"r-toolu_a"}),
             json!({"state":"ended","agent":ALPHA,"ts":T[1],"uuid":"r-toolu_a"}),
         ], "it ran from the call to the result");
@@ -1188,7 +1188,7 @@ mod tests {
     fn a_resumed_agent_is_listed_under_its_description() {
         let to = json!({"to":ALPHA,"summary":"Go on","message":"Go on."});
         let again = |res: Value| [call("toolu_m", "SendMessage", T[3], to.clone()), returned("toolu_m", T[4], res)];
-        for first in [[&in_background()[..], &notification(ALPHA, T[2], "completed")[..]].concat(), waited_for().to_vec()] {
+        for first in [[&in_background()[..], &notification(ALPHA, T[2], "completed")[..]].concat(), in_foreground().to_vec()] {
             let mut tap = Tap::default();
             agents(&mut tap, &first);
             assert_eq!(agents(&mut tap, &again(json!({"success":true,"resumedAgentId":ALPHA}))), [
@@ -1199,7 +1199,7 @@ mod tests {
         }
         // Sometimes the session waits for it: its report comes with the result, and no notification follows.
         let mut tap = Tap::default();
-        agents(&mut tap, &waited_for());
+        agents(&mut tap, &in_foreground());
         assert_eq!(agents(&mut tap, &again(json!({"success":true,"message":"Resumed agent.","inlineHandback":{"content":[]}}))), [
             json!({"state":"told","agent":ALPHA,"ts":T[4],"uuid":"r-toolu_m"}),
             json!({"state":"started","agent":ALPHA,"title":"Alpha loop","ts":T[3],"uuid":"r-toolu_m"}),
@@ -1228,7 +1228,7 @@ mod tests {
         tap.feed(&call("toolu_x", "Bash", T[0], json!({"command":"ls","run_in_background":true})));
         tap.feed(&call("toolu_a", "Agent", T[1], json!({"description":"Alpha loop"})));
         assert_eq!(open(&tap), [format!("toolu_b Beta {}", T[0]), format!("toolu_a Alpha loop {}", T[1])], "in the order they were started");
-        tap.feed(&waited_for()[1]);
+        tap.feed(&in_foreground()[1]);
         assert_eq!(open(&tap), [format!("toolu_b Beta {}", T[0])]);
         tap.feed(r#"{"type":"user","uuid":"i","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#);
         assert!(open(&tap).is_empty(), "stopped before its result");
@@ -1237,7 +1237,7 @@ mod tests {
     }
     #[test]
     fn feeding_the_same_record_twice_gives_the_same_events() {
-        let lines = [&in_background()[..], &notification(ALPHA, T[2], "completed")[..], &waited_for()[..]].concat().join("\n") + "\n" + FACTS;
+        let lines = [&in_background()[..], &notification(ALPHA, T[2], "completed")[..], &in_foreground()[..]].concat().join("\n") + "\n" + FACTS;
         let first = feed_all(&lines);
         assert!(first.iter().filter(|e| e["subtype"] == "agent").count() > 4);
         assert_eq!(first, feed_all(&lines));

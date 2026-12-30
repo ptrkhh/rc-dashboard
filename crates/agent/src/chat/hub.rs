@@ -1023,7 +1023,8 @@ impl<E: Engine> Actor<E> {
             return rewound(json!(uuid), Err("this prompt cannot be rewound".into()));
         }
         let attachments = target["files"].as_array().map_or(0, Vec::len);
-        // A uuid-less row just before it (a `cdash/queued`) announced this prompt.
+        // A uuid-less row just before it announced this prompt (a `cdash/queued`) or says that a subagent `ended`.
+        // The cut in the record takes both along.
         // ponytail: a queued row further back (the turn it waited on wrote more)
         // stays and shows as "waiting" again. Dropping it from the middle would
         // shift every later position off the engine's numbering that paging and

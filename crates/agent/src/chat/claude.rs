@@ -14,6 +14,7 @@ use crate::collect::ctx::Ctx;
 use crate::collect::lookup::{conversation_file, session_file_for};
 use crate::host::log::LogBuffer;
 use crate::parse::paths::project_dir_name;
+use crate::parse::transcript::timestamp_ms;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -156,9 +157,10 @@ pub struct Live {
     /// A chat rewind cut `branch` and Claude has written no prompt since: the
     /// transcript's last leaf is still the abandoned branch.
     pub rewound: bool,
-    /// The session file's `sessionId` and `cwd`, as last read.
+    /// The session file's `sessionId`, `cwd` and `startedAt` (this Claude's start in epoch ms), as last read.
     pub sid: Option<String>,
     pub cwd: Option<String>,
+    pub started: Option<f64>,
     /// The loop's wake-up, so a card shows without waiting out a parked tick.
     wake: Arc<Notify>,
 }
@@ -643,7 +645,7 @@ async fn run(
         }
         if let Some(f) = &file {
             let mut l = lock(live);
-            (l.sid, l.cwd) = (f.session_id.clone(), f.cwd.clone());
+            (l.sid, l.cwd, l.started) = (f.session_id.clone(), f.cwd.clone(), f.started_at);
         }
         if let Some((sid, cwd)) = file.as_ref().and_then(|f| Some((f.session_id.clone()?, f.cwd.clone()?))) {
             if !warmed && shared.watchers.load(Ordering::Relaxed) > 0 {
@@ -808,8 +810,10 @@ async fn run(
                         return;
                     }
                 }
-                // An idle session waits for nobody: a call left open is from a Claude that was killed.
-                let open = if idle_since.is_none() { c.tap.open_agents() } else { Vec::new() };
+                // An idle session waits for nobody: a call left open is from a Claude that was killed. So is one made before this Claude started.
+                let mut open = if idle_since.is_none() { c.tap.open_agents() } else { Vec::new() };
+                let started = lock(live).started.unwrap_or(0.0);
+                open.retain(|(.., at)| timestamp_ms(&json!(at)).is_none_or(|at| at >= started));
                 // The record names the subagent only with its result.
                 // shortcut: reads all metadata files each tick until the call has its own (a few ms for 136); remember the ones seen if sessions get thousands.
                 if open.iter().any(|(call, ..)| !c.linked.contains_key(call)) {
@@ -1145,7 +1149,8 @@ pub(crate) mod tests {
     async fn an_agent_the_session_waits_for_is_linked_by_its_metadata() {
         let (ctx, dir) = fixture_ctx("waits");
         let transcript = dir.join("projects/-proj/sid-1.jsonl");
-        let call = |id: &str| format!("{}\n", json!({"type":"assistant","uuid":id,"timestamp":"2026-12-30T10:00:00.000Z","message":{"id":"m","content":[{"type":"tool_use","id":id,"name":"Agent","input":{"description":"Alpha loop"}}]}}));
+        let call_at = |id: &str, ts: &str| format!("{}\n", json!({"type":"assistant","uuid":id,"timestamp":ts,"message":{"id":"m","content":[{"type":"tool_use","id":id,"name":"Agent","input":{"description":"Alpha loop"}}]}}));
+        let call = |id: &str| call_at(id, "2026-12-30T10:00:00.000Z");
         append(&transcript, &call("toolu_a"));
         let (_engine, mut rx) = start(ctx, "cdash-a".into(), 4242);
         let got = collect_until_ready(&mut rx).await;
@@ -1164,6 +1169,12 @@ pub(crate) mod tests {
         next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(w) if w.len() == 1)).await;
         write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"idle"}"#);
         next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(w) if w.is_empty())).await; // its Claude was killed: nobody waits
+        // Resumed at 10:05. Its first turn starts another one and does not bring the old one back.
+        std::fs::write(metas.join("agent-a3.meta.json"), r#"{"description":"Alpha loop","toolUseId":"toolu_c"}"#).unwrap();
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"busy","startedAt":1798625100000}"#);
+        append(&transcript, &call_at("toolu_c", "2026-12-30T10:06:00.000Z"));
+        let EngineMsg::Waits(waits) = next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(_))).await else { unreachable!() };
+        assert_eq!(waits.iter().map(|w| &w["id"]).collect::<Vec<_>>(), ["a3"]);
     }
     #[tokio::test]
     async fn without_a_status_field_the_transcript_decides_and_a_dead_pane_ends_the_engine() {
