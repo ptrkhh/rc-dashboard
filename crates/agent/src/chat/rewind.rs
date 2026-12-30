@@ -24,8 +24,8 @@ const CONFIRM_HEAD: &str = "to the point before you sent this message:";
 
 /// The pane chat drives. Named `Tui` because `tmux_io::Pane` already exists.
 pub trait Tui: Sync {
-    /// The pane's visible text.
-    fn screen(&self) -> impl Future<Output = String> + Send;
+    /// The pane's visible text. An error is not an empty screen: nobody knows what is on it.
+    fn screen(&self) -> impl Future<Output = Result<String, String>> + Send;
     fn press(&self, key: &str) -> impl Future<Output = Result<(), String>> + Send;
     /// Paste into the input box, without Enter.
     fn paste(&self, _text: &str) -> impl Future<Output = Result<(), String>> + Send {
@@ -185,7 +185,7 @@ async fn choose(tui: &impl Tui, listed: &[Listed], target: usize, files: bool) -
     tui.press("Escape").await.map_err(|_| FAILED)?;
     let deadline = Instant::now() + OPEN_WAIT;
     let pos = loop {
-        if let Some((pos, entry)) = selector(&tui.screen().await) {
+        if let Some((pos, entry)) = tui.screen().await.ok().and_then(|s| selector(&s)) {
             if entry == "(current)" && dialog_open(tui).await {
                 break pos;
             }
@@ -233,7 +233,7 @@ async fn walk(tui: &impl Tui, listed: &[Listed], target: usize, mut pos: usize, 
 pub(super) async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + within;
     loop {
-        if let Some(v) = f(&tui.screen().await) {
+        if let Some(v) = tui.screen().await.ok().and_then(|s| f(&s)) {
             return Some(v);
         }
         if Instant::now() >= deadline {
@@ -248,7 +248,7 @@ pub(super) async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) 
 async fn back_out(tui: &impl Tui) {
     let open = |s: &str| if confirm(s).is_some() { 2 } else { u8::from(selector(s).is_some()) };
     for _ in 0..3 {
-        let was = open(&tui.screen().await);
+        let was = tui.screen().await.map_or(0, |s| open(&s));
         if was == 0 || tui.press("Escape").await.is_err() {
             return;
         }
@@ -527,7 +527,7 @@ mod tests {
     }
 
     impl Tui for FakeTui {
-        async fn screen(&self) -> String {
+        async fn screen(&self) -> Result<String, String> {
             let mut s = self.s.lock().unwrap();
             // After the digit, Claude puts the prompt back in the box, maybe late.
             if s.view == View::Closed && s.presses.iter().any(|k| k.bytes().all(|b| b.is_ascii_digit())) {
@@ -540,7 +540,7 @@ mod tests {
                     None => {}
                 }
             }
-            self.render(&s)
+            Ok(self.render(&s))
         }
         async fn press(&self, key: &str) -> Result<(), String> {
             let mut s = self.s.lock().unwrap();
@@ -600,7 +600,7 @@ mod tests {
             self.s.lock().unwrap().presses.push("leave".into());
         }
         async fn input(&self) -> Option<String> {
-            crate::chat::tmux_io::input_text(&self.screen().await)
+            crate::chat::tmux_io::input_text(&self.screen().await.ok()?)
         }
         async fn status(&self) -> (Option<String>, Option<String>) {
             let s = self.s.lock().unwrap();

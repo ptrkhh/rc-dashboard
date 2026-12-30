@@ -8,6 +8,7 @@ use super::tmux_io::PASTE_PAUSE;
 use tokio::time::Instant;
 
 pub const NOT_HOME: &str = "Claude's screen shows a subagent. Go back to the main session in Terminal first";
+pub const UNREADABLE: &str = "Claude's screen could not be read. Try again or use Terminal";
 /// shortcut: a row further down than this is not reached, raise it when somebody runs that many subagents.
 const KEYS_MAX: usize = 100;
 /// How many rows are opened to find one subagent.
@@ -130,10 +131,11 @@ async fn step(tui: &impl Tui, was: List, key: &str) -> Option<()> {
 }
 
 /// Brings the main session back on screen and the cursor into its input box,
-/// whoever left it otherwise. At home already it presses nothing.
+/// whoever left it otherwise. At home already it presses nothing, and neither
+/// on a screen that it cannot read.
 pub async fn home(tui: &impl Tui) -> Result<(), String> {
     for _ in 0..KEYS_MAX {
-        let screen = tui.screen().await;
+        let screen = tui.screen().await.map_err(|_| UNREADABLE)?;
         if at_home(&screen) {
             return Ok(());
         }
@@ -153,7 +155,7 @@ pub async fn home(tui: &impl Tui) -> Result<(), String> {
 /// Opens row `to` of the list and returns the screen it then shows.
 async fn open(tui: &impl Tui, to: usize) -> Option<String> {
     for _ in 0..KEYS_MAX {
-        let l = list(&tui.screen().await)?;
+        let l = list(&tui.screen().await.ok()?)?;
         let key = match l.cursor {
             Some(c) if c == to => "Enter",
             Some(c) if c > to => "Up",
@@ -161,7 +163,7 @@ async fn open(tui: &impl Tui, to: usize) -> Option<String> {
         };
         step(tui, l, key).await?;
         if key == "Enter" {
-            return Some(tui.screen().await);
+            return tui.screen().await.ok();
         }
     }
     None
@@ -177,7 +179,7 @@ pub async fn type_to(tui: &impl Tui, guess: usize, title: &str, cut_ok: bool, te
     if tui.input().await.is_some_and(|t| !t.is_empty()) {
         return Err(DRAFT.into());
     }
-    let Some(l) = list(&tui.screen().await) else { return Ok(false) };
+    let Some(l) = list(&tui.screen().await.map_err(|_| UNREADABLE)?) else { return Ok(false) };
     let end = l.above + l.rows + l.below;
     let on_screen = |s: &str| {
         let named = border(s).map_or(Fit::No, |b| fits(&b, title));
@@ -197,8 +199,8 @@ pub async fn type_to(tui: &impl Tui, guess: usize, title: &str, cut_ok: bool, te
         let pasted = tui.paste(text).await;
         tokio::time::sleep(PASTE_PAUSE).await;
         // Someone in the Terminal can have opened another one. A paste that arrived took the cursor to the box.
-        let s = tui.screen().await;
-        if pasted.is_ok() && on_screen(&s) && list(&s).is_some_and(|l| l.cursor.is_none()) {
+        let arrived = |s: String| on_screen(&s) && list(&s).is_some_and(|l| l.cursor.is_none());
+        if pasted.is_ok() && tui.screen().await.is_ok_and(arrived) {
             sent = tui.press("Enter").await.map(|()| true);
         }
         if sent != Ok(true) {
@@ -290,6 +292,8 @@ mod tests {
         keys: Vec<String>,
         /// What was sent, and to whom.
         got: Vec<(String, String)>,
+        /// So many reads of the screen fail from now on.
+        unread: usize,
     }
 
     /// Claude with the list of subagents, drawn and moved as 2.1.354 does.
@@ -303,6 +307,8 @@ mod tests {
         switch: Option<usize>,
         /// A paste does not arrive.
         lost: bool,
+        /// So many reads of the screen fail right after the paste.
+        blind: usize,
         /// Somebody types this as soon as a subagent is on screen.
         types: Option<&'static str>,
         m: Mutex<Model>,
@@ -382,8 +388,15 @@ mod tests {
     }
 
     impl Tui for FakeClaude {
-        async fn screen(&self) -> String {
-            self.draw(false)
+        async fn screen(&self) -> Result<String, String> {
+            {
+                let mut m = self.m.lock().unwrap();
+                if m.unread > 0 {
+                    m.unread -= 1;
+                    return Err("tmux capture-pane failed".into());
+                }
+            }
+            Ok(self.draw(false))
         }
         async fn press(&self, key: &str) -> Result<(), String> {
             let mut m = self.m.lock().unwrap();
@@ -417,6 +430,7 @@ mod tests {
         async fn paste(&self, text: &str) -> Result<(), String> {
             let mut m = self.m.lock().unwrap();
             m.keys.push("paste".into());
+            m.unread = self.blind;
             if !self.lost {
                 m.cursor = None;
                 m.text += text;
@@ -459,6 +473,25 @@ mod tests {
             let started = Instant::now();
             assert_eq!(home(&c).await, Err(NOT_HOME.into()));
             assert!(started.elapsed() <= Duration::from_secs(3) && c.keys().len() <= 30, "{:?}", c.keys());
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn home_presses_nothing_on_a_screen_it_cannot_read() {
+        for shown in [0, 7] {
+            let c = FakeClaude::new(&SEVEN).at(shown, None, "");
+            c.m.lock().unwrap().unread = 1;
+            assert_eq!(home(&c).await, Err(UNREADABLE.into()));
+            assert!(c.keys().is_empty(), "{:?}", c.keys());
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn type_to_presses_no_enter_when_the_screen_cannot_be_read_after_the_paste() {
+        // One failed read: the main session passes it on. None works any more: it says so.
+        for (blind, r) in [(1, Ok(false)), (usize::MAX, Err(UNREADABLE.into()))] {
+            let c = FakeClaude { blind, ..FakeClaude::new(&SEVEN) };
+            assert_eq!(type_to(&c, 7, "Golf", false, "hello").await, r);
+            assert!(c.pressed("paste") && !c.pressed("Enter box") && c.got().is_empty(), "{:?}", c.keys());
+            assert_eq!(c.text(), "", "taken out again");
         }
     }
     #[tokio::test(start_paused = true)]

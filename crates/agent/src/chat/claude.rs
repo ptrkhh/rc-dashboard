@@ -221,8 +221,11 @@ impl Engine for ClaudeEngine {
                 let (runner, name) = (&self.ctx.runner, self.name.as_str());
                 // A Terminal draft, or text left before an agent restart, would join the message.
                 // ponytail: not read right after our own clear, which Claude may not have redrawn yet.
-                if !ours && tmux_io::capture_styled(runner, name).await.ok().and_then(|s| tmux_io::input_text(&s)).is_some_and(|t| !t.is_empty()) {
-                    return Err(rewind::DRAFT.into());
+                if !ours {
+                    let screen = tmux_io::capture_styled(runner, name).await.map_err(|_| screen::UNREADABLE)?;
+                    if tmux_io::input_text(&screen).is_some_and(|t| !t.is_empty()) {
+                        return Err(rewind::DRAFT.into());
+                    }
                 }
                 let (images, others): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.kind == Kind::Image);
                 let body = media::with_attached(text, &others.iter().map(|f| f.path.as_path()).collect::<Vec<_>>());
@@ -268,10 +271,10 @@ impl Engine for ClaudeEngine {
     /// Only values from the session's own lists reach the pane.
     async fn set(&self, what: &str, value: &Value) -> Result<(), String> {
         let (ctx, name, pid) = (&self.ctx, self.name.as_str(), self.pid);
-        screen::home(&self.tui()).await?;
         match what {
             "plan" => {
                 let on = value.as_bool().ok_or("plan takes true or false")?;
+                screen::home(&self.tui()).await?;
                 picker::switch_plan(ctx, name, pid, on).await?;
                 lock(&self.live).plan = Some(on);
             }
@@ -280,11 +283,13 @@ impl Engine for ClaudeEngine {
                 let alias = value.as_str().ok_or(NOT_LISTED)?;
                 let models = self.listed().await["models"].take();
                 let entry = models.as_array().and_then(|m| m.iter().find(|e| e["value"] == alias)).ok_or(NOT_LISTED)?;
+                screen::home(&self.tui()).await?;
                 picker::type_setting(ctx, name, pid, "model", alias, &self.shared.leftover).await?;
                 lock(&self.live).model = entry["model"].as_str().map(String::from);
             }
             "effort" => {
                 let effort = value.as_str().filter(|e| picker::EFFORTS.contains(e)).ok_or("not an effort level")?;
+                screen::home(&self.tui()).await?;
                 picker::type_setting(ctx, name, pid, "effort", effort, &self.shared.leftover).await?;
                 lock(&self.live).effort = Some(effort.to_string());
             }
@@ -505,8 +510,8 @@ pub(super) struct TmuxTui<'a> {
 }
 
 impl Tui for TmuxTui<'_> {
-    async fn screen(&self) -> String {
-        tmux_io::capture(&self.ctx.runner, self.name).await.unwrap_or_default()
+    async fn screen(&self) -> Result<String, String> {
+        tmux_io::capture(&self.ctx.runner, self.name).await
     }
     async fn press(&self, key: &str) -> Result<(), String> {
         tmux_io::key(&self.ctx.runner, self.name, key).await
@@ -824,7 +829,7 @@ pub(crate) mod tests {
     use crate::chat::hub::Answer;
     use crate::chat::hub::Kind;
     use crate::chat::hub::{ClientFrame, Hub, WINDOW};
-    use crate::chat::screen::NOT_HOME;
+    use crate::chat::screen::{NOT_HOME, UNREADABLE};
     use crate::chat::tmux_io::tests::{chip_stub, eventually, install_stub, stub_tmux, tempfile_path};
     use crate::host::cmd::Runner;
     use crate::host::log::LogBuffer;
@@ -1288,6 +1293,7 @@ pub(crate) mod tests {
 
     /// A pane with a subagent on screen. `capture-pane` prints the first of the
     /// screens on the way home; each `send-keys` goes on to the next, unless `stuck`.
+    /// Without the file `screen-0` it fails.
     fn on_a_subagent(tag: &str, status: &str, stuck: bool) -> (ClaudeEngine, PathBuf) {
         let (ctx, dir) = fixture_with(tag, "");
         write_session(&dir, &json!({"sessionId":"sid-1","cwd":"/proj","status":status}).to_string());
@@ -1300,7 +1306,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("at"), "0").unwrap();
         let script = format!(
             "#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}' || exit 1\nprintf '%s\\n' \"$*\" >> tmux-args\nread i < at\ncase \"$1\" in\n\
-             capture-pane) cat \"screen-$i\" ;;\n\
+             capture-pane) cat \"screen-$i\" || exit 1 ;;\n\
              send-keys) [ -f \"screen-$((i + 1))\" ] && echo $((i + 1)) > at ;;\n\
              esac\nexit 0\n",
             dir.display()
@@ -1320,6 +1326,7 @@ pub(crate) mod tests {
     /// Runs `what` on an engine as the hub does.
     async fn act(e: &ClaudeEngine, what: &str) -> Result<(), String> {
         match what {
+            "stop" => e.stop().await,
             "send" => e.send("hello", false, "c1", &[]).await.map(drop),
             "set" => e.set("plan", &json!(false)).await,
             "rewind" => {
@@ -1350,6 +1357,34 @@ pub(crate) mod tests {
         let (e, dir) = on_a_subagent("stop-stuck", "busy", true);
         assert_eq!(e.stop().await, Err(NOT_HOME.into()));
         assert_eq!(typed(&dir), ["Down"]);
+    }
+    #[tokio::test]
+    async fn a_screen_that_cannot_be_read_gets_no_key() {
+        for what in ["stop", "send", "set", "rewind", "clear_input", "leftover"] {
+            let (e, dir) = on_a_subagent(&format!("{what}-unread"), "idle", false);
+            std::fs::remove_file(dir.join("screen-0")).unwrap();
+            let r = act(&e, what).await;
+            assert_eq!(typed(&dir), [""; 0], "{what}");
+            match what {
+                "clear_input" => {}
+                "leftover" => assert!(e.shared.leftover.lock().unwrap().is_some(), "cleared before the next send"),
+                _ => assert_eq!(r, Err(UNREADABLE.into()), "{what}"),
+            }
+        }
+        // The look for a draft fails after the one for home.
+        let (ctx, dir) = fixture_with("draft-unread", "");
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}/tmux-args'\ncase \"$*\" in 'capture-pane -p -e'*) exit 1 ;; esac\n", dir.display());
+        install_stub(&dir, "tmux", &script);
+        assert_eq!(act(&engine(&ctx, Duration::from_secs(2)), "send").await, Err(UNREADABLE.into()));
+        assert_eq!(typed(&dir), [""; 0]);
+    }
+    #[tokio::test]
+    async fn a_refused_value_leaves_the_terminal_as_it_is() {
+        for (what, value) in [("model", "gpt-9"), ("effort", "ultracode"), ("plan", "yes"), ("agent", "build")] {
+            let (e, dir) = on_a_subagent(&format!("{what}-refused"), "idle", false);
+            assert!(e.set(what, &json!(value)).await.is_err(), "{what}");
+            assert_eq!(typed(&dir), [""; 0], "{what}");
+        }
     }
     #[tokio::test]
     async fn send_set_and_rewind_go_home_first() {
