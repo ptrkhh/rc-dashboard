@@ -57,6 +57,7 @@ const ICONS = {
   x: svg('<path d="M18 6 6 18"/><path d="M6 6l12 12"/>'),
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>'),
+  out: svg('<path d="M7 17 17 7"/><path d="M8 7h9v9"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
   system: svg('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
@@ -687,7 +688,7 @@ function setCtrl(on) {
 }
 
 function openTerm(name, title) {
-  if (term || browserView) return;
+  if (term || browserView || cdashSites.isOpen()) return;
   const opener = document.activeElement;
   $('#term-title').textContent = title;
   $('#term').hidden = false;
@@ -1111,7 +1112,7 @@ async function browserConnect() {
 }
 
 function openBrowser(name, title) {
-  if (browserView || term) return; // one overlay at a time; each covers the page
+  if (browserView || term || cdashSites.isOpen()) return; // one overlay at a time; each covers the page
   browserView = {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
@@ -1338,6 +1339,8 @@ function openChat(name) {
     name, wsUrl, toast, showSheet,
     openTerm: () => openTerm(name, headline(name) || name),
     openBrowser: () => openBrowser(name, cdashHome.about(name)?.project),
+    // The answer takes a moment: not over another chat, or over what has been opened meanwhile.
+    sites: button => cdashSites.menu(name, button, () => chatOpenName === name && !term && !browserView && $('#popup').hidden && !document.querySelector('dialog[open]')),
     menu: (button, more) => cdashHome.menu(button, name, more),
     end: () => cdashHome.end(name),
     store,
@@ -1487,6 +1490,15 @@ window.cdashOpenChat = noteOpen;
   if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
 
+/* The Sites button shows where a site's own address can be reached. Only the agent can tell that this came through the relay.
+   shortcut: asked once, so a failed answer hides the button until the next load; ask with the polls if that is seen. */
+const showSites = viaRelay => { $('#chat-sites').hidden = !cdashSites.here({ pageMode, hostname: location.hostname, viaRelay }); };
+showSites(false);
+if ($('#chat-sites').hidden) api('/api/remote').then(r => showSites(r.via_relay)).catch(() => {});
+
+/* The view of a site (site/site.js). */
+for (const [id, icon] of [['back', ICONS.back], ['reload', ICONS.refresh], ['out', ICONS.out], ['close', ICONS.x]]) $(`#site-${id}`).innerHTML = icon;
+
 /* ---------- Dialogs that a tap beside them closes ---------- */
 function closeBeside(dlg) {
   let down; // where the press began: text selected past the edge of a field also ends in a click out there
@@ -1506,7 +1518,7 @@ function stepped(dlg, key) {
 }
 
 $('#logs-open').innerHTML = ICONS.lines;
-for (const id of ['#logs-dialog', '#new', '#picker', '#rename']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
+for (const id of ['#logs-dialog', '#new', '#picker', '#rename', '#site-port']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
 const showSheet = stepped($('#chat-sheet'), 'sheet'), showLogs = stepped($('#logs-dialog'), 'logs');
 cdashRemote.show = stepped($('#remote'), 'remote');
 $('#logs-open').onclick = () => { showLogs(); poll(); };
@@ -1603,6 +1615,21 @@ $('#rename-form').addEventListener('submit', async e => {
     if (renaming === mine) renameDlg.close();  // or another one was opened meanwhile
     cdashHome.changed(mine.sid, name);
   } catch (err) { toast(err.message); }
+});
+
+/* ---------- A site on a port that is not in the list ---------- */
+const portDlg = $('#site-port'), showPort = stepped(portDlg, 'port');
+let portTyped; // what site/site.js does with the number
+function askPort(typed) {
+  portTyped = typed;
+  $('#site-port-number').value = '';
+  showPort();
+}
+$('#site-port-close').innerHTML = ICONS.x;
+$('#site-port-close').onclick = $('#site-port-cancel').onclick = () => portDlg.close();
+$('#site-port-form').addEventListener('submit', e => {
+  e.preventDefault();
+  portTyped($('#site-port-number').value, () => portDlg.close());
 });
 
 /* ---------- Folder picker ----------
@@ -2227,11 +2254,14 @@ $('#setup-copy').onclick = async () => {
 };
 
 // Whether that is open which has this key in the history.
-const over = key => ({ term, browser: browserView, menu: !moreMenu.hidden || !$('#popup').hidden, panel: $('#panel.on') })[key] ?? dialogs[key]?.open;
+const over = key => ({ term, browser: browserView, site: cdashSites.isOpen(), menu: !moreMenu.hidden || !$('#popup').hidden, panel: $('#panel.on') })[key] ?? dialogs[key]?.open;
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, a pairing code, a new name, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim())
   || ($('#remote').open && !!$('#remote-body input')?.value.trim()) || (renameDlg.open && $('#rename-name').value.trim() !== renaming.name);
-cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
+// Before cdashHome.start: on Back the view has closed by the time home.js looks.
+cdashSites.start({ api, toast, popup: cdashPopup, askPort, openExternal, pageMode, platform: hostPlatform, transition: leave });
+const back = () => cdashSites.isOpen() ? cdashSites.leave() : history.back();
+cdashHome.start({ back, api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
 // Press and hold: a session, in the list or as the title of its chat, gives its ID, and the plus the favorite folders.
@@ -2275,14 +2305,17 @@ if (pageMode !== 'web') document.body.addEventListener('click', e => {
   const a = e.target.closest('a[target="_blank"]');
   if (!a?.href) return;
   e.preventDefault();
+  openExternal(a.href);
+});
+function openExternal(url) {
   // `invoke` throws synchronously when the IPC is missing, so the rejection
   // path alone would not catch it.
   try {
-    invoke('open_external', { url: a.href })
+    invoke('open_external', { url })
       .catch(err => toast(String(err?.message ?? err)));
   } catch (err) {
     toast(String(err?.message ?? err));
   }
-});
+}
 
 })();

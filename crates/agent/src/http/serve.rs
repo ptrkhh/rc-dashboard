@@ -217,6 +217,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/home/live.js"),
         ),
+        "site/site.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/site/site.js"),
+        ),
         "home/popup.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/home/popup.js"),

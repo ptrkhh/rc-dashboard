@@ -1,0 +1,164 @@
+/* A site that runs on the computer, over the whole window. Its frame stays loaded after ×. Same IIFE shape as chat/store.js. */
+(function (g) {
+  const FRAMES_IN_APP = new Set();  // the platforms whose app was checked: elsewhere a site opens in the system browser
+  // All a site may do here. It may not move the whole window.
+  const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
+  const doc = g.document, $ = id => doc.getElementById(id);
+  const view = $('site'), title = $('site-title'), status = $('site-status'), frames = $('site-frames');
+  const sites = new Map();  // port → { frame, name }: what is still loaded
+  let shown = null;         // { port, name } of the view, a new one for every open: a late answer sees that it is late
+  let opener, before, inApp = false, api, toast, popup, askPort, openExternal, pageMode, transition;
+
+  const here = ({ pageMode, hostname, viaRelay }) => pageMode === 'bundled' || ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || Boolean(viaRelay);
+  const isOpen = () => shown !== null;
+  const loaded = () => [...sites].map(([port, s]) => ({ port, name: s.name }));
+
+  // A new code, swapped for the cookie in the background so that it stays out of the history, and whether the cookie was kept.
+  async function signIn(port) {
+    const at = await api('/api/sites/open', { port });
+    let ok = false;
+    if (at.url) try {
+      await g.fetch(at.enter, { mode: 'no-cors', credentials: 'include' });
+      // On this machine a browser may not know the name. Through the relay there is no limit: it may wait for a place.
+      const ping = await g.fetch(`${at.url}.cdash/ping`, { credentials: 'include', signal: at.direct ? g.AbortSignal?.timeout?.(3000) : undefined });
+      ok = (await ping.json()).ok === true;
+    } catch {}
+    return { ...at, ok };
+  }
+
+  function show(port, name) {
+    if (!shown) {
+      opener = doc.activeElement;
+      before = g.navigation?.currentEntry?.key;
+      g.history.pushState({ ...g.history.state, site: port }, '');  // Back closes the view, after the site's own pages
+    }
+    shown = { port, name };
+    for (const [p, s] of sites) s.frame.hidden = p !== port;
+    title.textContent = `${name} · ${port}`;
+    status.textContent = sites.has(port) ? '' : 'Opening…';
+    view.hidden = false;
+    $('site-close').focus({ preventScroll: true });
+    return shown;
+  }
+
+  function hide() {
+    if (!shown) return;
+    shown = null;
+    const back = opener;
+    transition(() => {
+      if (shown) return;  // opened again before the last picture was taken
+      view.hidden = true;
+      back?.focus?.({ preventScroll: true });
+    });
+  }
+
+  // A site's own pages are in this history too, so one step back would only turn the site's page.
+  function leave() {
+    if (!shown) return;
+    if (before && g.navigation) g.navigation.traverseTo(before); else g.history.back();
+  }
+
+  function newTab(url) {
+    const tab = g.open(url, '_blank');
+    if (tab) tab.opener = null;
+    else toast('Your browser blocked the new tab.', { label: 'Open', run: () => g.open(url, '_blank', 'noopener') });
+  }
+
+  async function open(port, name) {
+    if (!$('term').hidden || !$('browser').hidden) return;  // one overlay at a time
+    // The app's own page may call every app function, so it never frames a site.
+    if (pageMode === 'bundled' || (pageMode === 'remote' && !inApp)) {
+      try { const at = await api('/api/sites/open', { port }); openExternal(at.direct ?? at.enter); } catch (e) { toast(e.message); }
+      return;
+    }
+    const mine = show(port, name);  // before anything is awaited: a menu takes its own step back on a timer, and would take this one
+    let at;
+    try { at = await signIn(port); } catch (e) { at = { refused: e.message }; }
+    if (shown !== mine || sites.has(port)) return;  // closed meanwhile, or the site is there and keeps what it has
+    if (!at.ok) {
+      leave();
+      if (at.direct) return newTab(at.direct);  // where it cannot be framed, such as Safari on localhost
+      return toast(at.refused ?? 'The site could not be opened.');
+    }
+    const frame = doc.createElement('iframe');
+    frame.setAttribute('sandbox', SANDBOX);
+    frame.setAttribute('allow', 'clipboard-write; fullscreen');
+    frame.title = name;
+    frame.onload = () => { if (shown?.port === port) status.textContent = ''; };
+    frame.src = at.url;
+    sites.set(port, { frame, name });
+    frames.append(frame);
+  }
+
+  async function reload() {
+    const mine = shown, site = mine && sites.get(mine.port);
+    if (!mine) return;
+    if (!site) return open(mine.port, mine.name);  // still "Opening…": start over
+    let at;
+    try { at = await signIn(mine.port); } catch (e) { at = { refused: e.message }; }
+    if (shown !== mine) return;
+    if (!at.ok) return toast(at.refused ?? 'The site could not be opened.');
+    site.frame.contentWindow.location.replace(at.url);  // a new element would drop unsaved work without the site asking
+  }
+
+  async function out() {
+    if (!shown) return;
+    const web = pageMode === 'web';
+    const tab = web ? g.open('', '_blank') : null;  // at once: after the request the browser would block it
+    if (tab) tab.opener = null;
+    try {
+      const at = await api('/api/sites/open', { port: shown.port });
+      const url = at.enter ?? at.direct;
+      if (!web) openExternal(url);
+      else if (tab) tab.location = url;
+      else newTab(url);
+    } catch (e) { tab?.close(); toast(e.message); }
+  }
+
+  // The empty page first, so a site that asks about unsaved work can ask. Only that page is the dashboard's own.
+  function shut(port) {
+    const { frame } = sites.get(port);
+    frame.onload = () => { if (frame.contentDocument) { frame.remove(); sites.delete(port); } };
+    frame.contentWindow.location.replace('about:blank');
+  }
+
+  function typed(text, done) {
+    const port = /^\s*\d{1,5}\s*$/.test(text) ? Number(text) : 0;
+    if (port < 1 || port > 65535) return toast('A port is a number from 1 to 65535');
+    done();  // first: the dialog gives the focus back to the button, and the view remembers that one
+    open(port, sites.get(port)?.name ?? `Port ${port}`);
+  }
+
+  // `still` says whether the answer is wanted where the user is by then.
+  async function menu(session, anchor, still = () => true) {
+    if (anchor.getAttribute('aria-busy')) return;
+    anchor.setAttribute('aria-busy', 'true');
+    let found;
+    try { found = await api(`/api/sites?name=${encodeURIComponent(session)}`, undefined, g.AbortSignal?.timeout?.(30000)); }
+    catch (e) { return toast(e.message); }
+    finally { anchor.removeAttribute('aria-busy'); }
+    if (!still()) return;
+    const item = ({ port, name }) => ({ label: `${name}  ${port}`, run: () => open(port, name) });
+    const rows = [
+      ...loaded().map(s => ({ ...item(s), also: { label: 'Close', run: () => shut(s.port) } })),
+      ...found.sites.filter(s => !sites.has(s.port)).map(item),
+    ];
+    popup.open(anchor, [
+      ...(found.scope === 'device' ? [{ note: 'Sites on this device' }] : []),
+      ...(rows.length ? rows : [{ note: 'No sites running in this project' }]),
+      { label: 'Other port…', run: () => askPort(typed) },
+    ]);
+  }
+
+  function start(d) {
+    ({ api, toast, popup, askPort, openExternal, pageMode, transition } = d);
+    if (pageMode === 'remote') d.platform().then(p => { inApp = FRAMES_IN_APP.has(p); });
+    $('site-back').onclick = () => g.history.back();
+    $('site-reload').onclick = reload;
+    $('site-out').onclick = out;
+    $('site-close').onclick = leave;
+    g.addEventListener('popstate', () => { if (!g.history.state?.site) hide(); });
+  }
+
+  g.cdashSites = { here, start, menu, open, isOpen, leave, loaded };
+})(typeof globalThis === 'undefined' ? this : globalThis);

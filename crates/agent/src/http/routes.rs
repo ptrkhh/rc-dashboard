@@ -1387,6 +1387,7 @@ mod tests {
             ("/vendor/xterm.css", ".xterm"),
             ("/term/keys.js", "cdashKeys"),
             ("/browser/view.js", "cdashBrowser"),
+            ("/site/site.js", "cdashSites"),
         ] {
             let body = reqwest_get(&format!("http://{}{path}", b.addr)).await;
             assert!(body.contains(needle), "{path} is served");

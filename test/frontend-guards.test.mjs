@@ -495,6 +495,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
     cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {}, cdashHome: { termClosed: e => e?.focus() },
+    cdashSites: { isOpen: () => false },
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
@@ -1067,6 +1068,55 @@ test('the chat socket asks the same when it closes without having opened', () =>
   assert.match(close, /!opened[^;\n]*x\.opts\.api\?\.\('\/api\/hostinfo'\)/);
   assert.ok(close.indexOf('/api/hostinfo') < close.indexOf('retry(x)'), 'before its usual retry');
   assert.match(view.slice(view.indexOf('const ws = new WebSocket(url)'), view.indexOf('ws.onclose =')), /ws\.onopen = \(\) => \{ opened = true; \}/);
+});
+
+test('Terminal and Browser do not open over a site', async () => {
+  const h = overlayHarness({ cdashSites: { isOpen: () => true } });
+  h.api.openTerm('cdash-a', 'JOBS');
+  h.api.openBrowser('cdash-a', 'JOBS');
+  await h.flush();
+  assert.deepEqual([h.api.termOpen(), h.api.isOpen(), h.sockets.length, h.history.pushes], [false, false, 0, 0]);
+});
+
+test('the Sites button starts hidden between Browser and Terminal, and on a phone it is in the ⋯ menu', () => {
+  const read = f => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
+  const html = read('index.html'), at = s => html.indexOf(s);
+  assert.ok(at('<script src="site/site.js"></script>') > 0 && at('<script src="site/site.js"></script>') < at('<script src="app.js"></script>'));
+  assert.ok(at('id="chat-browser"') < at('id="chat-sites"') && at('id="chat-sites"') < at('id="chat-term"'));
+  assert.match(html, /<button id="chat-sites"[^>]*\shidden/);
+  assert.match(read('style.css'), /@media \(max-width: 719\.98px\) \{ #chat-changes, #chat-sites \{ display: none; \} \}/);
+  assert.match(read('chat/view.js'), /\['#chat-sites', x => x\.opts\.sites\(\$\('#chat-more'\)\)\]/);
+});
+
+test('a site’s frame is white as a browser tab, and a dark page in it paints its own dark', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.site-frames \{[^}]*background: #fff;/);
+  assert.match(css, /\.site-frames iframe \{[^}]*color-scheme: light;/);
+});
+
+test('a hidden site keeps its layout: JupyterLab collapses for good in a frame that lost its size', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  for (const selector of ['#site\\[hidden\\]', '\\.site-frames iframe\\[hidden\\]']) {
+    const rule = css.match(new RegExp(`${selector} \\{([^}]*)\\}`))?.[1] ?? '';
+    assert.match(rule, /display: (flex|block) !important;/, selector);  // over `[hidden] { display: none !important; }`
+    assert.match(rule, /visibility: hidden;/, selector);
+  }
+});
+
+test('the Sites button shows where sites can be opened, after asking once whether this is the relay', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = app.slice(app.indexOf('/* The Sites button'), app.indexOf('/* The view of a site'));
+  const run = async (pageMode, hostname, remote) => {
+    const button = { hidden: true }, asked = [];
+    const cdashSites = { here: ({ pageMode, hostname, viaRelay }) => pageMode === 'bundled' || hostname === 'localhost' || Boolean(viaRelay) };
+    runInNewContext(code, { pageMode, location: { hostname }, cdashSites, $: () => button, api: async path => { asked.push(path); if (remote instanceof Error) throw remote; return remote; } });
+    await new Promise(setImmediate);
+    return [button.hidden, asked];
+  };
+  assert.deepEqual(await run('web', 'localhost', {}), [false, []]);
+  assert.deepEqual(await run('web', 'pc.relay.test', { via_relay: true }), [false, ['/api/remote']]);
+  assert.deepEqual(await run('web', 'box.lan', { via_relay: false }), [true, ['/api/remote']]);
+  assert.deepEqual(await run('web', 'box.lan', new Error('no such route')), [true, ['/api/remote']]);
 });
 
 test('chat scripts load before app.js and the chat markup exists', () => {

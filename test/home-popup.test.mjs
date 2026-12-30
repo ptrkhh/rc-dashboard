@@ -14,7 +14,7 @@ class El {
   getAttribute(k) { return this.attrs[k] ?? null; }
   append(...c) { this.children.push(...c); }
   replaceChildren(...c) { this.children = c; }
-  querySelectorAll() { return this.children.filter(c => c.attrs.role === 'menuitem'); }
+  querySelectorAll() { return this.children.flatMap(c => c.attrs.role === 'menuitem' ? [c] : c.querySelectorAll()); }
   getBoundingClientRect() { return this.rect; }
   getClientRects() { return this.isConnected && !this.hidden ? [this.rect] : []; }
   focus() { if (active !== this) { const old = active; active = this; old?.onblur?.(); } }
@@ -311,6 +311,24 @@ test('labels are text, links are links, and run goes with the link', () => {
   link.click();
   assert.equal(runs, 1);
   assert.equal(menu.hidden, true);
+});
+
+test('a row with `also` has a second item at its end, and each runs its own action', () => {
+  const ran = [];
+  const items = [{ label: 'JupyterLab  8888', run: () => ran.push('open'), also: { label: 'Close', run: () => ran.push('close') } }, { label: 'Other port…' }];
+  const a = anchor();
+  open(a, items);
+  const [site, shut] = rows();
+  assert.deepEqual(rows().map(r => [r.textContent, r.attrs.role]), [['JupyterLab  8888', 'menuitem'], ['Close', 'menuitem'], ['Other port…', 'menuitem']]);
+  assert.deepEqual([menu.children[0].children, menu.children[0].attrs.role], [[site, shut], 'none'], 'one row, and the menu still owns both');
+  assert.equal(shut.attrs['aria-label'], 'Close JupyterLab  8888', 'read out, it says which');
+  press('ArrowDown');
+  assert.equal(active, shut, 'the arrow keys reach it');
+  shut.click();
+  assert.deepEqual([ran, menu.hidden], [['close'], true]);
+  open(a, items);
+  rows()[0].click();
+  assert.deepEqual(ran, ['close', 'open']);
 });
 
 test('the menu stays inside the window for an anchor at any edge', () => {

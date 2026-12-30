@@ -386,7 +386,7 @@
     held = null;
     if (covered() || deps.unsaved()) {
       held = to;
-      if (!travelling && !deps.unsaved()) { travelling = true; history.back(); }
+      if (!travelling && !deps.unsaved()) { travelling = true; deps.back(); }  // app.js's: a site is left another way than by history.back()
       return;
     }
     const was = { ...here };

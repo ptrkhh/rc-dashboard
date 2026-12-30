@@ -95,7 +95,7 @@ function fakeDocument() {
 // after what home.js adds when it loads and before what start() adds.
 // What a test puts on top is open (`onTop`) until it says that it has closed. After a reload nothing is.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
-function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
+function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief, back } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, limits = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
@@ -130,7 +130,7 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
   // Named, so a call shows as what it does. Closing a chat is over at once, as it is without a slide.
   const deps = Object.fromEntries(['toast', 'openNew', 'openChat', 'openTerm', 'openBrowser', 'poll', 'endSearch', 'openRename', 'copy'].map(name => [name, (...args) => { calls.push([name, ...args]); }]));
   // `told` is when the bars of the chat and the Terminal are painted, `brief` which session has too few replies for Earlier, as its chat knows while it is open.
-  Object.assign(deps, { unsaved, over, stale, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name });
+  Object.assign(deps, { unsaved, over, stale, told: () => { told?.(); }, tooShort: name => name === brief && home.where().chat === name, back: back ?? (() => history.back()) });
   if (popstate) context.addEventListener('popstate', popstate);
   let slide = f => f();
   Object.assign(deps, {
@@ -347,6 +347,17 @@ test('a chat opened from a notification waits for the Terminal, browser, setting
     await p.back();
     assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${kind}: one Back closes it`);
   }
+});
+test('while a site shows, what opens waits for it to leave its own way', async () => {
+  let left = 0, p;
+  p = open({ back: () => { left++; p.history.go(-1); } });
+  p.history.back = () => assert.fail('one step back would only turn the site’s own page');
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.history.pushState({ ...p.history.state, site: 8888 }, '');
+  p.home.go({ chat: 'limits' });
+  await p.settled();
+  assert.deepEqual([left, p.where(), p.depth()], [1, at(null, 'limits'), 1]);
 });
 test('settings with unsaved edits stay, and the chat opens once they are closed', async () => {
   let edited = false;
