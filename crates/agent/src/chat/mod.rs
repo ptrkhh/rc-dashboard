@@ -18,6 +18,7 @@ pub mod push;
 pub mod queue;
 pub mod rewind;
 pub mod screen;
+pub mod sub;
 pub mod tap;
 pub mod tmux_io;
 pub mod turn;

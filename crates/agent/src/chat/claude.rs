@@ -7,6 +7,7 @@ use super::media;
 use super::picker;
 use super::rewind::{self, Tui};
 use super::screen;
+use super::sub;
 use super::tap::{is_cut, Listed, Tap};
 use super::tmux_io;
 use crate::collect::ctx::Ctx;
@@ -14,6 +15,7 @@ use crate::collect::lookup::{conversation_file, session_file_for};
 use crate::host::log::LogBuffer;
 use crate::parse::paths::project_dir_name;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -595,6 +597,10 @@ struct Conv {
     tail: Tail,
     tap: Tap,
     ready: bool,
+    /// The subagent each `Agent` call started, as far as the metadata was read.
+    linked: HashMap<String, String>,
+    /// The subagents it waits for, as last sent.
+    waits: Vec<Value>,
 }
 
 async fn run(
@@ -666,7 +672,7 @@ async fn run(
                     None => ctx.claude_dir.join("projects").join(project_dir_name(&cwd)).join(format!("{sid}.jsonl")),
                 };
                 *transcript.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
-                conv = Some(Conv { sid, tail: Tail::new(path), tap: Tap::default(), ready: false });
+                conv = Some(Conv { sid, tail: Tail::new(path), tap: Tap::default(), ready: false, linked: HashMap::new(), waits: Vec::new() });
                 last = None;
             } else if let Some(c) = conv.as_mut().filter(|c| c.tail.offset == 0) {
                 // It had no file yet; one that begins now need not be under the session's folder.
@@ -737,7 +743,7 @@ async fn run(
             }
             if idle_read && c.tail.at_end() && !c.ready {
                 c.ready = true;
-                if tx.send(EngineMsg::Ready).await.is_err() {
+                if tx.send(EngineMsg::Agents(true)).await.is_err() || tx.send(EngineMsg::Ready).await.is_err() {
                     return;
                 }
             }
@@ -799,6 +805,24 @@ async fn run(
                 if last_tasks.as_ref() != Some(&tasks) {
                     last_tasks = Some(tasks.clone());
                     if !first_empty && tx.send(EngineMsg::Tasks(tasks)).await.is_err() {
+                        return;
+                    }
+                }
+                // An idle session waits for nobody: a call left open is from a Claude that was killed.
+                let open = if idle_since.is_none() { c.tap.open_agents() } else { Vec::new() };
+                // The record names the subagent only with its result.
+                // shortcut: reads all metadata files each tick until the call has its own (a few ms for 136); remember the ones seen if sessions get thousands.
+                if open.iter().any(|(call, ..)| !c.linked.contains_key(call)) {
+                    let metas = sub::metas(&c.tail.path.with_extension("").join("subagents")).await;
+                    c.linked = metas.into_iter().filter_map(|m| Some((m.call?, m.id))).collect();
+                }
+                let waits: Vec<Value> = open
+                    .into_iter()
+                    .filter_map(|(call, title, started)| Some(json!({"id":c.linked.get(&call)?,"call":call,"title":title,"started":started})))
+                    .collect();
+                if c.waits != waits {
+                    c.waits.clone_from(&waits);
+                    if tx.send(EngineMsg::Waits(waits)).await.is_err() {
                         return;
                     }
                 }
@@ -1116,6 +1140,30 @@ pub(crate) mod tests {
         write_session(&dir, r#"{"sessionId":"sid-2","cwd":"/proj","status":"idle"}"#);
         assert!(matches!(next_of(&mut rx, |m| matches!(m, EngineMsg::Reset)).await, EngineMsg::Reset));
         assert!(matches!(next_of(&mut rx, |m| matches!(m, EngineMsg::Ev(_))).await, EngineMsg::Ev(_)));
+    }
+    #[tokio::test]
+    async fn an_agent_the_session_waits_for_is_linked_by_its_metadata() {
+        let (ctx, dir) = fixture_ctx("waits");
+        let transcript = dir.join("projects/-proj/sid-1.jsonl");
+        let call = |id: &str| format!("{}\n", json!({"type":"assistant","uuid":id,"timestamp":"2026-12-30T10:00:00.000Z","message":{"id":"m","content":[{"type":"tool_use","id":id,"name":"Agent","input":{"description":"Alpha loop"}}]}}));
+        append(&transcript, &call("toolu_a"));
+        let (_engine, mut rx) = start(ctx, "cdash-a".into(), 4242);
+        let got = collect_until_ready(&mut rx).await;
+        assert!(got.iter().any(|m| matches!(m, EngineMsg::Agents(true))), "known before a page is answered");
+        next_of(&mut rx, |m| matches!(m, EngineMsg::Usage(_))).await; // no metadata yet: Claude writes it after the call
+        let metas = dir.join("projects/-proj/sid-1/subagents");
+        std::fs::create_dir_all(&metas).unwrap();
+        std::fs::write(metas.join("agent-a0.meta.json"), r#"{"description":"Another","toolUseId":"toolu_0"}"#).unwrap();
+        std::fs::write(metas.join("agent-a1.meta.json"), r#"{"description":"Alpha loop","toolUseId":"toolu_a"}"#).unwrap();
+        let EngineMsg::Waits(waits) = next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(_))).await else { unreachable!() };
+        assert_eq!(waits, [json!({"id":"a1","call":"toolu_a","title":"Alpha loop","started":"2026-12-30T10:00:00.000Z"})]);
+        append(&transcript, &format!("{}\n", json!({"type":"user","uuid":"r","toolUseResult":{"status":"completed","agentId":"a1"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"ok"}]}})));
+        next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(w) if w.is_empty())).await;
+        std::fs::write(metas.join("agent-a2.meta.json"), r#"{"description":"Alpha loop","toolUseId":"toolu_b"}"#).unwrap();
+        append(&transcript, &call("toolu_b"));
+        next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(w) if w.len() == 1)).await;
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"idle"}"#);
+        next_of(&mut rx, |m| matches!(m, EngineMsg::Waits(w) if w.is_empty())).await; // its Claude was killed: nobody waits
     }
     #[tokio::test]
     async fn without_a_status_field_the_transcript_decides_and_a_dead_pane_ends_the_engine() {

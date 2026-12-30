@@ -8,7 +8,8 @@ use super::media::{self, MAX_FILES};
 use super::native::ACK_WAIT;
 use super::notify::{NoteKind, Sink};
 use super::queue::Queue;
-use super::tap::is_cut;
+use super::sub::passed_on;
+use super::tap::{is_agent, is_cut, MAX_AGENTS};
 use super::turn::{Blocked, Need, Turn, TurnReader};
 use super::wire::sanitize;
 use super::Frame;
@@ -56,6 +57,10 @@ pub enum EngineMsg {
     Usage(Value),
     /// The background shells and subagents running now, replacing the last list.
     Tasks(Vec<Value>),
+    /// The subagents the session waits for now, replacing the last list.
+    Waits(Vec<Value>),
+    /// Whether this session's subagents can be opened.
+    Agents(bool),
     /// History has been replayed; subscribers may be answered.
     Ready,
     /// The conversation in the pane changed; positions restart at 1.
@@ -197,10 +202,30 @@ pub struct Now {
     pub background: bool,
 }
 
+/// What a session's hub knows of its subagents, for their own chats.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Agents {
+    /// They can be opened.
+    pub can: bool,
+    /// The session has ended.
+    pub over: bool,
+    /// The session waits for its user.
+    pub asking: bool,
+    /// Those in the running list.
+    pub running: Vec<Value>,
+    /// Those the session waits for.
+    pub waits: Vec<Value>,
+    /// Id to the time of its last end.
+    pub ended: HashMap<String, String>,
+    /// Id to the messages the session was asked to pass on, oldest first.
+    pub passed: HashMap<String, Vec<String>>,
+}
+
 #[derive(Clone)]
 pub struct Hub {
     cmds: mpsc::Sender<Cmd>,
     now: watch::Receiver<Option<Now>>,
+    agents: watch::Receiver<Arc<Agents>>,
     /// A Claude session's hook cards and settings, for the hook listener.
     pub(crate) claude: Option<super::claude::LiveRef>,
 }
@@ -228,6 +253,7 @@ impl Hub {
         let hooks = engine.hooks();
         let (out, _) = broadcast::channel(1024);
         let (now_tx, now) = watch::channel(None);
+        let (agents_tx, agents) = watch::channel(Arc::default());
         let actor = Actor {
             tool,
             engine,
@@ -266,10 +292,12 @@ impl Hub {
             asked: false,
             failed: None,
             now: now_tx,
+            agents: agents_tx,
+            passed_to: VecDeque::new(),
             watchers: 0,
         };
         tokio::spawn(actor.run(events, rx));
-        Hub { cmds, now, claude: None }
+        Hub { cmds, now, agents, claude: None }
     }
 
     /// `None` once the hub has stopped.
@@ -315,6 +343,10 @@ impl Hub {
     /// `None` until the history was read (again after a `Reset`), and once the session ended.
     pub fn now(&self) -> Option<Now> {
         self.now.borrow().clone()
+    }
+
+    pub fn agents(&self) -> Arc<Agents> {
+        self.agents.borrow().clone()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -490,6 +522,9 @@ struct Actor<E> {
     /// When a turn failed that has no end yet: Claude mostly writes none, and sometimes goes on by itself.
     failed: Option<Instant>,
     now: watch::Sender<Option<Now>>,
+    agents: watch::Sender<Arc<Agents>>,
+    /// Whom each message in `Agents::passed` is for, oldest first.
+    passed_to: VecDeque<String>,
     /// Attached clients the engine was last told about.
     watchers: usize,
 }
@@ -566,7 +601,8 @@ impl<E: Engine> Actor<E> {
                 json!({"id":h.id,"cid":h.cid,"text":h.text,"files":files})
             })
             .collect();
-        json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
+        let agents = self.agents.borrow();
+        json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"agents":agents.can,"waits":agents.waits,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
     }
 
     fn publish_state(&mut self) {
@@ -599,6 +635,9 @@ impl<E: Engine> Actor<E> {
 
     /// Publishes what is going on, and tells the session list when that changed.
     fn publish_now(&self) {
+        if self.agents.borrow().asking != self.waits() {
+            self.know(|a| a.asking = self.waits());
+        }
         let now = (self.live && !self.ended).then(|| Now {
             // Claude says idle before the turn's end is in its transcript.
             busy: self.running() || (self.reader.open() && self.idle_since.is_some_and(|t| t.elapsed() < TURN_END_GRACE)),
@@ -718,7 +757,12 @@ impl<E: Engine> Actor<E> {
             }
             EngineMsg::Settings(v) => self.settings = v,
             EngineMsg::Usage(v) => self.usage = v,
-            EngineMsg::Tasks(t) => self.tasks = t,
+            EngineMsg::Tasks(t) => {
+                self.know(|a| a.running = t.iter().filter(|t| t["kind"] == "agent").cloned().collect());
+                self.tasks = t;
+            }
+            EngineMsg::Waits(w) => self.know(|a| a.waits = w),
+            EngineMsg::Agents(can) => self.know(|a| a.can = can),
             EngineMsg::Ready => {
                 if !std::mem::replace(&mut self.live, true) {
                     self.reload();
@@ -740,6 +784,8 @@ impl<E: Engine> Actor<E> {
                 self.base = 0;
                 self.extra.clear();
                 (self.usage, self.tasks, self.todo) = (Value::Null, Vec::new(), None);
+                self.passed_to.clear();
+                self.know(|a| *a = Agents { can: a.can, asking: a.asking, ..Agents::default() });
                 self.broadcast(json!({"t":"reset","epoch":self.epoch}));
                 // As CONFIRM_AFTER would have: what no event showed (and the tool never accepted).
                 for p in std::mem::take(&mut self.pending) {
@@ -760,7 +806,39 @@ impl<E: Engine> Actor<E> {
         }
     }
 
+    /// Changes what `Hub::agents` answers.
+    fn know(&self, change: impl FnOnce(&mut Agents)) {
+        self.agents.send_modify(|a| change(Arc::make_mut(a)));
+    }
+
+    /// The main session was asked to pass `text` on to the subagent `id`.
+    fn passed(&mut self, id: String, text: String) {
+        self.passed_to.push_back(id.clone());
+        let oldest = if self.passed_to.len() > MAX_AGENTS { self.passed_to.pop_front() } else { None };
+        self.know(|a| {
+            a.passed.entry(id).or_default().push(text);
+            if let Some(texts) = oldest.as_ref().and_then(|id| a.passed.get_mut(id)) {
+                texts.remove(0);
+            }
+            a.passed.retain(|_, texts| !texts.is_empty());
+        });
+    }
+
     fn event(&mut self, mut ev: Value) {
+        if is_agent(&ev) {
+            if let (Some(id), true) = (ev["agent"].as_str(), ev["state"] == "ended") {
+                let at = ev["ts"].as_str().unwrap_or_default().to_string();
+                self.know(|a| {
+                    a.ended.insert(id.to_string(), at);
+                    if a.ended.len() > MAX_AGENTS {
+                        let oldest = a.ended.iter().min_by_key(|(_, at)| *at).map(|(id, _)| id.clone());
+                        oldest.and_then(|id| a.ended.remove(&id));
+                    }
+                });
+            }
+            // The rest is about turns, and this is part of none.
+            return self.append(ev);
+        }
         self.reader.feed(&ev, self.live.then(now_ms));
         self.heard = self.live;
         if ["user", "assistant", "result"].iter().any(|t| ev["type"] == *t) {
@@ -781,6 +859,9 @@ impl<E: Engine> Actor<E> {
                 p.uuid = Some(ev["uuid"].as_str().unwrap_or_default().to_string());
             }
             self.turn_ok = false;
+            if let Some((id, text)) = passed_on(&text) {
+                self.passed(id, text);
+            }
         } else if ev["type"] == "assistant" || ev["type"] == "user" || ev["type"] == "result" {
             // A finished turn also settles what the tool itself confirmed.
             let done = ev["type"] == "result";
@@ -1174,6 +1255,11 @@ impl<E: Engine> Actor<E> {
         self.ended = true;
         self.asks.clear();
         self.tasks.clear();
+        self.know(|a| {
+            a.over = true;
+            a.running.clear();
+            a.waits.clear();
+        });
         let held: Vec<String> = self.queue.clear().into_iter().map(|h| h.cid).collect();
         let pending: Vec<String> = self.pending.drain(..).map(|p| p.cid).collect();
         for cid in held.iter().chain(&pending) {
@@ -2334,6 +2420,83 @@ mod tests {
         tx.send(EngineMsg::Ended).await.unwrap();
         settle(&hub, &tx).await;
         assert_eq!(last_state(&hub.subscribe(None, None).await.unwrap())["tasks"], json!([]), "an ended session runs nothing");
+    }
+    fn agent_ev(state: &str, id: &str, ts: &str) -> Value {
+        json!({"type":"cdash","subtype":"agent","state":state,"agent":id,"ts":ts})
+    }
+    /// The main session was asked to pass `text` on to the subagent `id`.
+    fn passes(uuid: &str, id: &str, text: &str) -> Value {
+        prompt(uuid, &crate::chat::sub::pass_on(id, None, text))
+    }
+    #[tokio::test]
+    async fn the_state_names_agents_and_waits() {
+        let (hub, tx, _) = rig();
+        let state = || async { last_state(&hub.subscribe(None, None).await.unwrap()) };
+        let st = state().await;
+        assert_eq!((&st["agents"], &st["waits"]), (&json!(false), &json!([])), "keys always present");
+        let wait = json!({"id":"a1","call":"toolu_a","title":"Alpha loop","started":"2026-12-30T10:00:00Z"});
+        let task = |id: &str, kind: &str| json!({"id":id,"kind":kind,"title":"x","started":null});
+        tx.send(EngineMsg::Agents(true)).await.unwrap();
+        tx.send(EngineMsg::Waits(vec![wait.clone()])).await.unwrap();
+        tx.send(EngineMsg::Tasks(vec![task("b1", "shell"), task("a2", "agent")])).await.unwrap();
+        settle(&hub, &tx).await;
+        let st = state().await;
+        assert_eq!((&st["agents"], &st["waits"], st["tasks"].as_array().unwrap().len()), (&json!(true), &json!([wait]), 2));
+        let a = hub.agents();
+        assert_eq!((a.can, a.over, a.asking, &a.running, &a.waits), (true, false, false, &vec![task("a2", "agent")], &vec![wait]));
+        tx.send(EngineMsg::Status { working: false, waiting: true, waiting_for: Some("dialog open".into()) }).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(!hub.agents().asking, "a menu the user opened asks nothing");
+        tx.send(EngineMsg::Status { working: false, waiting: true, waiting_for: Some("permission prompt".into()) }).await.unwrap();
+        settle(&hub, &tx).await;
+        assert!(hub.agents().asking);
+        tx.send(EngineMsg::Ended).await.unwrap();
+        settle(&hub, &tx).await;
+        let a = hub.agents();
+        assert_eq!((a.over, a.running.len(), a.waits.len(), &state().await["waits"]), (true, 0, 0, &json!([])), "an ended session runs nothing");
+    }
+    #[tokio::test]
+    async fn agents_collects_ends_and_passed_messages() {
+        let (hub, tx, _) = rig();
+        play(&hub, &tx, vec![
+            passes("u1", "a1", "one"), agent_ev("told", "a1", "T1"), agent_ev("started", "a1", "T1"), agent_ev("ended", "a1", "T2"),
+            passes("u2", "a1", "two\n\nlines"), prompt("u3", "The user has a message for you"), passes("u4", "a2", "three"), agent_ev("ended", "a1", "T3"),
+        ]).await;
+        let a = hub.agents();
+        assert_eq!(a.ended, HashMap::from([("a1".into(), "T3".into())]), "the last end counts");
+        assert_eq!(a.passed, HashMap::from([("a1".into(), vec!["one".into(), "two\n\nlines".into()]), ("a2".into(), vec!["three".into()])]));
+        let s = hub.subscribe(None, None).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&s.backlog[0]).unwrap()["head"], 8, "each is an event of the chat");
+        play(&hub, &tx, (0..MAX_AGENTS).map(|i| agent_ev("ended", &format!("b{i}"), &format!("U{i:03}"))).collect()).await;
+        play(&hub, &tx, (0..MAX_AGENTS - 1).map(|i| passes(&format!("v{i}"), "b1", "x")).collect()).await;
+        let a = hub.agents();
+        assert_eq!((a.ended.len(), a.ended.contains_key("a1")), (MAX_AGENTS, false), "the oldest end goes first");
+        assert_eq!((a.passed.get("a1"), a.passed["a2"].len(), a.passed["b1"].len()), (None, 1, MAX_AGENTS - 1), "and the oldest messages");
+    }
+    #[tokio::test]
+    async fn a_reset_forgets_them() {
+        let (hub, tx, _) = rig();
+        tx.send(EngineMsg::Agents(true)).await.unwrap();
+        tx.send(EngineMsg::Waits(vec![json!({"id":"a1"})])).await.unwrap();
+        tx.send(EngineMsg::Tasks(vec![json!({"id":"a2","kind":"agent"})])).await.unwrap();
+        play(&hub, &tx, vec![passes("u1", "a1", "one"), agent_ev("ended", "a1", "T1")]).await;
+        assert_ne!(*hub.agents(), Agents { can: true, ..Agents::default() });
+        tx.send(EngineMsg::Reset).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(*hub.agents(), Agents { can: true, ..Agents::default() }, "the new conversation's can be opened too");
+        assert_eq!(last_state(&hub.subscribe(None, None).await.unwrap())["waits"], json!([]));
+    }
+    #[tokio::test]
+    async fn an_agent_that_ends_does_not_move_the_time_since_when_the_user_is_needed() {
+        let (hub, tx, _ctx, _notes) = rig_noting(false);
+        let mut asked = says("k1", "Shall I?");
+        asked["ts"] = json!("2026-12-20T10:00:00Z");
+        for m in [EngineMsg::Ev(asked), EngineMsg::Ready, EngineMsg::Ev(agent_ev("ended", "a1", "2026-12-20T11:00:00Z")), EngineMsg::Asks(vec![plan_ask("p1")])] {
+            tx.send(m).await.unwrap();
+        }
+        settle(&hub, &tx).await;
+        assert_eq!(hub.now().unwrap().blocked.unwrap().since, 1_797_760_800_000.0, "the history's last event, not the subagent's end");
     }
     #[tokio::test]
     async fn a_root_cut_cuts_everything_in_memory_and_nothing_once_events_left_it() {
