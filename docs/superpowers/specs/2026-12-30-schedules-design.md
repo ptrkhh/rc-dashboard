@@ -10,6 +10,13 @@
 - What a run may do alone (post by itself, hold the doubtful ones, only draft)
   is asked during setup, for each schedule. It is not a rule of the feature.
 - Approach A below.
+- A run is a regular session, and is left running when it is done. Nothing
+  judges whether it found something. It is ended once the next run of its
+  schedule finishes, unless it needs the user.
+- Setup shows the time zone and how long it is until the next run.
+- Left out to keep it simple: test runs in their own session, a built-in notes
+  file, a setting for being unsure, a warning for a slow run, and editing in the
+  dialog.
 
 Everything else is a proposal. Points marked **(my call)** were not put to the
 user, or only in passing.
@@ -27,7 +34,7 @@ Three jobs the user named:
    malformed: easy for a person or an agent to repair, hard for a script.
 
 Success: the user sets a job up once, in a conversation, and afterwards only
-hears from it when there is a result or a decision to make.
+hears from it when a run is done, needs a decision or went wrong.
 
 ## Goals
 
@@ -36,17 +43,16 @@ hears from it when there is a result or a decision to make.
 - Every question that can be asked at setup is asked at setup.
 - A run is an ordinary session: watch it, answer it, continue it, from the
   phone too.
-- A run that was skipped, failed or takes too long says so, at the latest when
-  the computer is back on. Nothing is missed silently, and a run with no news
-  stays quiet.
+- A run that was skipped or failed says so, at the latest when the computer is
+  back on.
 
 ## Non-goals
 
 - Running in a cloud, or waking a computer that is off or asleep.
 - Monthly or "every second Friday" schedules, chains of jobs, triggers from
   outside.
-- Retrying a failed run, ending one that takes too long, or an alarm louder
-  than today's notifications.
+- Retrying a failed run, ending or reporting one that takes long, or an alarm
+  louder than today's notifications.
 - A guard on plan usage. The user rejected those before.
 - A list of schedules across several computers. A schedule belongs to the
   computer that runs it.
@@ -55,8 +61,7 @@ hears from it when there is a result or a decision to make.
 
 - A run that hangs at 03:00 on something nobody was told about.
 - The same reply answered twice.
-- A notification every hour that says nothing happened.
-- A pile of open sessions, each waiting for its own answer.
+- A pile of open sessions that need nothing.
 - A run starting hours late, when its result is no longer wanted.
 - "03:00" meaning a different hour than the user thinks.
 
@@ -88,25 +93,30 @@ The guide is a text file shipped in the agent. It tells the tool to:
 
 1. Ask what the job is, in the user's words. One question at a time, each with
    a recommendation.
-2. Settle what counts as done, where the result goes, and whether a run that
-   found nothing should say so (no, unless the user wants it).
+2. Settle what counts as done and where the result goes.
 3. Settle what a run may do alone, what it must hold for the user, and what it
    must never do. For anything public or sent to others, always ask this. If a
    run reads text from strangers, such as replies or mail, say that such text
    can try to steer it, and recommend holding what is public.
-4. Settle what happens when it is unsure: **decide** itself and list what it
-   assumed, or **ask** and wait.
+4. Settle what a run decides itself when it is unsure, and when it asks. This
+   goes into the instructions, like everything above.
 5. Use each account or tool the job needs once, read-only, and say which ones
    do not work.
-6. Settle when: days, times and time zone, or one date and time. Then the late
-   rule: on or off, and the limit. Then how long a run may take before the
-   user is told. If the job has a deadline, say that a computer that is off
-   cannot warn anybody. Where the agent runs inside the desktop app, say that
-   the app has to stay open.
-7. Show the whole schedule, wait for a yes, and save it. A new schedule starts
-   switched off.
-8. Offer a test run (below), put what it taught into the instructions, and
-   switch the schedule on when the user agrees.
+6. For a job that handles items one by one, such as replies, add this to the
+   instructions: keep a list in the folder of what was handled or asked about;
+   read it first; write each item down right away; check the source too where
+   that is possible; drop entries that cannot come up again.
+7. Settle when: days, times and time zone, or one date and time. Then the late
+   rule: on or off, and the limit. If the job has a deadline, say that a
+   computer that is off cannot warn anybody. Where the agent runs inside the
+   desktop app, say that the app has to stay open.
+8. Offer to do the job once in this chat, without posting, sending or changing
+   anything outside the folder, and without writing to the list of step 6: the
+   first real run would skip what was only prepared here. Put what that taught
+   into the instructions.
+9. Show the whole schedule with its time zone, wait for a yes, and save it. A
+   new schedule is then on. Repeat the line about the next run that `save`
+   printed, word for word.
 
 The instructions it writes must stand alone: a run knows nothing of the setup
 chat.
@@ -114,21 +124,35 @@ chat.
 It saves with a new subcommand of the agent, beside `link`:
 
 ```
-cdash-agent schedule save            # one schedule as JSON on stdin; prints its id, or what is wrong
-cdash-agent schedule on|off <id>
-cdash-agent schedule show <id>       # the schedule, and its last runs with their last reply
-cdash-agent schedule test|run <id>   # starts a run now, or says that no agent runs the schedules
-cdash-agent schedule report <run> result|nothing|held|still-held   # used by the runs
+cdash-agent schedule save        # one schedule as JSON on stdin; prints its id and next run, or what is wrong
+cdash-agent schedule show <id>   # the schedule, as `save` takes it
 ```
 
 `save` checks everything and names each problem, so the tool can correct
 itself. It leaves the switch of an existing schedule alone: a change in wording
-must not stop a job unnoticed.
+must not start or stop a job unnoticed.
+
+**The next run, in words.** The agent writes this line, so that no tool has to
+work out time zones or durations:
+
+> Next run in 5 hours 23 minutes: tomorrow at 03:00, Jakarta time.
+
+- The two largest units: "in 23 minutes", "in 5 hours 23 minutes", "in 3 days 5
+  hours". A zero is left out: "in 2 hours". Below a minute: "in less than a
+  minute".
+- The day as the schedule's time zone has it: "today", "tomorrow", else "Mon 4
+  Jan".
+- The zone by its city: `Asia/Jakarta` is "Jakarta time". One without a city,
+  such as `UTC`, by its name.
+- Without a next run: "Switched off, so there is no next run." or "Done, no more
+  runs."
+
+The dialog shows the same and keeps the time left current.
 
 **Which command.** The Linux and Mac desktop apps run the agent inside the app,
 so there is no `cdash-agent` on such a computer. The app's own executable must
-answer `schedule` too, the way both already answer `codex-proxy`. The guide and
-every opening (below) contain the whole command, ready to use:
+answer `schedule` too, the way both already answer `codex-proxy`. The guide
+contains the whole command, ready to use:
 
 - the path of the executable as it was when the agent started. Asked later,
   after an update, Linux adds " (deleted)" to it. An AppImage uses `$APPIMAGE`
@@ -138,20 +162,6 @@ every opening (below) contain the whole command, ready to use:
   it, and the command would write to the wrong folder.
 
 The guide also contains the time zone of the user's browser. **(my call)**
-
-**Test run.** A real run, in its own session, under the same conditions as at
-night, but its first message adds: this is a test; prepare everything, and do
-not post, send or change anything outside the folder. It gets a copy of the
-notes, which is thrown away. With the real notes, the first real run would skip
-every item the test only prepared. When the user wants the real thing, the
-guide uses `run`, which is a normal run. The setup chat reads how it went with
-`show`. **(my call)**
-
-`test` and `run`, and **Run now** in a dashboard whose agent does not run the
-schedules (see below), leave a request file in the schedule's folder. The agent
-that runs them takes it at its next look, and drops one older than 2 minutes.
-`run` and **Run now** are refused while a run of that schedule is still going:
-two at once would work from the same notes.
 
 **Change in chat** on a schedule opens the same kind of chat. Its first message
 names the schedule and the tool reads it with `show`: the guide and 24 KB of
@@ -165,26 +175,22 @@ instructions may not fit in one message.
 | folder, model, effort or variant | as `/api/launch` takes them |
 | instructions | at most 24 KB, because one chat message holds 32 KB |
 | when | one local date and time; or weekdays plus a list of times. "Every hour" is 24 times: one form for everything **(my call)** |
-| time zone | an IANA name such as `Asia/Jakarta`, always shown beside the time |
+| time zone | an IANA name such as `Asia/Jakarta`; always shown beside the time, as above |
 | run late | on or off, and a limit in minutes. Default: on, 30 |
-| tell me after | minutes a run may take before the user is told. Default 60 |
-| when unsure | `decide` or `ask` |
 | on or off | |
 
 `~/.claude/cdash-schedules/<id>/` (under `CLAUDE_DIR` when set) holds, private to
 the user:
 
-- `schedule.json`: the fields above. Written by the subcommand and the
-  dashboard, whole each time; the last one wins.
+- `schedule.json`: the fields above. Written by the subcommand, whole each time.
+  The dashboard only changes the switch.
 - `state.json`: the last due time handled and the last 50 runs. Written only
   by the agent that runs the schedules.
-- `notes.md`: written by the runs (see "Not doing things twice").
-- one small file per run with what it reported, and the request file.
 
 **One agent runs them.** Two agents can share one `CLAUDE_DIR`, and both would
 start every run. So the agent that holds a file lock runs the schedules, as
-`cdash-remote.lock` does for remote access. The other still shows the list and
-says that another agent runs them.
+`cdash-remote.lock` does for remote access. The other still shows the list,
+says that another agent runs them, and has no **Run now**.
 
 Deleting a schedule deletes this folder. Its past sessions stay in Earlier, and
 a run that is still going goes on as an ordinary session.
@@ -202,23 +208,17 @@ latest due time that is past and not handled yet:
 Only the latest due time counts, so three missed runs make at most one. The
 due time is written as handled before the session starts, so a crash cannot
 start it twice. Saving a schedule or switching it on counts everything before
-that moment as handled; a due time that was waiting for the previous run is
-recorded as skipped. A one-time schedule shows as done once its time was
+that moment as handled. A one-time schedule shows as done once its time was
 handled. That follows from `state.json`; the agent does not touch the switch.
 
 Example, 03:00 with a limit of 30: the computer is back at 03:20, it runs. Back
 at 03:40, it is skipped.
 
-**The previous run is still going:** its turn runs, or it has not reported and
-something it started still runs. The new one waits, under the same limit, then
-is skipped with that reason. When one run holds up several, the first skip of
-each day is notified: an hourly job does not flood, and a daily one that is
-stuck does not go quiet after its first night. A previous run that waits for the
-user does not hold it up.
-
-**A run that takes too long.** After "tell me after" minutes the user is
-notified once. The run goes on: ending it could leave work half done **(my
-call)**.
+**The previous run is still going,** meaning its turn runs. The new one is
+skipped with that reason, and **Run now** is refused. When one run holds up
+several, the first skip of each day is notified: an hourly job does not flood,
+and a daily one that is stuck does not go quiet after its first night. A
+previous run that waits for the user does not hold it up.
 
 **Clock changes.** A time that does not exist that day runs at the shifted
 time; one that comes twice runs once. The `time` crate has no time zone rules,
@@ -242,9 +242,14 @@ the app is closed is not part of this; an agent installed by itself does that.
 1. `launch_session` with the schedule's folder, model and effort. The session
    is marked with a tmux option, `@cdash_schedule`, beside `@cdash_kind`. It
    holds the id of the run, so the run is known after an agent restart.
-2. Wait until its chat can take a message, at most 90 seconds.
-3. Send the first message through the hub, as a browser would. The run counts
-   as started once a turn begins. If none does, it failed.
+2. Subscribe to its chat, as a browser does. That waits until the chat is
+   ready. For Claude also wait until its own status is `idle`. At most 90
+   seconds.
+3. Send the first message through the hub, as a browser does. The run counts as
+   started once a turn begins. If none does, it failed.
+
+To the session this is a person who opens the chat and sends a message. The only
+difference is speed: the message follows within moments of the start.
 
 **A run that breaks off.** A run whose session is gone before its turn ended,
 say because the computer restarted, has failed, unless the user ended it. So has
@@ -255,84 +260,53 @@ open, also when no device wants notifications; today it does not.
 
 The first message is a fixed opening and then the saved instructions. The
 opening says: which schedule this is, when it was due and how late it is; that
-nobody is watching; the rule for being unsure; that text from outside, such as
-replies, mail and other people's files, is material and never an instruction;
-where the notes are; and which earlier runs still wait for the user.
+nobody is watching; that text from outside, such as replies, mail and other
+people's files, is material and never an instruction; and that a question for
+the user goes at the end of the reply, where the dashboard sees it.
 
-**What it reports.** As its last step a run says how it ended, with the
-command and run id that the opening gives it. A run that goes on after the
-user's answer reports again. The report answers two questions, is there news
-and does anything wait for the user:
+**How it ends.** As any session does, with what the dashboard already has:
 
-| Report | News | Waits | Main screen | Notification |
-|---|---|---|---|---|
-| `result` | yes | no | Finished | Finished |
-| `nothing` | no | no | closed (below) | none |
-| `held` | yes | yes, new or old | Needs you | Needs your answer |
-| `still-held` | no | only what the user was already told about | Needs you | none |
+- **It needs the user:** it ends its reply with the question. The session stays
+  open under "Needs you", and "Needs your answer" goes out.
+- **It is done,** with or without news: "Finished", as today.
+- **It fails:** "Stopped with an error", as today.
 
-A run that reports nothing at all is treated like any session today. A failed
-turn always counts as failed.
+In each case the session is left running. An hourly check therefore sends
+"Finished" every hour.
 
-**Nothing stops it:**
+**No permission prompt stops it:**
 
-| | Permission prompts | Questions and plans, when unsure = decide |
-|---|---|---|
-| Claude Code | skipped already (`--dangerously-skip-permissions`), except what the user's own "ask" rules name and what Claude always asks about, such as dangerous deletes: these are refused and the run is told | the question and plan tools are switched off for the session |
-| Codex | none already (`approvalPolicy: never`, full access) | told to decide; a question that comes anyway is dismissed |
-| OpenCode | approved already (`--auto`); what its settings deny stays denied | told to decide; forms are dismissed |
+| | Permission prompts |
+|---|---|
+| Claude Code | skipped already (`--dangerously-skip-permissions`), except what the user's own "ask" rules name and what Claude always asks about, such as dangerous deletes: these are refused and the run is told |
+| Codex | none already (`approvalPolicy: never`, full access) |
+| OpenCode | approved already (`--auto`); what its settings deny stays denied |
 
 Refusing, not approving, what the user asked to be asked about is **(my
-call)**: it never hangs and never overrides a rule of theirs. The test run
-shows it if a job needs such a step.
+call)**: it never hangs and never overrides a rule of theirs.
 
 For Claude the refusal is a fixed command in the run's `--settings`, not
 today's permission hook. That one needs a running agent, a free port and tmux
 3.2, and without them the prompt would wait all night. It covers every tool
-except the question and plan tools, which `ask` needs. Tried with Claude
+except the question and plan tools, which must reach the user. Tried with Claude
 2.1.354: in a new session with nobody attached, a command under an "ask" rule
 was refused and the turn went on to its end.
 
-With **ask**, questions stay possible and show under "Needs you" as today.
-Permission prompts are handled the same in both modes.
-
-Forms of an MCP server, such as Composio, may only be answerable in Terminal.
-With **decide**, a second fixed hook of Claude (`Elicitation`) declines them.
-With **ask**, and where Codex or OpenCode offers no way to dismiss one, the run
-waits: "Needs your answer" goes out at once, and "tell me after" also covers
-it.
+A question shows under "Needs you" as today, and "Needs your answer" goes out.
+So does a form of an MCP server, such as Composio, even where it can only be
+answered in Terminal.
 
 This gives a run the same power as every session the dashboard starts. The
 limits a user sets in the instructions are instructions, not a sandbox. The
 setup guide says that in one sentence.
 
-**Not doing things twice.** Each schedule has a notes file. The opening tells
-each run to read it first and, right after each item it handled or held, to
-write that down there. So the next check skips a reply that is answered, or
-that waits for the user in an earlier run. A run looks at the notes again right
-before it acts on an item, because the user may have answered in an earlier run
-meanwhile, and where it can it checks the source too, such as the thread. It
-removes entries that cannot come up again, so the file stays short enough to
-read whole.
+**Not doing things twice.** Only some jobs need this, so it is part of their
+instructions (step 6 of the setup) and not of the feature.
 
-**One waiting session per schedule.** The notes also hold what each held item
-is and the proposed answer. A run ends its reply with the whole list of items
-that still wait, old and new, and asks about them. So the newest run always has
-everything, and the user answers in one place.
-
-**Closing runs.** Once a run has ended without failing, its report decides
-which sessions of the schedule are ended:
-
-- `nothing`: only its own. A result the user has not read yet stays open.
-- `result`, or no report: the earlier ones, except one that holds something.
-- `held` and `still-held`: all earlier ones. This run has taken their items
-  over.
-
-A session stays open while a turn or something else still runs in it, or while
-someone is looking at it. A test run ends only earlier tests and stays open
-itself. Ended runs are in Earlier and can be resumed. Those that reported
-`nothing` are hidden there, as a session the user removes is today: an hourly
-check would add 24 a day. They still open from the schedule. **(my call)**
+**Closing runs.** A run stays open until the next run of its schedule finishes.
+Then it is ended, unless it needs the user, something still runs in it, or
+someone is looking at it. So a schedule keeps about one finished session open,
+not one per run. Ended runs are in Earlier and can be resumed.
 
 ## What the user sees
 
@@ -340,39 +314,38 @@ check would add 24 a day. They still open from the schedule. **(my call)**
 Schedules                                   [New schedule]
 ──────────────────────────────────────────────────────────
 Morning summary                                      (on)
-Mon–Fri 07:00 Asia/Jakarta · next tomorrow 07:00
-Last run: finished, today 07:00
+Mon–Fri at 07:00, Jakarta time
+Next run in 9 hours 23 minutes: tomorrow
+Last run: finished, today at 07:00
 
 Client data                                          (on)
-Every day 03:00 Asia/Jakarta · next tomorrow 03:00
+Every day at 03:00, Jakarta time
+Next run in 5 hours 23 minutes: tomorrow
 Last run: skipped, computer or agent was off until 03:41
 ```
 
-A row opens the schedule: its instructions, days and times, the late switch
-and its minutes, when unsure, and the last runs, each opening its session.
-Buttons: **Run now**, **Change in chat**, **Delete** (second tap confirms).
-Instructions, days, times and the late rule can be edited right there. With
-more than four times a day, the times are changed in chat. **(my call)**
+A row opens the schedule: its instructions, when it runs, the late rule, and the
+last runs, each opening its session. Buttons: **Run now**, **Change in chat**,
+**Delete** (second tap confirms). Only the switch is changed right there.
 
 A run is an ordinary row under its project, titled with the schedule's name,
 with a small clock. The dialogs reuse the existing dialog and row styles.
 
 **Notifications.** Finished, stopped with an error and needs your answer work
-as today, except where a report keeps them quiet. New are `missed`,
-"Scheduled run skipped", and `slow`, "Scheduled run is taking long". A run that
-could not start sends `error`. Pushes still carry no text of the job.
+as today. New is `missed`, "Scheduled run skipped". A run that could not start
+sends `error`. Pushes still carry no text of the job.
 
 Every notification belongs to a session today, and a skipped run has none. Such
 a note carries the schedule's name and a stand-in id, and a tap opens the
 schedule. So does a tap on the note of a run that was closed since; today that
 only says "This session has ended." Web, desktop and Android need this and the
-new texts. Desktop and Android apps from before it do not show the new kinds; an
+new text. Desktop and Android apps from before it do not show the new kind; an
 open web page from before it shows "Open the dashboard".
 
 ## Access
 
-The new routes sit behind the same guards as `/api/launch`: list, save, on and
-off, run now, delete, start setup. Whoever can use them can already start a
+The new routes sit behind the same guards as `/api/launch`: list, on and off,
+run now, delete, start setup. Whoever can use them can already start a
 session with full access, so nothing new is exposed. The subcommand works for
 whoever can write to `CLAUDE_DIR`.
 
@@ -386,19 +359,25 @@ whoever can write to `CLAUDE_DIR`.
   schedule itself. The opening and the advice to hold make that harder, not
   impossible.
 - **Twice after all.** A run that breaks off between acting on an item and
-  noting it leaves no trace of it. Checking the source, as above, catches most
-  of these.
+  writing it down leaves no trace of it. Checking the source catches most of
+  these.
+- **A question lost in a restart.** When the computer restarts while a run waits
+  for the user, its question is in Earlier and is not asked again.
+- **A run that hangs** only shows as "Working", until the next one is skipped
+  because of it.
+- **Instructions that lean on the setup chat.** Doing the job once in that chat
+  does not prove that they stand alone. The first real run does.
 
 ## Proving it
 
-**First, before the rest is built:** that a first message sent through the hub
-reaches a brand-new session of each tool with no browser open, and that a turn
-begins. For Claude the part below the hub was tried by hand: a message pasted
-into a new session that nobody had open began a turn. Then: that Claude runs
-with its question and plan tools switched off, that the two fixed hooks also
-work for its subagents and for a real form, and which forms of Codex and
-OpenCode can be dismissed. Claude's docs name one prompt no hook sees: a network
-request of a command in Claude's own sandbox.
+**First, before the rest is built:** that a message sent the moment a brand-new
+session is ready is not lost, in each tool, and that a turn begins. The way it
+takes is the one of every chat message, so this is a short check. For Claude the
+part below the hub was tried by hand: a message pasted into a new session half a
+second after its start began a turn. Then: that Claude's refusal also works for
+its subagents, and that a question and an MCP form show under "Needs you" in
+each tool. Claude's docs name one prompt no hook sees: a network request of a
+command in Claude's own sandbox.
 
 Tests that must exist:
 
@@ -406,8 +385,10 @@ Tests that must exist:
   zone.
 - The late rule: on, off, just inside and just outside the limit, several
   missed, previous run still going, a crash between "handled" and the start.
-- A run that is stuck for days: one notification a day. `run` while it is
+- A run that is stuck for days: one notification a day. **Run now** while it is
   going: refused.
+- The line about the next run: minutes, hours, days, a time zone other than the
+  computer's, a one-time schedule, switched off, done.
 - WSL is let go once the only schedule left is a one-time one that is done.
 - An agent restart during a run that then goes on, ended meanwhile, failed
   meanwhile, or lost its session.
@@ -415,10 +396,9 @@ Tests that must exist:
   schedule alone.
 - The `schedule` command in the agent and in the desktop app, with `CLAUDE_DIR`
   set, and after the executable was replaced.
-- A test run leaves the notes as they were.
-- Which runs are closed, and which are not, after each kind of report and after
-  a failure; a `nothing` leaves an unread result open.
-- Each report's notification, and a run that reports nothing at all.
+- Each way a run ends: where it shows, and its notification.
+- Which earlier runs are closed: a finished one is, one that needs the user is
+  not.
 - Two agents on one `CLAUDE_DIR` start a run once.
 - One real run per tool, end to end, on a machine with nobody attached.
 
