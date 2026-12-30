@@ -1454,6 +1454,22 @@ pub(crate) mod tests {
         }
     }
     #[tokio::test]
+    async fn a_claude_without_a_status_is_not_blocked_by_a_leftover_that_is_gone() {
+        let (e, dir) = on_a_subagent("old-leftover", "idle", false);
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj"}"#);
+        std::fs::write(dir.join("at"), "3").unwrap();
+        let empty = std::fs::read_to_string(dir.join("screen-3")).unwrap();
+        std::fs::write(dir.join("screen-3"), empty.replace("❯\u{a0}", "❯\u{a0}/u/a.png")).unwrap();
+        *e.shared.leftover.lock().unwrap() = Some("/u/a.png".into());
+        assert_eq!(act(&e, "send").await, Err(rewind::DRAFT.into()));
+        assert_eq!(typed(&dir), [""; 0], "nobody knows whether the box takes keys");
+        // Cleared by hand.
+        std::fs::write(dir.join("screen-3"), empty).unwrap();
+        act(&e, "send").await.unwrap();
+        assert_eq!(typed(&dir), ["paste", "Enter"]);
+        assert_eq!(*e.shared.leftover.lock().unwrap(), None);
+    }
+    #[tokio::test]
     async fn a_refused_value_leaves_the_terminal_as_it_is() {
         for (what, value) in [("model", "gpt-9"), ("effort", "ultracode"), ("plan", "yes"), ("agent", "build")] {
             let (e, dir) = on_a_subagent(&format!("{what}-refused"), "idle", false);

@@ -12,7 +12,7 @@ pub const NOT_HOME: &str = "Claude's screen shows a subagent. Go back to the mai
 pub const UNREADABLE: &str = "Claude's screen could not be read. Try again or use Terminal";
 /// How long the list must stay as it is once it changed in another way than the
 /// key does. Longer than Claude takes to draw, so the key's own effect is in it.
-const SETTLE: Duration = Duration::from_millis(500);
+const SETTLE: Duration = Duration::from_secs(1);
 /// How long the screen may go on changing after one key.
 const RESTLESS: Duration = Duration::from_secs(3);
 /// shortcut: a row further down than this is not reached, raise it when somebody runs that many subagents.
@@ -139,13 +139,15 @@ fn empty_for_subagent(screen: &str) -> bool {
 /// The main session is on screen and takes keys. A dialog that is already open
 /// counts as home, as without subagents: Esc then closes what the user sees, also
 /// with a subagent behind it. The end of a list without its box is not home: the
-/// pane is too short to say who is on screen.
+/// pane is too short to say who is on screen. Below the box's lower border such a
+/// line is the user's own status line.
 pub fn at_home(screen: &str) -> bool {
     match list(screen) {
         Some(l) => l.cursor.is_none() && l.shown == Some(0),
         None => {
             let last = screen.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
-            !empty_for_subagent(screen) && row(last).is_none() && more(last, "↓").is_none()
+            let boxed = lower_border(&screen.lines().collect::<Vec<_>>()).is_some();
+            !empty_for_subagent(screen) && (boxed || row(last).is_none() && more(last, "↓").is_none())
         }
     }
 }
@@ -163,16 +165,19 @@ async fn step(tui: &impl Tui, was: List, key: &str) -> Option<()> {
         ("Up", c) => (c.and_then(|c| c.checked_sub(1)), was.shown),
         (_, c) => (Some(c.map_or(0, |c| c + 1)), was.shown),
     };
-    let effect = Some((cursor, shown, was.total()));
+    // `●` can scroll out of view or into it on the way. Enter's is on the cursor's row, always in view.
+    let on_way = |now: Option<usize>| key != "Enter" && (now.is_none() || shown.is_none());
+    let done = |l: List| (l.cursor, l.total()) == (cursor, was.total()) && (l.shown == shown || on_way(l.shown));
     tui.press(key).await.ok()?;
     let start = Instant::now();
     let (mut last, mut since) = (Some(state(was)), None);
     loop {
         if let Ok(s) = tui.screen().await {
-            let now = list(&s).map(state);
-            if since.is_none() && now == effect {
+            let now = list(&s);
+            if since.is_none() && now.is_some_and(done) {
                 return Some(());
             }
+            let now = now.map(state);
             if now != last {
                 (last, since) = (now, Some(Instant::now()));
             }
@@ -196,12 +201,13 @@ pub async fn home(tui: &impl Tui) -> Result<(), String> {
 
 /// `home`; `seen` when the list was on screen before.
 async fn back(tui: &impl Tui, mut seen: bool) -> Result<(), String> {
+    // The name on the border while a subagent was on screen; empty when the pane was too short to show it.
     let mut subagent = None;
     for _ in 0..KEYS_MAX {
         let screen = tui.screen().await.map_err(|_| UNREADABLE)?;
         let Some(l) = list(&screen) else {
             // A dialog that opened meanwhile hides the list, and maybe a subagent behind it. Only a box that is not a subagent's is home.
-            let mains = in_box(&screen).is_some() && (subagent.is_none() || border(&screen) != subagent);
+            let mains = in_box(&screen).is_some() && subagent.is_none_or(|name: Option<String>| name.is_some() && border(&screen) != name);
             return if at_home(&screen) && (!seen || mains) { Ok(()) } else { Err(NOT_HOME.into()) };
         };
         if at_home(&screen) {
@@ -209,7 +215,7 @@ async fn back(tui: &impl Tui, mut seen: bool) -> Result<(), String> {
         }
         seen = true;
         if l.shown != Some(0) {
-            subagent = border(&screen);
+            subagent = Some(border(&screen));
         }
         let key = match l.cursor {
             None => "Down",
@@ -351,6 +357,10 @@ mod tests {
         for s in ["", " Switch model?\n ❯ 1. Yes\n   2. No\n", "❯ Message @bob\n\n● Done.\n─────\n❯ \n─────\n  ⏵⏵ auto mode on"] {
             assert!(at_home(s), "no list and no box that writes to a subagent: {s}");
         }
+        for status in ["  ● my-project", "  ◯ my-project", "  ● my-project  ↓ 2 more"] {
+            let s = format!("─────\n❯ \n─────\n  ⏵⏵ auto mode on\n{status}\n");
+            assert!(at_home(&s), "a status line of the user's own: {s}");
+        }
     }
 
     #[test]
@@ -434,6 +444,8 @@ mod tests {
         types: Option<&'static str>,
         /// The screen shows everything this much later.
         delay: Duration,
+        /// The pane shows no more than its last lines, so many.
+        height: Option<usize>,
         /// So long after so many keys, this row leaves the list; one on screen stays until it is not.
         leaves: Option<(usize, Duration, usize)>,
         /// After so many keys this covers the list.
@@ -514,7 +526,9 @@ mod tests {
         fn drawn(&self, styled: bool) -> String {
             let m = self.model();
             let v = m.past.iter().find(|(end, _)| *end + self.delay > Instant::now()).map_or(&m.now, |(_, v)| v);
-            self.draw(v, styled)
+            let all = self.draw(v, styled);
+            let lines: Vec<&str> = all.lines().collect();
+            lines[lines.len() - self.height.unwrap_or(usize::MAX).min(lines.len())..].join("\n")
         }
         /// The main session is on screen with the cursor in the box, whatever is drawn yet.
         fn is_home(&self) -> bool {
@@ -654,6 +668,17 @@ mod tests {
             assert!(started.elapsed() <= Duration::from_secs(3) && c.keys().len() <= 30, "{:?}", c.keys());
         }
     }
+    #[tokio::test(start_paused = true)]
+    async fn a_shown_row_that_scrolls_out_of_view_costs_no_time() {
+        // The way home from the seventh leads past the top, and `●` with it out of view; from the first back into it.
+        for (shown, cursor) in [(7, Some(7)), (1, Some(7)), (4, Some(4))] {
+            let c = FakeClaude::new(&SEVEN).at(shown, cursor, "");
+            let started = Instant::now();
+            assert_eq!(home(&c).await, Ok(()));
+            let keys = c.keys().len() as u32;
+            assert!(started.elapsed() <= Duration::from_millis(60) * keys, "{shown}: {:?} for {keys} keys", started.elapsed());
+        }
+    }
     /// Every moment at which a row can leave: after so many keys, so much later, seen with this delay.
     fn timings(keys: usize) -> impl Iterator<Item = (usize, Duration, Duration)> {
         let ms = Duration::from_millis;
@@ -672,6 +697,17 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} timings, first {:?}", wrong.len(), wrong[0]);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_claude_that_takes_most_of_a_second_to_draw_gets_no_enter_into_a_subagents_box_either() {
+        let ms = Duration::from_millis;
+        for (titles, shown) in [(&FOUR[..], 4), (&SEVEN, 7)] {
+            for (delay, keys, after) in [600, 900].into_iter().flat_map(|d| (0..=6).flat_map(move |k| (0..=900).step_by(150).map(move |a| (ms(d), k, ms(a))))) {
+                let c = FakeClaude { leaves: Some((keys, after, 1)), delay, ..FakeClaude::new(titles) }.at(shown, Some(shown), "half a thought");
+                let r = home(&c).await;
+                assert!(r == Ok(()) && c.is_home() && c.got().is_empty() && c.text() == "half a thought", "{shown} {keys} {after:?} {delay:?} {r:?} {:?}", c.keys());
+            }
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn a_row_that_leaves_while_type_to_looks_brings_the_text_to_nobody_else() {
@@ -723,6 +759,11 @@ mod tests {
             assert_eq!(home(&c).await, r, "{shown} {text}");
             assert_eq!(c.keys(), ["Up 3"]);
         }
+        // Nine lines show the list, but not whose box it is; once the list has gone there is room for that.
+        let c = FakeClaude { covers: Some((1, Over::NoList)), height: Some(9), ..FakeClaude::new(&SEVEN) }.at(7, Some(7), "half a thought");
+        assert_eq!((list(&c.drawn(false)).map(|l| l.shown), border(&c.drawn(false))), (Some(Some(7)), None));
+        assert_eq!(home(&c).await, Err(NOT_HOME.into()));
+        assert_eq!(border(&c.drawn(false)).as_deref(), Some("Golf"));
     }
     #[tokio::test(start_paused = true)]
     async fn home_presses_nothing_on_a_screen_it_cannot_read() {

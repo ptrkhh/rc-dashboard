@@ -3,7 +3,7 @@
 //! to the pickers, pasted, or refused with a pointer.
 
 use super::claude::TmuxTui;
-use super::rewind::DRAFT;
+use super::rewind::{Tui, DRAFT};
 use super::{screen, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::lookup::session_file_for;
@@ -261,10 +261,16 @@ pub async fn input_open(ctx: &Ctx, pid: i32) -> bool {
 /// and that nothing may be typed onto it.
 pub async fn clear_leftover(ctx: &Ctx, name: &str, pid: i32, leftover: &Leftover) -> Result<(), String> {
     let Some(text) = leftover.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return Ok(()) };
+    let tui = TmuxTui { ctx, name, pid, leftover };
     if !input_open(ctx, pid).await {
-        return Err(DRAFT.into());
+        // An old Claude writes no `status`, so its box is never known to take keys: once empty, the text is gone.
+        if tui.input().await.as_deref() != Some("") {
+            return Err(DRAFT.into());
+        }
+        *leftover.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(());
     }
-    let cleared = match screen::home(&TmuxTui { ctx, name, pid, leftover }).await {
+    let cleared = match screen::home(&tui).await {
         Ok(()) => tmux_io::clear_input(&ctx.runner, name, &text).await,
         e => e,
     };
