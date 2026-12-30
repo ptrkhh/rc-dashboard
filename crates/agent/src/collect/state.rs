@@ -87,9 +87,9 @@ pub fn judge_claude(mut f: Facts, file: Option<&SessionFile>, ask: Option<&str>,
 /// Codex or OpenCode: its hub's word, else what its bridge saved last. While a turn runs, `ts` is
 /// that turn's prompt (Codex) or the end of the one before it (OpenCode).
 pub fn judge_bridge(hub: Option<Now>, working: bool, tasks: usize, ts: f64, last_message: Option<&str>, opened: f64, start: f64) -> Status {
-    let Now { busy, blocked, turn, background } = hub.unwrap_or_else(|| {
+    let Now { busy, blocked, turn, background, .. } = hub.unwrap_or_else(|| {
         let turn = Turn { ended: Some(ts).filter(|t| *t > 0.0), question: last_message.and_then(question), ..Default::default() };
-        Now { busy: working, blocked: None, turn, background: tasks > 0 }
+        Now { busy: working, blocked: None, turn, background: tasks > 0, subagent: false }
     });
     judge(Facts { busy, working: working || background, blocked, turn, opened, start })
 }
@@ -100,9 +100,9 @@ mod tests {
 
     fn facts() -> Facts {
         Facts { busy: false, working: false, blocked: None, opened: 500.0, start: 100.0,
-                turn: Turn { started: Some(300.0), ended: Some(400.0), error: None, question: None } }
+                turn: turn(300.0, 400.0) }
     }
-    fn turn(started: f64, ended: f64) -> Turn { Turn { started: Some(started), ended: Some(ended), error: None, question: None } }
+    fn turn(started: f64, ended: f64) -> Turn { Turn { started: Some(started), ended: Some(ended), ..Default::default() } }
 
     #[test]
     fn each_state_and_the_time_it_counts_from() {

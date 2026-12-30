@@ -8,7 +8,7 @@ use jiff::{Timestamp, ToSpan};
 const WEEK: [Day; 7] = [Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri, Day::Sat, Day::Sun];
 
 /// The date and time of `t` in the schedule's zone.
-fn local(s: &Schedule, t: i64) -> Option<DateTime> {
+pub(super) fn local(s: &Schedule, t: i64) -> Option<DateTime> {
     Some(zone(&s.time_zone)?.to_datetime(Timestamp::from_millisecond(t).ok()?))
 }
 
@@ -57,7 +57,7 @@ fn day_word(date: Date, today: Date) -> String {
     }
 }
 
-fn clock(at: DateTime) -> String {
+pub(super) fn clock(at: DateTime) -> String {
     at.strftime("%H:%M").to_string()
 }
 
@@ -172,7 +172,7 @@ pub fn last_text(s: &Schedule, last: Option<&Run>, now: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::schedule::Late;
 
@@ -180,7 +180,7 @@ mod tests {
     /// Wednesday, 21:37 in Jakarta.
     const NOW: &str = "2026-12-30T14:37Z";
 
-    fn ms(utc: &str) -> i64 {
+    pub fn ms(utc: &str) -> i64 {
         utc.parse::<Timestamp>().unwrap().as_millisecond()
     }
 
@@ -210,7 +210,7 @@ mod tests {
         schedule(time_zone, When::Once { once: at.into() })
     }
 
-    fn jakarta() -> Schedule {
+    pub fn jakarta() -> Schedule {
         weekly("Asia/Jakarta", &WEEK, &["03:00"])
     }
 

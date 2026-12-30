@@ -2,6 +2,7 @@
 //! `docs/superpowers/specs/2026-12-30-schedules-design.md`.
 
 pub mod clock;
+pub mod rules;
 pub mod start;
 
 use crate::collect::codex::assert_default_effort;
@@ -98,8 +99,12 @@ pub struct Run {
     pub outcome: Option<Outcome>,
     pub reason: Option<String>,
     pub ended: Option<i64>,
+    /// It waits for the user now.
     #[serde(default)]
     pub blocked: bool,
+    /// It waited for the user once, and went on.
+    #[serde(default)]
+    pub answered: bool,
     #[serde(default)]
     pub open: bool,
 }

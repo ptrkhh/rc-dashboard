@@ -466,7 +466,8 @@ impl Tap {
         out
     }
 
-    /// Rule 3: a message Claude absorbed mid-turn has no `user` record, only this.
+    /// Rule 3: a message Claude absorbed mid-turn has no `user` record, only this. One from a subagent or
+    /// another session is marked `peer`, for `TurnReader`; chat pages do not read it.
     fn steer(&mut self, r: &Rec) -> Option<Value> {
         let a = r.attachment.as_ref()?;
         if a["type"] != "queued_command" || a["commandMode"] != "prompt" {
@@ -480,7 +481,11 @@ impl Tap {
             return None;
         }
         self.list(r, text.clone(), &raw, images);
-        Some(prompt_event(r.uuid.as_deref(), &text, "steer", files))
+        let mut ev = prompt_event(r.uuid.as_deref(), &text, "steer", files);
+        if a["origin"]["kind"] == "peer" {
+            ev["peer"] = json!(true);
+        }
+        Some(ev)
     }
 }
 

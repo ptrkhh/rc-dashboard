@@ -182,6 +182,8 @@ pub struct Now {
     pub turn: Turn,
     /// A shell or subagent runs that may outlive the turn.
     pub background: bool,
+    /// One of those is a subagent. The tool goes on by itself when it is done.
+    pub subagent: bool,
 }
 
 #[derive(Clone)]
@@ -563,6 +565,7 @@ impl<E: Engine> Actor<E> {
             blocked: self.blocked(),
             turn: self.reader.turn.clone(),
             background: !self.tasks.is_empty(),
+            subagent: self.tasks.iter().any(|t| t["kind"] == "agent"),
         });
         let changed = self.now.send_if_modified(|old| {
             let changed = *old != now;
@@ -1976,6 +1979,16 @@ mod tests {
         let now = hub.now().unwrap();
         assert_eq!((now.busy, now.turn.error.as_deref()), (false, Some("API Error: overloaded")));
         assert!(note_kinds(&mut notes).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_subagent_is_told_apart_from_a_shell() {
+        let (hub, tx, _) = rig_with(None);
+        for (kinds, now) in [(&["shell"][..], (true, false)), (&["shell", "agent"], (true, true)), (&[], (false, false))] {
+            tx.send(EngineMsg::Tasks(kinds.iter().map(|k| json!({"id":k,"kind":k})).collect())).await.unwrap();
+            settle(&hub, &tx).await;
+            assert_eq!(hub.now().map(|n| (n.background, n.subagent)), Some(now), "{kinds:?}");
+        }
     }
 
     #[tokio::test]
