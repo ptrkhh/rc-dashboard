@@ -14,6 +14,8 @@ pub enum ClientFrame {
     Stop,
     Held { op: HeldOp, id: String },
     Page { before: u64, limit: Option<usize> },
+    /// Which events before `before` say `text`.
+    Find { id: String, text: String, before: u64 },
     /// This socket's device is (or is no longer) looking at the session.
     Focus { on: bool },
     Answer { id: String, choice: Option<String>, text: Option<String>, answers: Option<Value> },
@@ -84,6 +86,7 @@ mod tests {
         assert!(matches!(f(r#"{"t":"stop"}"#), Ok(ClientFrame::Stop)));
         assert!(matches!(f(r#"{"t":"held","op":"now","id":"h1"}"#), Ok(ClientFrame::Held { op: HeldOp::Now, .. })));
         assert!(matches!(f(r#"{"t":"page","before":40}"#), Ok(ClientFrame::Page { before: 40, limit: None })));
+        assert!(matches!(f(r#"{"t":"find","id":"7","text":"relay timeout","before":71}"#), Ok(ClientFrame::Find { before: 71, .. })));
         assert!(matches!(f(r#"{"t":"focus","on":true}"#), Ok(ClientFrame::Focus { on: true })));
         assert!(matches!(f(r#"{"t":"answer","id":"a1","choice":"yes"}"#), Ok(ClientFrame::Answer { answers: None, .. })));
         assert!(matches!(f(r#"{"t":"answer","id":"a1","answers":{"q0":{"choices":["Red"]}}}"#), Ok(ClientFrame::Answer { answers: Some(_), .. })));

@@ -125,6 +125,18 @@ pub trait Engine: Send + Sync + 'static {
     fn history(&self, _from: u64, _to: u64) -> impl Future<Output = Result<Vec<Value>, String>> + Send {
         async { Err("not supported".to_string()) }
     }
+    /// The numbers in `1..=to` of the engine's events that say `text`, folded.
+    /// Fails when the source holds fewer events than that: its numbers no
+    /// longer line up.
+    fn find(&self, to: u64, text: &str) -> impl Future<Output = Result<Vec<u64>, String>> + Send {
+        async move {
+            let all = self.history(1, to).await?;
+            if (all.len() as u64) < to {
+                return Err(SHORT.to_string());
+            }
+            Ok((1..).zip(&all).filter(|(_, ev)| says(ev, text)).map(|(n, _)| n).collect())
+        }
+    }
     fn answer(&self, _id: &str, _a: &Answer) -> impl Future<Output = Result<(), String>> + Send {
         async { Err("not supported".to_string()) }
     }
@@ -267,7 +279,7 @@ impl Hub {
         rx.await.ok()
     }
 
-    /// The reply for `send`, `page`, `answer`, `set`, `menu`, `rewind` and
+    /// The reply for `send`, `page`, `find`, `answer`, `set`, `menu`, `rewind` and
     /// `rewind_undo`; `None` for the rest (`ws.rs` routes `aside` through
     /// [`Hub::aside`]).
     pub async fn command(&self, frame: ClientFrame) -> Option<Frame> {
@@ -352,6 +364,37 @@ pub(super) fn prompt_text(ev: &Value) -> Option<String> {
         _ => None,
     }
 }
+
+/// What a search looks in: a prompt, or the text of a reply.
+pub(super) fn said(ev: &Value) -> Option<String> {
+    if ev["type"] != "assistant" {
+        return prompt_text(ev);
+    }
+    let texts: Vec<&str> = ev["message"]["content"].as_array()?.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+/// Text as a search compares it, so that what reads the same matches: no bold
+/// or code marks, one space for any white space, lower case. `fold` in
+/// public/chat/find.js is its twin.
+pub(super) fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().filter(|c| !matches!(c, '*' | '`')) {
+        if !c.is_whitespace() {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+pub(super) fn says(ev: &Value, folded: &str) -> bool {
+    said(ev).is_some_and(|t| fold(&t).contains(folded))
+}
+
+/// Why a source's numbers cannot be used: a transcript cut or replaced since.
+pub(super) const SHORT: &str = "the source came up short";
 
 fn is_todo(ev: &Value) -> bool {
     ev["type"] == "cdash" && ev["subtype"] == "todo"
@@ -597,7 +640,7 @@ impl<E: Engine> Actor<E> {
             _ => head.saturating_sub(BACKLOG) + 1,
         };
         let mut backlog = vec![frame(json!({
-            "t":"hello","epoch":self.epoch,"tool":self.tool,"first":first,"head":head,"reset":reset
+            "t":"hello","epoch":self.epoch,"tool":self.tool,"first":first,"head":head,"reset":reset,"find":true
         }))];
         backlog.extend((first..=head).map(|seq| frame(self.ev_frame(seq))));
         backlog.push(frame(self.state()));
@@ -801,6 +844,7 @@ impl<E: Engine> Actor<E> {
                 None
             }
             ClientFrame::Page { before, limit } => Some(frame(self.page(before, limit).await)),
+            ClientFrame::Find { id, text, before } => Some(frame(self.find(&id, &text, before).await)),
             // The socket pump consumes focus frames itself.
             ClientFrame::Focus { .. } => None,
             ClientFrame::Answer { id, choice, text, answers } => {
@@ -1000,6 +1044,42 @@ impl<E: Engine> Actor<E> {
         }
     }
 
+    /// The engine's number for the position `p`, or for the next one of its own.
+    fn number(&self, p: usize) -> u64 {
+        (p - self.extra.iter().filter(|(q, _)| *q < p).count()) as u64
+    }
+
+    /// The position of the engine's event `n`.
+    fn position(&self, n: u64) -> usize {
+        self.extra.iter().fold(n as usize, |p, (q, _)| p + usize::from(*q <= p))
+    }
+
+    /// The positions below `before` of the prompts and replies that say `text`.
+    // shortcut: a search past the window reads the whole source again and the chat waits for it, as for an older page; keep the text in memory or move it off the actor if it shows.
+    async fn find(&self, id: &str, text: &str, before: u64) -> Value {
+        let folded = fold(text);
+        let text = folded.trim();
+        let (mut seqs, mut ok) = (Vec::new(), true);
+        if !text.is_empty() {
+            let end = (before as usize).saturating_sub(1).min(self.head());
+            let to = self.number(end.min(self.base) + 1) - 1;
+            if to > 0 {
+                let read = tokio::time::timeout(ACK_WAIT, self.engine.find(to, text)).await;
+                match read.unwrap_or_else(|_| Err("no answer from the source".into())) {
+                    Ok(found) => seqs.extend(found.into_iter().map(|n| self.position(n))),
+                    Err(e) => {
+                        ok = false;
+                        self.log.push(format!("chat search failed {}: {e}", self.name));
+                    }
+                }
+            }
+            let taken_back: Vec<&Value> = self.log_events.iter().filter(|ev| is_retract(ev)).map(|ev| &ev["uuid"]).collect();
+            let shown = |ev: &Value| ev["type"] != "user" || !taken_back.contains(&&ev["uuid"]);
+            seqs.extend((self.base + 1..=end).zip(&self.log_events).filter(|(_, ev)| says(ev, text) && shown(ev)).map(|(p, _)| p));
+        }
+        json!({"t":"found","id":id,"seqs":seqs,"ok":ok})
+    }
+
     // ponytail: an older page blocks this hub while the source is re-read, O(transcript) per page for Claude; move it off the actor if it shows.
     async fn page(&self, before: u64, limit: Option<usize>) -> Value {
         let end = (before as usize).saturating_sub(1).min(self.head());
@@ -1007,29 +1087,28 @@ impl<E: Engine> Actor<E> {
         let limit = if end <= self.base { PAGE_MAX } else { limit.unwrap_or(PAGE_MAX).min(PAGE_MAX) };
         let start = end.saturating_sub(limit);
         let own = |p: usize| self.extra.iter().find(|(q, _)| *q == p).map(|(_, v)| v);
-        let number = |p: usize| (p - self.extra.iter().filter(|(q, _)| *q < p).count()) as u64;
         // Positions that left memory and are the engine's: one contiguous run of its numbers.
         let gone: Vec<usize> = (start + 1..=end.min(self.base)).filter(|&p| own(p).is_none()).collect();
         let (mut source, mut ok) = (Vec::new(), true);
         if let (Some(&a), Some(&b)) = (gone.first(), gone.last()) {
-            let read = tokio::time::timeout(ACK_WAIT, self.engine.history(number(a), number(b))).await;
+            let read = tokio::time::timeout(ACK_WAIT, self.engine.history(self.number(a), self.number(b))).await;
             match read.unwrap_or_else(|_| Err("no answer from the source".into())) {
                 Ok(v) if v.len() == gone.len() => source = v,
                 // Short: a transcript cut or replaced since; its numbers no longer line up.
                 r => {
                     ok = false;
-                    let e = r.err().unwrap_or_else(|| "the source came up short".into());
+                    let e = r.err().unwrap_or_else(|| SHORT.into());
                     self.log.push(format!("chat page failed {}: {e}", self.name));
                 }
             }
         }
-        let first = gone.first().map_or(0, |&p| number(p));
+        let first = gone.first().map_or(0, |&p| self.number(p));
         let events: Vec<Value> = (start + 1..=end)
             .filter_map(|p| {
                 let ev = if p > self.base {
                     Some(&self.log_events[p - self.base - 1])
                 } else {
-                    own(p).or_else(|| source.get((number(p) - first) as usize))
+                    own(p).or_else(|| source.get((self.number(p) - first) as usize))
                 };
                 ev.map(|ev| json!({"seq":p,"ev":ev}))
             })
@@ -1160,7 +1239,7 @@ mod tests {
             json!({"commands":[{"name":"compact"}]})
         }
         async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
-            Ok((from..=to.min(self.has)).map(|k| json!({"type":"user","n":k})).collect())
+            Ok((from..=to.min(self.has)).map(|k| json!({"type":"user","n":k,"message":{"content":format!("old {k}")}})).collect())
         }
         async fn rewind(&self, uuid: &str, files: bool) -> Result<String, String> {
             self.calls.lock().unwrap().push(format!("rewind:{uuid}:{files}"));
@@ -1246,7 +1325,7 @@ mod tests {
     fn engine_status(working: bool, waiting: bool) -> EngineMsg {
         EngineMsg::Status { working, waiting, waiting_for: None }
     }
-    /// The fake re-reads history as `{"type":"user","n":k}`, up to number `has`.
+    /// The fake re-reads history as prompts `old {k}` with `"n":k`, up to number `has`.
     fn rig_history_to(has: u64) -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
         build("cdash-a", None, Sent::Unconfirmed, None, true, has, false)
     }
@@ -2087,6 +2166,74 @@ mod tests {
         settle(&hub, &tx).await;
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 101, limit: Some(50) }).await.unwrap()).unwrap();
         assert_eq!(page["more"], false, "asking again would loop on the same short page");
+    }
+
+    async fn find(hub: &Hub, text: &str, before: u64) -> Value {
+        reply(hub.command(ClientFrame::Find { id: "7".into(), text: text.into(), before }).await)
+    }
+    #[test]
+    fn folding_ignores_case_marks_and_line_breaks() {
+        assert_eq!(fold("**Relay**\n  `TimeOut`"), "relay timeout");
+    }
+    #[tokio::test]
+    async fn find_sees_prompts_and_replies_and_nothing_else() {
+        let (hub, tx, _) = rig();
+        let said = |uuid: &str, block: Value| json!({"type":"assistant","uuid":uuid,"message":{"id":uuid,"role":"assistant","content":[block]}});
+        for e in [
+            prompt("u1", "Relay timeout"),
+            said("k1", json!({"type":"tool_use","id":"t1","name":"Bash","input":{"command":"relay timeout"}})),
+            json!({"type":"user","uuid":"r1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"relay timeout"}]}}),
+            said("k2", json!({"type":"text","text":"the **relay**\ntimeout"})),
+            prompt("u2", "relay timeout"),
+        ] { tx.send(EngineMsg::Ev(e)).await.unwrap(); }
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, " relay TIMEOUT ", 5).await, json!({"t":"found","id":"7","seqs":[1,4],"ok":true}));
+        assert_eq!(find(&hub, " ` ", 5).await["seqs"], json!([]), "nothing to look for");
+        assert_eq!(serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["find"], true, "a page asks only an agent that says so");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn find_leaves_out_a_prompt_that_was_taken_back() {
+        let (hub, tx, _) = rig();
+        hub.command(send("c1", "first")).await;
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(EngineMsg::Ev(prompt("u1", "first"))).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "first", 2).await["seqs"], json!([1]));
+        hub.command(ClientFrame::Stop).await;
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(STOP_SETTLE + Duration::from_millis(300)).await; // the retract lands at position 2, past `before`
+        assert_eq!(find(&hub, "first", 2).await["seqs"], json!([]));
+    }
+    #[tokio::test]
+    async fn find_joins_the_source_and_memory() {
+        let (hub, tx, _) = rig_history();
+        for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "old 10", 2101).await["seqs"], json!([10, 100]), "1 to 100 left memory");
+        assert_eq!(find(&hub, "old 10", 100).await["seqs"], json!([10]));
+        assert_eq!(find(&hub, "x", 103).await["seqs"], json!([101, 102]));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn find_counts_the_hubs_own_events_in_a_position() {
+        let (hub, tx, _) = rig_history();
+        hub.command(send("c1", "first")).await;
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(EngineMsg::Ev(prompt("u1", "first"))).await.unwrap();
+        settle(&hub, &tx).await;
+        hub.command(ClientFrame::Stop).await;
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(STOP_SETTLE + Duration::from_millis(300)).await; // the retract lands at position 2
+        for i in 0..=WINDOW { tx.send(EngineMsg::Ev(answer(&format!("k{i}")))).await.unwrap(); } // positions 1 to 3 leave memory
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "old", 4).await["seqs"], json!([1, 3]), "the source's second event is at 3");
+    }
+    #[tokio::test]
+    async fn find_says_when_the_source_came_up_short() {
+        let (hub, tx, _) = rig_history_to(60);
+        for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
+        settle(&hub, &tx).await;
+        let f = find(&hub, "x", 103).await;
+        assert_eq!((&f["seqs"], &f["ok"]), (&json!([101, 102]), &json!(false)));
     }
 
     #[tokio::test]
