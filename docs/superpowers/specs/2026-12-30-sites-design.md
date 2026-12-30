@@ -363,10 +363,14 @@ for a place like any other.
   site was already loaded at that time. A site that only changes its own
   address, as JupyterLab does once signed in, keeps its page and the typed
   text.
-- A site can load a page by itself while its view is closed, as a development
-  server does after a change. Opened again, × then takes it back to that page, and
-  what was typed on a later page is lost. A site that only changes its own address,
-  as JupyterLab does once signed in, keeps both (Chromium 159).
+- A site can load a page or change its address by itself while its view is closed,
+  as a development server does after a change. Opened again, × then takes it back
+  there, and what was typed on a page loaded since is lost. A site that only
+  changes its own address, as JupyterLab does once signed in, keeps the typed text
+  but goes back to the earlier address (Chromium 159).
+- The browser keeps 50 steps. After more than that inside a site, × still closes
+  the view, but Back then turns the closed site's pages, unseen. The chat's own ×
+  works.
 - After × and opening the same site again, Back and ← no longer turn the site's own
   pages (seen in Chromium 159). Each page visited since then takes one press that
   changes nothing; then the view closes. The page and the typed text stay. The
