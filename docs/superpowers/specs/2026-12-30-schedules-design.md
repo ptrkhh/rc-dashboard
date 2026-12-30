@@ -101,7 +101,8 @@ The guide is a text file shipped in the agent. It tells the tool to:
 6. Settle when: days, times and time zone, or one date and time. Then the late
    rule: on or off, and the limit. Then how long a run may take before the
    user is told. If the job has a deadline, say that a computer that is off
-   cannot warn anybody.
+   cannot warn anybody. Where the agent runs inside the desktop app, say that
+   the app has to stay open.
 7. Show the whole schedule, wait for a yes, and save it. A new schedule starts
    switched off.
 8. Offer a test run (below), put what it taught into the instructions, and
@@ -130,7 +131,9 @@ answer `schedule` too, the way both already answer `codex-proxy`. The guide and
 every opening (below) contain the whole command, ready to use:
 
 - the path of the executable as it was when the agent started. Asked later,
-  after an update, Linux adds " (deleted)" to it;
+  after an update, Linux adds " (deleted)" to it. An AppImage uses `$APPIMAGE`
+  instead: its executable sits in a temporary mount that is gone once the app
+  is closed;
 - `CLAUDE_DIR=…` in front when the agent has one. A session does not inherit
   it, and the command would write to the wrong folder.
 
@@ -147,6 +150,8 @@ guide uses `run`, which is a normal run. The setup chat reads how it went with
 `test` and `run`, and **Run now** in a dashboard whose agent does not run the
 schedules (see below), leave a request file in the schedule's folder. The agent
 that runs them takes it at its next look, and drops one older than 2 minutes.
+`run` and **Run now** are refused while a run of that schedule is still going:
+two at once would work from the same notes.
 
 **Change in chat** on a schedule opens the same kind of chat. Its first message
 names the schedule and the tool reads it with `show`: the guide and 24 KB of
@@ -206,8 +211,10 @@ at 03:40, it is skipped.
 
 **The previous run is still going:** its turn runs, or it has not reported and
 something it started still runs. The new one waits, under the same limit, then
-is skipped with that reason. When one run holds up several, only the first skip
-is notified. A previous run that waits for the user does not hold it up.
+is skipped with that reason. When one run holds up several, the first skip of
+each day is notified: an hourly job does not flood, and a daily one that is
+stuck does not go quiet after its first night. A previous run that waits for the
+user does not hold it up.
 
 **A run that takes too long.** After "tell me after" minutes the user is
 notified once. The run goes on: ending it could leave work half done **(my
@@ -221,7 +228,14 @@ default it does that only on Windows. Its normal conversion does exactly the
 above (tried with 0.2.35).
 
 **Windows (WSL).** The keep-alive today holds the distro only while a session
-exists (`host/keepalive.rs`). It must also hold it while any schedule is on.
+exists (`host/keepalive.rs`). It must also hold it while any schedule is on and
+has a run ahead. A one-time schedule that is done stays switched on, and would
+otherwise hold it for good.
+
+**Desktop app (Linux and Mac).** The agent runs inside the app and stops with
+it, so nothing starts while the app is closed. When it is opened again, the
+late rule applies as after any other break. Running on in the background after
+the app is closed is not part of this; an agent installed by itself does that.
 
 ## What a run is
 
@@ -392,6 +406,9 @@ Tests that must exist:
   zone.
 - The late rule: on, off, just inside and just outside the limit, several
   missed, previous run still going, a crash between "handled" and the start.
+- A run that is stuck for days: one notification a day. `run` while it is
+  going: refused.
+- WSL is let go once the only schedule left is a one-time one that is done.
 - An agent restart during a run that then goes on, ended meanwhile, failed
   meanwhile, or lost its session.
 - `save` refuses each bad field by name, and leaves the switch of an existing
