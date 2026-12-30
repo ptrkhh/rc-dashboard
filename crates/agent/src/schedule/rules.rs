@@ -52,15 +52,25 @@ pub enum Progress {
 /// What an open run is up to. Asked again after it ended: the tool can begin another turn by itself.
 pub fn progress(run: &Run, now: &hub::Now) -> Progress {
     let turn = &now.turn;
+    let as_before = || run.outcome.map_or(Progress::Going, |outcome| Progress::Ended(outcome, run.reason.clone()));
+    let Some(sent) = run.sent else {
+        // Nothing of the job reached the session, so what happens there is the user's doing.
+        let theirs = run.outcome.is_some() && turn.prompted.is_some();
+        return if theirs { Progress::Regular } else { as_before() };
+    };
     // Compared in whole milliseconds, as they are stored: read from text, a time is off by a fraction.
-    let ended = run.sent.zip(turn.ended).is_some_and(|(sent, ended)| ended as i64 >= sent);
-    // A run whose own message never went wrote nothing, so any message is the user's.
-    let own = run.prompted.or(if run.sent.is_none() { Some(run.started) } else { None });
-    let user_wrote = own.zip(turn.prompted).is_some_and(|(own, newest)| newest as i64 > own);
+    let ended = turn.ended.is_some_and(|ended| ended as i64 >= sent);
+    let user_wrote = run.prompted.zip(turn.prompted).is_some_and(|(own, newest)| newest as i64 > own);
+    // A message sent mid-turn leaves `started` alone, and takes effect when that turn ends.
+    // shortcut: OpenCode does not mark one, nor Codex the first in a turn it began itself, so such a turn counts as the
+    // user's while it still runs; mark them in the bridges if a run starts beside one.
+    let users_turn = user_wrote && turn.started == turn.prompted;
+    // An answer lets the job go on. In Codex it is a message too, and begins a turn.
+    let waited = run.blocked || run.answered;
 
     if now.blocked.is_some() {
         Progress::Blocked
-    } else if run.outcome.is_some() && user_wrote {
+    } else if users_turn && (run.outcome.is_some() || ended && !now.subagent && !waited) {
         Progress::Regular
     } else if now.busy || now.subagent {
         Progress::Going
@@ -68,8 +78,8 @@ pub fn progress(run: &Run, now: &hub::Now) -> Progress {
         // An outcome stays when the user cleared or rewound the conversation it came from.
         // shortcut: a turn that stops without an end (Escape before any reply) counts as going until the user writes or
         // ends the session; have the hub tell it from a dialog opened mid-turn if that holds up a schedule.
-        run.outcome.map_or(Progress::Going, |outcome| Progress::Ended(outcome, run.reason.clone()))
-    } else if user_wrote || run.blocked || run.answered {
+        as_before()
+    } else if user_wrote || waited {
         Progress::Regular
     } else if turn.error.is_some() {
         Progress::Ended(Outcome::Failed, turn.error.clone())
@@ -91,10 +101,12 @@ pub fn closable(runs: &[Run]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::chat::hub::Now;
-    use crate::chat::turn::{Blocked, Need, Turn};
+    use crate::chat::turn::{Blocked, Need, Turn, TurnReader};
     use crate::parse::transcript::timestamp_ms;
     use crate::schedule::clock::tests::{jakarta, ms};
     use crate::schedule::{Late, When};
+    use jiff::Timestamp;
+    use serde_json::{json, Value};
 
     /// That time in Jakarta, on a day of January 2027.
     fn on(day: u32, time: &str) -> i64 {
@@ -242,9 +254,41 @@ mod tests {
         Turn { error: Some("overloaded".into()), ..turn }
     }
 
-    /// The user wrote at 1500.
+    /// The user wrote at 1500, while that turn ran.
     fn written(turn: Turn) -> Turn {
         Turn { prompted: Some(1500.0), ..turn }
+    }
+
+    /// The user began a turn after that one.
+    fn taken() -> Turn {
+        Turn { started: Some(2050.0), prompted: Some(2050.0), ..over() }
+    }
+
+    /// The turn as the chat reads it from a conversation, with the time of each event.
+    fn read(events: &[(i64, Value)]) -> Turn {
+        let mut reader = TurnReader::default();
+        for (at, ev) in events {
+            let mut ev = ev.clone();
+            ev["ts"] = Timestamp::from_millisecond(*at).unwrap().to_string().into();
+            reader.feed(&ev, None);
+        }
+        reader.turn
+    }
+
+    fn message() -> Value {
+        json!({"type":"user","src":"typed","message":{"content":"go"}})
+    }
+
+    fn mid_turn_message() -> Value {
+        json!({"type":"user","src":"steer","message":{"content":"also the docs"}})
+    }
+
+    fn reply() -> Value {
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}})
+    }
+
+    fn end() -> Value {
+        json!({"type":"result","subtype":"success"})
     }
 
     fn card() -> Option<Blocked> {
@@ -285,7 +329,7 @@ mod tests {
             assert_eq!(progress(&r, &subagent), Progress::Going);
         }
         assert_eq!(progress(&run(), &Now { turn: written(over()), ..subagent.clone() }), Progress::Going);
-        assert_eq!(progress(&has(Outcome::Finished), &Now { turn: written(over()), ..subagent }), Progress::Regular);
+        assert_eq!(progress(&has(Outcome::Finished), &Now { turn: taken(), ..subagent }), Progress::Regular);
     }
 
     #[test]
@@ -306,18 +350,46 @@ mod tests {
         assert_eq!(progress(&run(), &busy(written(Turn { ended: None, ..over() }))), Progress::Going);
         assert_eq!(progress(&run(), &idle(written(over()))), Progress::Regular);
         for outcome in [Outcome::Finished, Outcome::Asked, Outcome::Failed] {
-            assert_eq!(progress(&has(outcome), &busy(written(over()))), Progress::Regular, "{outcome:?}: that turn is over");
-            assert_eq!(progress(&has(outcome), &idle(written(over()))), Progress::Regular);
+            assert_eq!(progress(&has(outcome), &busy(taken())), Progress::Regular, "{outcome:?}: that turn is over");
+            assert_eq!(progress(&has(outcome), &idle(taken())), Progress::Regular);
         }
         assert_eq!(progress(&Run { blocked: true, ..run() }, &idle(over())), Progress::Regular);
         assert_eq!(progress(&has(Outcome::Finished), &idle(over())), finished(), "nobody wrote");
     }
 
     #[test]
+    fn a_message_that_waited_for_the_end_of_the_turn_makes_it_regular_at_once() {
+        // The hub and Claude's queue send it within moments, so the loop never sees the session idle.
+        let turn = read(&[(1005, message()), (1500, reply()), (2000, end()), (2050, message())]);
+        assert_eq!(progress(&run(), &busy(turn.clone())), Progress::Regular);
+        assert_eq!(progress(&has(Outcome::Finished), &busy(turn.clone())), Progress::Regular);
+        assert_eq!(progress(&run(), &Now { subagent: true, ..busy(turn) }), Progress::Going, "the job still works");
+        // OpenCode marks no message sent mid-turn: the scheduled turn has not ended.
+        let turn = read(&[(1005, message()), (1500, reply()), (1600, message())]);
+        assert_eq!(progress(&run(), &busy(turn)), Progress::Going);
+    }
+
+    #[test]
+    fn a_message_into_a_turn_the_tool_started_itself_waits_for_its_end() {
+        let mut events = vec![(1005, message()), (1500, reply()), (2000, end()), (3000, reply()), (3500, mid_turn_message())];
+        for r in [run(), has(Outcome::Finished)] {
+            assert_eq!(progress(&r, &busy(read(&events))), Progress::Going);
+        }
+        events.push((4000, end()));
+        for r in [run(), has(Outcome::Finished)] {
+            assert_eq!(progress(&r, &idle(read(&events))), Progress::Regular);
+        }
+    }
+
+    #[test]
     fn a_run_whose_message_never_went_is_the_users_once_they_write() {
         let r = Run { started: 900, sent: None, prompted: None, reason: Some("not ready".into()), ..has(Outcome::Failed) };
         assert_eq!(progress(&r, &idle(Turn::default())), Progress::Ended(Outcome::Failed, Some("not ready".into())));
-        assert_eq!(progress(&r, &busy(written(Turn::default()))), Progress::Regular);
+        for now in [Now { blocked: card(), ..idle(Turn::default()) }, busy(Turn::default())] {
+            assert_eq!(progress(&r, &now), Progress::Ended(Outcome::Failed, Some("not ready".into())), "not the job's");
+        }
+        assert_eq!(progress(&r, &busy(taken())), Progress::Regular);
+        assert_eq!(progress(&Run { outcome: None, ..r }, &busy(taken())), Progress::Going, "being launched");
         // Its own message, before the loop noted when that was written.
         let r = Run { prompted: None, ..run() };
         assert_eq!(progress(&r, &idle(over())), finished());
@@ -336,6 +408,20 @@ mod tests {
         let told = notified(&jakarta(), &mut st, on(4, "02:59"), on(4, "03:10"));
         assert_eq!(told, [on(4, "03:00")]);
         assert_eq!(progress(&st.runs[0], &idle(over())), Progress::Regular);
+    }
+
+    #[test]
+    fn an_answer_that_begins_a_turn_still_belongs_to_the_job() {
+        // Codex ends its turn and leaves the card; the answer is a message of the user.
+        let mut events = vec![(1005, message()), (1500, reply()), (2000, end()), (2600, message())];
+        let (waits, went_on) = (Run { blocked: true, ..run() }, Run { answered: true, ..run() });
+        for r in [&waits, &went_on] {
+            assert_eq!(progress(r, &busy(read(&events))), Progress::Going);
+        }
+        events.push((3000, end()));
+        for r in [&waits, &went_on] {
+            assert_eq!(progress(r, &idle(read(&events))), Progress::Regular);
+        }
     }
 
     #[test]
