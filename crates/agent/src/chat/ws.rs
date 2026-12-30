@@ -128,7 +128,13 @@ async fn pump(
                             continue;
                         }
                         if let ClientFrame::Upload { reference, name: file, size } = frame {
-                            let begun = if upload.is_some() { Err("one upload at a time".into()) } else { Upload::begin(name, &file, size).await };
+                            let begun = if hub.sub {
+                                Err("not supported".into())
+                            } else if upload.is_some() {
+                                Err("one upload at a time".into())
+                            } else {
+                                Upload::begin(name, &file, size).await
+                            };
                             match begun {
                                 Ok(u) => upload = Some((reference, u)),
                                 Err(e) => {
@@ -321,6 +327,30 @@ mod tests {
         eventually("chat focus counted", || b.ctx.focused("cdash-a")).await;
         drop(ws); // no "focus off": the phone went to sleep
         eventually("dropped socket uncounted", || !b.ctx.focused("cdash-a")).await;
+    }
+    #[tokio::test]
+    async fn a_subagents_socket_is_its_own_and_counts_as_looking_at_the_session() {
+        let (b, dir) = chat_server("agent").await;
+        let agents = dir.join("projects/-proj/sid-1/subagents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("agent-a1.meta.json"), r#"{"description":"Alpha loop"}"#).unwrap();
+        std::fs::write(agents.join("agent-a1.jsonl"), include_str!("testdata/agents/subagent.jsonl")).unwrap();
+        for bad in ["", "a.b", "..%2Fsid-1", "a1%2F..%2Fa1", "%2Fetc%2Fpasswd", "a1%00", &"a".repeat(65)] {
+            assert_eq!(status_of(connect(b.addr, &format!("name=cdash-sub-ws&agent={bad}"), None).await), 400, "{bad:?}");
+        }
+        assert!(b.ctx.chats.lock().await.is_empty(), "refused before any hub is opened");
+        assert_eq!(status_of(connect(b.addr, "name=cdash-sub-ws&agent=a2", None).await), 409, "not one of this session's");
+
+        let mut ws = connect(b.addr, "name=cdash-sub-ws&agent=a1", None).await.unwrap();
+        assert_eq!(next_of(&mut ws, "ev").await["ev"]["src"], "task");
+        assert_eq!(next_of(&mut ws, "state").await["sub"]["title"], "Alpha loop");
+        ws.send(WsMsg::Text(r#"{"t":"upload","ref":"r1","name":"a.txt","size":4}"#.into())).await.unwrap();
+        assert_eq!(next_of(&mut ws, "uploaded").await, json!({"t":"uploaded","ref":"r1","error":"not supported"}));
+        assert!(!media::uploads_dir("cdash-sub-ws").unwrap().exists());
+        ws.send(WsMsg::Text(r#"{"t":"focus","on":true}"#.into())).await.unwrap();
+        eventually("it counts as looking at the session", || b.ctx.focused("cdash-sub-ws")).await;
+        let mut main = connect(b.addr, "name=cdash-sub-ws", None).await.unwrap();
+        assert_eq!(next_of(&mut main, "state").await["sub"], Value::Null);
     }
     #[tokio::test]
     async fn an_upload_on_the_chat_socket_returns_an_id_that_send_accepts() {

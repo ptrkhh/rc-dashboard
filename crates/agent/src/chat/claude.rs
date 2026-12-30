@@ -14,7 +14,6 @@ use crate::collect::ctx::Ctx;
 use crate::collect::lookup::{conversation_file, session_file_for};
 use crate::host::log::LogBuffer;
 use crate::parse::paths::project_dir_name;
-use crate::parse::transcript::timestamp_ms;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,7 +26,7 @@ use tokio::time::Instant;
 
 /// Most bytes one poll reads, so a multi-megabyte record cannot stall a tick.
 const READ_MAX: u64 = 4 * 1024 * 1024;
-const TICK: Duration = Duration::from_millis(150);
+pub(super) const TICK: Duration = Duration::from_millis(150);
 /// How often an idle session nobody watches has its status file read and its
 /// transcript's length checked.
 const SLOW_TICK: Duration = Duration::from_secs(1);
@@ -136,8 +135,6 @@ pub struct ClaudeEngine {
     /// The pane was launched with the permission hook and the listener runs.
     pub(crate) hooked: bool,
     live: LiveRef,
-    /// The transcript of the conversation the loop follows.
-    transcript: Arc<Mutex<Option<PathBuf>>>,
     shared: Arc<Shared>,
     chip_wait: Duration,
     /// `ASIDE_MAX`, shorter in tests.
@@ -161,6 +158,8 @@ pub struct Live {
     pub sid: Option<String>,
     pub cwd: Option<String>,
     pub started: Option<f64>,
+    /// The transcript of the conversation the loop follows.
+    pub transcript: Option<PathBuf>,
     /// The loop's wake-up, so a card shows without waiting out a parked tick.
     wake: Arc<Notify>,
 }
@@ -177,7 +176,7 @@ impl Live {
     }
 }
 
-fn lock(live: &LiveRef) -> std::sync::MutexGuard<'_, Live> {
+pub(super) fn lock(live: &LiveRef) -> std::sync::MutexGuard<'_, Live> {
     live.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -337,20 +336,12 @@ impl Engine for ClaudeEngine {
     }
 
     async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
-        let span = from as usize..=to as usize;
-        // Outside the page only the uuid matters, to place cuts.
-        let all = self.replay(|n, ev| if span.contains(&n) { ev } else { json!({"uuid":ev["uuid"]}) }).await?;
-        let page = all.into_iter().skip(span.start().saturating_sub(1)).take(span.count());
-        Ok(page.map(|ev| stash_images(ev, &self.name, &self.ctx.host.log)).collect())
+        let page = page(self.transcript()?, Tap::default(), from, to).await?;
+        Ok(page.into_iter().map(|ev| stash_images(ev, &self.name, &self.ctx.host.log)).collect())
     }
 
-    /// Without `history`, which would hold every image of the transcript at once.
     async fn find(&self, to: u64, text: &str) -> Result<Vec<u64>, String> {
-        let all = self.replay(|n, ev| json!({"uuid":ev["uuid"],"hit":n as u64 <= to && says(&ev, text)})).await?;
-        if (all.len() as u64) < to {
-            return Err(SHORT.to_string());
-        }
-        Ok((1..).zip(&all).filter(|(_, ev)| ev["hit"] == true).map(|(n, _)| n).collect())
+        find(self.transcript()?, Tap::default(), to, text).await
     }
 
     async fn answer(&self, id: &str, a: &Answer) -> Result<(), String> {
@@ -450,37 +441,8 @@ impl ClaudeEngine {
         TmuxTui { ctx: &self.ctx, name: &self.name, pid: self.pid, leftover: &self.shared.leftover }
     }
 
-    /// Replays the whole transcript through a fresh tap and places its cuts
-    /// as the hub does, so positions match the hub's and an abandoned branch
-    /// never comes back; a later cut can still remove earlier events. `keep`
-    /// gets each event with its number and gives back what is needed of it,
-    /// its uuid at least.
-    async fn replay(&self, keep: impl Fn(usize, Value) -> Value) -> Result<Vec<Value>, String> {
-        let path = self.transcript.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("no conversation yet")?;
-        let (mut tail, mut tap) = (Tail::new(path), Tap::default());
-        // Events `base + 1..` mirror the hub's memory: a cut whose anchor left it removes nothing.
-        // ponytail: the hub's window also counts its own retracts, so ≤R older rows (R = hub retracts in the window) can shift by the cut's length; have the hub count retract extras in its window so both windows hold the same engine events.
-        let (mut all, mut base) = (Vec::new(), 0);
-        loop {
-            for line in tail.poll().await.map_err(|e| e.to_string())? {
-                for ev in tap.feed(&line) {
-                    if is_cut(&ev) {
-                        if let Some(len) = place_cut(&all[base..], base, &ev) {
-                            all.truncate(base + len);
-                        }
-                        continue;
-                    }
-                    all.push(keep(all.len() + 1, ev));
-                    if all.len() - base > WINDOW {
-                        base += 1;
-                    }
-                }
-            }
-            if tail.at_end() {
-                break;
-            }
-        }
-        Ok(all)
+    fn transcript(&self) -> Result<PathBuf, String> {
+        lock(&self.live).transcript.clone().ok_or_else(|| "no conversation yet".into())
     }
 
     /// Text chat typed but did not submit: cleared now if no dialog is up,
@@ -503,6 +465,55 @@ impl ClaudeEngine {
         };
         init.map_or_else(|| picker::menu_from(&Value::Null), |i| picker::menu_from(&i))
     }
+}
+
+/// Replays the whole record at `path` through the fresh `tap` and places its cuts
+/// as the hub does, so positions match the hub's and an abandoned branch
+/// never comes back; a later cut can still remove earlier events. `keep`
+/// gets each event with its number and gives back what is needed of it,
+/// its uuid at least.
+async fn replay(path: PathBuf, mut tap: Tap, keep: impl Fn(usize, Value) -> Value) -> Result<Vec<Value>, String> {
+    let mut tail = Tail::new(path);
+    // Events `base + 1..` mirror the hub's memory: a cut whose anchor left it removes nothing.
+    // ponytail: the hub's window also counts its own retracts, so ≤R older rows (R = hub retracts in the window) can shift by the cut's length; have the hub count retract extras in its window so both windows hold the same engine events.
+    let (mut all, mut base) = (Vec::new(), 0);
+    loop {
+        for line in tail.poll().await.map_err(|e| e.to_string())? {
+            for ev in tap.feed(&line) {
+                if is_cut(&ev) {
+                    if let Some(len) = place_cut(&all[base..], base, &ev) {
+                        all.truncate(base + len);
+                    }
+                    continue;
+                }
+                all.push(keep(all.len() + 1, ev));
+                if all.len() - base > WINDOW {
+                    base += 1;
+                }
+            }
+        }
+        if tail.at_end() {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// The events `from..=to` of the record at `path`, for `Engine::history`.
+pub(super) async fn page(path: PathBuf, tap: Tap, from: u64, to: u64) -> Result<Vec<Value>, String> {
+    let span = from as usize..=to as usize;
+    // Outside the page only the uuid matters, to place cuts.
+    let all = replay(path, tap, |n, ev| if span.contains(&n) { ev } else { json!({"uuid":ev["uuid"]}) }).await?;
+    Ok(all.into_iter().skip(span.start().saturating_sub(1)).take(span.count()).collect())
+}
+
+/// `Engine::find` in the record at `path`. Without `page`, which would hold every image of it at once.
+pub(super) async fn find(path: PathBuf, tap: Tap, to: u64, text: &str) -> Result<Vec<u64>, String> {
+    let all = replay(path, tap, |n, ev| json!({"uuid":ev["uuid"],"hit":n as u64 <= to && says(&ev, text)})).await?;
+    if (all.len() as u64) < to {
+        return Err(SHORT.to_string());
+    }
+    Ok((1..).zip(&all).filter(|(_, ev)| ev["hit"] == true).map(|(n, _)| n).collect())
 }
 
 /// The pane, for driving the rewind dialog and the list of subagents.
@@ -541,7 +552,6 @@ impl Tui for TmuxTui<'_> {
 
 pub fn start(ctx: Arc<Ctx>, name: String, pid: i32) -> (ClaudeEngine, mpsc::Receiver<EngineMsg>) {
     let (tx, rx) = mpsc::channel(256);
-    let transcript = Arc::new(Mutex::new(None));
     let shared = Arc::new(Shared::default());
     let live = Arc::new(Mutex::new(Live { wake: Arc::clone(&shared.wake), ..Live::default() }));
     let engine = ClaudeEngine {
@@ -550,13 +560,12 @@ pub fn start(ctx: Arc<Ctx>, name: String, pid: i32) -> (ClaudeEngine, mpsc::Rece
         name: name.clone(),
         hooked: false,
         live: Arc::clone(&live),
-        transcript: Arc::clone(&transcript),
         shared: Arc::clone(&shared),
         chip_wait: CHIP_WAIT,
         aside_max: ASIDE_MAX,
     };
     tokio::spawn(async move {
-        run(ctx, name, pid, tx, transcript, shared, &live).await;
+        run(ctx, name, pid, tx, shared, &live).await;
         // Held hooks get no decision once nothing follows the session.
         lock(&live).cards.clear();
     });
@@ -610,7 +619,6 @@ async fn run(
     name: String,
     pid: i32,
     tx: mpsc::Sender<EngineMsg>,
-    transcript: Arc<Mutex<Option<PathBuf>>>,
     shared: Arc<Shared>,
     live: &LiveRef,
 ) {
@@ -673,13 +681,13 @@ async fn run(
                     Some((file, _)) => file,
                     None => ctx.claude_dir.join("projects").join(project_dir_name(&cwd)).join(format!("{sid}.jsonl")),
                 };
-                *transcript.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+                lock(live).transcript = Some(path.clone());
                 conv = Some(Conv { sid, tail: Tail::new(path), tap: Tap::default(), ready: false, linked: HashMap::new(), waits: Vec::new() });
                 last = None;
             } else if let Some(c) = conv.as_mut().filter(|c| c.tail.offset == 0) {
                 // It had no file yet; one that begins now need not be under the session's folder.
                 if let Some((file, _)) = conversation_file(&ctx, &sid, &[&cwd]).await.filter(|(file, _)| *file != c.tail.path) {
-                    *transcript.lock().unwrap_or_else(|e| e.into_inner()) = Some(file.clone());
+                    lock(live).transcript = Some(file.clone());
                     c.tail = Tail::new(file);
                 }
             }
@@ -810,20 +818,13 @@ async fn run(
                         return;
                     }
                 }
-                // An idle session waits for nobody: a call left open is from a Claude that was killed. So is one made before this Claude started.
-                let mut open = if idle_since.is_none() { c.tap.open_agents() } else { Vec::new() };
-                let started = lock(live).started.unwrap_or(0.0);
-                open.retain(|(.., at)| timestamp_ms(&json!(at)).is_none_or(|at| at >= started));
-                // The record names the subagent only with its result.
-                // shortcut: reads all metadata files each tick until the call has its own (a few ms for 136); remember the ones seen if sessions get thousands.
-                if open.iter().any(|(call, ..)| !c.linked.contains_key(call)) {
-                    let metas = sub::metas(&c.tail.path.with_extension("").join("subagents")).await;
-                    c.linked = metas.into_iter().filter_map(|m| Some((m.call?, m.id))).collect();
-                }
-                let waits: Vec<Value> = open
-                    .into_iter()
-                    .filter_map(|(call, title, started)| Some(json!({"id":c.linked.get(&call)?,"call":call,"title":title,"started":started})))
-                    .collect();
+                // An idle session waits for nobody: a call left open is from a Claude that was killed.
+                let waits = if idle_since.is_none() {
+                    let started = lock(live).started.unwrap_or(0.0);
+                    sub::waits(&c.tap, started, &sub::folder(&c.tail.path), &mut c.linked).await
+                } else {
+                    Vec::new()
+                };
                 if c.waits != waits {
                     c.waits.clone_from(&waits);
                     if tx.send(EngineMsg::Waits(waits)).await.is_err() {
@@ -1071,7 +1072,7 @@ pub(crate) mod tests {
             // Looked for in vain a while ago, not just now.
             ctx.elsewhere.lock().unwrap().values_mut().for_each(|looked| looked.0 = std::time::Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
             next_ev(&mut rx).await;
-            assert_eq!(*engine.transcript.lock().unwrap(), Some(file));
+            assert_eq!(lock(&engine.live).transcript, Some(file));
         }
     }
 
@@ -1343,7 +1344,6 @@ pub(crate) mod tests {
             name: "cdash-a".into(),
             hooked: false,
             live,
-            transcript: Arc::new(Mutex::new(None)),
             shared,
             chip_wait: wait,
             aside_max: ASIDE_MAX,
@@ -1585,14 +1585,14 @@ pub(crate) mod tests {
         let (engine, rx) = start(ctx, "cdash-a".into(), 4242);
         (Hub::spawn("claude", engine, rx, Arc::new(LogBuffer::new()), "cdash-a".into()), dir.join("projects/-proj/sid-1.jsonl"))
     }
-    async fn hub_head(hub: &Hub) -> Value {
+    pub(crate) async fn hub_head(hub: &Hub) -> Value {
         serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["head"].clone()
     }
-    async fn page(hub: &Hub, before: u64, limit: usize) -> Value {
+    pub(crate) async fn page(hub: &Hub, before: u64, limit: usize) -> Value {
         serde_json::from_str(&hub.command(ClientFrame::Page { before, limit: Some(limit) }).await.unwrap()).unwrap()
     }
     /// `n` replies, each the child of the one before, the first of `parent`.
-    fn replies(parent: &str, n: usize) -> String {
+    pub(crate) fn replies(parent: &str, n: usize) -> String {
         (0..n).map(|i| {
             let p = if i == 0 { parent.to_string() } else { format!("f{}", i - 1) };
             format!("{}\n", json!({"type":"assistant","uuid":format!("f{i}"),"parentUuid":p,"message":{"id":format!("m{i}"),"role":"assistant","content":[{"type":"text","text":"x"}]}}))

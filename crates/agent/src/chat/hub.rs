@@ -61,6 +61,8 @@ pub enum EngineMsg {
     Waits(Vec<Value>),
     /// Whether this session's subagents can be opened.
     Agents(bool),
+    /// The `sub` of a subagent's chat, replacing the last. The hub is working while its `running` is true.
+    Sub(Value),
     /// History has been replayed; subscribers may be answered.
     Ready,
     /// The conversation in the pane changed; positions restart at 1.
@@ -226,8 +228,10 @@ pub struct Hub {
     cmds: mpsc::Sender<Cmd>,
     now: watch::Receiver<Option<Now>>,
     agents: watch::Receiver<Arc<Agents>>,
-    /// A Claude session's hook cards and settings, for the hook listener.
+    /// A Claude session's hook cards and settings, for the hook listener, and its record, for its subagents' hubs.
     pub(crate) claude: Option<super::claude::LiveRef>,
+    /// A subagent's: it takes no files.
+    pub(crate) sub: bool,
 }
 
 impl Hub {
@@ -295,9 +299,10 @@ impl Hub {
             agents: agents_tx,
             passed_to: VecDeque::new(),
             watchers: 0,
+            sub: Value::Null,
         };
         tokio::spawn(actor.run(events, rx));
-        Hub { cmds, now, agents, claude: None }
+        Hub { cmds, now, agents, claude: None, sub: false }
     }
 
     /// `None` once the hub has stopped.
@@ -347,6 +352,17 @@ impl Hub {
 
     pub fn agents(&self) -> Arc<Agents> {
         self.agents.borrow().clone()
+    }
+
+    /// Waits until the history was read; false when the session ended before.
+    pub async fn ready(&self) -> bool {
+        self.now.clone().wait_for(Option::is_some).await.is_ok()
+    }
+
+    /// Counts the clones of this handle without being one.
+    pub fn handles(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let cmds = self.cmds.downgrade();
+        move || cmds.strong_count()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -527,6 +543,8 @@ struct Actor<E> {
     passed_to: VecDeque<String>,
     /// Attached clients the engine was last told about.
     watchers: usize,
+    /// What a subagent's chat shows of it; `null` in a session's.
+    sub: Value,
 }
 
 impl<E: Engine> Actor<E> {
@@ -602,7 +620,7 @@ impl<E: Engine> Actor<E> {
             })
             .collect();
         let agents = self.agents.borrow();
-        json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"agents":agents.can,"waits":agents.waits,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
+        json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"agents":agents.can,"waits":agents.waits,"sub":self.sub,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
     }
 
     fn publish_state(&mut self) {
@@ -763,6 +781,10 @@ impl<E: Engine> Actor<E> {
             }
             EngineMsg::Waits(w) => self.know(|a| a.waits = w),
             EngineMsg::Agents(can) => self.know(|a| a.can = can),
+            EngineMsg::Sub(v) => {
+                self.working = v["running"] == true;
+                self.sub = v;
+            }
             EngineMsg::Ready => {
                 if !std::mem::replace(&mut self.live, true) {
                     self.reload();
@@ -1062,7 +1084,8 @@ impl<E: Engine> Actor<E> {
         if let Err(e) = self.resolve(&files) {
             return ack(&cid, "refused", Some(e));
         }
-        if self.working && !self.ended && !self.unreadable && !self.waiting {
+        // A subagent reads its messages between two steps, not after its turn.
+        if self.working && !self.ended && !self.unreadable && !self.waiting && self.sub.is_null() {
             let id = self.queue.hold(cid.clone(), text, files);
             let mut a = ack(&cid, "held", None);
             a["id"] = json!(id);
@@ -2434,7 +2457,7 @@ mod tests {
         let (hub, tx, _) = rig();
         let state = || async { last_state(&hub.subscribe(None, None).await.unwrap()) };
         let st = state().await;
-        assert_eq!((&st["agents"], &st["waits"]), (&json!(false), &json!([])), "keys always present");
+        assert_eq!((&st["agents"], &st["waits"], st.get("sub")), (&json!(false), &json!([]), Some(&Value::Null)), "keys always present");
         let wait = json!({"id":"a1","call":"toolu_a","title":"Alpha loop","started":"2026-12-30T10:00:00Z"});
         let task = |id: &str, kind: &str| json!({"id":id,"kind":kind,"title":"x","started":null});
         tx.send(EngineMsg::Agents(true)).await.unwrap();

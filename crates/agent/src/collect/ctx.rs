@@ -76,6 +76,8 @@ pub struct Ctx {
     /// One hub per pane that can chat, started by the first `/api/chat` for it, or for all of them by
     /// a live page or the notifier; see `notify::ensure_hubs`.
     pub chats: tokio::sync::Mutex<HashMap<String, crate::chat::hub::Hub>>,
+    /// One hub per opened subagent, by session name and the subagent's id; see `sub::hub_for`.
+    pub subchats: tokio::sync::Mutex<HashMap<(String, String), crate::chat::hub::Hub>>,
     /// Sockets per session whose device is looking at it; see `FocusGuard`.
     pub focus: Mutex<HashMap<String, usize>>,
     /// Finished, failed and needs-an-answer notes from every hub.
@@ -132,6 +134,7 @@ impl Ctx {
             password: std::sync::OnceLock::new(),
             account: std::sync::OnceLock::new(),
             chats: tokio::sync::Mutex::new(HashMap::new()),
+            subchats: tokio::sync::Mutex::new(HashMap::new()),
             focus: Mutex::new(HashMap::new()),
             notes: tokio::sync::broadcast::channel(64).0,
             changes: tokio::sync::watch::channel(0).0,
