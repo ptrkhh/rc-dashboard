@@ -186,7 +186,8 @@ with a URL to load.
   10 seconds and closes when it has ended.
 - Opening starts from the dashboard's own page, by a POST that passes the
   existing `Origin` check. A link on some other website therefore cannot open a
-  port that was not already opened.
+  port that was not already opened. Where the dashboard asks for no sign-in it
+  can, just as it can already link to `http://localhost:<port>/` itself.
 - **A site's address without a valid cookie** answers 401 with a short page:
   "Open this from the dashboard", and a link to it that opens in a new tab,
   because the dashboard cannot be framed. It is the same for every port, so a
