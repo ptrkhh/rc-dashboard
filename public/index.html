@@ -285,11 +285,19 @@
       <span class="chat-sub"><span class="chat-where"><span id="chat-project" class="chat-project"></span><span id="chat-state" class="chat-state"></span></span><button id="chat-chip" class="chat-chip" type="button" title="Session settings" hidden></button></span>
     </div>
     <button id="chat-running" class="chat-bar-btn" type="button" hidden></button>
+    <button id="chat-search" class="chat-bar-btn" type="button" aria-label="Search" title="Search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span class="chat-bar-label">Search</span></button>
     <button id="chat-changes" class="chat-bar-btn" type="button" aria-label="Changes" title="Changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM9 12h6M12 9v6M9 17.5h6"/></svg><span class="chat-bar-label">Changes</span></button>
     <button id="chat-browser" class="chat-bar-btn" type="button" aria-label="Browser" title="Browser" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9.5h17M3.5 14.5h17M12 3c-5 5.5-5 12.5 0 18M12 3c5 5.5 5 12.5 0 18"/></svg><span class="chat-bar-label">Browser</span></button>
     <button id="chat-sites" class="chat-bar-btn" type="button" aria-label="Sites" title="Sites" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></svg><span class="chat-bar-label">Sites</span></button>
     <button id="chat-term" class="chat-bar-btn" type="button" aria-label="Terminal" title="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8"/></svg><span class="chat-bar-label">Terminal</span></button>
     <button id="chat-more" class="icon-btn" type="button" aria-label="More" title="More" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+  </div>
+  <div id="chat-find" class="chat-find" role="search" hidden>
+    <input id="chat-find-q" class="chat-find-q" type="text" aria-label="Search this chat" placeholder="Search this chat" enterkeyhint="search" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <span id="chat-find-n" class="chat-find-n" role="status"></span>
+    <button id="chat-find-up" class="icon-btn" type="button" aria-label="Older match" title="Older match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+    <button id="chat-find-down" class="icon-btn" type="button" aria-label="Newer match" title="Newer match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button id="chat-find-x" class="icon-btn" type="button" aria-label="Close search" title="Close search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
   </div>
   <div id="chat-said" class="sr-only" role="status"></div>
   <div id="chat-banner" class="chat-banner" role="status" hidden></div>
@@ -396,6 +404,7 @@
 <script src="chat/menu.js"></script>
 <script src="chat/sheets.js"></script>
 <script src="chat/attach.js"></script>
+<script src="chat/find.js"></script>
 <script src="chat/view.js"></script>
 <script src="home/sessions.js"></script>
 <script src="home/html.js"></script>

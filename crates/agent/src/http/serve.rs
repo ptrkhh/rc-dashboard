@@ -277,6 +277,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/chat/attach.js"),
         ),
+        "chat/find.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/chat/find.js"),
+        ),
         "chat/view.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/chat/view.js"),
