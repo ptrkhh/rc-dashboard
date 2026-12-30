@@ -1,8 +1,8 @@
 # Sites: open what runs on `localhost`, from anywhere — design
 
 Date: 2026-12-30
-Status: the approach was approved by the user in conversation on 2026-12-30;
-this document awaits review. Nothing is built.
+Status: approved by the user on 2026-12-30. Nothing is built.
+Plan: `docs/superpowers/plans/2026-12-30-sites.md`
 
 Builds on `2026-12-05-remote-access-design.md` (the relay, accounts and
 sign-in). Code references are to `origin/master` at `a998af1`.
@@ -76,6 +76,7 @@ in the apps.
 | A site changes its own address while open, then Back | Back steps through the site's own pages first, then closes the view. The page is never reloaded (Chromium 159, WebKit 27.2) |
 | × after the same | `navigation.traverseTo(<entry before the view>)` closes it in one step. The site keeps its state and its place, also when opened again (Chromium, WebKit). Firefox: the test tool could not drive it |
 | `8888.localhost` framed by a dashboard on `localhost`, both through one port | Chromium: works, and keeps a `SameSite=None; Secure; Partitioned` cookie; a `Lax` one is not sent. WebKit: the frame loads, but keeps no cookie over plain HTTP |
+| Signing in by a background request, then framing; and doing it again while the site is loaded | Works in Chromium and WebKit with ordinary domain names. Unsaved edits stay (Chromium) |
 | Trying every local port from 1024 up | 0.7 s in the development container, 21 answered |
 | JupyterLab at 390 px wide | Works, but its file panel covers most of the screen until it is closed |
 
@@ -137,8 +138,8 @@ text. It now picks between two routers, and grants nothing:
 - `Host` is exactly `<own label>-<port>.<relay-domain>`: the site router below.
 - Anything else: the dashboard router, unchanged.
 
-The dashboard's local port does the same for `Host` exactly
-`<port>.localhost:<dashboard port>`, so a site opened on the computer itself
+The dashboard's local port does the same for `Host` `<port>.localhost`, with
+whatever port follows it (Docker may publish another one), so a site opened on the computer itself
 goes through the same code, Jupyter included, and through Docker's one published
 port. Names under `.localhost` always mean the same machine. There:
 
@@ -157,7 +158,9 @@ with a URL to load.
   The code works once, for that port, for 60 seconds, and is kept in memory.
 - `/.cdash/enter` swaps the code for the cookie `__Host-cdash_site`
   (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`), then redirects to `/`, or
-  answers 204 when the request is not a page load. It sends
+  answers 204 when the request is not a page load. The dashboard uses the second
+  form before it frames a site, so no code gets into the history, and asks
+  `/.cdash/ping` whether the cookie was kept. It sends
   `Referrer-Policy: no-referrer`. The cookie opens that port only. The code is
   the proof here, so the rules under "Who may ask" do not apply to this path.
 - A site session belongs to the account session that opened it, and is valid
@@ -222,7 +225,8 @@ paths or header text.
 
 ### Agent: the list
 
-`GET /api/sites?name=<session>` answers `[{port, name}]`. It runs when
+`GET /api/sites?name=<session>` answers `{scope, sites: [{port, name}]}`, with
+`scope` `project` or `device` (Android). It runs when
 the button is tapped, not on the dashboard's regular polling.
 
 - The folder is the session's, found the way `get_browser` finds it.
@@ -274,8 +278,8 @@ the button is tapped, not on the dashboard's regular polling.
 ```
 
   - ← goes back a page in the site, as in Browser's bar.
-  - ⟳ opens the site again with a fresh code, so it also cures an ended
-    sign-in.
+  - ⟳ opens the site again from its first page, with a fresh code, so it also
+    cures an ended sign-in. The dashboard cannot see which page a site is on.
   - ↗ opens the site in its own tab, with a fresh code. In the apps it goes to
     the system browser, which has none of the app's cookies.
   - **× hides the view at once.** A site's own page changes land in the
@@ -334,16 +338,16 @@ sign-in. The page finds out by one small request before it frames anything.
 
 ## Order of work
 
-1. **Check the apps first,** with a throwaway page: on Android and a desktop
-   app, is the frame's navigation caught by `on_navigation`
-   (`tauri-app/src/servers.rs`), and can the framed page call an app function?
-   The answer decides between framing and the system browser per platform.
-2. **Relay:** the address form, the 128-stream share and its framable pages.
+1. **Relay:** the address form, the 128-stream share and its framable pages.
    Deployed before the next step is released. An agent of today that receives
    such a request treats it as its dashboard without a session and sends the
-   visitor to sign in, so nothing opens. A new agent behind an old relay cannot
-   open sites: the frame shows the browser's own "refused to connect".
-3. **Agent and dashboard,** in one release.
+   visitor to sign in, so nothing opens. A new agent behind an old relay says
+   that the site could not be opened.
+2. **Agent and dashboard,** in one release.
+3. **The apps,** per platform. Until a platform has been checked, its sites open
+   in the system browser. The check: is the frame's navigation caught by
+   `on_navigation` (`tauri-app/src/servers.rs`), and can the framed page call an
+   app function? Passing it is one more name in a list in the dashboard.
 
 ## Testing
 
