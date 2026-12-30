@@ -727,7 +727,7 @@ fn strip_image_tokens(text: &str) -> String {
 }
 
 /// Image tokens, pastes and upload lines out; what is left is what was typed.
-fn clean(text: &str) -> (String, Vec<Value>) {
+pub(super) fn clean(text: &str) -> (String, Vec<Value>) {
     let (t, files) = split_attached(&unwrap_pastes(&strip_image_tokens(text)));
     (t.trim().to_string(), files)
 }

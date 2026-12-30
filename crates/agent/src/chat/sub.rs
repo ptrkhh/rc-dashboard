@@ -2,7 +2,7 @@
 //! pass a message on.
 
 use super::claude::{self, Tail, TICK};
-use super::hub::{Agents, Attachment, Engine, EngineMsg, Hub, Sent};
+use super::hub::{Agents, Attachment, Engine, EngineMsg, Hub, Mail, Sent};
 use super::native::ACK_WAIT;
 use super::tap::Tap;
 use crate::collect::ctx::Ctx;
@@ -73,6 +73,12 @@ pub(super) async fn waits(tap: &Tap, since: f64, dir: &Path, linked: &mut HashMa
     waits.collect()
 }
 
+/// The row of a running subagent on Claude's screen as far as the record tells: its place among those that this Claude,
+/// which runs since `since` (epoch ms), started. The main session has row 0.
+pub(super) fn row(running: &[Value], since: f64, id: &str) -> Option<usize> {
+    Some(running.iter().filter(|t| is_ours(&t["started"], since)).position(|t| t["id"] == id)? + 1)
+}
+
 /// Whether a running subagent may be typed to directly. `None`: never, it is nested, or another one of the session,
 /// finished ones included, has the same description. `Some(cut_ok)`: yes, with `cut_ok` as `screen::type_to` takes it.
 pub fn direct(metas: &[Meta], id: &str) -> Option<bool> {
@@ -93,7 +99,7 @@ const DEEPEST: usize = 5;
 /// The running hub of a session's subagent, started on first use. Its files are found by what is in the session's own
 /// folder, so an id that is not of this session leads nowhere.
 pub async fn hub_for(ctx: &Arc<Ctx>, name: &str, id: &str) -> Result<Hub, Refused> {
-    let no_agent = || Refused::BadRequest("no such agent in this session".into());
+    let no_agent = || Refused::BadRequest(NO_AGENT.into());
     let main = super::hub_for(ctx, name).await?;
     let Some(live) = main.claude.clone() else {
         return Err(Refused::BadRequest("this session's subagents cannot be opened".into()));
@@ -121,8 +127,9 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str, id: &str) -> Result<Hub, Refuse
             Some(open) => open.clone(),
             None => {
                 let source = Source { transcript: transcript.clone(), fork: meta.fork };
-                let engine = SubEngine { ctx: Arc::clone(ctx), name: name.to_string(), main: main.clone(), over: hub, id: meta.id.clone(), source };
-                let opened = engine.open(meta.description.clone());
+                let (tx, rx) = mpsc::channel(256);
+                let engine = SubEngine { ctx: Arc::clone(ctx), name: name.to_string(), main: main.clone(), over: hub, id: meta.id.clone(), source, events: tx.downgrade() };
+                let opened = engine.open(meta.description.clone(), tx, rx);
                 subs.insert(key, opened.clone());
                 opened
             }
@@ -150,11 +157,26 @@ struct SubEngine {
     over: Hub,
     id: String,
     source: Source,
+    /// Its own hub's channel. Weak: the hub ends when `follow` lets go of it.
+    events: mpsc::WeakSender<EngineMsg>,
 }
 
 impl Engine for SubEngine {
-    async fn send(&self, _text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
-        Err("not supported yet".into())
+    /// Once the session has it, nothing here sends it a second time.
+    async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+        match self.main.to_agent(&self.id, text).await? {
+            Mail::Typed => Ok(Sent::Unconfirmed),
+            Mail::Passing(outcome) => {
+                let (events, cid) = (self.events.clone(), cid.to_string());
+                tokio::spawn(async move {
+                    let result = outcome.await.unwrap_or_else(|_| Err("session ended".into()));
+                    if let Some(events) = events.upgrade() {
+                        let _ = events.send(EngineMsg::Mail { cid, result }).await;
+                    }
+                });
+                Ok(Sent::Passing)
+            }
+        }
     }
 
     /// Esc would stop whoever is on Claude's screen.
@@ -173,8 +195,7 @@ impl Engine for SubEngine {
 }
 
 impl SubEngine {
-    fn open(self, title: String) -> Hub {
-        let (tx, rx) = mpsc::channel(256);
+    fn open(self, title: String, tx: mpsc::Sender<EngineMsg>, rx: mpsc::Receiver<EngineMsg>) -> Hub {
         let log = Arc::clone(&self.ctx.host.log);
         // Not the session's name alone: a hub that ends removes the uploads kept under its name.
         let mut hub = Hub::spawn("claude", self.clone(), rx, log, format!("{}/{}", self.name, self.id));
@@ -219,7 +240,8 @@ impl SubEngine {
             if self.main.is_closed() || claude::lock(&live).transcript.as_ref() != Some(&self.source.transcript) {
                 return;
             }
-            // `ctx.subchats` has one handle. Any other is a socket's, or a hub's that needs this one's record.
+            // `ctx.subchats` has one handle. Any other is a socket's, a hub's that needs this one's record, or its own
+            // while a message is under way.
             if handles() > 1 {
                 held = Instant::now();
             } else if held.elapsed() >= UNWATCHED {
@@ -259,7 +281,7 @@ impl SubEngine {
             // Whatever is older than its last end, or than this Claude, is over.
             let claude = claude::lock(&live).started.unwrap_or(0.0);
             let since = claude.max(ended.unwrap_or(0.0));
-            let listed = |a: &Agents| a.running.iter().any(|t| t["id"] == self.id.as_str() && is_ours(&t["started"], claude));
+            let listed = |a: &Agents| row(&a.running, claude, &self.id).is_some();
             let running = known.iter().any(|a| listed(a) || has(&a.waits)) || (ended.is_some() && read > Some(since));
             // Once it is over, its record says nothing more of what it had started. A shell of one that failed can run on for minutes; it is not shown.
             let (waits, tasks) = if running { (waits(&tap, since, &dir, &mut linked).await, tap.tasks()) } else { Default::default() };
@@ -267,9 +289,10 @@ impl SubEngine {
                 own_name = direct(&metas(&dir).await, &self.id).is_some();
                 names_at = Some(Instant::now());
             }
+            // As `to_agent` in `claude.rs` decides.
             let to = if has(&main.waits) {
                 "no"
-            } else if running && own_name {
+            } else if listed(&main) && own_name {
                 "agent"
             } else {
                 "main"
@@ -293,6 +316,11 @@ impl SubEngine {
         }
     }
 }
+
+pub(super) const NO_AGENT: &str = "no such agent in this session";
+pub(super) const NOT_PASSED: &str = "The main session did not pass it on";
+pub(super) const UNREAD: &str = "The agent stopped before reading it";
+pub(super) const WAITED_FOR: &str = "The main session is waiting for this agent. You can write to it once it has finished.";
 
 // Tested with each tool: with fewer words Codex's subagent got the message and did nothing.
 const FOR: &str = "The user has a message for your subagent `";
@@ -319,8 +347,9 @@ mod tests {
     use super::*;
     use crate::chat::claude::tests::{append, fixture_with, hub_head, page, replies};
     use crate::chat::claude::LiveRef;
-    use crate::chat::hub::{ClientFrame, WINDOW};
+    use crate::chat::hub::{ClientFrame, ToAgent, WINDOW};
     use crate::chat::media;
+    use crate::chat::rewind::DRAFT;
     use crate::chat::tmux_io::tests::tempfile_path;
     use std::sync::Mutex;
 
@@ -378,9 +407,18 @@ mod tests {
     const T: [&str; 7] = ["2026-12-30T10:00:00.000Z", "2026-12-30T10:01:00.000Z", "2026-12-30T10:02:00.000Z", "2026-12-30T10:03:00.000Z", "2026-12-30T10:04:00.000Z", "2026-12-30T10:05:00.000Z", "2026-12-30T10:06:00.000Z"];
     const RECORD: &str = include_str!("testdata/agents/subagent.jsonl");
 
-    /// The main session's engine. Nothing done in a subagent's chat may reach it: it would press keys.
+    /// The main session's engine. Nothing done in a subagent's chat may reach it but a message: it would press keys.
     struct Main(Arc<Mutex<Vec<String>>>);
     impl Engine for Main {
+        /// Typed, unless its first word is `pass` or `refuse`.
+        async fn to_agent(&self, id: &str, text: &str) -> Result<ToAgent, String> {
+            self.0.lock().unwrap().push(format!("{id}: {text}"));
+            match text.split(' ').next() {
+                Some("pass") => Ok(ToAgent::PassOn(pass_on(id, None, text))),
+                Some("refuse") => Err(DRAFT.into()),
+                _ => Ok(ToAgent::Typed),
+            }
+        }
         async fn send(&self, text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
             self.0.lock().unwrap().push(text.into());
             Ok(Sent::Unconfirmed)
@@ -539,7 +577,7 @@ mod tests {
         assert_eq!((&got[1]["seq"], &got[1]["ev"]["src"]), (&json!(1), &json!("task")), "its task first");
         assert_eq!(got[1]["ev"]["message"]["content"], "Review the auth code and list the problems.");
         let st = got.last().unwrap();
-        assert_eq!(st["sub"], json!({"title":"Alpha loop","running":false,"to":"main","asking":false}));
+        assert_eq!(st["sub"], json!({"title":"Alpha loop","running":false,"to":"main","asking":false,"mail":[]}));
         assert_eq!((&st["agents"], &st["waiting"], &st["ended"]), (&json!(true), &json!(false), &json!(false)));
         append(&record, &message("m9", "human", T[1], "Go on."));
         let ev = loop {
@@ -590,7 +628,7 @@ mod tests {
         r.tell([listed(&["a1", "b1"])]).await;
         assert_eq!(runs(&hub, true).await["to"], "agent");
         let same = r.open("b1").await;
-        assert_eq!(state(&same).await["sub"], json!({"title":"Beta","running":true,"to":"main","asking":false}), "known with the first frame; another one has its name");
+        assert_eq!(state(&same).await["sub"], json!({"title":"Beta","running":true,"to":"main","asking":false,"mail":[]}), "known with the first frame; another one has its name");
         r.tell([listed(&["b1"]), EngineMsg::Waits(vec![json!({"id":"a1","call":"toolu_a","title":"Alpha loop","started":T[0]})])]).await;
         let sub = until("the session waits for it", &hub, |s| s["sub"]["to"] == "no").await;
         assert_eq!((&sub["sub"]["running"], &sub["waiting"]), (&json!(true), &json!(false)));
@@ -611,7 +649,7 @@ mod tests {
         let hub = r.open("a1").await;
         assert_eq!(state(&hub).await["sub"]["running"], false, "read before its end");
         append(&record, &message("m2", "human", T[3], "two"));
-        assert_eq!(runs(&hub, true).await["to"], "agent");
+        assert_eq!(runs(&hub, true).await["to"], "main", "no list names it, so its place on Claude's screen is not known");
         r.tell([ended("a1", T[4])]).await;
         assert_eq!(runs(&hub, false).await["to"], "main");
         append(&record, &message("m3", "human", T[5], "three"));
@@ -653,7 +691,7 @@ mod tests {
         let record = r.agent("a2", nested(), &task());
         r.tell([listed(&["a1"])]).await;
         let (hub, parent) = tokio::join!(r.open("a2"), r.open("a1"));
-        assert_eq!(state(&hub).await["sub"], json!({"title":"Nested one","running":true,"to":"main","asking":false}));
+        assert_eq!(state(&hub).await["sub"], json!({"title":"Nested one","running":true,"to":"main","asking":false,"mail":[]}));
         let st = state(&parent).await;
         assert_eq!((&st["tasks"][0]["id"], &st["agents"], &st["sub"]["to"]), (&json!("a2"), &json!(true), &json!("agent")), "it opens from there");
         append(&parents, &message("n", "task-notification", T[2], "<task-notification>\n<task-id>a2</task-id>\n<status>completed</status>\n<summary>Agent \"Nested one\" finished</summary>\n</task-notification>"));
@@ -744,7 +782,6 @@ mod tests {
             if running {
                 assert_eq!(reply(&hub, ClientFrame::Stop).await, json!({"t":"stop","error":"not supported"}));
             }
-            assert_eq!(reply(&hub, ClientFrame::Send { cid: "c1".into(), text: "hi".into(), files: vec![] }).await, json!({"t":"ack","cid":"c1","status":"refused","error":"not supported yet"}), "never held for the end of its turn");
             for (what, value) in [("model", json!("haiku")), ("plan", json!(true))] {
                 assert_eq!(reply(&hub, ClientFrame::Set { what: what.into(), value }).await["ok"], false);
             }
@@ -820,6 +857,166 @@ mod tests {
         end.expect("the session's end ends it");
         assert!(main.is_closed(), "an open subagent keeps no session");
         let _ = std::fs::remove_dir_all(media::uploads_dir("cdash-sub-clear").unwrap());
+    }
+    async fn send(hub: &Hub, cid: &str, text: &str) -> Value {
+        hub.ready().await; // as a socket does
+        reply(hub, ClientFrame::Send { cid: cid.into(), text: text.into(), files: vec![] }).await
+    }
+    fn sent(cid: &str) -> Value {
+        json!({"t":"ack","cid":cid,"status":"sent"})
+    }
+    /// The main session's record: it read the request to pass `text` on to `a1`, and has sent `a1` something.
+    fn read_and_told(text: &str) -> [EngineMsg; 2] {
+        [EngineMsg::Ev(json!({"type":"user","uuid":"u","message":{"role":"user","content":pass_on("a1", None, text)}})),
+         EngineMsg::Ev(json!({"type":"cdash","subtype":"agent","state":"told","agent":"a1","ts":T[2]}))]
+    }
+    /// The ids of the messages in `sub.mail`, each with its status.
+    fn mail(state: &Value) -> Vec<[&str; 2]> {
+        state["sub"]["mail"].as_array().unwrap().iter().map(|m| [m["cid"].as_str().unwrap(), m["status"].as_str().unwrap()]).collect()
+    }
+    /// Who showed as whose: the ids that events of the chat carry.
+    async fn shown(hub: &Hub) -> Vec<Value> {
+        frames(hub).await.iter().filter(|f| f["ev"]["cid"].is_string()).map(|f| f["ev"]["cid"].clone()).collect()
+    }
+    #[tokio::test(start_paused = true)]
+    async fn two_messages_in_a_row_arrive_in_order_each_with_its_status() {
+        let r = rig("two").await;
+        let record = r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
+        let hub = r.open("a1").await;
+        assert_eq!((send(&hub, "c1", "one").await, send(&hub, "c2", "pass two").await), (sent("c1"), sent("c2")), "never held for the end of its turn");
+        assert_eq!(*r.reached.lock().unwrap(), ["a1: one".to_string(), "a1: pass two".into(), pass_on("a1", None, "pass two")]);
+        assert_eq!(state(&hub).await["sub"]["mail"], json!([{"cid":"c1","text":"one","status":"sent"}, {"cid":"c2","text":"pass two","status":"passing"}]));
+        r.tell(read_and_told("pass two")).await;
+        until("passed on", &hub, |s| mail(s) == [["c1", "sent"], ["c2", "passed"]]).await;
+        append(&record, &message("m1", "human", T[1], "one"));
+        until("the first was read", &hub, |s| mail(s) == [["c2", "passed"]]).await;
+        append(&record, &message("m2", "coordinator", T[2], "pass two"));
+        until("and the second", &hub, |s| mail(s).is_empty()).await;
+        // Two equal ones are two. What others say is neither.
+        for cid in ["c3", "c4"] {
+            send(&hub, cid, "same").await;
+        }
+        append(&record, &(message("m3", "coordinator", T[3], "same") + &message("m4", "human", T[3], "same")));
+        until("one was read", &hub, |s| mail(s) == [["c4", "sent"]]).await;
+        assert_eq!(shown(&hub).await, ["c1", "c2", "c3"], "a page finds its own message");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_message_is_not_under_way() {
+        let r = rig("refused").await;
+        r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        assert_eq!(send(&hub, "c1", "refuse this").await, json!({"t":"ack","cid":"c1","status":"refused","error":DRAFT}));
+        r.tell([EngineMsg::Status { working: true, waiting: true, waiting_for: Some("input needed".into()) }]).await;
+        assert_eq!(send(&hub, "c2", "hi").await["error"], "answer in Terminal first");
+        assert_eq!(state(&hub).await["sub"]["mail"], json!([]));
+        assert_eq!(*r.reached.lock().unwrap(), ["a1: refuse this"]);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_typed_message_waits_without_a_limit_and_goes_when_read() {
+        let r = rig("waiting").await;
+        let record = r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"]), EngineMsg::Status { working: true, waiting: false, waiting_for: None }]).await;
+        let hub = r.open("a1").await;
+        let epoch = frames(&hub).await[0]["epoch"].clone();
+        for (cid, text) in [("c1", "one\n\ntwo"), ("c2", "pass this")] {
+            send(&hub, cid, text).await;
+        }
+        r.tell([EngineMsg::Ev(json!({"type":"user","uuid":"u","message":{"role":"user","content":pass_on("a1", None, "pass this")}}))]).await;
+        // Nobody looks at it meanwhile.
+        drop(hub);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let hub = r.open("a1").await;
+        assert_eq!(frames(&hub).await[0]["epoch"], epoch, "still the same hub");
+        assert_eq!(mail(&state(&hub).await), [["c1", "sent"], ["c2", "passing"]]);
+        drop(hub);
+        append(&record, &message("m1", "human", T[1], "<pasted_content id=\"1\">\none\n\ntwo\n</pasted_content id=\"1\">\n"));
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert_eq!(r.opened().await, 1, "the other one is still under way");
+        r.tell(read_and_told("pass this")).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let hub = r.open("a1").await;
+        assert_eq!((frames(&hub).await[0]["epoch"].clone(), mail(&state(&hub).await)), (epoch, vec![["c2", "passed"]]));
+        assert_eq!(shown(&hub).await, ["c1"]);
+        drop(hub);
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        assert_eq!(r.opened().await, 0, "nothing keeps it open any more");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_stops_unread_gives_it_back() {
+        let r = rig("unread").await;
+        let record = r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "one").await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        r.tell([listed(&[]), ended("a1", T[1])]).await;
+        runs(&hub, false).await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(mail(&state(&hub).await), [["c1", "sent"]], "it can still read what came in during its last reply");
+        append(&record, &message("m1", "human", T[2], "one"));
+        runs(&hub, true).await;
+        assert_eq!(state(&hub).await["sub"]["mail"], json!([]), "read in time: no error");
+
+        send(&hub, "c2", "two").await;
+        r.tell([ended("a1", T[3])]).await;
+        runs(&hub, false).await;
+        // What it still writes says that it goes on.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        append(&record, &replies("m1", 1));
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(mail(&state(&hub).await), [["c2", "sent"]]);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(state(&hub).await["sub"]["mail"], json!([{"cid":"c2","text":"two","status":"refused","error":"The agent stopped before reading it"}]));
+        assert_eq!(r.reached.lock().unwrap().len(), 2, "nobody passes it on: it could arrive twice");
+        append(&record, &message("m2", "human", T[4], "two"));
+        until("read after all", &hub, |s| mail(s).is_empty()).await;
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_message_nobody_passed_on_says_so() {
+        let r = rig("not-passed").await;
+        r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "pass one").await;
+        let [read, _] = read_and_told("pass one");
+        r.tell([read, EngineMsg::Ev(json!({"type":"result","subtype":"success"}))]).await;
+        let st = until("refused", &hub, |s| mail(s) == [["c1", "refused"]]).await;
+        assert_eq!(st["sub"]["mail"][0]["error"], "The main session did not pass it on");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn mail_is_in_the_state_a_new_socket_gets() {
+        let r = rig("mail").await;
+        r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
+        let hub = r.open("a1").await;
+        // The first is under way for good, the next ten are passed on, and then more come.
+        send(&hub, "c0", "one").await;
+        for i in 1..=10 {
+            send(&hub, &format!("c{i}"), "pass it").await;
+            r.tell(read_and_told("pass it")).await;
+        }
+        for i in 11..=25 {
+            send(&hub, &format!("c{i}"), "one").await;
+        }
+        let st = until("the oldest settled ones went", &hub, |s| mail(s).len() == 20).await;
+        let cids: Vec<&str> = mail(&st).iter().map(|m| m[0]).collect();
+        assert_eq!(cids[..6], ["c0", "c7", "c8", "c9", "c10", "c11"]);
+        for i in 26..=30 {
+            send(&hub, &format!("c{i}"), "one").await;
+        }
+        assert_eq!(mail(&state(&hub).await).len(), 21, "none that is under way is forgotten");
+        // The session ends.
+        let mut live = hub.subscribe(None, None).await.unwrap().live;
+        r.tell([EngineMsg::Ended]).await;
+        drop(r);
+        let last = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let f: Value = serde_json::from_str(&live.recv().await.unwrap()).unwrap();
+                if f["ended"] == true { break f; }
+            }
+        });
+        let last = last.await.unwrap();
+        assert!(last["sub"]["mail"].as_array().unwrap().iter().all(|m| m["status"] == "refused" && m["error"] == "session ended"), "{}", last["sub"]);
     }
     #[tokio::test(start_paused = true)]
     async fn a_subagents_hub_is_not_a_session() {

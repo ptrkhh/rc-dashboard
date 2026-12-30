@@ -78,6 +78,7 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str) -> Result<hub::Hub, Refused> {
             engine.hooked = pane.hook.is_some() && ctx.hook_port.is_some();
             let live = engine.live();
             let mut hub = hub::Hub::spawn_with("claude", engine, rx, log, name.to_string(), Some(notes));
+            claude::lock(&live).agents = Some(hub.agents.clone());
             hub.claude = Some(live);
             hub
         }

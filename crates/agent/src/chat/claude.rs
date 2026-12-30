@@ -2,7 +2,7 @@
 //! file, and types through tmux.
 
 use super::asks::Cards;
-use super::hub::{place_cut, says, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, Sent, SHORT, WINDOW};
+use super::hub::{place_cut, says, Agents, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, Sent, ToAgent, SHORT, WINDOW};
 use super::media;
 use super::picker;
 use super::rewind::{self, Tui};
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::Instant;
 
 /// Most bytes one poll reads, so a multi-megabyte record cannot stall a tick.
@@ -160,6 +160,8 @@ pub struct Live {
     pub started: Option<f64>,
     /// The transcript of the conversation the loop follows.
     pub transcript: Option<PathBuf>,
+    /// What the session's hub knows of its subagents.
+    pub agents: Option<watch::Receiver<Arc<Agents>>>,
     /// The loop's wake-up, so a card shows without waiting out a parked tick.
     wake: Arc<Notify>,
 }
@@ -218,18 +220,8 @@ impl Engine for ClaudeEngine {
         match picker::route(text) {
             // A paste cannot be confirmed by the TUI; the transcript confirms it.
             picker::Route::Paste => {
-                screen::home(&self.tui()).await?;
-                let ours = self.shared.leftover.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-                picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await?;
+                self.empty_box().await?;
                 let (runner, name) = (&self.ctx.runner, self.name.as_str());
-                // A Terminal draft, or text left before an agent restart, would join the message.
-                // ponytail: not read right after our own clear, which Claude may not have redrawn yet.
-                if !ours {
-                    let screen = tmux_io::capture_styled(runner, name).await.map_err(|_| screen::UNREADABLE)?;
-                    if tmux_io::input_text(&screen).is_some_and(|t| !t.is_empty()) {
-                        return Err(rewind::DRAFT.into());
-                    }
-                }
                 let (images, others): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.kind == Kind::Image);
                 let body = media::with_attached(text, &others.iter().map(|f| f.path.as_path()).collect::<Vec<_>>());
                 if images.is_empty() {
@@ -306,6 +298,30 @@ impl Engine for ClaudeEngine {
         // With a subagent on screen, Esc would stop that one.
         screen::home(&self.tui()).await?;
         tmux_io::escape(&self.ctx.runner, &self.name).await
+    }
+
+    /// Directly while it runs, has a name of its own and a row on the screen, else through the main session.
+    async fn to_agent(&self, id: &str, text: &str) -> Result<ToAgent, String> {
+        let (agents, started) = {
+            let l = lock(&self.live);
+            (l.agents.as_ref().map(|a| Arc::clone(&a.borrow())).unwrap_or_default(), l.started.unwrap_or(0.0))
+        };
+        // Until it is done, the main session cannot pass anything on either.
+        if agents.waits.iter().any(|a| a["id"] == id) {
+            return Err(sub::WAITED_FOR.into());
+        }
+        // Also for one that goes through the main session: it is typed into the same box.
+        self.empty_box().await?;
+        let metas = sub::metas(&sub::folder(&self.transcript()?)).await;
+        let title = &metas.iter().find(|m| m.id == id).ok_or(sub::NO_AGENT)?.description;
+        // On a subagent's screen Claude runs commands on the main session.
+        let row = sub::row(&agents.running, started, id).filter(|_| !text.starts_with(['/', '!']));
+        if let Some((row, cut_ok)) = row.zip(sub::direct(&metas, id)) {
+            if screen::type_to(&self.tui(), row, title, cut_ok, text).await? {
+                return Ok(ToAgent::Typed);
+            }
+        }
+        Ok(ToAgent::PassOn(sub::pass_on(id, None, text)))
     }
 
     async fn rewind(&self, uuid: &str, files: bool) -> Result<String, String> {
@@ -439,6 +455,22 @@ impl Engine for ClaudeEngine {
 impl ClaudeEngine {
     fn tui(&self) -> TmuxTui<'_> {
         TmuxTui { ctx: &self.ctx, name: &self.name, pid: self.pid, leftover: &self.shared.leftover }
+    }
+
+    /// Brings the main session on screen with nothing in its input box, or says why it cannot.
+    async fn empty_box(&self) -> Result<(), String> {
+        screen::home(&self.tui()).await?;
+        let ours = self.shared.leftover.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        picker::clear_leftover(&self.ctx, &self.name, self.pid, &self.shared.leftover).await?;
+        // A Terminal draft, or text left before an agent restart, would join the message.
+        // ponytail: not read right after our own clear, which Claude may not have redrawn yet.
+        if !ours {
+            let screen = tmux_io::capture_styled(&self.ctx.runner, &self.name).await.map_err(|_| screen::UNREADABLE)?;
+            if tmux_io::input_text(&screen).is_some_and(|t| !t.is_empty()) {
+                return Err(rewind::DRAFT.into());
+            }
+        }
+        Ok(())
     }
 
     fn transcript(&self) -> Result<PathBuf, String> {
@@ -858,10 +890,11 @@ pub(crate) mod tests {
     use crate::chat::hub::Answer;
     use crate::chat::hub::Kind;
     use crate::chat::hub::{ClientFrame, Hub, WINDOW};
-    use crate::chat::screen::{NOT_HOME, UNREADABLE};
+    use crate::chat::screen::{tests::recorded, NOT_HOME, UNREADABLE};
     use crate::chat::tmux_io::tests::{chip_stub, eventually, install_stub, stub_tmux, tempfile_path};
     use crate::host::cmd::Runner;
     use crate::host::log::LogBuffer;
+    use crate::parse::transcript::timestamp_ms;
     use serde_json::{json, Value};
     use std::path::Path;
     use std::time::Duration;
@@ -1350,24 +1383,28 @@ pub(crate) mod tests {
         }
     }
 
-    /// A pane with a subagent on screen. `capture-pane` prints the first of the
-    /// screens on the way home; each `send-keys` goes on to the next, unless `stuck`.
-    /// Without the file `screen-0` it fails, and at the read whose number is in `fails`.
+    /// A pane with a subagent on screen, and those on the way home, unless `stuck`.
     fn on_a_subagent(tag: &str, status: &str, stuck: bool) -> (ClaudeEngine, PathBuf) {
-        let (ctx, dir) = fixture_with(tag, "");
-        write_session(&dir, &json!({"sessionId":"sid-1","cwd":"/proj","status":status}).to_string());
         let open = include_str!("testdata/agents/queued.txt");
         let on_main = open.replace("  ◯ main", "❯ ◯ main");
         let screens = [open, &on_main, include_str!("testdata/agents/back-in-list.txt"), include_str!("testdata/agents/home.txt")];
-        for (i, s) in screens.iter().take(if stuck { 1 } else { 4 }).enumerate() {
-            std::fs::write(dir.join(format!("screen-{i}")), s).unwrap();
+        on_screens(tag, status, &screens.map(|s| [s.to_string(), s.to_string()])[..if stuck { 1 } else { 4 }])
+    }
+    /// A pane that shows `screens` in turn, each plain and styled: every `send-keys` and every paste goes on to the next.
+    /// Without the file `screen-0` `capture-pane` fails, and at the read whose number is in `fails`.
+    fn on_screens(tag: &str, status: &str, screens: &[[String; 2]]) -> (ClaudeEngine, PathBuf) {
+        let (ctx, dir) = fixture_with(tag, "");
+        write_session(&dir, &json!({"sessionId":"sid-1","cwd":"/proj","status":status}).to_string());
+        for (i, [plain, styled]) in screens.iter().enumerate() {
+            std::fs::write(dir.join(format!("screen-{i}")), plain).unwrap();
+            std::fs::write(dir.join(format!("styled-{i}")), styled).unwrap();
         }
         std::fs::write(dir.join("at"), "0").unwrap();
         std::fs::write(dir.join("fails"), "").unwrap();
         let script = format!(
             "#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}' || exit 1\nprintf '%s\\n' \"$*\" >> tmux-args\nread i < at\ncase \"$1\" in\n\
-             capture-pane) echo x >> reads; [ \"$(grep -c x reads)\" = \"$(cat fails)\" ] && exit 1; cat \"screen-$i\" || exit 1 ;;\n\
-             send-keys) [ -f \"screen-$((i + 1))\" ] && echo $((i + 1)) > at ;;\n\
+             capture-pane) echo x >> reads; [ \"$(grep -c x reads)\" = \"$(cat fails)\" ] && exit 1; [ \"$3\" = -e ] && cat \"styled-$i\" || cat \"screen-$i\" || exit 1 ;;\n\
+             send-keys|paste-buffer) [ -f \"screen-$((i + 1))\" ] && echo $((i + 1)) > at ;;\n\
              esac\nexit 0\n",
             dir.display()
         );
@@ -1458,13 +1495,13 @@ pub(crate) mod tests {
         let (e, dir) = on_a_subagent("old-leftover", "idle", false);
         write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj"}"#);
         std::fs::write(dir.join("at"), "3").unwrap();
-        let empty = std::fs::read_to_string(dir.join("screen-3")).unwrap();
-        std::fs::write(dir.join("screen-3"), empty.replace("❯\u{a0}", "❯\u{a0}/u/a.png")).unwrap();
+        let empty = std::fs::read_to_string(dir.join("styled-3")).unwrap();
+        std::fs::write(dir.join("styled-3"), empty.replace("❯\u{a0}", "❯\u{a0}/u/a.png")).unwrap();
         *e.shared.leftover.lock().unwrap() = Some("/u/a.png".into());
         assert_eq!(act(&e, "send").await, Err(rewind::DRAFT.into()));
         assert_eq!(typed(&dir), [""; 0], "nobody knows whether the box takes keys");
         // Cleared by hand.
-        std::fs::write(dir.join("screen-3"), empty).unwrap();
+        std::fs::write(dir.join("styled-3"), empty).unwrap();
         act(&e, "send").await.unwrap();
         assert_eq!(typed(&dir), ["paste", "Enter"]);
         assert_eq!(*e.shared.leftover.lock().unwrap(), None);
@@ -1495,6 +1532,99 @@ pub(crate) mod tests {
                 _ => assert_eq!(r, Err(NOT_HOME.into()), "{what}"),
             }
         }
+    }
+
+    const T: [&str; 3] = ["2026-12-30T10:00:00.000Z", "2026-12-30T10:01:00.000Z", "2026-12-30T10:02:00.000Z"];
+    /// An engine on a pane that shows `screens`. Its conversation has the subagents Alpha, Bravo and Charlie (a1 to a3)
+    /// and all of them run, after one of a Claude that was killed.
+    fn with_agents(tag: &str, screens: &[[String; 2]]) -> (ClaudeEngine, PathBuf, Agents) {
+        let (e, dir) = on_screens(tag, "busy", screens);
+        let transcript = dir.join("projects/-proj/sid-1.jsonl");
+        std::fs::create_dir_all(sub::folder(&transcript)).unwrap();
+        {
+            let mut l = e.live.lock().unwrap();
+            (l.transcript, l.started) = (Some(transcript), timestamp_ms(&json!(T[1])));
+        }
+        for (id, title) in [("a0", "Killed"), ("a1", "Alpha"), ("a2", "Bravo"), ("a3", "Charlie")] {
+            write_meta(&e, id, json!({"description":title}));
+        }
+        let row = |id: &str, ts: &str| json!({"id":id,"kind":"agent","title":"x","started":ts});
+        (e, dir, Agents { running: vec![row("a0", T[0]), row("a1", T[2]), row("a2", T[2]), row("a3", T[2])], ..Agents::default() })
+    }
+    fn write_meta(e: &ClaudeEngine, id: &str, meta: Value) {
+        std::fs::write(sub::folder(&e.transcript().unwrap()).join(format!("agent-{id}.meta.json")), meta.to_string()).unwrap();
+    }
+    /// What the session's hub knows of its subagents.
+    fn know(e: &ClaudeEngine, agents: Agents) {
+        e.live.lock().unwrap().agents = Some(watch::channel(Arc::new(agents)).1);
+    }
+    const TITLES: [&str; 3] = ["Alpha", "Bravo", "Charlie"];
+
+    #[tokio::test]
+    async fn a_running_agent_with_its_own_name_is_typed_to() {
+        let (sent, keys, screens) = recorded(&TITLES, 3, "Charlie").await;
+        assert_eq!(sent, Ok(true));
+        let (e, dir, agents) = with_agents("to-agent", &screens);
+        know(&e, agents);
+        assert_eq!(e.to_agent("a3", "hello").await, Ok(ToAgent::Typed));
+        assert_eq!(typed(&dir), keys, "straight to the third row, and home again");
+        // Right after it, Stop and a message reach the main session.
+        e.stop().await.unwrap();
+        e.send("hello", false, "c1", &[]).await.unwrap();
+        assert_eq!(typed(&dir)[keys.len()..], ["Escape", "paste", "Enter"]);
+    }
+    #[tokio::test]
+    async fn these_go_through_the_main_session() {
+        let home = recorded(&TITLES, 3, "Charlie").await.2.remove(0);
+        for (what, id, text) in [
+            ("it has finished", "a3", "hello"),
+            ("it ran in a Claude that was killed", "a0", "hello"),
+            ("a finished one has the same description", "a3", "hello"),
+            ("it is nested", "a3", "hello"),
+            ("a command", "a3", "/clear"),
+            ("a shell command", "a3", "!ls"),
+        ] {
+            let (e, dir, mut agents) = with_agents("pass-on", std::slice::from_ref(&home));
+            match what {
+                "it has finished" => drop(agents.running.pop()),
+                "it is nested" => write_meta(&e, "a3", json!({"description":"Charlie","parentAgentId":"a1"})),
+                "a finished one has the same description" => write_meta(&e, "a4", json!({"description":"Charlie","finished":true})),
+                _ => {}
+            }
+            know(&e, agents);
+            assert_eq!(e.to_agent(id, text).await, Ok(ToAgent::PassOn(sub::pass_on(id, None, text))), "{what}");
+            assert_eq!(typed(&dir), [""; 0], "{what}: no row is opened");
+        }
+        // It is listed as running, but Claude shows no row of that name.
+        let (sent, keys, screens) = recorded(&["Alpha", "Bravo", "Delta"], 3, "Charlie").await;
+        assert_eq!(sent, Ok(false));
+        let (e, dir, agents) = with_agents("no-row", &screens);
+        know(&e, agents);
+        assert_eq!(e.to_agent("a3", "hello").await, Ok(ToAgent::PassOn(sub::pass_on("a3", None, "hello"))));
+        assert_eq!(typed(&dir), keys);
+        assert!(!keys.contains(&"paste".to_string()));
+        assert_eq!(e.to_agent("b1", "hello").await, Err("no such agent in this session".into()), "`/clear` came first");
+    }
+    #[tokio::test]
+    async fn an_agent_the_session_waits_for_takes_nothing() {
+        let home = recorded(&TITLES, 3, "Charlie").await.2.remove(0);
+        let (e, dir, agents) = with_agents("waited-for", &[home]);
+        know(&e, Agents { waits: vec![json!({"id":"a3"})], ..agents });
+        for text in ["hello", "/clear"] {
+            assert_eq!(e.to_agent("a3", text).await, Err(sub::WAITED_FOR.into()));
+        }
+        assert_eq!(typed(&dir), [""; 0]);
+    }
+    #[tokio::test]
+    async fn unsent_text_in_the_box_refuses_before_any_key() {
+        let home = recorded(&TITLES, 3, "Charlie").await.2.remove(0).map(|s| s.replacen("❯\u{a0}", "❯\u{a0}half a thought", 1));
+        let (e, dir, agents) = with_agents("to-draft", &[home]);
+        know(&e, agents);
+        // Alpha runs; a0 would go through the main session, into the same box.
+        for id in ["a1", "a0"] {
+            assert_eq!(e.to_agent(id, "hello").await, Err(rewind::DRAFT.into()), "{id}");
+        }
+        assert_eq!(typed(&dir), [""; 0]);
     }
 
     #[tokio::test]

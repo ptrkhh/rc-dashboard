@@ -302,7 +302,7 @@ pub async fn type_to(tui: &impl Tui, guess: usize, title: &str, cut_ok: bool, te
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::chat::tmux_io::input_text;
     use std::sync::Mutex;
@@ -547,6 +547,16 @@ mod tests {
         fn pressed(&self, key: &str) -> bool {
             self.keys().iter().any(|k| k == key)
         }
+    }
+
+    /// Runs `type_to` on a Claude with the subagents `titles`: what it answers, the keys, and what is on screen before
+    /// each of them and at the end, plain and styled.
+    pub(in crate::chat) async fn recorded(titles: &[&str], guess: usize, title: &str) -> (Result<bool, String>, Vec<String>, Vec<[String; 2]>) {
+        let c = FakeClaude::new(titles);
+        let r = type_to(&c, guess, title, false, "hello").await;
+        let keys = c.keys().iter().map(|k| k.split(' ').next().unwrap().to_string()).collect();
+        let m = c.model();
+        (r, keys, m.past.iter().map(|(_, v)| v).chain([&m.now]).map(|v| [c.draw(v, false), c.draw(v, true)]).collect())
     }
 
     impl Model {
