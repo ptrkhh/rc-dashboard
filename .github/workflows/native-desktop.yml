@@ -95,7 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.1
-      - run: cargo test -p cdash-agent --lib --locked sites::
+      # Quoted: a plain value may not end in a colon.
+      - run: "cargo test -p cdash-agent --lib --locked sites::"
 
   windows-clients:
     runs-on: ubuntu-22.04
