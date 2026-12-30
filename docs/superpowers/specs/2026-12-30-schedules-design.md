@@ -221,7 +221,10 @@ Example, 03:00 with a limit of 30: the computer is back at 03:20, it runs. Back
 at 03:40, it is skipped.
 
 **The previous run is still going,** meaning the turn that the schedule started
-still runs. The new one is skipped with that reason, and **Run now** is
+still runs, or a subagent of it does: Claude can end its turn while one works, and
+begins another by itself when that is done (seen in the first proof). A background
+command does not count, or a server left running would stop the schedule for good.
+The new one is skipped with that reason, and **Run now** is
 refused. When one run holds up several, the first skip of each day is notified:
 an hourly job does not flood, and a daily one that is stuck does not go quiet
 after its first night. A previous run that waits for the user does not hold it
@@ -286,6 +289,8 @@ start on the first one?" would stay open every day.
 - **It is done,** with or without news: "Finished", as today.
 - **It fails:** "Stopped with an error", as today.
 
+When the tool begins another turn by itself, the end of that one counts instead.
+
 In each case the session is left running. An hourly check therefore sends
 "Finished" every hour.
 
@@ -309,7 +314,8 @@ was refused and the turn went on to its end.
 
 A question shows under "Needs you" as today, and "Needs your answer" goes out.
 So does a form of an MCP server, such as Composio, even where it can only be
-answered in Terminal.
+answered in Terminal. Codex is the exception: with these permissions it declines
+such a form itself and goes on, so nothing waits (seen with 0.179.0).
 
 This gives a run the same power as every session the dashboard starts. The
 limits a user sets in the instructions are instructions, not a sandbox. The
@@ -403,7 +409,7 @@ takes is the one of every chat message, so this is a short check. For Claude the
 part below the hub was tried by hand: a message pasted into a new session half a
 second after its start began a turn. Then: that Claude's refusal also works for
 its subagents, and that a question and an MCP form show under "Needs you" in
-each tool. Claude's docs name one prompt no hook sees: a network request of a
+each tool that can show one. Claude's docs name one prompt no hook sees: a network request of a
 command in Claude's own sandbox.
 
 Tests that must exist:
