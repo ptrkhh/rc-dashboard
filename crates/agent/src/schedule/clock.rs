@@ -175,9 +175,7 @@ pub fn last_text(s: &Schedule, last: Option<&Run>, now: i64) -> String {
 mod tests {
     use super::*;
     use crate::schedule::Late;
-    use jiff::Timestamp;
 
-    const DAILY: [Day; 7] = [Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri, Day::Sat, Day::Sun];
     const WORKDAYS: [Day; 5] = [Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri];
     /// Wednesday, 21:37 in Jakarta.
     const NOW: &str = "2026-12-30T14:37Z";
@@ -213,7 +211,7 @@ mod tests {
     }
 
     fn jakarta() -> Schedule {
-        weekly("Asia/Jakarta", &DAILY, &["03:00"])
+        weekly("Asia/Jakarta", &WEEK, &["03:00"])
     }
 
     #[test]
@@ -264,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_clock_change_does_not_shift_the_days_after_it() {
-        let s = weekly("Europe/Berlin", &DAILY, &["07:00"]);
+        let s = weekly("Europe/Berlin", &WEEK, &["07:00"]);
         for days in [
             ["2027-03-27T06:00Z", "2027-03-28T05:00Z", "2027-03-29T05:00Z"],
             ["2027-10-30T05:00Z", "2027-10-31T06:00Z", "2027-11-01T06:00Z"],
@@ -273,7 +271,7 @@ mod tests {
             assert_eq!(next_due(&s, ms(days[1])), Some(ms(days[2])));
         }
         // The shifted 02:30 comes after 03:00 of that day, and is 02:30 again the next.
-        let s = weekly("Europe/Berlin", &DAILY, &["02:30", "03:00"]);
+        let s = weekly("Europe/Berlin", &WEEK, &["02:30", "03:00"]);
         let at = ["2027-03-28T01:00Z", "2027-03-28T01:30Z", "2027-03-29T00:30Z"].map(ms);
         assert_eq!(next_due(&s, ms("2027-03-27T12:00Z")), Some(at[0]));
         assert_eq!(next_due(&s, at[0]), Some(at[1]));
@@ -315,13 +313,13 @@ mod tests {
         ] {
             assert_eq!(next_text(&once("Asia/Jakarta", at), 0, ms(NOW), false), want);
         }
-        let s = weekly("America/New_York", &DAILY, &["03:00"]);
+        let s = weekly("America/New_York", &WEEK, &["03:00"]);
         let want = "Next run in 17 hours 23 minutes: tomorrow at 03:00, New York time.";
         assert_eq!(next_text(&s, 0, ms(NOW), true), want);
-        let s = weekly("UTC", &DAILY, &["03:00"]);
+        let s = weekly("UTC", &WEEK, &["03:00"]);
         assert_eq!(next_text(&s, 0, ms(NOW), true), "Next run in 12 hours 23 minutes: tomorrow at 03:00, UTC.");
         // No city in this one, and "GMT+7 time" would be the wrong way round.
-        let s = weekly("Etc/GMT+7", &DAILY, &["03:00"]);
+        let s = weekly("Etc/GMT+7", &WEEK, &["03:00"]);
         assert!(next_text(&s, 0, ms(NOW), true).ends_with(" at 03:00, Etc/GMT+7."));
     }
 
@@ -348,14 +346,14 @@ mod tests {
     #[test]
     fn when_it_runs_in_words() {
         let text = |days: &[Day], times: &[&str]| when_text(&weekly("Asia/Jakarta", days, times));
-        assert_eq!(text(&DAILY, &["03:00"]), "Every day at 03:00, Jakarta time");
+        assert_eq!(text(&WEEK, &["03:00"]), "Every day at 03:00, Jakarta time");
         assert_eq!(text(&WORKDAYS, &["07:00"]), "Mon–Fri at 07:00, Jakarta time");
         assert_eq!(text(&[Day::Mon, Day::Wed], &["07:00", "12:00"]), "Mon, Wed at 07:00, 12:00, Jakarta time");
         let hourly: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
         let hourly: Vec<&str> = hourly.iter().map(String::as_str).collect();
-        assert_eq!(text(&DAILY, &hourly), "Every day, 24 times from 00:00 to 23:00, Jakarta time");
-        assert_eq!(text(&DAILY, &hourly[..4]), "Every day at 00:00, 01:00, 02:00, 03:00, Jakarta time");
-        assert_eq!(text(&DAILY, &hourly[..5]), "Every day, 5 times from 00:00 to 04:00, Jakarta time");
+        assert_eq!(text(&WEEK, &hourly), "Every day, 24 times from 00:00 to 23:00, Jakarta time");
+        assert_eq!(text(&WEEK, &hourly[..4]), "Every day at 00:00, 01:00, 02:00, 03:00, Jakarta time");
+        assert_eq!(text(&WEEK, &hourly[..5]), "Every day, 5 times from 00:00 to 04:00, Jakarta time");
         let days = [Day::Mon, Day::Tue, Day::Wed, Day::Fri];
         assert_eq!(text(&days, &["07:00"]), "Mon–Wed, Fri at 07:00, Jakarta time");
         assert_eq!(text(&[Day::Sat, Day::Sun], &["07:00"]), "Sat, Sun at 07:00, Jakarta time");
@@ -396,8 +394,8 @@ mod tests {
     #[test]
     fn what_does_not_parse_never_panics() {
         for s in [
-            weekly("Mars/Base", &DAILY, &["03:00"]),
-            weekly("Asia/Jakarta", &DAILY, &["25:00"]),
+            weekly("Mars/Base", &WEEK, &["03:00"]),
+            weekly("Asia/Jakarta", &WEEK, &["25:00"]),
             weekly("Asia/Jakarta", &[], &[]),
             once("Asia/Jakarta", "2027-02-30T03:00"),
         ] {

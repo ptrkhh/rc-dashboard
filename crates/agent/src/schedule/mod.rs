@@ -379,12 +379,14 @@ pub async fn save(claude_dir: &Path, d: Draft, now: i64) -> io::Result<Schedule>
     Ok(s)
 }
 
-/// A file edited by hand may hold a zone, a date or a time that is none, which no due time comes from.
-fn parses(s: &Schedule) -> bool {
+/// A file edited by hand can hold values `check` would refuse, and such a schedule would never run without a word.
+fn usable(s: &Schedule) -> bool {
     zone(&s.time_zone).is_some()
         && match &s.when {
             When::Once { once } => date_time(once).is_some(),
-            When::Weekly { times, .. } => times.iter().all(|t| time(t).is_some()),
+            When::Weekly { days, times } => {
+                !days.is_empty() && !times.is_empty() && times.iter().all(|t| time(t).is_some())
+            }
         }
 }
 
@@ -396,8 +398,8 @@ pub async fn load(claude_dir: &Path, id: &str) -> io::Result<Option<Schedule>> {
         Err(e) => return Err(e),
     };
     let mut s: Schedule = serde_json::from_str(&text)?;
-    if !parses(&s) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "its time zone, date or time does not read"));
+    if !usable(&s) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "its time zone, days or times are not valid"));
     }
     s.id = id.into(); // the folder names it, so a copied file never writes into another's
     Ok(Some(s))
@@ -689,7 +691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_zone_date_or_time_that_is_none_does_not_load() {
+    async fn a_hand_edit_that_check_would_refuse_does_not_load() {
         let dir = tempdir("sched-hand");
         let s = saved(&dir, &job(), 1).await;
         let file = dir.join("cdash-schedules").join(&s.id).join("schedule.json");
@@ -698,6 +700,8 @@ mod tests {
             ("timeZone", json!("Mars/Base")),
             ("when", json!({"once": "2027-02-30T03:00"})),
             ("when", json!({"days": ["mon"], "times": ["03:00", "25:00"]})),
+            ("when", json!({"days": [], "times": ["03:00"]})),
+            ("when", json!({"days": ["mon"], "times": []})),
         ] {
             let mut edited = good.clone();
             edited[key] = value;
@@ -706,7 +710,7 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{edited}");
             assert_eq!(load_all(&dir).await, (vec![], vec![s.id.clone()]));
         }
-        // A date that is past is none of these: it loads.
+        // `check` refuses a past date too, but a one-time schedule that ran has one: it loads.
         let mut edited = good.clone();
         edited["when"] = json!({"once": "2020-01-01T00:00"});
         std::fs::write(&file, edited.to_string()).unwrap();
