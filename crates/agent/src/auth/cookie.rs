@@ -14,12 +14,13 @@ pub const SITE_COOKIE: &str = "__Host-cdash_site";
 /// Last-wins on duplicates, deterministic, and never panics. This is the one
 /// piece of hand-rolled parsing on attacker-influenced input; it is exempt
 /// from "do not hand-roll" because it is small enough for a test to discharge.
+/// Trims ASCII only: a browser gives a name padded with anything else no `__Host-` protection.
 pub fn read_cookie(header: Option<&str>, name: &str) -> Option<String> {
     let mut found = None;
     for pair in header?.split(';') {
         let Some((k, v)) = pair.split_once('=') else { continue };
-        if k.trim() == name {
-            let v = v.trim();
+        if k.trim_ascii() == name {
+            let v = v.trim_ascii();
             found = if v.is_empty() { None } else { Some(v.to_string()) };
         }
     }
@@ -113,6 +114,15 @@ mod tests {
     fn a_prefix_named_cookie_is_not_mistaken_for_ours() {
         assert_eq!(read_cookie(Some("__Host-cdash_sid_other=abc"), N), None);
         assert_eq!(read_cookie(Some("x__Host-cdash_sid=abc"), N), None);
+    }
+
+    #[test]
+    fn a_name_padded_with_more_than_ascii_is_another_cookie() {
+        for h in ["\u{a0}__Host-cdash_site=junk", "__Host-cdash_site\u{3000}=junk"] {
+            assert_eq!(read_cookie(Some(h), SITE_COOKIE), None, "{h:?}");
+        }
+        let padded = "x=1; \t__Host-cdash_site \t=\t abc \t; y=2";
+        assert_eq!(read_cookie(Some(padded), SITE_COOKIE).as_deref(), Some("abc"));
     }
 
     #[test]

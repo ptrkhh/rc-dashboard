@@ -363,6 +363,9 @@ async fn the_cookie_is_found_among_cookies_that_are_not_ascii() {
         vec![ours.to_string(), theirs.clone()],
         // The last duplicate wins, across headers too.
         vec![stale.clone(), ours.to_string()],
+        // Names that only look like ours: no `__Host-` rule keeps a browser from setting them.
+        vec![format!("{ours}; \u{a0}__Host-cdash_site=junk")],
+        vec![format!("{ours}; __Host-cdash_site\u{3000}=junk")],
     ] {
         let answer = get("/", &lines).await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{lines:?}: {answer}");
