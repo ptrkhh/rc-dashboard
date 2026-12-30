@@ -66,7 +66,8 @@ The same chat screen, with the same messages, tool lines, live updates and older
     while it runs, and no Send again that would deliver it twice.
   - Passed on: "Asking the main session to pass it on…", then "Passed on by the main session".
   - Not delivered: it says why and offers Edit and Send again, as a refused message in the main chat does. That is also what
-    happens when the agent finishes before reading it. It is not passed on by itself then: it could arrive twice.
+    happens when the agent is stopped before reading it. It is not passed on by itself then: it could arrive twice. A
+    message that comes in during its last reply is still read: the agent goes on with it.
 - **The main session is not told of direct messages.** It may notice them in the subagent's report. Telling it each time
   would cost quota.
 
@@ -125,14 +126,31 @@ Step 1 starts when #128, #129 and #131 are merged: they change the same files (`
 **Files.** `<session>/subagents/agent-<id>.jsonl`, with `agent-<id>.meta.json` beside it: `toolUseId` (the call that
 started it, so the line can be linked at once), `description`, `model`, `spawnDepth`, and `finished: true` at the end.
 
-- Every record has `isSidechain: true`, which the reader skips today.
-- The first `user` record is the task.
-- A message comes in one of two forms. `origin.kind` says from whom: `human` (typed directly), `coordinator` (the main
-  session) or `peer` (another agent).
-  - An `attachment` of type `queued_command`, the usual form while it runs. It has no `commandMode`, which the main chat's
-    reader asks for. The text is bare.
-  - A `user` record with `isMeta: true`, mostly after it had finished. The text is wrapped: "The coordinator sent a message
-    while you were working:", the message, "Address this before completing your current task." Show only the message.
+- **Whether it runs** is not in its own files. One that was stopped, or whose Claude was closed, never gets `finished`, and
+  there is no end-of-turn record, which the reader closes a turn with. It runs while the running list has it or, when the
+  main session waits for it, while its call has no result. Otherwise it counts as finished. For a subagent of a subagent,
+  the same records are in the file of the one that started it (`parentAgentId`).
+- One that a message started again is in the running list under that message's summary today (`SendMessage` in
+  `chat/tap.rs`). Show its `description`.
+- Every message has `isSidechain: true`, which the reader skips today.
+- The first `user` record is the task. For a fork (`isFork`, 4 of 706 here) the task is what follows "Your directive:" in
+  it, and the reply before it is the main session's: leave that out.
+- A message is an `attachment` of type `queued_command`, the usual form while it runs, or a `user` record with
+  `isMeta: true`, mostly after its last reply. The attachment has no `commandMode`, which the main chat's reader asks for.
+  `origin.kind` says from whom it is, and each has its own wrapping:
+
+  | `origin.kind` | Attachment | `user` record |
+  | :- | :- | :- |
+  | `human`: typed directly | bare | "The user sent a new message while you were working:", the message, a paragraph from "This is how Claude Code surfaces messages" on |
+  | `coordinator`: the main session | bare | "The coordinator sent a message while you were working:", the message, "Address this before completing your current task." |
+  | `peer`: another agent | in `<agent-message from="…">` | "Another Claude session sent a message while you were working:", the same tag, a paragraph of rules |
+
+  Show only the message. A long one is also in `<pasted_content>` tags, which `clean` in `chat/tap.rs` takes off. Only the
+  text without all this matches what was sent, and that match is what ends "Waiting for the agent to read it".
+- A message that was passed on for you is a `coordinator` one too. It is yours when the main chat has the passing-on prompt
+  for this subagent with the same text. One that the main session reworded stands as "From the main session".
+- A fourth kind, `task-notification` (524 records here), has the same two forms. These are automatic notes, such as a
+  background command that completed. Hide them.
 - A typed message is in the file only once the agent has read it. Until then only the screen shows it, as `1 queued` in the
   agent's row.
 
@@ -148,27 +166,39 @@ cursor and `●` the one on screen:
 ❯ ● general-purpose  Beta counter                    26s · ↓ 23.0k tokens
 ```
 
-- Down moves from the input box into the list, Enter opens the row under the cursor. On a subagent's screen, Down lands on
-  `main`, and Enter goes back.
-- **The row's text changes** while a subagent works, so it does not say which one it is. The name on the input box's border
-  stays its description. Read it before typing, and again after going back, when it must be gone.
+- Down moves from the input box to `main` in the list. Enter opens the row under the cursor, and the cursor stays on it.
+- **Going back:** move `❯` to `main`, press Enter, then Up, which puts the cursor back in the input box. Read the screen
+  after each key, and press Enter only on `main`: right after opening a subagent the cursor is on its row, and Down and
+  Enter would open the next one.
+- **Without that Up** the cursor stays in the list (`❯ ● main`). Esc then only leaves the list, so Stop does nothing, and
+  `input_text` in `chat/tmux_io.rs`, which takes the last `❯` line, reads `● main` as unsent text, so the main chat refuses
+  every message.
+- **A row does not say which subagent it is.** Its text changes while the subagent works, and in a narrow pane (45 columns;
+  a phone's Terminal leaves the pane that size) it has none. Go by its place in the list, and if the border shows another
+  one, try the next row.
+- The name on the input box's border stays its description; a narrow pane cuts a long one with `…`. Read it before typing,
+  and again after going back, when it must be gone.
 - `x` on a row stops that subagent.
+- The list pushes the line with the permission mode up. `footer_mode` in `chat/picker.rs` looks only at the last three
+  lines, so with two or more subagents plan mode cannot be switched today. Look above the list.
 
 **When to go directly.** All of these, and otherwise through the main session:
 
 - It runs, and no other subagent of the session has the same description, finished ones included: their rows can stay for a
   while.
-- Its row is found and the border shows its description, before the text is pasted and again before Enter. If the agent
-  finished in between, the text is now in the main session's box: take it out, and do not press Enter.
+- Its row is found and the border shows its description, before the text is pasted and again before Enter. A name that is
+  cut counts only when no other subagent's starts the same way. If the border shows something else before Enter, take the
+  text out, and do not press Enter. One that finishes while it is on the screen stays there, takes the message and starts
+  again.
 - The message does not start with `/` or `!`. On a subagent's screen, Claude runs commands on the main session.
 
 Where the main chat refuses a message, so does this, because passing it on types into the same box: while a dialog or
 question is open, and with unsent text in Claude's input box ("Clear the Terminal input first").
 
 **Everything that presses keys** goes one after the other: main messages, messages to subagents, Stop, rewind, settings and
-answers. If a subagent is on Claude's screen, whoever put it there, each of them first goes back to the main screen. If
-that fails, it does nothing and says so. **Stop needs this most:** today it presses Esc without looking, which with a
-subagent on the screen stops that subagent and not the main session.
+answers. If a subagent is on Claude's screen or the cursor is in the list, whoever left it so, each of them first goes back
+to the main screen and its input box. If that fails, it does nothing and says so. **Stop needs this most:** today it presses
+Esc without looking, which with a subagent on the screen stops that subagent, and with the cursor in the list stops nothing.
 
 **Passing on.** This wording worked, also for a finished subagent:
 
@@ -180,7 +210,7 @@ subagent on the screen stops that subagent and not the main session.
   and are dropped there. `thread/read` with `includeTurns` returns what it did before.
 - Direct input is refused, running or finished: "direct app-server input is not allowed for multi-agent v2 sub-agents".
 - In the main thread, `subAgentActivity` items carry `agentThreadId` and a `kind`: `started`, `interacted` (a message was
-  passed on) or `completed`.
+  passed on), `interrupted` or `completed`.
 - Neither its task nor a message that was passed on is in its own thread. Show the message from what the dashboard sent.
 - Passing on works while the main turn runs (`turn/steer`). For a finished subagent the wording has to ask for it to act.
   With only "pass it on" it got the message and did nothing. This worked:
@@ -219,22 +249,26 @@ subagent on the screen stops that subagent and not the main session.
 
 - How the page holds two chats at once. `chat/view.js` keeps one, and finds its elements by ID.
 - How a line gets its subagent's ID and time from each tool, and what the page and the agent call things between them.
-- When a message counts as not passed on: at the latest when the main session's turn ends without it.
+- When a message counts as not passed on: at the latest when the main session's turn ends and it has sent this subagent
+  nothing since the request. If it has sent something, the message counts as passed on, also when it was reworded: Send
+  again would deliver it twice. Whether the text is the same only decides how it is shown.
 - Messages to subagents of subagents (4 of 676 here): through the main session. This was not tested; if it does not work,
   they are read-only.
 
 ## Limits
 
-- Claude's screen shows the subagent for about a second while a message is typed. Someone in the Terminal sees that.
+- Claude's screen shows the subagent for about a second while a message is typed. Someone in the Terminal sees that, and
+  what they type in that second can end up in the message. The main chat has the same gap today.
 - For Codex, messages you sent to a subagent are missing from its chat after the agent restarts. They are still in the main
   chat.
 - The main session could reword a message, although it is asked not to. The dashboard cannot prevent that.
 
 ## Checks
 
-- Recorded screens for finding, opening and leaving a subagent, and for each case that goes through the main session.
-- Recorded files for each kind of message above.
+- Recorded screens for finding, opening and leaving a subagent, and for each case that goes through the main session; also
+  45 columns wide, and with the cursor in the list.
+- Recorded files for each kind of message above, one with several pasted lines, and a stopped subagent.
 - By hand, for each tool: open a running and a finished subagent and send to both; for Claude Code also with a busy main
   session, two subagents of the same name, unsent text in the Terminal, and a subagent left open in the Terminal, there
-  also with Stop.
+  also with Stop. Right after a direct message: Stop, and a message to the main session.
 - On a real phone before step 1 is merged.
