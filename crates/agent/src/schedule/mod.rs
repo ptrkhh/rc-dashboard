@@ -453,6 +453,21 @@ pub async fn delete(claude_dir: &Path, id: &str) -> io::Result<()> {
     tokio::fs::remove_dir_all(gone).await
 }
 
+/// Whether a schedule that is on still has a run ahead. A one-time one is done once its time was handled,
+/// though it stays on.
+pub async fn run_ahead(claude_dir: &Path, now: i64) -> bool {
+    for s in load_all(claude_dir).await.0.iter().filter(|s| s.on) {
+        let after = match s.when {
+            When::Once { .. } => load_state(claude_dir, &s.id).await.map_or(0, |state| state.handled).max(s.since),
+            When::Weekly { .. } => now,
+        };
+        if clock::next_due(s, after).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
 /// The default only when there is no file: one that cannot be read may hold runs that are done.
 pub async fn load_state(claude_dir: &Path, id: &str) -> io::Result<State> {
     let Some(folder) = folder(claude_dir, id) else { return Ok(State::default()) };
@@ -818,5 +833,34 @@ mod tests {
         assert!(switch(&dir, "../x", true, 1).await.is_err());
         assert!(delete(&dir, "../x").await.is_err());
         assert_eq!(std::fs::read_to_string(dir.join("x/state.json")).unwrap(), r#"{"handled":7,"runs":[]}"#);
+    }
+
+    #[tokio::test]
+    async fn a_run_is_ahead_of_a_schedule_that_is_on_and_not_done() {
+        let dir = tempdir("sched-ahead");
+        assert!(!run_ahead(&dir, NOW).await);
+        let weekly = saved(&dir, &job(), NOW).await;
+        assert!(run_ahead(&dir, NOW).await);
+        switch(&dir, &weekly.id, false, NOW).await.unwrap();
+        assert!(!run_ahead(&dir, NOW).await, "it is off");
+
+        let once = saved(&dir, &with("when", json!({"once": "2027-01-04T03:00"})), NOW).await;
+        let due = clock::next_due(&once, NOW).unwrap();
+        assert!(run_ahead(&dir, NOW).await);
+        assert!(run_ahead(&dir, due + 1).await, "due, and not handled yet");
+        save_state(&dir, &once.id, &State { handled: due, ..State::default() }).await.unwrap();
+        assert!(!run_ahead(&dir, due + 1).await, "done");
+
+        // A state that cannot be read counts as not handled.
+        let folder = folder(&dir, &once.id).unwrap();
+        std::fs::write(folder.join("state.json"), "{").unwrap();
+        assert!(run_ahead(&dir, due + 1).await);
+        // Switched on again after its time, it never runs.
+        switch(&dir, &once.id, false, due + 1).await.unwrap();
+        switch(&dir, &once.id, true, due + 1).await.unwrap();
+        assert!(!run_ahead(&dir, due + 1).await);
+        // A schedule that cannot be read is skipped.
+        std::fs::write(folder.join("schedule.json"), "{").unwrap();
+        assert!(!run_ahead(&dir, NOW).await);
     }
 }

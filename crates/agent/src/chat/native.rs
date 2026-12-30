@@ -2,7 +2,7 @@
 //! The supervisor (`chat-feed.mjs`) numbers events and replays from a
 //! position, so this side only remembers the last position and epoch it saw.
 
-use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, Sent};
+use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, Sent, NO_ANSWER};
 use crate::host::log::LogBuffer;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -101,10 +101,11 @@ impl Engine for NativeEngine {
         match tokio::time::timeout(ACK_WAIT, rx).await {
             // The supervisor's own API confirmed it: the hub need not wait for the record.
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("not connected".into()),
+            // The connection dropped, but the text had left.
+            Ok(Err(_)) => Err(NO_ANSWER.into()),
             Err(_) => {
                 self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
-                Err("no answer from the session".into())
+                Err(NO_ANSWER.into())
             }
         }
     }

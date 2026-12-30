@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -81,6 +83,19 @@ async fn write_private(file: &Path, contents: &str, tmp_suffix: &str) -> std::io
     Ok(tmp)
 }
 
+/// `Ok(None)`: another open file description holds the lock, in this process or
+/// another (`flock` locks belong to the open file, so two agents in one test
+/// process exclude each other too). Closing the file frees it.
+pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(f)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +105,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn a_lock_is_taken_once_until_the_file_is_dropped() {
+        let f = tempdir("lock").join("a.lock");
+        let held = try_lock(&f).unwrap().expect("a free lock");
+        assert!(try_lock(&f).unwrap().is_none());
+        drop(held);
+        // Another test's fork holds the descriptor for a moment, until its exec.
+        crate::chat::tmux_io::tests::eventually("it is free again", || try_lock(&f).unwrap().is_some()).await;
     }
 
     #[cfg(unix)]

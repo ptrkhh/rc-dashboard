@@ -75,6 +75,9 @@ pub enum Sent {
     Done,
 }
 
+/// Why a send failed when nothing can tell whether the text arrived: it left, and no answer came back.
+pub const NO_ANSWER: &str = "no answer from the session";
+
 /// What the user chose on an ask card.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Answer {

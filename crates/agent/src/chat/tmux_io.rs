@@ -1,5 +1,6 @@
 //! Typing into a Claude pane through tmux. Every call goes through `Runner`.
 
+use super::hub::NO_ANSWER;
 use crate::host::cmd::Runner;
 use std::path::Path;
 use std::time::Duration;
@@ -17,7 +18,8 @@ pub const PASTE_PAUSE: Duration = Duration::from_millis(400);
 pub async fn paste(runner: &Runner, name: &str, text: &str) -> Result<(), String> {
     paste_raw(runner, name, text).await?;
     tokio::time::sleep(PASTE_PAUSE).await;
-    key(runner, name, "Enter").await
+    // A tmux that answered too late may still have pressed it.
+    key(runner, name, "Enter").await.map_err(|e| if e.contains(": timed out after ") { NO_ANSWER.into() } else { e })
 }
 
 /// Paste `text` with bracketed paste, without Enter. The text goes through
@@ -298,6 +300,22 @@ pub(crate) mod tests {
         let file = lines[0].rsplit(' ').next().unwrap();
         assert!(!std::path::Path::new(file).exists(), "the temp file is removed");
     }
+    #[tokio::test]
+    async fn a_paste_whose_enter_got_no_answer_may_have_been_sent() {
+        for (tag, enter, error) in [("enter-silent", "exec /bin/sleep 30", NO_ANSWER), ("enter-failed", "exit 1", "tmux send-keys: exit 1")] {
+            let dir = tempfile_path(tag);
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = format!("#!/bin/sh\necho \"$1\" >> '{}/tmux-args'\n[ \"$1\" != send-keys ] || {enter}\n", dir.display());
+            let runner = Runner::new(install_stub(&dir, "tmux", &script), Arc::new(LogBuffer::new()));
+            let pasting = tokio::spawn(async move { paste(&runner, "cdash-a", "hi").await });
+            let args = dir.join("tmux-args");
+            eventually("Enter is pressed", || std::fs::read_to_string(&args).is_ok_and(|a| a.contains("send-keys"))).await;
+            tokio::time::pause();
+            assert_eq!(pasting.await.unwrap(), Err(error.to_string()), "{tag}");
+            tokio::time::resume();
+        }
+    }
+
     #[tokio::test]
     async fn escape_and_clear_send_only_those_keys() {
         let (runner, dir) = stub_runner("keys");

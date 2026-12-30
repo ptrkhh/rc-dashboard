@@ -2,11 +2,10 @@
 //! the logins of this computer, on a tmux server of its own:
 //! `env -u TMUX TMUX_TMPDIR=$(mktemp -d) cargo test -p cdash-agent --test first_message_live -- --ignored --nocapture`
 
-use cdash_agent::chat::hub_for;
 use cdash_agent::collect::{ctx::Ctx, opencode, spawn::launch_session};
 use cdash_agent::host::{cmd::Runner, init, init::Host};
 use cdash_agent::http::serve::claude_dir_from_env;
-use cdash_agent::schedule::start::first_message;
+use cdash_agent::schedule::start::{send_first, turn_began};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
@@ -54,9 +53,9 @@ async fn pong(ctx: &Arc<Ctx>, dir: &Path, model: &str) {
     let started = Instant::now();
     let session = Session(launch_session(ctx, dir.to_str().unwrap(), model, "low", None).await.unwrap());
     let launched = started.elapsed();
-    let sent = first_message(ctx, &session.0, "Reply with the single word pong.").await.unwrap();
+    let (hub, sent) = send_first(ctx, &session.0, "Reply with the single word pong.").await.unwrap();
+    turn_began(&hub, sent).await.unwrap();
     let began = started.elapsed();
-    let hub = hub_for(ctx, &session.0).await.unwrap();
     let ended = async {
         loop {
             match hub.now() {

@@ -1,6 +1,6 @@
 //! The first message of a session nobody watches.
 
-use crate::chat::hub::{ClientFrame, HeldOp, Hub};
+use crate::chat::hub::{ClientFrame, HeldOp, Hub, NO_ANSWER};
 use crate::chat::{hub_for, picker, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::sessions::now_ms;
@@ -13,20 +13,24 @@ const READY_WITHIN: Duration = Duration::from_secs(90);
 const TURN_WITHIN: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
 
-/// Sends `text` to a session that was just launched, as a browser would, and waits until a turn begins.
-/// When it was sent, in epoch ms.
-pub async fn first_message(ctx: &Arc<Ctx>, name: &str, text: &str) -> Result<i64, String> {
+/// Sends `text` to a session that was just launched, as a browser would. The chat, and when it was sent, in
+/// epoch ms: the caller saves that before `turn_began` says whether it took.
+pub async fn send_first(ctx: &Arc<Ctx>, name: &str, text: &str) -> Result<(Hub, i64), String> {
     let hub = timeout(READY_WITHIN, ready(ctx, name))
         .await
         .map_err(|_| format!("The session did not get ready within {} seconds.", READY_WITHIN.as_secs()))?;
     let sent = send(&hub, text).await?;
+    Ok((hub, sent))
+}
+
+/// Waits until a turn begins, for a message sent at `sent`.
+pub async fn turn_began(hub: &Hub, sent: i64) -> Result<(), String> {
     let began = async {
         while !hub.now().is_some_and(|n| n.busy || n.turn.started.is_some_and(|t| t >= sent as f64)) {
             sleep(POLL).await;
         }
     };
-    timeout(TURN_WITHIN, began).await.map_err(|_| "No turn began after the message was sent.")?;
-    Ok(sent)
+    timeout(TURN_WITHIN, began).await.map_err(|_| "No turn began after the message was sent.".into())
 }
 
 /// When the message was sent, in epoch ms.
@@ -44,6 +48,10 @@ async fn send(hub: &Hub, text: &str) -> Result<i64, String> {
                 None => Ok(sent), // that turn is over already, and the hub sent it
             }
         }
+        // Counted as sent, or the job could run twice; `turn_began` decides.
+        // shortcut: an error the tool's supervisor passes on (`OpenCode API request failed`, `Codex app-server exited`)
+        // counts as a refusal, though the tool may have the text; mark such acks in chat-feed.mjs if a run shows one.
+        _ if ack["error"] == NO_ANSWER => Ok(sent),
         _ => Err(format!("The session refused the message: {}", ack["error"].as_str().unwrap_or("session ended"))),
     }
 }
@@ -78,18 +86,27 @@ async fn takes_input(ctx: &Ctx, name: &str, hub: &Hub) -> bool {
 mod tests {
     use super::*;
     use crate::chat::claude::tests::{fixture_lines, fixture_with, write_session, write_transcript};
+    use crate::chat::native;
     use crate::chat::tmux_io::tests::eventually;
     use std::future::Future;
     use std::path::Path;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::net::UnixListener;
 
     const IDLE: &str = r#"{"sessionId":"sid-1","cwd":"/proj","status":"idle"}"#;
     const BUSY: &str = r#"{"sessionId":"sid-1","cwd":"/proj","status":"busy"}"#;
     /// What the stub tmux says of the pane: Claude's pid, no kind, no hook.
     const PANE: &str = "4242||";
 
+    /// Both halves, as the loop calls them.
     fn sending(ctx: &Arc<Ctx>, text: &str) -> tokio::task::JoinHandle<Result<i64, String>> {
         let (ctx, text) = (Arc::clone(ctx), text.to_string());
-        tokio::spawn(async move { first_message(&ctx, "cdash-a", &text).await })
+        tokio::spawn(async move {
+            let (hub, sent) = send_first(&ctx, "cdash-a", &text).await?;
+            turn_began(&hub, sent).await?;
+            Ok(sent)
+        })
     }
 
     fn pastes(dir: &Path) -> usize {
@@ -192,5 +209,61 @@ mod tests {
         let error = sending(&ctx, &"a".repeat(crate::chat::MAX_TEXT + 1)).await.unwrap().unwrap_err();
         assert!(error.contains("message too long"), "{error}");
         assert_eq!(pastes(&dir), 0);
+    }
+
+    /// A Codex chat as the open one of `cdash-a`, on a supervisor this test plays.
+    async fn codex_chat(tag: &str) -> (Arc<Ctx>, Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf) {
+        let (ctx, dir) = fixture_with(tag, PANE);
+        let sock = dir.join("chat.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let log = Arc::clone(&ctx.host.log);
+        let (engine, rx) = native::start(sock, Arc::clone(&log), "cdash-a".into());
+        let hub = Hub::spawn_with("codex", engine, rx, log, "cdash-a".into(), None);
+        ctx.chats.lock().await.insert("cdash-a".into(), hub);
+        let (r, mut w) = listener.accept().await.unwrap().0.into_split();
+        let mut lines = BufReader::new(r).lines();
+        lines.next_line().await.unwrap(); // the engine's hello
+        let hello = "{\"t\":\"hello\",\"epoch\":\"e1\",\"head\":0}\n{\"t\":\"ready\"}\n";
+        w.write_all(hello.as_bytes()).await.unwrap();
+        (ctx, lines, w)
+    }
+
+    fn sending_first(ctx: &Arc<Ctx>) -> tokio::task::JoinHandle<Result<(Hub, i64), String>> {
+        let ctx = Arc::clone(ctx);
+        tokio::spawn(async move { send_first(&ctx, "cdash-a", "go").await })
+    }
+
+    #[tokio::test]
+    async fn a_message_without_an_answer_counts_as_sent() {
+        // No ack in time, or the connection drops after the text left.
+        let (ctx, mut lines, mut w) = codex_chat("first-silent").await;
+        let sent = sending_first(&ctx);
+        assert!(lines.next_line().await.unwrap().unwrap().contains(r#""text":"go""#));
+        tokio::time::pause();
+        let (hub, at) = sent.await.unwrap().unwrap();
+        tokio::time::resume();
+        w.write_all(b"{\"t\":\"state\",\"working\":true}\n").await.unwrap();
+        assert_eq!(turn_began(&hub, at).await, Ok(()));
+
+        let (ctx, mut lines, w) = codex_chat("first-dropped").await;
+        let sent = sending_first(&ctx);
+        lines.next_line().await.unwrap().unwrap();
+        drop((lines, w));
+        assert_eq!(sent.await.unwrap().err(), None);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_the_tool_stays_one() {
+        let (ctx, mut lines, mut w) = codex_chat("first-nope").await;
+        let sent = sending_first(&ctx);
+        lines.next_line().await.unwrap().unwrap();
+        w.write_all(b"{\"t\":\"ack\",\"cid\":\"first\",\"ok\":false,\"error\":\"nope\"}\n").await.unwrap();
+        assert_eq!(sent.await.unwrap().err(), Some("The session refused the message: nope".into()));
+
+        // Never connected: nothing left this agent.
+        let log = Arc::clone(&ctx.host.log);
+        let (engine, rx) = native::start("/no/such/chat.sock".into(), Arc::clone(&log), "cdash-b".into());
+        let hub = Hub::spawn_with("codex", engine, rx, log, "cdash-b".into(), None);
+        assert_eq!(send(&hub, "go").await, Err("The session refused the message: not connected".into()));
     }
 }
