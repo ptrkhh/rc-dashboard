@@ -201,14 +201,17 @@ impl Tap {
     }
 
     /// `<task-notification>` text, wherever it was recorded: a finished task ends. An agent whose own
-    /// background work still runs is `completed` too, but may go on, and then notifies again.
-    fn notified(&mut self, text: &str) -> Vec<Value> {
+    /// background work still runs is `completed` too, but may go on, and then notifies again. So does one that read
+    /// a message as it ended: no record says that it went on, so it ends unlisted. `first` is false for a notification
+    /// that was in an earlier record too.
+    fn notified(&mut self, text: &str, first: bool) -> Vec<Value> {
         let mut out = Vec::new();
         for chunk in text.split("<task-notification>").skip(1) {
             let done = between(chunk, "<status>", "</status>").is_some_and(|s| ["completed", "failed", "killed", "stopped"].contains(&s.trim()));
             let waits = between(chunk, "<summary>", "</summary>").is_some_and(|s| s.trim().ends_with("is waiting on its own background work"));
-            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>")) {
-                out.extend(self.end_task(id.trim()));
+            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>").map(str::trim)) {
+                let unlisted = first && self.titles.iter().any(|(known, _)| known == id);
+                out.extend(self.end_task(id).or_else(|| unlisted.then(|| agent_event("ended", id))));
             }
         }
         out
@@ -221,18 +224,18 @@ impl Tap {
             "assistant" => self.assistant_facts(r, &mut out),
             "user" => match r.message.as_ref().map(|m| &m["content"]) {
                 Some(Value::Array(blocks)) => blocks.iter().filter(|b| b["type"] == "tool_result").for_each(|b| self.result_facts(r, b, &mut out)),
-                Some(Value::String(text)) => out = self.notified(text),
+                Some(Value::String(text)) => out = self.notified(text, false),
                 _ => {}
             },
             "queue-operation" if r.operation.as_deref() == Some("enqueue") => {
                 if let Some(t) = r.content.as_ref().and_then(Value::as_str) {
-                    out = self.notified(t);
+                    out = self.notified(t, true);
                 }
             }
             "attachment" => {
                 let a = r.attachment.as_ref().unwrap_or(&Value::Null);
                 match a["type"].as_str() {
-                    Some("queued_command") => out = self.notified(a["prompt"].as_str().unwrap_or("")),
+                    Some("queued_command") => out = self.notified(a["prompt"].as_str().unwrap_or(""), false),
                     Some("task_status") if a["status"] == "running" => {
                         if let Some(id) = id_of(&a["taskId"]) {
                             let kind = if a["taskType"] == "local_bash" { "shell" } else { "agent" };
@@ -513,7 +516,7 @@ impl Tap {
                     "human" => "steer",
                     "coordinator" => "main",
                     "peer" => "agent",
-                    "task-notification" => return Some(self.notified(&raw)),
+                    "task-notification" => return Some(self.notified(&raw, true)),
                     _ => return None,
                 };
                 // Attachments are bare; only another agent's message has its tag there too.
@@ -1166,6 +1169,20 @@ mod tests {
         agents(&mut tap, &in_background());
         let stop = [call("toolu_s", "TaskStop", T[2], json!({"task_id":ALPHA})), returned("toolu_s", T[3], json!({"task_id":ALPHA,"task_type":"local_agent"}))];
         assert_eq!(agents(&mut tap, &stop), [json!({"state":"ended","agent":ALPHA,"ts":T[3],"uuid":"r-toolu_s"})]);
+    }
+    #[test]
+    fn an_agent_that_read_a_message_as_it_ended_ends_again() {
+        // No record says that it went on: a second notification comes without a start.
+        let lines = [&in_background()[..], &notification(ALPHA, T[2], "completed")[..], &notification(ALPHA, T[4], "completed")[..]].concat();
+        let ends = |tap: &mut Tap, lines: &[String]| agents(tap, lines).iter().filter(|e| e["state"] == "ended").map(|e| e["ts"].clone()).collect::<Vec<_>>();
+        assert_eq!(ends(&mut Tap::default(), &lines), [T[2], T[4]], "each end once, though each notification is there twice");
+        assert_eq!(ends(&mut Tap::default(), &notification("b46d9p935", T[2], "completed")), [""; 0], "not one of its agents");
+        // In a subagent's own record a notification is there once, as a message.
+        let mut note: Value = serde_json::from_str(&notification(ALPHA, "", "completed")[1]).unwrap();
+        note["attachment"]["origin"] = json!({"kind":"task-notification"});
+        let mut tap = Tap::sub(false);
+        tap.feed(SUBAGENT.lines().next().unwrap());
+        assert_eq!(ends(&mut tap, &[&in_background()[..], &[note.to_string(), note.to_string()]].concat()), [T[5], T[5]]);
     }
     #[test]
     fn a_background_command_is_no_agent() {
