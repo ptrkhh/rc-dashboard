@@ -2710,7 +2710,8 @@ async function chatBar(width, height) {
 
 /* Ctrl+F finds what the page has loaded, and through the agent what it has not. */
 async function searchesChat(width) {
-  const page = await open(width), field = page.locator('#chat-find-q'), say = (...frames) => frames.forEach(f => page.chats[GUEST](f)), count = () => page.locator('#chat-find-n').innerText();
+  let chat = GUEST;
+  const page = await open(width), field = page.locator('#chat-find-q'), say = (...frames) => frames.forEach(f => page.chats[chat](f)), count = () => page.locator('#chat-find-n').innerText();
   const lit = name => page.evaluate(name => [...(CSS.highlights.get(name) ?? [])].map(({ startContainer: a, startOffset: i, endContainer: b, endOffset: j }) => { const r = document.createRange(); r.setStart(a, i); r.setEnd(b, j); return r.toString(); }), name);
   const mine = text => ({ type: 'user', uuid: text, message: { role: 'user', content: text } }), reply = text => ({ type: 'assistant', uuid: text, message: { id: text, role: 'assistant', content: [{ type: 'text', text }] } });
   const hello = more => ({ t: 'hello', epoch: 'search', tool: 'claude', find: true, first: 1, head: 2, reset: false, ...more }), ev = (seq, ev) => ({ t: 'ev', seq, ev }), shut = () => page.locator('#chat-find').isHidden();
@@ -2724,6 +2725,9 @@ async function searchesChat(width) {
   await until(async () => JSON.stringify([await lit('chat-find-now'), await lit('chat-find')]), JSON.stringify([['relaytimeout'], ['relay timeout']]), 'over bold and a line break');
   assert.equal(await count(), '2 of 2');
   assert.equal(await page.locator('.chat-found').count(), 0);
+  await field.evaluate(e => { for (const key of ['Enter', 'Escape']) e.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: 229, bubbles: true, cancelable: true })); });
+  await page.waitForTimeout(100);
+  assert.deepEqual([await count(), await shut()], ['2 of 2', false], "an input method's last key, as Safari sends it");
   await page.keyboard.press('Enter');
   await until(count, '1 of 2', 'the older one');
   await page.keyboard.press('Enter');
@@ -2759,10 +2763,29 @@ async function searchesChat(width) {
   for (let n = 0; n < 6 && await count() === 'Loading…'; n++) { const had = pages().length; answerPage(); await until(async () => pages().length > had || await count() !== 'Loading…', true, 'the next page'); }
   await until(count, '1 of 2', 'there');
   assert.equal(pages().at(-1)[1], 200);
-  const seen = await page.evaluate(() => { const [r] = CSS.highlights.get('chat-find-now'), x = document.createRange(); x.setStart(r.startContainer, r.startOffset); x.setEnd(r.endContainer, r.endOffset); const a = x.getBoundingClientRect(), log = document.querySelector('#chat-log').getBoundingClientRect(); return a.top >= log.top && a.bottom <= log.bottom; });
-  assert.equal(seen, true, 'in sight');
+  const seen = () => page.evaluate(() => { const [r] = CSS.highlights.get('chat-find-now'), x = document.createRange(); x.setStart(r.startContainer, r.startOffset); x.setEnd(r.endContainer, r.endOffset); const a = x.getBoundingClientRect(), log = document.querySelector('#chat-log').getBoundingClientRect(); return a.top >= log.top && a.bottom <= log.bottom; });
+  assert.equal(await seen(), true, 'in sight');
   await inChat(page, CHECKOUT);
   assert.equal(await shut(), true, 'another chat opens without it');
+
+  // The match is in the last screen, older messages come above it, and then a reply streams below.
+  const log = page.locator('#chat-log'), rows = () => page.locator('#chat-log [data-row]').count(), left = () => log.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight);
+  chat = CHECKOUT;
+  await page.keyboard.press('Control+f');
+  await field.fill('relay timeout');
+  for (const [epoch, back] of [['reads', false], ['returns', true]]) {
+    const had = pages().length;
+    say(hello({ epoch, reset: true, first: 31, head: 32 }), ev(31, line(31)), ev(32, reply('The latest **relay** timeout')));
+    await until(count, '1 of 1', epoch);
+    await until(() => pages().length > had, true, 'a short list pages');
+    const few = await rows();
+    answerPage();
+    await until(async () => await rows() > few, true, 'older ones above');
+    await page.waitForTimeout(100);
+    if (back) for (const by of [-150, 1e6]) { await log.evaluate((e, by) => { e.scrollTop += by; }, by); await page.waitForTimeout(100); }
+    for (let seq = 33; seq < 39; seq++) { say(ev(seq, reply(`Word ${seq}. ${'And more. '.repeat(40)}`))); await page.waitForTimeout(50); }
+    assert.deepEqual([await seen(), await left() < 80, await page.locator('#chat-jump').isHidden()], back ? [false, true, true] : [true, false, false], back ? 'who scrolls to the end follows again' : 'the match stays in sight');
+  }
   assert.deepEqual(page.errors, []);
 }
 

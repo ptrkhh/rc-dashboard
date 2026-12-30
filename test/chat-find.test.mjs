@@ -94,6 +94,11 @@ test('the answer to an earlier query changes nothing', () => {
   F.found(f, { t: 'found', id: late.id, seqs: [1, 2], ok: false });
   assert.deepEqual([f.older, f.answered, f.short], [[], false, false]);
 });
+test('an answer that comes after the bar was closed and opened again is not taken for the new search', () => {
+  const s = chat(5, [X]), late = F.request(search('relay'), s), f = search('crash');
+  F.found(f, { t: 'found', id: late.id, seqs: [1], ok: true });
+  assert.deepEqual([f.older, f.answered], [[], false]);
+});
 test('a reconnect asks again and keeps the place; a chat that is sent anew starts over', () => {
   for (const [frame, at, older] of [
     [hello({ reset: false }), 5, [3]],
@@ -114,7 +119,7 @@ test('a reconnect asks again and keeps the place; a chat that is sent anew start
 });
 test('the agent is asked only for what the page lacks', () => {
   const f = search(' Relay timeout');
-  assert.deepEqual(F.request(f, chat(5, [X])), { t: 'find', id: '1', text: 'relay timeout', before: 5 });
+  assert.deepEqual(F.request(f, chat(5, [X])), { t: 'find', id: String(f.id), text: 'relay timeout', before: 5 });
   assert.equal(F.request(search('*'), chat(5, [X])), null);
   assert.equal(F.request(f, chat(1, [X])), null, 'all of it is loaded');
   assert.equal(F.request(f, chat(5, [X], { find: undefined })), null, 'an older agent');

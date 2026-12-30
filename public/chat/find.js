@@ -33,7 +33,8 @@
   // `at` is the position of the current match, `older` what the agent found, `short` that it could not read all.
   const initial = () => ({ q: '', at: null, id: 0, older: [], answered: false, short: false });
   const anew = { at: null, older: [] };
-  const renew = f => Object.assign(f, { id: f.id + 1, answered: false, short: false });
+  let ids = 0;  // never the same twice: an answer can come after the bar was closed and opened again
+  const renew = f => Object.assign(f, { id: ++ids, answered: false, short: false });
   const type = (f, q) => Object.assign(renew(f), anew, { q: fold(q).trim() });
   // After `hello` or `reset`: the answer may have gone with the socket. Positions hold unless the chat is sent anew, which can be under the same epoch.
   const again = (f, frame) => Object.assign(renew(f), (frame.t === 'reset' || frame.reset) && anew);
@@ -218,7 +219,7 @@
       io.schedule();
     });
     $('#chat-find').addEventListener('keydown', e => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;  // 229: Safari sends the key that ends the composing after it
       if (e.key === 'Enter' && e.target === input) { e.preventDefault(); move(e.shiftKey ? 1 : -1); }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     });

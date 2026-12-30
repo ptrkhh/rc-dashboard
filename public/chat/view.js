@@ -73,8 +73,9 @@
     }, true);
     log.addEventListener('scroll', () => {
       if (!c) return;
-      c.follow = atEnd(log);
-      $('#chat-jump').hidden = c.follow;
+      if (log.scrollTop !== c.held) c.held = null;
+      c.follow = atEnd(log) && c.held == null;
+      $('#chat-jump').hidden = atEnd(log);
       askPage(log);
     });
     $('#chat-jump').addEventListener('click', () => {
@@ -224,6 +225,7 @@
       asked: {},  // the paragraph that asks, in which reply
       cards: '',  // the IDs of the open ones
       find: null,  // the search, while its bar is open
+      held: null,  // where it scrolled to: a match in the last screen stays in sight while a reply comes in below
     };
     c.end.type = 'button';
     c.end.hidden = true;
@@ -712,11 +714,12 @@
       x.paged = false;
       // Older rows went on top; keep the view still. Newer ones can have come below in the same frame, so not by the height while reading.
       log.scrollTop = x.follow ? top + (log.scrollHeight - height) : log.scrollTop + moved(was, key => at(key)?.top);
+      if (x.held != null) x.held = log.scrollTop;
     } else if (x.follow) {
       log.scrollTop = log.scrollHeight;
     }
-    if (cdashFind.render(x)) x.follow = atEnd(log);
-    $('#chat-jump').hidden = x.follow;
+    if (cdashFind.render(x)) { x.follow = false; x.held = log.scrollTop; }
+    $('#chat-jump').hidden = x.follow || atEnd(log);
     askPage(log);
   }
 
