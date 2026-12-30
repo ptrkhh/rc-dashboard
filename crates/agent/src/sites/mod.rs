@@ -2,4 +2,5 @@
 
 pub mod address;
 pub mod forward;
+pub mod front;
 pub mod sessions;

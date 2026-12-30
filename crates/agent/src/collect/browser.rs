@@ -4,8 +4,8 @@ use std::time::Duration;
 
 /// Discovery deadline, request plus body.
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(5);
-/// Per-poll deadline for the card's Browser-button probe.
-const PROBE_DEADLINE: Duration = Duration::from_millis(300);
+/// Deadline for asking a port whether a browser debugs there: the card's button, and `sites::front`.
+pub(crate) const PROBE_DEADLINE: Duration = Duration::from_millis(300);
 
 /// Hand-edited map of absolute session dir to loopback CDP port, in `$CLAUDE_DIR`.
 pub const MAP_FILE: &str = "cdash-browsers.json";

@@ -1,9 +1,14 @@
+use crate::account::web::RelayVisit;
+use crate::auth::cookie::{read_cookie, COOKIE_NAME_SECURE};
 use crate::collect::browse::list_dirs;
 use crate::collect::ctx::Ctx;
 use crate::collect::places::read_places;
 use crate::collect::sessions::{collect_sessions, RESUMABLE_CEILING, RESUMABLE_MAX};
 use crate::collect::validate::{BadRequest, Refused};
 use crate::parse::search::Query as SearchQuery;
+use crate::sites::address::{local_origin, relay_origin};
+use crate::sites::front::{debugging, refused, Door};
+use crate::sites::sessions::Live;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -407,6 +412,57 @@ fn check_origin(ctx: &Ctx, headers: &axum::http::HeaderMap, line: impl FnOnce(Op
     Err(ApiError { status: StatusCode::FORBIDDEN, message: "origin not allowed".into() })
 }
 
+/// The address to load a site on this computer at, with a code that signs the browser in there
+/// on this request's own sign-in. `direct` reaches it without the agent, from this computer only.
+pub async fn post_sites_open(
+    State(ctx): State<Arc<Ctx>>,
+    axum::Extension(door): axum::Extension<Door>,
+    relay: Option<axum::Extension<RelayVisit>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    check_origin(&ctx, &headers, |_| "site refused: origin".into())?;
+    let refuse = |category: &str, status: StatusCode, message: &str| {
+        ctx.host.log.push(format!("site refused: {category}"));
+        ApiError { status, message: message.into() }
+    };
+    let Some(port) = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0) else {
+        return Err(refuse("bad port", StatusCode::BAD_REQUEST, "bad port"));
+    };
+    let closed = |category| refuse(category, StatusCode::FORBIDDEN, "That port can't be opened here.");
+    if refused(&ctx, port).await {
+        return Err(closed("port"));
+    }
+    if debugging(port).await {
+        return Err(closed("debugging port"));
+    }
+    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let sid = |name| read_cookie(header(axum::http::header::COOKIE), name).unwrap_or_default();
+    let local = local_origin(header(axum::http::header::HOST), port);
+    let direct = (!matches!(door, Door::Relay { .. })).then(|| format!("http://localhost:{port}/"));
+    let site: Option<(String, Live)> = match door {
+        Door::Relay { address } => relay.map(|axum::Extension(visit)| {
+            let sid = sid(COOKIE_NAME_SECURE);
+            let live: Live = Arc::new(move || visit.sessions.is_valid(&sid));
+            (relay_origin(&address, port), live)
+        }),
+        Door::LocalOpen => local.map(|origin| (origin, Arc::new(|| true) as Live)),
+        Door::LocalPassword(password) => local.map(|origin| {
+            let sid = sid(password.cookie_name());
+            let live: Live = Arc::new(move || password.sessions.is_valid(&sid));
+            (origin, live)
+        }),
+        Door::LocalOther => None,
+    };
+    let (url, enter) = site
+        .map(|(origin, live)| {
+            let code = ctx.sites.code(&origin, live);
+            (format!("{origin}/"), format!("{origin}/.cdash/enter?code={code}"))
+        })
+        .unzip();
+    Ok(Json(serde_json::json!({ "url": url, "enter": enter, "direct": direct })).into_response())
+}
+
 /// Says `{"t":"changed"}` whenever the page should fetch `/api/sessions` again.
 /// Ends when the server stops, like `get_notify`: an open page would otherwise
 /// follow a server that no longer answers its fetches.
@@ -575,7 +631,7 @@ pub async fn post_logout(
     Json(_body): Json<serde_json::Value>,
 ) -> Response {
     if let Some(axum::Extension(visit)) = relay {
-        use crate::auth::cookie::{clear_cookie, read_cookie, COOKIE_NAME_SECURE};
+        use crate::auth::cookie::clear_cookie;
         let cookie = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok());
         if let Some(sid) = read_cookie(cookie, COOKIE_NAME_SECURE) {
             visit.sessions.revoke(&sid);

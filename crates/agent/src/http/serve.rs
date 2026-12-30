@@ -3,6 +3,7 @@ use crate::auth::config::{AuthConfig, GuardKind};
 use crate::auth::layer::{guard_mw, GuardState};
 use crate::collect::ctx::Ctx;
 use crate::host;
+use crate::sites::front::{self, Door, Front};
 use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::http::{header, StatusCode};
@@ -73,6 +74,7 @@ crate::guarded_routes! {
     post "/api/purge" => routes::post_purge,
     post "/api/delete" => routes::post_delete,
     post "/api/logout" => routes::post_logout,
+    post "/api/sites/open" => routes::post_sites_open,
     get "/api/remote" => routes::get_remote,
     post "/api/remote/code" => routes::post_remote_code,
     post "/api/remote/link" => routes::post_remote_link,
@@ -351,6 +353,13 @@ pub fn router(
     password: Option<crate::auth::login::PasswordState>,
     cf: Option<Arc<crate::auth::cfaccess::CfState>>,
 ) -> Router {
+    // What a sign-in is on this port, for the sites in front of it.
+    let door = match (auth.guards.as_slice(), &password) {
+        _ if auth.is_open() => Door::LocalOpen,
+        ([GuardKind::Password], Some(password)) => Door::LocalPassword(password.clone()),
+        _ => Door::LocalOther,
+    };
+    let front = Front { door, ctx: Arc::clone(&ctx), recheck: front::RECHECK };
     let st = GuardState { auth: Arc::clone(&auth), log: Arc::clone(&ctx.host.log), password: password.clone(), cf };
 
     // The guard is the outer layer: a request it refuses never reaches `remote_posts`.
@@ -384,7 +393,7 @@ pub fn router(
 
     // Outermost, so that no answer of the merged router (a 404, the guard's
     // 302, a refused extractor) leaves without it.
-    unauth.merge(guarded).layer(axum::middleware::from_fn(frame_deny))
+    front::wrap(front, unauth.merge(guarded).layer(axum::middleware::from_fn(frame_deny)))
 }
 
 /// `X-Frame-Options: DENY` on every answer: nothing frames the dashboard, and

@@ -13,6 +13,7 @@ use crate::auth::cookie::{read_cookie, set_cookie, COOKIE_NAME_SECURE};
 use crate::auth::layer::unauthorized;
 use crate::collect::ctx::Ctx;
 use crate::http::serve::{embedded_asset, frame_deny, guarded_router};
+use crate::sites::front::{self, Door, Front};
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN,
@@ -67,17 +68,21 @@ pub fn relay_router(ctx: Arc<Ctx>, account: Arc<Account>, state: &LinkState) -> 
     let guarded = guarded_router()
         .fallback_service(Router::new().fallback(get(embedded_asset)))
         .layer(from_fn_with_state(Arc::clone(&web), account_guard))
-        .with_state(ctx);
+        .with_state(Arc::clone(&ctx));
     let open = Router::new()
         .route("/api/health", get(get_health))
         .route("/auth/account", get(get_auth_account))
         .with_state(Arc::clone(&web));
 
-    open.merge(guarded)
+    let dashboard = open
+        .merge(guarded)
         .layer(from_fn_with_state(web, origin_check))
         .layer(Extension(visit))
         .layer(from_fn(frame_deny))
-        .layer(from_fn(no_store))
+        .layer(from_fn(no_store));
+    // In front of all of it: a site's address is not the dashboard's.
+    let door = Door::Relay { address: state.address.clone() };
+    front::wrap(Front { door, ctx, recheck: front::RECHECK }, dashboard)
 }
 
 /// Where the relay's page signs a visitor in to this computer and sends them back.
@@ -226,6 +231,12 @@ pub fn safe_next(address: &str, next: Option<&str>) -> String {
 /// the edge either.
 pub async fn no_store(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
+    never_cached(&mut res);
+    res
+}
+
+/// `no_store`'s rule, for an answer that no layer passes.
+pub(crate) fn never_cached(res: &mut Response) {
     let kept = res.headers().get_all(CACHE_CONTROL).iter().any(|v| {
         v.to_str().is_ok_and(|v| {
             v.split(',').any(|d| {
@@ -240,5 +251,4 @@ pub async fn no_store(req: Request, next: Next) -> Response {
         res.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    res
 }
