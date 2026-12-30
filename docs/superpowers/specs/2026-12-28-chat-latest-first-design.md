@@ -7,6 +7,8 @@ events at once, because the still empty list counted as too short to scroll.
 ## Design
 
 - The agent gives a fresh client the last 30 events (`BACKLOG`), then `state`. Also after a rewind, which reloads the chat.
+- When the session changes its conversation (`/resume`, `/clear`), an open chat empties at once and loads the same way as
+  soon as the agent has read the new one. A chat that is opened meanwhile waits for that too.
 - The page asks for older events only once it has everything up to the `head` that `hello` named.
 - It asks for 50 at a time, from two screens before the top. The row being read stays where it is, also when a reply
   lands below it in the same frame.
