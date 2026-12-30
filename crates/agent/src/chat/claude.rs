@@ -2,7 +2,7 @@
 //! file, and types through tmux.
 
 use super::asks::Cards;
-use super::hub::{place_cut, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, Sent, WINDOW};
+use super::hub::{place_cut, says, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, Sent, SHORT, WINDOW};
 use super::media;
 use super::picker;
 use super::rewind::{self, Tui};
@@ -318,37 +318,21 @@ impl Engine for ClaudeEngine {
         }
     }
 
-    /// Replays the whole transcript through a fresh tap and places its cuts
-    /// as the hub does, so positions match the hub's and an abandoned branch
-    /// never comes back; a later cut can still remove events before `to`.
     async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
-        let path = self.transcript.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("no conversation yet")?;
-        let (mut tail, mut tap) = (Tail::new(path), Tap::default());
-        // Events `base + 1..` mirror the hub's memory: a cut whose anchor left it removes nothing.
-        // ponytail: the hub's window also counts its own retracts, so ≤R older rows (R = hub retracts in the window) can shift by the cut's length; have the hub count retract extras in its window so both windows hold the same engine events.
-        let (mut all, mut base, span) = (Vec::new(), 0, from as usize..=to as usize);
-        loop {
-            for line in tail.poll().await.map_err(|e| e.to_string())? {
-                for ev in tap.feed(&line) {
-                    if is_cut(&ev) {
-                        if let Some(len) = place_cut(&all[base..], base, &ev) {
-                            all.truncate(base + len);
-                        }
-                        continue;
-                    }
-                    // Outside the page only the uuid matters, to place cuts.
-                    all.push(if span.contains(&(all.len() + 1)) { ev } else { json!({"uuid":ev["uuid"]}) });
-                    if all.len() - base > WINDOW {
-                        base += 1;
-                    }
-                }
-            }
-            if tail.at_end() {
-                break;
-            }
-        }
+        let span = from as usize..=to as usize;
+        // Outside the page only the uuid matters, to place cuts.
+        let all = self.replay(|n, ev| if span.contains(&n) { ev } else { json!({"uuid":ev["uuid"]}) }).await?;
         let page = all.into_iter().skip(span.start().saturating_sub(1)).take(span.count());
         Ok(page.map(|ev| stash_images(ev, &self.name, &self.ctx.host.log)).collect())
+    }
+
+    /// Without `history`, which would hold every image of the transcript at once.
+    async fn find(&self, to: u64, text: &str) -> Result<Vec<u64>, String> {
+        let all = self.replay(|n, ev| json!({"uuid":ev["uuid"],"hit":n as u64 <= to && says(&ev, text)})).await?;
+        if (all.len() as u64) < to {
+            return Err(SHORT.to_string());
+        }
+        Ok((1..).zip(&all).filter(|(_, ev)| ev["hit"] == true).map(|(n, _)| n).collect())
     }
 
     async fn answer(&self, id: &str, a: &Answer) -> Result<(), String> {
@@ -444,6 +428,39 @@ impl Engine for ClaudeEngine {
 }
 
 impl ClaudeEngine {
+    /// Replays the whole transcript through a fresh tap and places its cuts
+    /// as the hub does, so positions match the hub's and an abandoned branch
+    /// never comes back; a later cut can still remove earlier events. `keep`
+    /// gets each event with its number and gives back what is needed of it,
+    /// its uuid at least.
+    async fn replay(&self, keep: impl Fn(usize, Value) -> Value) -> Result<Vec<Value>, String> {
+        let path = self.transcript.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("no conversation yet")?;
+        let (mut tail, mut tap) = (Tail::new(path), Tap::default());
+        // Events `base + 1..` mirror the hub's memory: a cut whose anchor left it removes nothing.
+        // ponytail: the hub's window also counts its own retracts, so ≤R older rows (R = hub retracts in the window) can shift by the cut's length; have the hub count retract extras in its window so both windows hold the same engine events.
+        let (mut all, mut base) = (Vec::new(), 0);
+        loop {
+            for line in tail.poll().await.map_err(|e| e.to_string())? {
+                for ev in tap.feed(&line) {
+                    if is_cut(&ev) {
+                        if let Some(len) = place_cut(&all[base..], base, &ev) {
+                            all.truncate(base + len);
+                        }
+                        continue;
+                    }
+                    all.push(keep(all.len() + 1, ev));
+                    if all.len() - base > WINDOW {
+                        base += 1;
+                    }
+                }
+            }
+            if tail.at_end() {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
     /// Text chat typed but did not submit: cleared now if no dialog is up,
     /// else by the next send.
     async fn leave(&self, typed: String) {
@@ -778,6 +795,7 @@ async fn run(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::chat::hub::{fold, said};
     use crate::chat::asks::tests::{ask_request, plan_request, result_line, use_line};
     use crate::chat::hub::Answer;
     use crate::chat::hub::Kind;
@@ -1308,6 +1326,25 @@ pub(crate) mod tests {
             .filter_map(|m| if let EngineMsg::Ev(v) = m { Some(v) } else { None }).collect();
         assert_eq!(engine.history(1, 3).await.unwrap(), replayed[..3]);
         assert_eq!(engine.history(2, 2).await.unwrap(), replayed[1..2]);
+    }
+
+    #[tokio::test]
+    async fn find_numbers_events_as_history_does() {
+        for (tag, lines, words) in [("find", None, ["run the tests", "all green."]), ("find-cut", Some(include_str!("testdata/rewind.jsonl")), ["reply with only", "red."])] {
+            let (ctx, dir) = fixture_ctx(tag);
+            if let Some(lines) = lines { write_transcript(&dir, "sid-1", lines); }
+            let (engine, mut rx) = start(ctx, "cdash-a".into(), 4242);
+            collect_until_ready(&mut rx).await;
+            let all = engine.history(1, 1000).await.unwrap();
+            let to = all.len() as u64;
+            for word in words {
+                let read: Vec<u64> = (1..).zip(&all).filter(|(_, e)| said(e).is_some_and(|t| fold(&t).contains(word))).map(|(n, _)| n).collect();
+                assert_eq!(read.len(), 1, "{tag}: {word} is there once, and in the cut transcript also on the abandoned branch");
+                assert_eq!(engine.find(to, word).await.unwrap(), read, "{tag}: {word}");
+                assert_eq!(engine.find(read[0], word).await.unwrap(), read[..1], "{tag}: {word}, up to the first");
+            }
+            assert!(engine.find(to + 1, "x").await.is_err(), "{tag}: fewer events than the hub counted, so its numbers no longer line up");
+        }
     }
 
     /// A hub over a Claude engine whose transcript holds `lines`, and the transcript.
