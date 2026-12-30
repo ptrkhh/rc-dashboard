@@ -317,6 +317,14 @@ So the command first asks tmux whether the session still carries the run's mark.
 Once that is gone, the prompt reaches the user as in any session. When tmux does
 not answer, it refuses.
 
+The mark is there only while the run works alone. It goes as soon as the run
+waits for the user, on a card or with a question at its end, when it has ended
+and nothing runs in it any more, and when it becomes regular. Otherwise the
+"yes" to "Shall I delete these?" would be refused by the very rule that made the
+run ask. The schedule still follows the run, by its session's name. If such a run
+begins another turn by itself, a prompt in it waits under "Needs you" and holds
+up no later run.
+
 A question shows under "Needs you" as today, and "Needs your answer" goes out.
 So does a form of an MCP server, such as Composio, even where it can only be
 answered in Terminal. Codex is the exception: with these permissions it declines
