@@ -142,7 +142,8 @@ pub async fn poll_rc_link(
 /// run, so it says nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
 // `show-options -q` and `display-message` both exit 0 for a pane that is not there, so the pane id must come back.
 // The watchdog is for a tmux that does not answer: Claude asks when a hook times out, and macOS has no `timeout`.
-const REFUSE: &str = r##"{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"[ -n \"$TMUX_PANE\" ] && a=$(tmux display-message -p -t \"$TMUX_PANE\" \"#{pane_id}|#{@cdash_schedule}\" & p=$!; (sleep 5; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p && kill $w) && [ \"$a\" = \"$TMUX_PANE|\" ] || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'"}]}"##;
+// The answer goes through a file: the tmux server holds its client's stdout, so a `$(…)` of a hung one never ends.
+const REFUSE: &str = r##"{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"f=$(mktemp) && [ -n \"$TMUX_PANE\" ] && { tmux display-message -p -t \"$TMUX_PANE\" \"#{pane_id}|#{@cdash_schedule}\" >\"$f\" 2>/dev/null & p=$!; (sleep 5; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p && kill $w; } && [ \"$(cat \"$f\")\" = \"$TMUX_PANE|\" ] || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'; rm -f \"$f\"; :"}]}"##;
 
 /// The `--settings` JSON for a dashboard launch, with the permission hook when
 /// the hook listener runs, and with `REFUSE` for a scheduled run.
@@ -1415,13 +1416,17 @@ mod tests {
         let command = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap();
         let d = tempdir("refusal");
         // A tmux that answers only the one question, about pane %7.
+        let tmp = d.join("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let tmp_dir = tmp.to_str().unwrap();
         let tmux = |answer: &str| {
             let stub = format!("#!/bin/sh\n[ \"$*\" = 'display-message -p -t %7 #{{pane_id}}|#{{@cdash_schedule}}' ] || exit 9\n{answer}\n");
             let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", &stub));
             let started = Instant::now();
-            (run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")]), started.elapsed())
+            (run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7"), ("TMPDIR", tmp_dir)]), started.elapsed())
         };
-        let refused = |said: &str| said.contains(r#""behavior":"deny""#);
+        // Claude reads the decision from stdout, so nothing else may be on it.
+        let refused = |said: &str| serde_json::from_str::<serde_json::Value>(said).is_ok_and(|v| v["hookSpecificOutput"]["decision"]["behavior"] == "deny");
         let (said, took) = tmux("echo '%7|'");
         assert_eq!(said, "", "gone: Claude asks as usual");
         assert!(took < Duration::from_secs(4), "nothing it started may keep Claude waiting: {took:?}");
@@ -1430,15 +1435,27 @@ mod tests {
             ("no such pane", "echo '|'"),
             ("no answer", "exit 0"),
             ("tmux fails", "echo '%7|'; exit 1"),
-            ("tmux is slow", "exec sleep 30"),
+            // A child that keeps stdout open, as the server of a real tmux does with its client's.
+            ("tmux is slow", "sleep 30; :"),
         ] {
             let (said, took) = tmux(answer);
-            assert!(refused(&said) && took < Duration::from_secs(20), "{case}: {said:?} after {took:?}");
+            assert!(refused(&said) && took < Duration::from_secs(7), "{case}: {said:?} after {took:?}");
         }
-        let empty = d.join("empty").display().to_string();
-        assert!(refused(&run_hook(command, &[("PATH", &empty), ("TMUX_PANE", "%7")])), "no tmux at all");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "no file is left behind");
+        // Everything the command needs, but no tmux.
+        let tools = d.join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        for tool in ["cat", "mktemp", "rm", "sleep"] {
+            let real = ["/bin", "/usr/bin"].iter().map(|dir| Path::new(dir).join(tool)).find(|p| p.exists()).unwrap();
+            std::os::unix::fs::symlink(real, tools.join(tool)).unwrap();
+        }
+        assert!(refused(&run_hook(command, &[("PATH", tools.to_str().unwrap()), ("TMUX_PANE", "%7")])), "no tmux at all");
         let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '|'\n"));
         assert!(refused(&run_hook(command, &[("PATH", &path)])), "no TMUX_PANE");
+        // A full disk: tmux would say the mark is gone, but there is no file to hear it in.
+        crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '%7|'\n");
+        crate::chat::tmux_io::tests::install_stub(&d, "mktemp", "#!/bin/sh\nexit 1\n");
+        assert!(refused(&run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")])), "no temp file");
     }
 
     #[test]

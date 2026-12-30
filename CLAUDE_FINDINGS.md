@@ -498,6 +498,8 @@ in `--settings` and this hook, both beside `"tui":"fullscreen"`:
   question hook (nothing on its port), after `set-option -u` the same session showed the prompt (haiku).
 - tmux 3.3a: `show-options -qv` prints nothing and exits 0 also for a pane that is not there, so the command asks
   `display-message` for `#{pane_id}|#{@cdash_schedule}`: for such a pane the id comes back empty.
+- A tmux client hands its stdout to the server: with a frozen server, `$(tmux …)` stays open after the client is
+  killed, until the server resumes. So the command reads the answer through a file (refused after 5 s).
 
 ### Questions and MCP forms
 
