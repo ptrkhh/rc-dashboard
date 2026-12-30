@@ -199,6 +199,15 @@ pub async fn link(ctx: &Ctx, name: &str) -> Option<String> {
     read_if(&root(ctx).join(format!("{name}.link"))).await
 }
 
+/// Bare `codex` names no model, so there is no catalog to say what it supports.
+pub(crate) fn assert_default_effort(effort: &str) -> Result<(), Refused> {
+    assert_effort(effort)?;
+    if effort == "max" {
+        return Err(Refused::BadRequest("Choose a GPT model to select its supported efforts".into()));
+    }
+    Ok(())
+}
+
 pub async fn launch(
     ctx: &Arc<Ctx>,
     dir: &str,
@@ -246,12 +255,7 @@ pub async fn launch(
             }
             Some(choice)
         } else {
-            assert_effort(effort)?;
-            if effort == "max" {
-                return Err(Refused::BadRequest(
-                    "Choose a GPT model to select its supported efforts".into(),
-                ));
-            }
+            assert_default_effort(effort)?;
             None
         }
     } else {
