@@ -75,6 +75,8 @@ in the apps.
 | Sign-in cookie set inside the frame | Kept: all addresses under the relay's domain are one site to a browser |
 | A site changes its own address while open, then Back | Back steps through the site's own pages first, then closes the view. The page is never reloaded (Chromium 159, WebKit 27.2) |
 | × after the same | `navigation.traverseTo(<entry before the view>)` closes it in one step. The site keeps its state and its place, also when opened again (Chromium, WebKit). Firefox: the test tool could not drive it |
+| `8888.localhost` framed by a dashboard on `localhost`, both through one port | Chromium: works, and keeps a `SameSite=None; Secure; Partitioned` cookie; a `Lax` one is not sent. WebKit: the frame loads, but keeps no cookie over plain HTTP |
+| Trying every local port from 1024 up | 0.7 s in the development container, 21 answered |
 | JupyterLab at 390 px wide | Works, but its file panel covers most of the screen until it is closed |
 
 Also read from the kernel's tables in the development container, without any
@@ -135,8 +137,16 @@ text. It now picks between two routers, and grants nothing:
 - `Host` is exactly `<own label>-<port>.<relay-domain>`: the site router below.
 - Anything else: the dashboard router, unchanged.
 
-This applies to the relay-facing side only. The local listener never serves a
-site.
+The dashboard's local port does the same for `Host` exactly
+`<port>.localhost:<dashboard port>`, so a site opened on the computer itself
+goes through the same code, Jupyter included, and through Docker's one published
+port. Names under `.localhost` always mean the same machine. There:
+
+- If the dashboard asks for no sign-in, neither does the site: whoever reaches
+  one reaches the other. Every other rule below still applies.
+- If it does, the site cookie is `SameSite=None; Secure; Partitioned`, because
+  browsers treat `8888.localhost` and `localhost` as two sites.
+- The framing policy and the `Origin` rule name the local addresses instead.
 
 ### Agent: opening a site
 
@@ -212,7 +222,7 @@ paths or header text.
 
 ### Agent: the list
 
-`GET /api/sites?name=<session>` answers `[{port, name, framed}]`. It runs when
+`GET /api/sites?name=<session>` answers `[{port, name}]`. It runs when
 the button is tapped, not on the dashboard's regular polling.
 
 - The folder is the session's, found the way `get_browser` finds it.
@@ -224,10 +234,11 @@ the button is tapped, not on the dashboard's regular polling.
   are dropped before asking.
 - `name` is the page's title, else the program's name. It comes from the site,
   so the dashboard shows it as text only.
-- `framed` says whether the site allows being framed as it is. It matters only
-  on `localhost`; see below.
-- **macOS and Android** answer an empty list in this version, and typing a port
-  works. shortcut: Linux only; add macOS through `lsof` when someone needs it.
+- **macOS:** the same match through `lsof`, which comes with the system. The
+  repository's macOS build machine can run its test.
+- **Android** hides from an app which program owns a port. There the agent tries
+  every local port from 1024 up and lists every site it finds, not only this
+  project's; the menu says "Sites on this device". Typing a port works too.
 
 ### Dashboard
 
@@ -238,26 +249,31 @@ the button is tapped, not on the dashboard's regular polling.
 - Tapping opens the dashboard's usual menu: one row per site with its name and
   port, then **Other port…**, which asks for a number. With no sites, a line
   says "No sites running in this project" above it.
+- **A site that is still loaded** comes first in that menu, also when it no
+  longer runs, with **Close** at the end of its row. Close first sends the frame
+  to an empty page, so a site that asks about unsaved work can still ask, and
+  then removes it. It closes the page only: Jupyter itself keeps running.
 
 ```
  my-shop · Working        [Changes] [Browser] [Sites] [Terminal]
-                                              ┌──────────────────┐
-                                              │ My shop     5173 │
-                                              │ JupyterLab  8888 │
-                                              │ Other port…      │
-                                              └──────────────────┘
+                                 ┌──────────────────────────┐
+                                 │ JupyterLab  8888   Close │
+                                 │ My shop     5173         │
+                                 │ Other port…              │
+                                 └──────────────────────────┘
 ```
 
 - **The view** covers the window like Browser and reuses its frame and bar:
 
 ```
 ┌────────────────────────────────────────────┐
-│ JupyterLab · 8888             [⟳] [↗] [×]  │
+│ JupyterLab · 8888         [←] [⟳] [↗] [×]  │
 ├────────────────────────────────────────────┤
 │              the real page                 │
 └────────────────────────────────────────────┘
 ```
 
+  - ← goes back a page in the site, as in Browser's bar.
   - ⟳ opens the site again with a fresh code, so it also cures an ended
     sign-in.
   - ↗ opens the site in its own tab, with a fresh code. In the apps it goes to
@@ -285,10 +301,12 @@ the button is tapped, not on the dashboard's regular polling.
   and may use the clipboard and full screen. It has no permission to move the
   whole window.
 
-**On the computer itself** (`localhost`), `POST /api/sites/open` answers
-`http://localhost:<port>/` and the browser loads the site directly. The agent is
-not in between, so a site whose `framed` is false, Jupyter among them, opens in
-its own tab instead.
+**On the computer itself** (`localhost`), `POST /api/sites/open` answers an
+address under `http://<port>.localhost:<dashboard port>/`, and the site opens
+inside the dashboard as it does everywhere else. Where that cannot work, it
+opens `http://localhost:<port>/` in a new tab: a browser that does not know names
+under `.localhost` (older Safari), or Safari when the dashboard asks for a
+sign-in. The page finds out by one small request before it frames anything.
 
 **In the apps:**
 
@@ -307,8 +325,6 @@ its own tab instead.
   server's own proxy setting is the usual cure.
 - `localhost` is where the agent runs. With the Docker image that is the
   container.
-- A dashboard opened on `localhost` for an agent in Docker cannot reach the
-  container's sites unless their ports are published.
 - Logins that return to a registered `localhost` address will not come back to
   the site's relay address.
 - Traffic passes Cloudflare and the relay operator, like the dashboard's.
@@ -341,12 +357,14 @@ its own tab instead.
   without a navigation; a server on `::1` only; every header rule above, both
   ways; a site framing its own page; a form post with `Origin: null`; a large
   body streamed in both directions; a WebSocket with a subprotocol; signing out
-  with a WebSocket open; a debugging port on `::1`, and one that starts on a port
+  with a WebSocket open; the same through `<port>.localhost` on the local port,
+  with and without a sign-in; a debugging port on `::1`, and one that starts on a port
   opened earlier; nothing listening.
 - **The list:** a server started in the project, one outside it, one that is
   not HTTP, and a debugging port.
 - **Dashboard** (`test/*.test.mjs`): the menu's rows, a site name containing
   HTML, when the button shows, closing and opening again keeps the same frame,
+  Close removes it,
   and a 401 with a site loaded does not reload.
 - **By hand, before release:** Jupyter and a Vite site over the real relay, on
   an Android phone in the browser and in the app, and in a desktop app, uploads
@@ -367,14 +385,14 @@ its own tab instead.
 - Private to the account, no public links (said in conversation, not objected
   to).
 - Sites goes into the ⋯ menu on a phone.
-- A closed site keeps running in the page, at the cost of some memory.
+- × keeps the site loaded; **Close** in the Sites menu ends it for real.
 - Back goes through the site's own pages before it closes the view; × closes it
   at once.
 - After an agent restart the dashboard asks before reloading if a site is open.
 - On an app's own local page, sites open in the system browser.
 - Signing out cuts open sites within 10 seconds.
 - Browser debugging ports and the agent's own ports cannot be opened.
-- The list works on Linux first; elsewhere a port is typed.
+- On Android the list shows every site on the device, not only the project's.
 - Half of a computer's connections are the most that sites may use.
 
 ## Left to the builder
