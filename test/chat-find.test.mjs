@@ -75,6 +75,19 @@ test('moving stops at both ends', () => {
   F.step(none, s, -1);
   assert.equal(none.at, null);
 });
+test('a chat that is sent anew has no newest match until its latest messages are in', () => {
+  const s = chat(5, [HIT]), f = search('relay timeout'), frame = hello({ epoch: 'e2', first: 71, head: 73 });
+  S.apply(s, frame);
+  F.again(f, frame);
+  answer(f, [3]);
+  S.apply(s, { t: 'ev', seq: 71, ev: HIT });
+  assert.deepEqual([F.hits(f, s), f.at, F.wants(f, s), F.status(f, s)], [[], null, false, 'Searching…'], 'the answer can come first');
+  S.apply(s, { t: 'ev', seq: 72, ev: X });
+  S.apply(s, { t: 'ev', seq: 73, ev: HIT });
+  assert.deepEqual([F.hits(f, s), f.at, F.status(f, s)], [[3, 71, 73], 73, '3 of 3']);
+  S.apply(s, hello({ epoch: 'e2', first: 74, head: 75, reset: false }));
+  assert.deepEqual([F.hits(f, s), f.at], [[3, 71, 73], 73], 'a reconnect that has missed some keeps the place meanwhile');
+});
 test('the answer to an earlier query changes nothing', () => {
   const s = chat(5, [X]), f = search('relay'), late = F.request(f, s);
   F.type(f, 'relay timeout');

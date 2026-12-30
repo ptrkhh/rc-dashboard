@@ -47,8 +47,11 @@
     return folded.get(ev).includes(q);
   }
 
+  // A chat that is sent anew: until its latest messages are in, none of them is the newest match. The agent's answer can come before them.
+  const early = (f, s) => f.at == null && s.head < s.due;
+
   function hits(f, s) {
-    if (!f.q) return [];
+    if (!f.q || early(f, s)) return [];
     const events = [...s.events], back = new Set(events.filter(([, ev]) => ev.subtype === 'retract').map(([, ev]) => ev.uuid));
     const loaded = events.filter(([, ev]) => has(ev, f.q) && !(ev.type === 'user' && back.has(ev.uuid))).map(([seq]) => seq);
     const all = [...(s.more ? f.older.filter(seq => seq < s.first) : []), ...loaded.sort((a, b) => a - b)];
@@ -61,13 +64,14 @@
     f.at = all[all.indexOf(f.at) + by] ?? f.at;
   }
 
+  const settled = (f, s) => !early(f, s) && (f.answered || !request(f, s));  // no more matches are on their way
   const wants = (f, s) => f.at != null && f.at < s.first && s.more;
 
   function status(f, s) {
     if (!f.q) return '';
     const all = hits(f, s);
     if (wants(f, s)) return 'Loading…';
-    if (!all.length && !f.answered && request(f, s)) return 'Searching…';
+    if (!all.length && !settled(f, s)) return 'Searching…';
     const unread = s.first > 1 && (!s.find || !s.more || f.short);
     return (all.length ? `${all.indexOf(f.at) + 1} of ${all.length}` : 'No matches') + (unread ? ', older messages not searched' : '');
   }
@@ -141,7 +145,7 @@
       if (el === row) now = rowHits(el, f.q); else rest.push(...rowHits(el, f.q));
     }
     show(rest, now, row && !(now.length && g.CSS?.highlights) ? row : null);
-    if (f.at == null && (f.answered || !request(f, x.state))) f.go = false;  // what comes later is not gone to
+    if (f.at == null && settled(f, x.state)) f.go = false;  // what comes later is not gone to
     if (!f.go || !row) return false;
     f.go = false;
     goTo(row, now[0]);
