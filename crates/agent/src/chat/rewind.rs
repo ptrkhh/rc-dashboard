@@ -184,10 +184,17 @@ async fn dialog_open(tui: &impl Tui) -> bool {
 async fn choose(tui: &impl Tui, listed: &[Listed], target: usize, files: bool) -> Result<(), &'static str> {
     tui.press("Escape").await.map_err(|_| FAILED)?;
     let deadline = Instant::now() + OPEN_WAIT;
-    let pos = loop {
+    // `(current)` sits below every row listed. A Claude resumed after a
+    // compaction lists only the rows from it on; any other count drifted
+    // from the transcript and gets no Up. Claude 2.1.354 first draws the rows
+    // without their changes lines, which counts as fewer: it is read again.
+    let (pos, skip) = loop {
         if let Some((pos, entry)) = tui.screen().await.ok().and_then(|s| selector(&s)) {
-            if entry == "(current)" && dialog_open(tui).await {
-                break pos;
+            let skip = listed.len().checked_sub(pos).filter(|&s| s == 0 || listed.get(s).is_some_and(|p| p.after_compact));
+            if let Some(skip) = skip.filter(|_| entry == "(current)") {
+                if dialog_open(tui).await {
+                    break (pos, skip);
+                }
             }
         }
         if Instant::now() >= deadline {
@@ -195,10 +202,6 @@ async fn choose(tui: &impl Tui, listed: &[Listed], target: usize, files: bool) -
         }
         tokio::time::sleep(POLL).await;
     };
-    // `(current)` sits below every row listed. A Claude resumed after a
-    // compaction lists only the rows from it on; any other count drifted
-    // from the transcript and gets no Up.
-    let skip = listed.len().checked_sub(pos).filter(|&s| s == 0 || listed.get(s).is_some_and(|p| p.after_compact)).ok_or(FAILED)?;
     let target = target.checked_sub(skip).ok_or(RESUMED)?;
     walk(tui, &listed[skip..], target, pos, files).await.ok_or(FAILED)
 }
@@ -397,6 +400,8 @@ mod tests {
         ups: usize,
         /// The changes lines were redrawn: the rows differ, the cursor did not move.
         restat: bool,
+        /// Screen reads until the selector shows the changes lines.
+        bare: usize,
         presses: Vec<String>,
     }
 
@@ -435,6 +440,7 @@ mod tests {
                 fill_in: Some(0),
                 ups: 0,
                 restat: false,
+                bare: 0,
                 presses: Vec::new(),
             };
             Self {
@@ -471,6 +477,10 @@ mod tests {
             self.s.lock().unwrap().fill_in = reads;
             self
         }
+        fn bare(self, reads: usize) -> Self {
+            self.s.lock().unwrap().bare = reads;
+            self
+        }
         fn presses(&self) -> Vec<String> {
             self.s.lock().unwrap().presses.clone()
         }
@@ -495,6 +505,7 @@ mod tests {
                     for i in s.top..rows.min(s.top + ROWS) {
                         let mark = if i == s.cursor { "   ❯ " } else { "     " };
                         match self.entries.get(i) {
+                            Some(e) if s.bare > 0 => out += &format!("{mark}{e}\n"),
                             Some(e) => out += &format!("{mark}{e}\n     {changes}\n\n"),
                             None => out += &format!("{mark}(current)\n\n"),
                         }
@@ -540,7 +551,11 @@ mod tests {
                     None => {}
                 }
             }
-            Ok(self.render(&s))
+            let shown = self.render(&s);
+            if s.view == View::Selector {
+                s.bare = s.bare.saturating_sub(1);
+            }
+            Ok(shown)
         }
         async fn press(&self, key: &str) -> Result<(), String> {
             let mut s = self.s.lock().unwrap();
@@ -677,6 +692,13 @@ mod tests {
         let twice = FakeTui::new(&["go on", "go on"]);
         drive(&twice, &listed(&["go on", "go on"]), 0, false).await.unwrap();
         assert_eq!(twice.presses()[..5], ["Escape", "Escape", "Up", "Up", "Enter"], "the same text twice in a row still counts as a move");
+    }
+
+    #[tokio::test]
+    async fn a_selector_that_is_still_being_drawn_is_read_again() {
+        let tui = FakeTui::new(&["one", "two"]).bare(2);
+        drive(&tui, &listed(&["one", "two"]), 1, false).await.unwrap();
+        assert_eq!(tui.presses(), ["Escape", "Escape", "Up", "Enter", "1", "clear"]);
     }
 
     #[tokio::test]
