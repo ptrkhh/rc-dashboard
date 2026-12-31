@@ -156,7 +156,8 @@ pub(super) fn on_border(line: &str) -> Option<(bool, &str)> {
 /// box nothing but `History 1/1`. So whatever is not the session's own name counts.
 fn may_hide_subagent(screen: &str, own: &str) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
-    let borders = lines.iter().enumerate().rev().filter_map(|(i, l)| Some((i, on_border(l)?.1)));
+    // What is typed can look like a border, but stands after `❯` or two spaces.
+    let borders = lines.iter().enumerate().rev().filter(|(_, l)| !l.starts_with('❯') && !l.starts_with("  ")).filter_map(|(i, l)| Some((i, on_border(l)?.1)));
     // The box has two borders: with two that name nobody, a line above them is the conversation's.
     match borders.take(2).find(|(_, name)| !name.is_empty()) {
         // With less than half the pane nothing is cut: a list would be there.
@@ -904,6 +905,17 @@ pub(super) mod tests {
                 if shown == 0 && !text.is_empty() {
                     assert_eq!(type_to(&c, 7, "Golf", false, "hello").await, Err(DRAFT.into()), "{height} {text}");
                 }
+            }
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_line_in_somebodys_draft_does_not_pass_for_the_boxs_border() {
+        for (at, line) in (0..8).flat_map(|at| ["──────────", "// ── Helpers ─────"].map(|line| (at, line))) {
+            let mut draft: Vec<String> = (1..=8).map(|n| format!("line {n}")).collect();
+            draft[at] = line.into();
+            for height in [7, 13, 24] {
+                let c = FakeClaude { height: Some(height), ..FakeClaude::new(&SEVEN) }.at(7, None, &draft.join("\n"));
+                assert_eq!(home(&c).await, Err(NOT_HOME.into()), "{height}:\n{}", c.drawn(false));
             }
         }
     }

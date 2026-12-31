@@ -692,6 +692,29 @@ test('files that wait in the main chat are still there after a look at a subagen
   p.$('#chat-form').requestSubmit();
   assert.deepEqual(p.messages().map(m => [m.text, m.files]), [['See the file', ['f1']]]);
 });
+test('a file that was still on its way stays with the message, and is not taken for sent', async t => {
+  const p = fakePage(t), file = { name: 'notes.pdf', size: 3, type: 'application/pdf', slice: () => ({ arrayBuffer: async () => new ArrayBuffer(3) }) };
+  await p.open({ t: 'state' });
+  p.$('#chat-input').fire('paste', { clipboardData: { files: [file] } });
+  await goTo(p, 'a1', null, subState());
+  assert.equal(p.$('#chat-atts').kids.length, 0, 'it is not the subagent’s');
+  await goTo(p, null, 'a1', { t: 'state' });
+  p.draw();
+  assert.match(p.$('#chat-atts').textContent, /notes\.pdf/);
+  p.write('What does it say?');
+  assert.deepEqual(p.messages(), [], 'nothing goes out without it');
+});
+test('back from a subagent, a question of the main session comes before the line', async t => {
+  const p = fakePage(t, { openAgent() {} });
+  await p.open(...TWO, { t: 'state' });
+  await goTo(p, 'a2', null, subState());
+  Object.assign(p.opts, { agent: null, left: 'a2' });
+  p.$('#chat-close').focus();
+  const opened = p.open();
+  globalThis.cdashChat.row({ name: 'cdash-a', title: 'Fix login', state: 'needs', need: 'reply' });
+  p.draw(); await opened;
+  assert.ok(!p.lines()[1].seen, 'it stands at the end');
+});
 test('another session, or the same one opened from the list, starts anew', async t => {
   const p = fakePage(t);
   await p.open(replied(1, 'hello'), { t: 'state' });

@@ -235,7 +235,7 @@
   // `left` is the subagent whose chat was just closed.
   function open(opts) {
     const same = c?.opts.name === opts.name, below = same ? under : new Map(), kept = opts.left && below.get(draftKey(opts));
-    if (same && !opts.left) below.set(draftKey(), { state: c.state, files: c.uploads.ready() });
+    if (same && !opts.left) below.set(draftKey(), { state: c.state, files: c.uploads.ready(), unsent: c.uploads.items.filter(i => i.file && !['done', 'refused'].includes(i.state)).map(i => i.file) });
     if (c) close();
     under = below;
     kept?.state.streams.clear();  // what came of them meanwhile is missing
@@ -294,7 +294,7 @@
       buffered: () => x.carrier?.bufferedAmount ?? 0,
       onChange: () => { if (c === x) schedule(); },
     });
-    if (kept) x.uploads.restore(kept.files);
+    if (kept) { x.uploads.restore(kept.files); kept.unsent.forEach(f => x.uploads.add(f)); }
     x.unwatch = watchFocus(on => { for (const ws of x.sockets) post(ws, { t: 'focus', on }); });
     schedule();
     connect();
@@ -814,7 +814,7 @@
     if (!x.left || !x.state.heard) return false;
     const r = x.rows.find(r => r.kind === 'agent' && r.agent === x.left), at = document.activeElement;
     x.left = null;
-    if (!r || x.state.asks.length || x.state.waiting || at && at !== document.body && at !== $('#chat-close')) return false;
+    if (!r || x.row?.need || x.state.asks.length || x.state.waiting || at && at !== document.body && at !== $('#chat-close')) return false;
     const line = x.nodes.get(r.key).el;
     line.scrollIntoView({ block: 'nearest' });
     line.focus({ preventScroll: true });
