@@ -40,13 +40,14 @@ Use each account and tool the job needs once now, read-only: send, post and chan
 
 ## 6. Nothing twice
 
-Only for a job that handles items one by one, such as replies or mails. Add all of these rules to the instructions, with the full path of the list:
+Only for a job that handles items one by one, such as replies or mails. Put every one of these rules into the instructions, with the full path of the list. A mark at the source, such as "answered", does not replace the list: it does not show what was asked about, and the next run would ask again.
 
-- Keep a list, in a file of its own in the folder, of every item that was handled or asked about. Read it first and skip what is on it: do not show it or ask about it again, because the run that asked still waits for the answer. A mark at the source, such as "answered", does not replace the list: it does not show what was asked about, and the next run would ask again.
+- Keep a list, in a file of its own in the folder, of every item that was handled or asked about, and beside each whether it is done or waits for the user. If there is none yet, start an empty one. Read it first and skip what is on it.
+- If items from this run wait for the user, end with a question about them. If only items from earlier runs wait, name them in one sentence and ask nothing. If both, name the earlier ones first, then ask about the new ones.
 - Write each item down right away: a handled one before going on to the next, one to ask about before asking.
 - Check at the source too where that is possible, for example whether a reply was already answered.
-- When the user answers a question about an item, do what they say and write that down too.
-- Drop entries that cannot come up again.
+- When the user answers a question about an item, do what they say and mark it as done.
+- Drop entries that are done and cannot come up again.
 
 ## 7. When
 
@@ -62,13 +63,13 @@ If the job has a deadline, tell the user two things. A computer that is off cann
 
 ## 8. Try it
 
-Offer to do the job once now, in this chat, and recommend it. If the user agrees:
+Offer to do the job once now, in this chat, and recommend it. If the user agrees, these rules are for this trial only:
 
-- Post, send and change nothing outside this folder. Show what you would have posted or sent.
-- Work on a copy of any data the job would change, in a folder of its own. Run a script that writes files only there, and copy nothing back.
+- Post, send and change nothing outside this folder, except in a temporary folder for the trial. Show what you would have posted or sent.
+- Work on a copy of any data the job would change, in a folder of its own, and leave the real files as they are. If a script writes files, copy it there too and run that copy, after checking that it names no path outside.
 - Do not write to the list of step 6, or the first real run skips what was only prepared here.
 
-Put what this taught you into the instructions: the commands, paths and names that worked, and what to do about what went wrong.
+Put what this taught you into the instructions: the exact commands that worked, with the real files and folders instead of the trial's, and what to do about what went wrong. If a run works on a copy too, write down each step, from copying the real input into a temporary folder to putting the result where step 2 says.
 
 ## 9. Show it and save it
 
@@ -78,7 +79,7 @@ rc-dashboard puts an opening in front of the instructions of every run. It says 
 
 Only in Codex: a run there ends its reply even while a subagent still works, and does not go on by itself afterwards. So write into the instructions that it waits for all its subagents before it ends its reply.
 
-Show the user the whole schedule: name, instructions, days and times with their time zone, and the late rule. Wait for a yes. Then run the command below in `sh` or `bash`, with your own name, instructions, `when`, `timeZone` and `late`. Leave the lines between `name` and `instructions` exactly as they are: they are the folder and the model of this chat.
+Show the user the whole schedule: name, instructions, days and times with their time zone, and the late rule. Wait for a yes. Save the instructions word for word as you showed them; if you change anything after the yes, show it again and wait for a new yes. Then run the command below in `sh` or `bash`, with your own name, instructions, `when`, `timeZone` and `late`. Leave the lines between `name` and `instructions` exactly as they are: they are the folder and the model of this chat.
 
 On days of the week:
 
