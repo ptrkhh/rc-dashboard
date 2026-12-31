@@ -291,7 +291,10 @@ test('task and messages from others are boxes: "Task from the main session", "Fr
   const p = await subPage(t, {}, wrote(1, 'task', 'Review **it**.'), wrote(2, 'main', 'Faster.'), wrote(3, 'agent', 'Mine is done.'), subState());
   const boxes = p.$('#chat-log').kids.filter(k => k.classList.contains('chat-box'));
   assert.deepEqual(boxes.map(b => b.kids.map(k => k.textContent)), [['Task from the main session', '<p>Review <strong>it</strong>.</p>'], ['From the main session', '<p>Faster.</p>'], ['From another agent', '<p>Mine is done.</p>']]);
-  boxes[0].click(); p.draw();
+  Object.assign(p.opts, { nested: true });
+  await p.open(wrote(1, 'task', 'Check it.'), subState());
+  assert.equal(p.$('#chat-log').kids[0].kids[0].textContent, 'Task from another agent', 'a subagent of a subagent');
+  p.$('#chat-log').kids[0].click(); p.draw();
   assert.match(p.$('#chat-log').kids[0].textContent, /Copy$/, 'one can be copied');
 });
 test('a typed and a passed-on message are bubbles', async t => {
@@ -425,6 +428,14 @@ test('back online a waiting message is there once, with the status in `mail`', a
   await p.open(subState({ mail: [letter('c9', 'failed while nobody looked', 'refused', 'The main session did not pass it on')] }));
   assert.deepEqual(p.mine(), [['failed while nobody looked', 'The main session did not pass it on', 'Edit', 'Send again', 'Dismiss']]);
 });
+test('a phone that slept offers no Send again for what was dealt with, or may have arrived, meanwhile', async t => {
+  const p = await subPage(t, {}, subState({ mail: [letter('c1', 'refused', 'refused', 'no'), letter('c2', 'waits', 'sent')] })), anew = { t: 'hello', epoch: 'e2', first: 40, head: 40, tool: 'claude' };
+  p.write('no answer');
+  await p.lose();
+  p.says(anew, { ...reply, seq: 40 }, subState());
+  t.mock.timers.tick(10000); p.draw();
+  assert.deepEqual(p.mine(), [['no answer', 'Not confirmed', 'Edit', 'Dismiss']]);
+});
 test('Edit, Send again and Dismiss take a refused message off every device', async t => {
   const refused = subState({ mail: [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'refused', 'no'), letter('c3', 'three', 'refused', 'no')] }), p = await subPage(t, {}, refused);
   p.press('Edit'); p.draw();
@@ -448,6 +459,7 @@ test('offline a refused message keeps its buttons; once the session has ended it
   assert.deepEqual([p.mine().length, p.$('#chat-input').value, p.toasts], [1, '', ['Offline', 'Offline', 'Offline']]);
   t.mock.timers.tick(1000); await new Promise(setImmediate);
   p.says({ t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' }, refused);
+  assert.deepEqual(p.mine(), [['one', 'Session ended', 'Edit', 'Dismiss']], 'nothing can be sent any more');
   p.socket.onclose({ code: 4000 }); p.draw();
   p.press('Edit'); p.draw();
   assert.deepEqual([p.mine(), p.$('#chat-input').value], [[], 'one']);
@@ -514,6 +526,10 @@ test('the second tap of two presses nothing in the chat that took the place of t
   Object.assign(p.opts, { agent: null });
   await p.open({ t: 'state' });
   assert.equal(tap(p), false, 'from the list: home/home.js sees to that');
+});
+test('a held Enter presses one button: not ← in the chat that a line has opened', async t => {
+  const p = await subPage(t, {}, called(1, 't1', 'Nested', 5), subState()), line = p.lines()[0], held = (target, repeat = true) => p.$('#chat').fire('keydown', { key: 'Enter', repeat, target }).prevented === true;
+  assert.deepEqual([held(line), held(line, false), held(p.$('#chat-input'))], [true, false, false], 'a field goes on');
 });
 test('back in the chat it was opened from, its line is in sight and has the focus', async t => {
   const beta = p => p.lines()[1], back = (p, ...frames) => p.open(...TWO, { t: 'state', working: true, tasks: RUNS, ...frames[0] });

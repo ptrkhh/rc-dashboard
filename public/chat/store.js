@@ -20,6 +20,7 @@
     setReply: null,      // {ok, error} of the last settings change
     usage: null, tasks: [], stateTodo: null,  // from the state frame; stateTodo is the hub's checklist
     sub: null,           // in a subagent's chat {title, running, to, asking, mail}, null in a session's
+    nested: false,       // it is a subagent of a subagent
     agents: false, waits: [], runs: 'false',  // whether subagents can be opened, those the session waits for, and what their lines were drawn from
   });
 
@@ -44,7 +45,6 @@
     s.more = false;
     // Messages the new conversation never showed stay, so their text is not lost.
     s.mine = s.mine.filter(m => m.seq == null);
-    for (const m of s.mine) m.listed = false;  // an agent that was restarted has no `mail` any more
     s.forgetHeld = true;
   }
 
@@ -75,7 +75,7 @@
       const m = s.mine.find(x => x.cid === cid) ?? s.mine[s.mine.push({ cid, text, files: [] }) - 1];
       Object.assign(m, { status, error, seq: null, listed: true });
     }
-    // The others were read, which an event has shown, or dealt with on another device.
+    // The others were read or dealt with on another device, also when this page slept and never saw it: sent again they would arrive twice.
     s.mine = s.mine.filter(m => m.seq != null || !m.listed || ids.has(m.cid));
     if (JSON.stringify(s.mine) !== was) s.rev++;
   }
@@ -287,7 +287,7 @@
         const text = promptText(e);
         const queued = out.findIndex(r => r.kind === 'user' && r.status === 'queued' && r.text === text);
         if (queued >= 0) out.splice(queued, 1);
-        const row = FROM[e.src] ? { kind: 'box', key: 'e' + q, head: FROM[e.src], text, ts: e.ts }
+        const row = FROM[e.src] ? { kind: 'box', key: 'e' + q, head: e.src === 'task' && s.nested ? 'Task from another agent' : FROM[e.src], text, ts: e.ts }
           : { kind: 'user', key: 'e' + q, text, status: 'sent', uuid: e.uuid, src: e.src, ts: e.ts };
         const files = keepFiles(e.files);
         if (files.length) row.files = files;

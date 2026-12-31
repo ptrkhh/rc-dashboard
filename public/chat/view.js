@@ -82,6 +82,8 @@
       e.preventDefault();
       e.stopPropagation();
     }, true);
+    // A held Enter on a line would go on pressing the ← that gets the focus.
+    $('#chat').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat && e.target.closest('button')) e.preventDefault(); });
     log.addEventListener('scroll', () => {
       if (!c) return;
       if (log.scrollTop !== c.held) c.held = null;
@@ -222,12 +224,13 @@
     });
   }
 
-  // With `agent` it is the chat of that subagent, which the agent has to confirm. `left` is the subagent whose chat was just closed.
+  // With `agent` it is the chat of that subagent, which the agent has to confirm; `nested` when another subagent started it.
+  // `left` is the subagent whose chat was just closed.
   function open(opts) {
     if (c) close();
     wireOnce();
     c = {
-      opts, state: Object.assign(cdashChatStore.initial(), opts.agent && { sub: {} }), left: opts.left, nodes: new Map(), raf: 0,
+      opts, state: Object.assign(cdashChatStore.initial(), opts.agent && { sub: {}, nested: opts.nested }), left: opts.left, nodes: new Map(), raf: 0,
       ws: null, next: null,  // the socket in use, and the one that is dialled beside it
       sockets: new Set(),    // these two, and those that are out of use and owe an answer
       turn: null,            // the last dial: only that one counts
@@ -570,8 +573,8 @@
   function choices({ cid, status }) {
     const lost = ['unconfirmed', 'returned', 'refused'].includes(status);
     if (!cid || !lost && status !== 'passed') return [];
-    // To a subagent an unconfirmed one may still arrive.
-    return [lost && ['edit', 'Edit'], status === (c.opts.agent ? 'refused' : 'unconfirmed') && ['again', 'Send again'], ['dismiss', 'Dismiss']].filter(Boolean);
+    // To a subagent an unconfirmed one may still arrive. After the end nothing goes out.
+    return [lost && ['edit', 'Edit'], !c.state.ended && status === (c.opts.agent ? 'refused' : 'unconfirmed') && ['again', 'Send again'], ['dismiss', 'Dismiss']].filter(Boolean);
   }
 
   function build(r) {
@@ -732,7 +735,7 @@
     for (const r of rows) {
       keep.add(r.key);
       const acted = x.acted === r.key;
-      const sig = r.sig + (acted ? '|a' + cdashChatStore.canRewind(x.state, r) : '') + (x.opened.has(r.key) ? '|o' : '');
+      const sig = r.sig + (acted ? '|a' + cdashChatStore.canRewind(x.state, r) : '') + (x.opened.has(r.key) ? '|o' : '') + (r.cid && x.state.ended ? '|e' : '');
       let n = x.nodes.get(r.key);
       if (!n) {
         n = { el: decorate(r, acted), sig };

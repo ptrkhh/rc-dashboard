@@ -99,7 +99,8 @@ test('a chat opens its subagents one below the other, and only a session’s own
   main.opts.openAgent('a1');
   assert.deepEqual(main.went, [{ agent: 'a1' }]);
   const sub = run('a1', 'a', 'a1', null);
-  assert.deepEqual([sub.opts.agent, sub.opts.left, sub.cleared], ['a1', null, []]);
+  assert.deepEqual([sub.opts.agent, sub.opts.left, sub.opts.nested, sub.cleared], ['a1', null, false, []]);
+  assert.equal(run('a1/a2', 'a', 'a2', null).opts.nested, true);
   sub.opts.openAgent('a2'); sub.opts.openAgent('a2'); sub.opts.openMain();
   assert.deepEqual(sub.went, [{ agent: 'a1/a2' }, { agent: 'a1/a2' }, { agent: null }], 'a second tap leads to the same place');
 });

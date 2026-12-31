@@ -437,6 +437,8 @@ test('what others tell a subagent is a box with its sender, what the user wrote 
     ['box', 'Task from the main session', 'Count to 9.'], ['box', 'From the main session', 'Faster.'], ['box', 'From another agent', 'Mine is done.'],
     ['user', undefined, 'Say 5 twice.'], ['user', undefined, 'And 6.'],
   ]);
+  const inner = [hello(), ev(1, prompt('u1', 'Count to 9.', { src: 'task' })), sub()].reduce(S.apply, Object.assign(S.initial(), { nested: true }));
+  assert.equal(S.rows(inner)[0].head, 'Task from another agent', 'a subagent of a subagent');
   const rest = S.apply(s, sub({ running: false }));
   assert.ok(S.rows(rest).every(r => !S.canRewind(rest, r)), 'and none can be rewound');
 });
@@ -506,15 +508,33 @@ test('a new connection casts doubt only on what the agent never answered', () =>
   S.apply(s, sub({}, [letter('c2', 'two', 'passing'), letter('c3', 'three', 'sent')]));
   assert.deepEqual(own(s).at(-1), ['three', 'sent'], 'it had got there after all');
 });
-test('an agent that was restarted has lost its `mail`, not the messages: they wait on until their text shows', () => {
-  const s = feed([hello(), sub({}, [letter('c1', 'one', 'sent')])]);
+test('`mail` decides in a new epoch too: what it lists no more was read or dealt with while the page slept', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'sent'), letter('c3', 'three', 'sent')])]);
+  S.apply(s, hello({ epoch: 'e2', first: 40, head: 40 }));
+  S.apply(s, ev(40, prompt('u40', 'something later', { src: 'steer' })));
+  S.apply(s, sub({}, [letter('c3', 'three', 'sent')]));
+  assert.deepEqual(own(s), [['something later', 'shown'], ['three', 'sent']]);
+});
+test('one that the agent never answered is not confirmed in a new epoch either, until its text shows', () => {
+  const s = feed([hello(), sub()]);
+  S.addMine(s, 'c1', 'one');
+  S.doubt(s);
   S.apply(s, hello({ epoch: 'e2' }));
-  S.apply(s, sub());
-  assert.deepEqual(own(s), [['one', 'sent']]);
   S.apply(s, ev(1, prompt('u1', 'one', { src: 'main' })));
-  assert.deepEqual(own(s), [['one', 'sent']], 'the main session said the same');
+  S.apply(s, sub());
+  S.giveUp(s);
+  assert.deepEqual(own(s), [['one', 'unconfirmed']], 'the main session said the same');
   S.apply(s, ev(2, prompt('u2', 'one', { src: 'steer' })));
   assert.deepEqual(own(s), [['one', 'shown']]);
+});
+test('one that is refused at once is there once, whether `mail` or the answer says it first', () => {
+  const answer = { t: 'ack', cid: 'c1', status: 'refused', error: 'no' }, state = sub({}, [letter('c1', 'one', 'refused', 'no')]);
+  for (const frames of [[answer, state], [state, answer]]) {
+    const s = feed([hello(), sub()]);
+    S.addMine(s, 'c1', 'one');
+    for (const f of frames) S.apply(s, f);
+    assert.deepEqual(own(s), [['one', 'refused', 'no']]);
+  }
 });
 test('an older message with the same words does not stand for one that waits', () => {
   const s = feed([hello({ first: 5, head: 0 }), sub({}, [letter('c1', 'go on', 'sent')])]);

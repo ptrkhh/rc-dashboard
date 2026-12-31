@@ -1337,7 +1337,7 @@ function openChat(name, agent, left) {
   const open = cdashHome.where().agent;
   chatOpenName = name;
   cdashChat.open({
-    name, agent, left,
+    name, agent, left, nested: open?.includes('/'),
     openAgent: id => cdashHome.go({ agent: open ? `${open}/${id}` : id }),
     openMain: () => cdashHome.go({ agent: null }),
     wsUrl, toast, showSheet,
