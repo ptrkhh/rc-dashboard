@@ -57,6 +57,8 @@ struct Book {
     left: HashSet<String>,
     /// Schedules that could not be read at the last look.
     broken: HashSet<String>,
+    /// One is in no job, as it or its state could not be read yet.
+    unread: bool,
 }
 
 struct Job {
@@ -109,7 +111,9 @@ pub fn spawn(ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>) {
             }
         }
         let mut book = ctx.schedules.book.lock().await;
-        book.write_ended(&ctx).await; // a click while the last tick ran
+        // A click while the last tick ran.
+        // shortcut: `Bound::stop` does not wait for this task, so an app that quits during a tick can lose it; have it wait if that shows.
+        book.write_ended(&ctx).await;
         // An app can start its server again in the same process.
         book.lock = None;
         ctx.schedules.owner.store(false, Ordering::Relaxed);
@@ -219,6 +223,7 @@ impl Book {
                 Err(e) => drop(complain(ctx, format!("schedule {}: its runs cannot be read, so none starts: {e}", s.id))),
             }
         }
+        self.unread = readable.iter().chain(&self.broken).any(|id| !self.jobs.contains_key(id));
         self.write_ended(ctx).await;
         readable
     }
@@ -239,8 +244,8 @@ impl Book {
                     job.starting.remove(&run.id);
                 }
             }
-            // A later run could get the same name. But one of these may be a run that is just being launched.
-            if self.jobs.values().all(|job| job.starting.is_empty()) {
+            // A later run could get the same name. But one of these may be a run that is just being launched, or not read yet.
+            if !self.unread && self.jobs.values().all(|job| job.starting.is_empty()) {
                 ended.clear();
             }
         }
@@ -455,7 +460,7 @@ fn read_times(run: &mut Run, chat: &hub::Now) {
             if own - sent <= ms(within) { own } else { sent }
         });
     }
-    if turn.told {
+    if turn.live {
         run.ended = whole(turn.ended).filter(|t| *t >= sent).or(run.ended);
     }
 }
@@ -2050,32 +2055,29 @@ esac
     }
 
     #[tokio::test]
-    async fn a_run_that_goes_on_by_itself_says_finished_once() {
-        for goes_on in [true, false] {
-            let mut r = rig(&format!("goes-on-{goes_on}"));
-            r.schedule(ID, |_| {}).await;
-            r.session("cdash-a", "11111111");
-            let sent = now_ms() as i64;
-            r.stored(r.due, vec![went("11111111", "cdash-a", sent)]).await;
-            let tool = r.plays("cdash-a").await;
-            let agent = EngineMsg::Tasks(vec![json!({"id":"b1","kind":"agent","title":"x"})]);
-            for m in [EngineMsg::Ready, working(true), ev(typed("Fetch the data."), sent + 5), agent, ev(says("Waiting."), sent + 9), ev(success(), sent + 10), working(false)] {
-                tool.send(m).await.unwrap();
-            }
-            r.sees("cdash-a", "only its subagent works", |n| !n.busy && n.subagent).await;
-            r.ticks(3).await;
-            assert_eq!((r.last().await.outcome, r.noted()), (None, vec![]), "it is not over");
-            tool.send(EngineMsg::Tasks(Vec::new())).await.unwrap();
-            if goes_on {
-                for m in [working(true), ev(says("Done."), sent + 20), ev(success(), sent + 30), working(false)] {
-                    tool.send(m).await.unwrap();
-                }
-            }
-            let end = if goes_on { sent + 25 } else { sent };
-            r.sees("cdash-a", "its last end", |n| !n.busy && !n.subagent && n.turn.ended.is_some_and(|t| t as i64 > end)).await;
-            r.ticks(4).await;
-            assert_eq!((r.last().await.outcome, r.noted()), (Some(Outcome::Finished), vec![("cdash-a".into(), "done")]), "{goes_on}");
+    async fn a_run_that_goes_on_by_itself_says_finished_at_both_ends() {
+        let mut r = rig("goes-on");
+        r.schedule(ID, |_| {}).await;
+        r.session("cdash-a", "11111111");
+        let sent = now_ms() as i64;
+        r.stored(r.due, vec![went("11111111", "cdash-a", sent)]).await;
+        let tool = r.plays("cdash-a").await;
+        let agent = EngineMsg::Tasks(vec![json!({"id":"b1","kind":"agent","title":"x"})]);
+        for m in [EngineMsg::Ready, working(true), ev(typed("Fetch the data."), sent + 5), agent, ev(says("Waiting."), sent + 9), ev(success(), sent + 10), working(false)] {
+            tool.send(m).await.unwrap();
         }
+        r.sees("cdash-a", "only its subagent works", |n| !n.busy && n.subagent).await;
+        r.ticks(3).await;
+        // Held back, it would never come for a subagent that does not report its end.
+        let done = || vec![("cdash-a".to_string(), "done")];
+        assert_eq!((r.last().await.outcome, r.noted()), (None, done()));
+        for m in [EngineMsg::Tasks(Vec::new()), working(true), ev(says("Done."), sent + 20), ev(success(), sent + 30), working(false)] {
+            tool.send(m).await.unwrap();
+        }
+        r.sees("cdash-a", "its last end", |n| !n.busy && n.turn.ended.is_some_and(|t| t as i64 > sent + 20)).await;
+        r.ticks(4).await;
+        let run = r.last().await;
+        assert_eq!((run.outcome, run.ended.is_some_and(|t| t > sent + 20), r.noted()), (Some(Outcome::Finished), true, done()));
     }
 
     #[tokio::test]
@@ -2146,6 +2148,30 @@ esac
         drop(tick);
         eventually("it lets go", || !r.ctx.schedules.owner.load(Ordering::Relaxed)).await;
         assert_eq!(r.last().await.outcome, Some(Outcome::Stopped));
+    }
+
+    #[tokio::test]
+    async fn what_the_user_ended_waits_for_a_file_that_cannot_be_read() {
+        for name in ["state.json", "schedule.json"] {
+            let mut r = rig(&format!("unread-{name}"));
+            r.schedule(ID, |_| {}).await;
+            r.session("cdash-a", "11111111");
+            r.stored(r.due, vec![went("11111111", "cdash-a", r.due - 9_500)]).await;
+            let (file, aside) = (r.folder().join(name), r.folder().join("aside"));
+            std::fs::rename(&file, &aside).unwrap();
+            std::fs::create_dir(&file).unwrap(); // reading it fails, and it is not damaged
+            r.tick().await;
+            kill_session(&r.ctx, "cdash-a").await.unwrap();
+            ended_by_user(&r.ctx, "cdash-a").await;
+            ended_by_user(&r.ctx, "cdash-other").await;
+            r.ticks(2).await;
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+            r.ticks(3).await;
+            assert_eq!(r.last().await.outcome, Some(Outcome::Stopped), "{name}");
+            assert!(r.noted().iter().all(|(session, _)| session != "cdash-a"), "{name}");
+            assert!(r.ctx.schedules.ended.lock().unwrap().is_empty(), "{name}");
+        }
     }
 
     #[tokio::test]
