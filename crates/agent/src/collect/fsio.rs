@@ -57,16 +57,21 @@ pub async fn write_atomic(file: &Path, contents: &str, tmp_suffix: &str) -> std:
 /// forgotten would start it again.
 pub async fn write_atomic_private(file: &Path, contents: &str) -> std::io::Result<()> {
     let tmp = write_private(file, contents, ".tmp").await?;
-    // Some file systems refuse to sync, such as a network share on a Mac: the file is there all the same.
-    if let Ok(new) = tokio::fs::File::open(&tmp).await {
-        let _ = new.sync_all().await;
-    }
+    let synced = tokio::fs::File::open(&tmp).await?.sync_all().await;
+    synced.or_else(|e| if cannot_sync(&e) { Ok(()) } else { Err(e) })?;
     tokio::fs::rename(&tmp, file).await?;
-    // The new name.
+    // The new name: the file is there all the same.
     if let Ok(dir) = tokio::fs::File::open(file.parent().unwrap_or(file)).await {
         let _ = dir.sync_all().await;
     }
     Ok(())
+}
+
+/// Whether the file system has no sync at all, such as a network share on a Mac.
+/// Any other error can be a write that failed and shows only now: a full disk.
+fn cannot_sync(e: &io::Error) -> bool {
+    // By number: `ErrorKind::Unsupported` may not cover both of a Mac's ENOTSUP and EOPNOTSUPP.
+    e.raw_os_error().is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS].contains(&code))
 }
 
 /// `write_atomic` for a file of the user's: it keeps its mode, and a new one is private.
@@ -140,6 +145,14 @@ mod tests {
         write_atomic_private(&f, "two").await.unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn only_a_file_system_that_cannot_sync_is_forgiven() {
+        let forgiven = |code| cannot_sync(&io::Error::from_raw_os_error(code));
+        assert!([libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS].into_iter().all(forgiven));
+        assert!(![libc::ENOSPC, libc::EDQUOT, libc::EIO].into_iter().any(forgiven), "a write that failed");
+        assert!(!cannot_sync(&io::Error::other("no number")));
     }
 
     #[tokio::test]
