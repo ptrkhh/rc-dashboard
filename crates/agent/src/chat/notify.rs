@@ -413,8 +413,7 @@ pub(crate) mod tests {
         eventually("it is pushed", || got.lock().unwrap().len() == 1).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(got.lock().unwrap().len(), 2);
+        eventually("it comes by a connection of its own", || got.lock().unwrap().len() == 2).await;
     }
 
     #[tokio::test]
