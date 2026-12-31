@@ -530,6 +530,9 @@ test('the second tap of two presses nothing in the chat that took the place of t
 test('a held Enter presses one button: not ← in the chat that a line has opened', async t => {
   const p = await subPage(t, {}, called(1, 't1', 'Nested', 5), subState()), line = p.lines()[0], held = (target, repeat = true) => p.$('#chat').fire('keydown', { key: 'Enter', repeat, target }).prevented === true;
   assert.deepEqual([held(line), held(line, false), held(p.$('#chat-input'))], [true, false, false], 'a field goes on');
+  const [bar, older] = [p.$('#chat-find'), Object.assign(p.$('#chat-find-up'), { tag: 'button' })];
+  bar.append(older);
+  assert.equal(held(older), false, 'through the matches it goes on, one after the other');
 });
 test('back in the chat it was opened from, its line is in sight and has the focus', async t => {
   const beta = p => p.lines()[1], back = (p, ...frames) => p.open(...TWO, { t: 'state', working: true, tasks: RUNS, ...frames[0] });

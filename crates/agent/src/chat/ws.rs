@@ -2,6 +2,7 @@
 
 use super::hub::{AsideChunk, ClientFrame, Hub};
 use super::media::Upload;
+use super::Frame;
 use crate::collect::ctx::{Ctx, FocusGuard};
 use crate::collect::sessions::now_ms;
 use crate::collect::term::{send_or_drop, PING_EVERY};
@@ -87,6 +88,8 @@ async fn pump(
     let mut focus = FocusGuard::new(ctx, name);
     // The one open upload and its `ref`; dropping it deletes its folder.
     let mut upload: Option<(String, Upload)> = None;
+    // The hub's answer to the last command.
+    let mut answer: Option<Frame> = None;
     loop {
         tokio::select! {
             _ = ping.tick() => {
@@ -108,6 +111,13 @@ async fn pump(
                 Err(RecvError::Lagged(_)) => return Some((BEHIND, "fell behind")),
                 Err(RecvError::Closed) => return Some((ENDED, "session ended")),
             },
+            // After what the hub said before it: a message is listed before its ack.
+            _ = std::future::ready(()), if answer.is_some() && sub.live.is_empty() => {
+                let Some(f) = answer.take() else { continue };
+                if !send_or_drop(ws, Message::Text(f.as_ref().into())).await {
+                    return None;
+                }
+            }
             c = next_chunk(aside) => {
                 let Some((id, _)) = aside.as_ref() else { continue };
                 let f = aside_frame(id, &c);
@@ -118,7 +128,7 @@ async fn pump(
                     return None;
                 }
             }
-            msg = ws.recv() => {
+            msg = ws.recv(), if answer.is_none() => {
                 (heard, heard_at) = (true, now_ms());
                 match msg {
                     Some(Ok(Message::Text(t))) => {
@@ -168,11 +178,7 @@ async fn pump(
                             }
                             continue;
                         }
-                        if let Some(reply) = hub.command(frame).await {
-                            if !send_or_drop(ws, Message::Text(reply.as_ref().into())).await {
-                                return None;
-                            }
-                        }
+                        answer = hub.command(frame).await;
                     }
                     Some(Ok(Message::Binary(b))) => {
                         let Some((_, u)) = upload.as_mut() else { continue };
@@ -351,6 +357,15 @@ mod tests {
         eventually("it counts as looking at the session", || b.ctx.focused("cdash-sub-ws")).await;
         let mut main = connect(b.addr, "name=cdash-sub-ws", None).await.unwrap();
         assert_eq!(next_of(&mut main, "state").await["sub"], Value::Null);
+        // If the connection drops between the two, the page knows that `mail` decides.
+        ws.send(WsMsg::Text(r#"{"t":"send","cid":"c1","text":"zebra"}"#.into())).await.unwrap();
+        let mut seen = Value::Null;
+        let ack = loop {
+            let f = next_json(&mut ws).await;
+            if f["t"] == "ack" { break f; }
+            seen = f;
+        };
+        assert_eq!((&ack["cid"], &seen["sub"]["mail"][0]["cid"]), (&json!("c1"), &json!("c1")), "listed before its ack");
     }
     #[tokio::test]
     async fn an_upload_on_the_chat_socket_returns_an_id_that_send_accepts() {

@@ -82,8 +82,8 @@
       e.preventDefault();
       e.stopPropagation();
     }, true);
-    // A held Enter on a line would go on pressing the ← that gets the focus.
-    $('#chat').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat && e.target.closest('button')) e.preventDefault(); });
+    // A held Enter on a line would go on pressing the ← that gets the focus. On the arrows of the search it goes through the matches.
+    $('#chat').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat && e.target.closest('button') && !$('#chat-find').contains(e.target)) e.preventDefault(); });
     log.addEventListener('scroll', () => {
       if (!c) return;
       if (log.scrollTop !== c.held) c.held = null;

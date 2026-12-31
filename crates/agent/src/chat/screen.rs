@@ -72,9 +72,15 @@ fn in_list(line: &str) -> bool {
     line.trim().is_empty() || row(line).is_some() || more(line, "↓").is_some()
 }
 
+/// How many lines at the end of the screen look like the list's.
+fn rows_at_end(lines: &[&str]) -> usize {
+    lines.iter().rev().filter(|l| !l.trim().is_empty()).take_while(|l| in_list(l)).count()
+}
+
 /// The list and the line it starts on. The box can be cut off in a short pane:
 /// its lower border is enough. The last `main` counts, a status line above the
 /// list can read the same, and it stands alone, unlike a kind of agent called that.
+/// With rows of another list below it, it is that status line.
 fn find(lines: &[&str]) -> Option<(usize, List)> {
     let low = lower_border(lines)?;
     let is_main = |l: &str| row(l).and_then(|(.., name)| name.strip_prefix("main")).is_some_and(|rest| rest.is_empty() || more(rest, "↑").is_some());
@@ -82,6 +88,9 @@ fn find(lines: &[&str]) -> Option<(usize, List)> {
     let rows: Vec<_> = lines[start..].iter().map_while(|l| row(l)).collect();
     let above = more(lines[start], "↑").unwrap_or(0);
     let below = lines.get(start + rows.len()).and_then(|l| more(l, "↓")).unwrap_or(0);
+    if rows_at_end(&lines[start + rows.len() + usize::from(below > 0)..]) >= 2 {
+        return None;
+    }
     let place = |i: usize| if i == 0 { 0 } else { i + above };
     let cursor = rows.iter().position(|r| r.0).map(place);
     let shown = rows.iter().position(|r| r.1).map(place);
@@ -146,17 +155,14 @@ fn empty_for_subagent(screen: &str) -> bool {
 /// counts as home, as without subagents: Esc then closes what the user sees, also
 /// with a subagent behind it. The end of a list without its box is not home: the
 /// pane is too short to say who is on screen. Below the box's lower border such a
-/// line is the user's own status line, unless the screen ends with a `main` that
-/// has rows below it: that is a list with something new in it.
+/// line is the user's own status line, unless the screen ends with two or more:
+/// that is a list with something new in it.
 pub fn at_home(screen: &str) -> bool {
     match list(screen) {
         Some(l) => l.cursor.is_none() && l.shown == Some(0),
         None => {
             let lines: Vec<&str> = screen.lines().collect();
-            let main = |l: &&str| row(l).is_some_and(|(.., name)| name.starts_with("main"));
-            // From the bottom up.
-            let mut end = lines.iter().rev().filter(|l| !l.trim().is_empty()).take_while(|l| in_list(l));
-            !empty_for_subagent(screen) && if lower_border(&lines).is_some() { !end.skip(1).any(main) } else { end.next().is_none() }
+            !empty_for_subagent(screen) && rows_at_end(&lines) <= usize::from(lower_border(&lines).is_some())
         }
     }
 }
@@ -380,6 +386,20 @@ pub(super) mod tests {
             let s = s.lines().map(changed).collect::<Vec<&str>>().join("\n");
             assert!(list(&s).is_none() && in_box(&s) == Some("half a thought"), "{s}");
             assert!(!at_home(&s), "{s}");
+        }
+    }
+    #[test]
+    fn a_list_that_does_not_start_with_main_is_not_home_whatever_its_rows_are_called() {
+        for s in [MAIN, HOME, NARROW, NESTED, STOPPED, LIST_ON_MAIN, LIST_SCROLLED, BACK_IN_LIST, OPEN, QUEUED, NARROW_OPEN] {
+            let renamed = |l: &str| match l {
+                l if in_box(s) == Some(l.trim_start_matches('❯').trim()) => "❯ half a thought".to_string(),
+                l => l.replace("◯ main", "◯ this session").replace("● main", "● this session"),
+            };
+            let s = s.lines().map(renamed).collect::<Vec<String>>().join("\n");
+            // A status line of the user's own that reads like the row that is missing does not help.
+            for s in [with_status(&s, "  ● main"), with_status(&s, "  ● main ↑2"), s] {
+                assert!(!at_home(&s) && list(&s).is_none(), "{s}");
+            }
         }
     }
 

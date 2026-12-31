@@ -8,7 +8,7 @@ use super::media::{self, MAX_FILES};
 use super::native::ACK_WAIT;
 use super::notify::{NoteKind, Sink};
 use super::queue::Queue;
-use super::sub::{passed_on, NOT_PASSED, UNREAD};
+use super::sub::{passed_on, MAYBE_READ, NOT_PASSED, UNREAD};
 use super::tap::{clean, is_agent, is_cut, MAX_AGENTS};
 use super::turn::{Blocked, Need, Turn, TurnReader};
 use super::wire::sanitize;
@@ -540,7 +540,7 @@ struct Letter {
     /// When it was sent, or refused.
     #[serde(skip)]
     at: Instant,
-    /// The `src` of the event that will show it.
+    /// The `src` of the event that will show it; empty for one refused at once, which can have gone either way.
     #[serde(skip)]
     src: &'static str,
 }
@@ -551,6 +551,9 @@ impl Letter {
     }
     fn refused(&self) -> bool {
         self.status == "refused"
+    }
+    fn shown_by(&self, ev: &Value) -> bool {
+        if self.src.is_empty() { ["steer", "passed"].iter().any(|src| ev["src"] == *src) } else { ev["src"] == self.src }
     }
     fn refuse(&mut self, error: &str) {
         (self.status, self.error, self.at) = ("refused", Some(error.into()), Instant::now());
@@ -971,6 +974,12 @@ impl<E: Engine> Actor<E> {
         }
     }
 
+    /// Keeps a message to the subagent. Sent again, it takes the place of the one that was refused.
+    fn post(&mut self, cid: &str, text: &str, status: &'static str, error: Option<String>, src: &'static str) {
+        self.mail.retain(|m| !m.refused() || m.text != text);
+        self.mail.push(Letter { cid: cid.into(), text: text.into(), status, error, at: Instant::now(), src });
+    }
+
     /// Forgets the oldest settled messages to the subagent, and keeps this hub open for the others.
     fn tidy_mail(&mut self) {
         while self.mail.len() > MAIL_MAX {
@@ -1047,7 +1056,7 @@ impl<E: Engine> Actor<E> {
             }
             // A refused one only if no other waits for this event. Then it was read after all, and Send again would
             // deliver it twice.
-            let oldest = |refused: bool| self.mail.iter().position(|m| m.refused() == refused && ev["src"] == m.src && clean(&m.text).0 == text);
+            let oldest = |refused: bool| self.mail.iter().position(|m| m.refused() == refused && m.shown_by(&ev) && clean(&m.text).0 == text);
             if let Some(i) = oldest(false).or_else(|| oldest(true)) {
                 ev["cid"] = json!(self.mail.remove(i).cid);
             }
@@ -1279,11 +1288,29 @@ impl<E: Engine> Actor<E> {
             Err("empty message") if !files.is_empty() => String::new(),
             Err(e) => return ack(&cid, "refused", Some(e)),
         };
+        if self.sub.is_null() {
+            return self.send_or_hold(cid, text, files).await;
+        }
+        // Never held: a subagent reads its messages between two steps, not after its turn.
+        let a = match self.refusal() {
+            Some(e) => ack(&cid, "refused", Some(e)),
+            None => self.deliver(&cid, &text, &files, false).await,
+        };
+        if let Some(e) = a["error"].as_str() {
+            // The sender can have left the chat by now, and nobody would hear of it.
+            self.post(&cid, &text, "refused", Some(e.into()), "");
+        }
+        // Listed before its ack: a page that loses the connection in between then knows that `mail` decides.
+        self.tidy_mail();
+        self.publish_state();
+        a
+    }
+
+    async fn send_or_hold(&mut self, cid: String, text: String, files: Vec<String>) -> Value {
         if let Err(e) = self.resolve(&files) {
             return ack(&cid, "refused", Some(e));
         }
-        // A subagent reads its messages between two steps, not after its turn.
-        if self.working && !self.ended && !self.unreadable && !self.waiting && self.sub.is_null() {
+        if self.working && !self.ended && !self.unreadable && !self.waiting {
             let id = self.queue.hold(cid.clone(), text, files);
             let mut a = ack(&cid, "held", None);
             a["id"] = json!(id);
@@ -1325,10 +1352,8 @@ impl<E: Engine> Actor<E> {
             }
             // Its record may show it much later: no `Pending`, which would be given up on.
             Ok(taken) if !self.sub.is_null() => {
-                // Sent again, it takes the place of the one that was refused.
-                self.mail.retain(|m| !m.refused() || m.text != text);
                 let (status, src) = if taken == Sent::Passing { ("passing", "passed") } else { ("sent", "steer") };
-                self.mail.push(Letter { cid: cid.into(), text: text.into(), status, error: None, at: Instant::now(), src });
+                self.post(cid, text, status, None, src);
                 ack(cid, "sent", None)
             }
             Ok(confirmed) => {
@@ -1508,7 +1533,7 @@ impl<E: Engine> Actor<E> {
             self.tell(cid, "refused", Some("session ended"));
         }
         self.settle_passing(|_| true, Err("session ended"));
-        self.mail.iter_mut().filter(|m| m.under_way()).for_each(|m| m.refuse("session ended"));
+        self.mail.iter_mut().filter(|m| m.under_way()).for_each(|m| m.refuse(if m.status == "sent" { MAYBE_READ } else { "session ended" }));
         self.publish_state();
         self.publish_now();
         if let Some(dir) = media::uploads_dir(&self.name) {

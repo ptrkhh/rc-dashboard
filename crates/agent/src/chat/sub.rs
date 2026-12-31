@@ -320,6 +320,7 @@ impl SubEngine {
 pub(super) const NO_AGENT: &str = "no such agent in this session";
 pub(super) const NOT_PASSED: &str = "The main session did not pass it on";
 pub(super) const UNREAD: &str = "The agent stopped before reading it";
+pub(super) const MAYBE_READ: &str = "The session ended. The agent may still have read this.";
 pub(super) const WAITED_FOR: &str = "The main session is waiting for this agent. You can write to it once it has finished.";
 
 // Tested with each tool: with fewer words Codex's subagent got the message and did nothing.
@@ -902,15 +903,51 @@ mod tests {
         assert_eq!(shown(&hub).await, ["c1", "c2", "c3"], "a page finds its own message");
     }
     #[tokio::test(start_paused = true)]
-    async fn a_refused_message_is_not_under_way() {
+    async fn a_message_refused_at_once_is_kept_for_who_left_the_chat() {
         let r = rig("refused").await;
-        r.agent("a1", alpha(), &task());
+        let record = r.agent("a1", alpha(), &task());
         let hub = r.open("a1").await;
         assert_eq!(send(&hub, "c1", "refuse this").await, json!({"t":"ack","cid":"c1","status":"refused","error":DRAFT}));
         r.tell([EngineMsg::Status { working: true, waiting: true, waiting_for: Some("input needed".into()) }]).await;
         assert_eq!(send(&hub, "c2", "hi").await["error"], "answer in Terminal first");
-        assert_eq!(state(&hub).await["sub"]["mail"], json!([]));
+        let kept = json!([{"cid":"c1","text":"refuse this","status":"refused","error":DRAFT}, {"cid":"c2","text":"hi","status":"refused","error":"answer in Terminal first"}]);
+        assert_eq!(state(&hub).await["sub"]["mail"], kept);
         assert_eq!(*r.reached.lock().unwrap(), ["a1: refuse this"]);
+        for text in [" \n", &"x".repeat(40_000)] {
+            assert_eq!(send(&hub, "c3", text).await["status"], "refused");
+        }
+        assert_eq!(state(&hub).await["sub"]["mail"], kept, "nothing anybody could send again");
+        drop(hub);
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let hub = r.open("a1").await;
+        assert_eq!(state(&hub).await["sub"]["mail"], kept, "still the same hub");
+        r.tell([EngineMsg::Status { working: true, waiting: false, waiting_for: None }]).await;
+        send(&hub, "c4", "refuse this").await;
+        assert_eq!(mail(&state(&hub).await), [["c2", "refused"], ["c4", "refused"]], "sent again, it takes its own place");
+        hub.command(ClientFrame::Forget { cid: "c4".into() }).await;
+        // It had arrived all the same, whichever way it went.
+        send(&hub, "c5", "refuse that").await;
+        r.tell(read_and_told("refuse that")).await;
+        append(&record, &(message("m1", "human", T[1], "hi") + &message("m2", "coordinator", T[2], "refuse that")));
+        until("both were read", &hub, |s| mail(s).is_empty()).await;
+        drop(hub);
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        assert_eq!(r.opened().await, 0, "nothing keeps it open any more");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn the_state_that_lists_a_message_comes_before_its_answer() {
+        let r = rig("listed").await;
+        r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        let mut live = hub.subscribe(None, None).await.unwrap().live;
+        for (cid, text) in [("c1", "one"), ("c2", "pass two"), ("c3", "refuse three")] {
+            send(&hub, cid, text).await;
+            let mut last = Value::Null;
+            while let Ok(f) = live.try_recv() {
+                last = serde_json::from_str(&f).unwrap();
+            }
+            assert_eq!(mail(&last).last().unwrap()[0], cid);
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn a_typed_message_waits_without_a_limit_and_goes_when_read() {
@@ -1108,7 +1145,16 @@ mod tests {
             send(&hub, &format!("c{i}"), "one").await;
         }
         assert_eq!(mail(&state(&hub).await).len(), 21, "none that is under way is forgotten");
-        // The session ends.
+    }
+    #[tokio::test(start_paused = true)]
+    async fn when_the_session_ends_a_typed_message_may_still_be_read() {
+        let r = rig("end").await;
+        r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "one").await;
+        send(&hub, "c2", "pass two").await;
+        // After `/clear` Claude lets its subagents run on.
         let mut live = hub.subscribe(None, None).await.unwrap().live;
         r.tell([EngineMsg::Ended]).await;
         drop(r);
@@ -1118,8 +1164,10 @@ mod tests {
                 if f["ended"] == true { break f; }
             }
         });
-        let last = last.await.unwrap();
-        assert!(last["sub"]["mail"].as_array().unwrap().iter().all(|m| m["status"] == "refused" && m["error"] == "session ended"), "{}", last["sub"]);
+        assert_eq!(last.await.unwrap()["sub"]["mail"], json!([
+            {"cid":"c1","text":"one","status":"refused","error":"The session ended. The agent may still have read this."},
+            {"cid":"c2","text":"pass two","status":"refused","error":"session ended"},
+        ]));
     }
     #[tokio::test(start_paused = true)]
     async fn a_subagents_hub_is_not_a_session() {
