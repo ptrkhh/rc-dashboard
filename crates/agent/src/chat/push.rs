@@ -143,21 +143,26 @@ pub async fn subscriptions(ctx: &Ctx) -> Vec<Sub> {
 pub fn client() -> reqwest::Client {
     crate::dns::client(reqwest::Client::builder())
         .timeout(std::time::Duration::from_secs(10))
+        // A little less: a service that was never reached must not look like one that took the push and did not answer.
+        .connect_timeout(std::time::Duration::from_secs(9))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default()
 }
 
-/// One push to every subscription, concurrently: a hanging device delays no
+const UNREACHABLE: &str = "unreachable";
+
+/// One push to each of `subs`, concurrently: a hanging device delays no
 /// other. 404 and 410 drop the subscription. Logs name only the host.
-pub async fn send(ctx: &Ctx, http: &reqwest::Client, note: &Note) {
-    let subs = subscriptions(ctx).await;
+/// Gives the endpoints that cannot have got it, as nothing could connect to them.
+pub async fn send(ctx: &Ctx, http: &reqwest::Client, note: &Note, subs: Vec<Sub>) -> Vec<String> {
+    let mut missed = Vec::new();
     if subs.is_empty() {
-        return;
+        return missed;
     }
     let Ok(vapid) = vapid(ctx).await else {
         ctx.host.log.push("push failed: no signing key");
-        return;
+        return missed;
     };
     let vapid = std::sync::Arc::new(vapid);
     let payload = note.payload();
@@ -183,7 +188,7 @@ pub async fn send(ctx: &Ctx, http: &reqwest::Client, note: &Note) {
                     .body(body)
                     .send()
                     .await
-                    .map_err(|_| "unreachable".to_string())?;
+                    .map_err(|e| if e.is_connect() { UNREACHABLE } else { "no answer" })?;
                 Ok::<_, String>(res.status())
             }
             .await;
@@ -200,9 +205,15 @@ pub async fn send(ctx: &Ctx, http: &reqwest::Client, note: &Note) {
                 }
                 ctx.host.log.push(format!("push failed {} {host}", s.as_u16()));
             }
-            Err(e) => ctx.host.log.push(format!("push failed {e} {host}")),
+            Err(e) => {
+                ctx.host.log.push(format!("push failed {e} {host}"));
+                if e == UNREACHABLE {
+                    missed.push(endpoint);
+                }
+            }
         }
     }
+    missed
 }
 
 #[cfg(test)]

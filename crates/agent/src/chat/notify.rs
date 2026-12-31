@@ -2,8 +2,14 @@
 
 use crate::collect::ctx::Ctx;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tokio::sync::{broadcast, watch};
+use tokio::time::Instant;
+
+/// How long a note of the schedule loop is kept for who could not be told, and how often a push is tried again.
+const KEEP: Duration = Duration::from_secs(600);
+const AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoteKind {
@@ -47,13 +53,79 @@ pub struct Sink {
 
 impl Sink {
     pub fn note(&self, session: &str, kind: NoteKind) {
+        self.tell(session, kind, false);
+    }
+
+    /// `note` for the schedule loop, which speaks up as soon as the computer is back on: the network or the app may come a
+    /// little later, so the note is kept for them.
+    pub fn note_and_keep(&self, session: &str, kind: NoteKind) {
+        self.tell(session, kind, true);
+    }
+
+    fn tell(&self, session: &str, kind: NoteKind, keep: bool) {
         if self.ctx.focused(session) {
             return;
         }
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let _ = self.ctx.notes.send(Note { session: session.into(), project: self.project.clone(), kind, at });
+        let note = Note { session: session.into(), project: self.project.clone(), kind, at };
+        // Locked until it is out: a stream that opens now must get it one way only.
+        let mut kept = self.ctx.schedules.kept.recent();
+        // A device shows one note for each session, so an older one must not come after this.
+        kept.retain(|k| k.note.session != session);
+        if keep {
+            kept.push(KeptNote { note: note.clone(), since: Instant::now(), taken: false });
+        }
+        let _ = self.ctx.notes.send(note);
+    }
+}
+
+struct KeptNote {
+    note: Note,
+    since: Instant,
+    /// A notify stream got it.
+    taken: bool,
+}
+
+#[derive(Default)]
+pub struct Kept(Mutex<Vec<KeptNote>>);
+
+impl Kept {
+    fn recent(&self) -> MutexGuard<'_, Vec<KeptNote>> {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|k| k.since.elapsed() < KEEP);
+        kept
+    }
+
+    fn has(&self, note: &Note) -> bool {
+        self.recent().iter().any(|k| k.note == *note)
+    }
+
+    pub fn taken(&self, note: &Note) {
+        self.recent().iter_mut().filter(|k| k.note == *note).for_each(|k| k.taken = true);
+    }
+
+    /// For a stream that opens: what none has taken yet, and every note from now on.
+    pub fn listen(&self, notes: &broadcast::Sender<Note>) -> (Vec<Note>, broadcast::Receiver<Note>) {
+        let mut kept = self.recent();
+        let waiting = kept.iter_mut().filter_map(|k| (!std::mem::replace(&mut k.taken, true)).then(|| k.note.clone())).collect();
+        (waiting, notes.subscribe())
+    }
+}
+
+/// Pushes a kept note to the devices in `missed` until each got it or the note is out of date.
+async fn push_again(ctx: Arc<Ctx>, http: reqwest::Client, note: Note, mut missed: Vec<String>, mut stop: watch::Receiver<bool>) {
+    while !missed.is_empty() {
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = tokio::time::sleep(AGAIN) => {}
+        }
+        if !ctx.schedules.kept.has(&note) || ctx.focused(&note.session) {
+            return;
+        }
+        let subs = super::push::subscriptions(&ctx).await.into_iter().filter(|s| missed.contains(&s.endpoint)).collect();
+        missed = super::push::send(&ctx, &http, &note, subs).await;
     }
 }
 
@@ -74,7 +146,7 @@ pub async fn ensure_hubs(ctx: &Arc<Ctx>) -> Vec<String> {
 /// A `serve()`-based test must not hold a subscription or notify stream for 5 s
 /// or more: the tick would list the real tmux server (P4-6). A live socket
 /// (`/api/live`) lists it from the first moment, so such a test opens none.
-pub fn spawn(ctx: Arc<Ctx>, mut stop: tokio::sync::watch::Receiver<bool>) {
+pub fn spawn(ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>) {
     let mut notes = ctx.notes.subscribe();
     tokio::spawn(async move {
         let http = super::push::client();
@@ -95,8 +167,16 @@ pub fn spawn(ctx: Arc<Ctx>, mut stop: tokio::sync::watch::Receiver<bool>) {
                     }
                 }
                 note = notes.recv() => match note {
-                    Ok(n) => super::push::send(&ctx, &http, &n).await,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Ok(n) => {
+                        let kept = ctx.schedules.kept.has(&n);
+                        // Of its own: a connection from before the computer slept takes a push and never answers.
+                        let http = if kept { super::push::client() } else { http.clone() };
+                        let missed = super::push::send(&ctx, &http, &n, super::push::subscriptions(&ctx).await).await;
+                        if kept && !missed.is_empty() {
+                            tokio::spawn(push_again(Arc::clone(&ctx), http, n, missed, stop.clone()));
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return,
                 },
             }
@@ -141,8 +221,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A push service on 127.0.0.1: 410 for id `gone`, 201 otherwise.
     async fn fake_push_service() -> Inbox {
+        push_service(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap())
+    }
+
+    /// 410 for id `gone`, 201 otherwise.
+    fn push_service(l: tokio::net::TcpListener) -> Inbox {
         use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, routing::post, Router};
         let got = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
@@ -155,7 +239,6 @@ pub(crate) mod tests {
                 }),
             )
             .with_state(Arc::clone(&got));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move {
             let _ = axum::serve(l, app).await;
@@ -213,7 +296,7 @@ pub(crate) mod tests {
         push::add(&ctx, dead).await.unwrap();
         push::add(&ctx, sub(&inbox, "gone", &pa, &aa)).await.unwrap();
         push::add(&ctx, sub(&inbox, "a", &pa, &aa)).await.unwrap();
-        push::send(&ctx, &push::client(), &Note { session: "cdash-a".into(), project: "proj".into(), kind: NoteKind::Ask, at: 7 }).await;
+        push::send(&ctx, &push::client(), &Note { session: "cdash-a".into(), project: "proj".into(), kind: NoteKind::Ask, at: 7 }, push::subscriptions(&ctx).await).await;
         let got = inbox.take();
         let mut ids: Vec<_> = got.iter().map(|r| r.id.as_str()).collect();
         ids.sort();
@@ -256,6 +339,108 @@ pub(crate) mod tests {
         assert!(inbox.take().is_empty(), "a focused chat: nothing is pushed");
     }
 
+    /// A device whose push service refuses to connect until `listen`.
+    async fn away(ctx: &Ctx, id: &str) -> (tokio::net::TcpSocket, ring::agreement::EphemeralPrivateKey, Vec<u8>, [u8; 16]) {
+        let port = tokio::net::TcpSocket::new_v4().unwrap();
+        port.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (private, public, auth) = device();
+        let endpoint = format!("http://{}/push/{id}", port.local_addr().unwrap());
+        push::add(ctx, Sub { endpoint, p256dh: ece::b64(&public), auth: ece::b64(&auth), added: 1 }).await.unwrap();
+        (port, private, public, auth)
+    }
+
+    /// So many seconds go by at once.
+    async fn pass(secs: u64) {
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        tokio::time::resume();
+    }
+
+    fn unreachable(ctx: &Ctx) -> usize {
+        ctx.host.log.lines().iter().filter(|l| l.contains("push failed unreachable")).count()
+    }
+
+    #[tokio::test]
+    async fn only_a_note_of_the_schedule_loop_is_pushed_again_and_only_where_it_did_not_arrive() {
+        let (ctx, _) = notifier_fixture("again");
+        let there = fake_push_service().await;
+        let (_, public, auth) = device();
+        push::add(&ctx, sub(&there, "a", &public, &auth)).await.unwrap();
+        let (port, private, public, auth) = away(&ctx, "b").await;
+        let (_stop, stop) = tokio::sync::watch::channel(false);
+        spawn(Arc::clone(&ctx), stop);
+        let sink = Sink { ctx: Arc::clone(&ctx), project: "Client data".into() };
+        sink.note("cdash-b", NoteKind::Done);
+        sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
+        eventually("both were tried", || unreachable(&ctx) == 2).await;
+        assert_eq!(there.wait(2).await.len(), 2);
+        let back = push_service(port.listen(16).unwrap()); // the network is there
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(back.take().is_empty(), "not at once");
+        pass(61).await;
+        let got = back.wait(1).await;
+        assert_eq!(serde_json::from_slice::<Value>(&ece::decrypt(private, &public, &auth, &got[0].body)).unwrap()["k"], "missed");
+        pass(700).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!((back.take().len(), there.take().len()), (0, 0), "each device got it once, and the ordinary note as it always was");
+    }
+
+    #[tokio::test]
+    async fn a_note_of_the_schedule_loop_takes_no_connection_from_before_the_computer_slept() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (ctx, _) = notifier_fixture("slept");
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_, public, auth) = device();
+        let endpoint = format!("http://{}/push/a", l.local_addr().unwrap());
+        push::add(&ctx, Sub { endpoint, p256dh: ece::b64(&public), auth: ece::b64(&auth), added: 1 }).await.unwrap();
+        // Takes one push on each connection and keeps it open, as one that broke without a word looks from here.
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::clone(&got);
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let _ = c.read(&mut [0; 4096]).await;
+                let _ = c.write_all(b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n").await;
+                connections.lock().unwrap().push(c);
+            }
+        });
+        let (_stop, stop) = tokio::sync::watch::channel(false);
+        spawn(Arc::clone(&ctx), stop);
+        let sink = Sink { ctx: Arc::clone(&ctx), project: "Client data".into() };
+        sink.note("cdash-b", NoteKind::Done);
+        eventually("it is pushed", || got.lock().unwrap().len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(got.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_note_of_the_schedule_loop_is_pushed_again_for_ten_minutes_and_not_after_a_newer_one() {
+        let (ctx, _) = notifier_fixture("again-ends");
+        let (port, private, public, auth) = away(&ctx, "b").await;
+        let (_stop, stop) = tokio::sync::watch::channel(false);
+        spawn(Arc::clone(&ctx), stop);
+        let sink = Sink { ctx: Arc::clone(&ctx), project: "proj".into() };
+        sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
+        eventually("it was tried", || unreachable(&ctx) == 1).await;
+        pass(660).await;
+        let tried = unreachable(&ctx);
+        assert!((8..=11).contains(&tried), "{tried}");
+        pass(300).await;
+        assert_eq!(unreachable(&ctx), tried);
+
+        // The device shows one note for each session: the older one would hide the newer.
+        sink.note_and_keep("cdash-b", NoteKind::Error);
+        eventually("it was tried", || unreachable(&ctx) == tried + 1).await;
+        let back = push_service(port.listen(16).unwrap());
+        sink.note("cdash-b", NoteKind::Done);
+        let got = back.wait(1).await;
+        assert_eq!(serde_json::from_slice::<Value>(&ece::decrypt(private, &public, &auth, &got[0].body)).unwrap()["k"], "done");
+        pass(130).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(back.take().is_empty());
+    }
+
     #[tokio::test]
     async fn a_live_page_keeps_hubs_open_and_hears_of_a_session_that_appears() {
         let (ctx, dir) = notifier_fixture("live-tick");
@@ -267,6 +452,46 @@ pub(crate) mod tests {
         let two = "#!/bin/sh\ncase \"$1\" in\nlist-panes) echo 'cdash-a|4242|1785050000||/proj'; echo 'cdash-t|4343|1785050000|terminal|/proj';;\ndisplay-message) echo '4242|';;\nesac\nexit 0\n";
         install_stub(&dir, "tmux", two);
         tokio::time::timeout(Duration::from_secs(12), changes.changed()).await.expect("a new pane is a change").unwrap();
+    }
+
+    /// What a stream says within a moment: session and kind of each note.
+    async fn heard(stream: &mut reqwest::Response) -> Vec<(String, String)> {
+        let mut text = String::new();
+        while let Ok(Ok(Some(part))) = tokio::time::timeout(Duration::from_millis(400), stream.chunk()).await {
+            text.push_str(&String::from_utf8_lossy(&part));
+        }
+        let part = |v: &Value, k: &str| v[k].as_str().unwrap().to_string();
+        text.lines().filter_map(|l| l.strip_prefix("data: ")).map(|l| serde_json::from_str(l).unwrap()).map(|v| (part(&v, "s"), part(&v, "k"))).collect()
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_opens_within_ten_minutes_gets_the_loops_notes_that_none_has_taken() {
+        use crate::http::serve::tests::{cfg_for, serve_router};
+        let (ctx, dir) = fixture_with("sse-late", ""); // no notifier runs here, so tmux is never asked
+        let addr = serve_router(crate::http::serve::router(Arc::clone(&ctx), Arc::clone(&cfg_for(dir).auth), None, None)).await;
+        let open = || async { reqwest::get(format!("http://{addr}/api/notify")).await.unwrap() };
+        let sink = Sink { ctx: Arc::clone(&ctx), project: "Client data".into() };
+        let one = |s: &str, k: &str| vec![(s.to_string(), k.to_string())];
+        sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
+        sink.note("cdash-a", NoteKind::Done); // an ordinary session's is for who is there
+        let mut first = open().await;
+        assert_eq!(heard(&mut first).await, one("schedule-0a1b2c3d", "missed"));
+        let mut second = open().await;
+        assert_eq!(heard(&mut second).await, []);
+        sink.note_and_keep("cdash-b", NoteKind::Error);
+        assert_eq!((heard(&mut first).await, heard(&mut second).await), (one("cdash-b", "error"), one("cdash-b", "error")), "who is there hears it once");
+        assert_eq!(heard(&mut open().await).await, [], "one of them took it");
+
+        for (minutes, want) in [(9, one("schedule-0a1b2c3d", "missed")), (11, vec![])] {
+            drop((first, second));
+            eventually("they are gone", || { let _ = ctx.notes.send(Note { session: "x".into(), project: "x".into(), kind: NoteKind::Done, at: 0 }); ctx.notes.receiver_count() == 0 }).await;
+            sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+            tokio::time::resume();
+            (first, second) = (open().await, open().await);
+            assert_eq!(heard(&mut first).await, want, "{minutes} minutes later");
+        }
     }
 
     #[tokio::test]

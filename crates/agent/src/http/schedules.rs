@@ -361,6 +361,19 @@ esac
     }
 
     #[tokio::test]
+    async fn a_page_that_opens_after_the_loop_skipped_a_run_still_hears_of_it() {
+        let r = rig("late-page").await;
+        let mut s = r.schedule().await;
+        (s.on, s.since, s.when) = (true, 0, crate::schedule::When::Once { once: "2026-01-06T03:00".into() });
+        std::fs::write(r.folder(&s.id).join("schedule.json"), json!(s).to_string()).unwrap();
+        tick(&r.ctx, now_ms() as i64).await; // the computer is back on, and nobody is there yet
+        let mut page = reqwest::get(r.url.replace("schedules", "notify")).await.unwrap();
+        let note = tokio::time::timeout(Duration::from_secs(4), page.chunk()).await.expect("nothing came").unwrap().unwrap();
+        let note = String::from_utf8_lossy(&note).into_owned();
+        assert!(note.contains(r#""k":"missed""#) && note.contains(&format!("schedule-{}", s.id)), "{note}");
+    }
+
+    #[tokio::test]
     async fn the_switch_changes_only_the_switch() {
         let r = rig("switch").await;
         let s = r.schedule().await;

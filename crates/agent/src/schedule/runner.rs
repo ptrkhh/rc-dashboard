@@ -5,7 +5,7 @@ use super::start::{send_first, turn_began, READY_WITHIN, TURN_WITHIN};
 use super::text::opening;
 use super::{folder, is_id, load_all, load_state, missing, new_id, save_state, Outcome, Run, Schedule, State};
 use crate::chat::hub;
-use crate::chat::notify::{NoteKind, Sink};
+use crate::chat::notify::{Kept, NoteKind, Sink};
 use crate::chat::{hub_for, last_component, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::fsio::try_lock;
@@ -37,6 +37,8 @@ pub struct Shared {
     pub owner: AtomicBool,
     /// The sessions of the open runs, each with the id of its schedule.
     pub runs: Mutex<HashMap<String, String>>,
+    /// The loop's own notes, for who is not there yet.
+    pub kept: Kept,
     /// Whoever changes a state holds this until it is saved, the loop for a whole tick. So nobody writes over another.
     book: tokio::sync::Mutex<Book>,
     /// What went wrong and is in the log: the loop would repeat it every 5 s.
@@ -196,7 +198,7 @@ impl Book {
         for id in broken.iter().filter(|id| self.broken.contains(*id)) {
             if complain(ctx, format!("schedule {id}: its schedule.json cannot be read, so it does not run")) {
                 let project = self.jobs.get(id).map_or("Schedule".into(), |job| job.schedule.name.clone());
-                Sink { ctx: Arc::clone(ctx), project }.note(&format!("schedule-{id}"), NoteKind::Error);
+                Sink { ctx: Arc::clone(ctx), project }.note_and_keep(&format!("schedule-{id}"), NoteKind::Error);
             }
         }
         self.broken = broken.into_iter().collect();
@@ -544,7 +546,7 @@ fn fail(ctx: &Arc<Ctx>, s: &Schedule, run: &mut Run, reason: &str) {
 fn note(ctx: &Arc<Ctx>, s: &Schedule, session: Option<&str>, kind: NoteKind) {
     let own = format!("schedule-{}", s.id);
     let project = session.and_then(|_| last_component(&s.dir)).unwrap_or_else(|| s.name.clone());
-    Sink { ctx: Arc::clone(ctx), project }.note(session.unwrap_or(&own), kind);
+    Sink { ctx: Arc::clone(ctx), project }.note_and_keep(session.unwrap_or(&own), kind);
 }
 
 /// Gives the session the schedule's name. The id of its conversation, once that worked.
