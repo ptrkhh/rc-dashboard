@@ -185,12 +185,14 @@ test('the number opens the list, and from the ⋯ menu the list takes that menu�
     } else t.mock.timers.tick(1000);
     assert.equal(anchor.attrs['aria-expanded'], 'true');
     assert.deepEqual(p.menu(), ['Alpha loop3m 06s', 'sleep 606s']);
-    const row = p.focused();
+    const row = p.focused(), called = () => p.$('#popup').attrs['aria-label'];
+    assert.equal(called(), '2 running');
     t.mock.timers.tick(1000);
     assert.deepEqual([p.menu(), p.focused() === row], [['Alpha loop3m 07s', 'sleep 607s'], true]);
     p.says({ t: 'state', working: true, tasks: [] });
-    assert.deepEqual(p.menu(), ['Nothing is running.']);
+    assert.deepEqual([p.menu(), called()], [['Nothing is running.'], '0 running']);
     p.says({ t: 'state', working: true, tasks: RUNS });
+    assert.equal(called(), '2 running');
     p.choose('Alpha loop');
     assert.deepEqual([p.menu(), opened], [null, ['a1']]);
     if (narrow) { anchor.click(); t.mock.timers.tick(1000); assert.ok(p.menu().includes('End session'), 'opened again it is the ⋯ menu'); }
@@ -203,4 +205,23 @@ test('the list goes with its chat', async t => {
   assert.equal(p.menu().length, 2);
   await p.open({ t: 'state', working: true, tasks: RUNS });
   assert.deepEqual([p.menu(), p.$('#chat-running').hidden], [null, false], 'also when the next one has the same');
+});
+test('the number that goes with the last one that ran leaves the focus in the bar', async t => {
+  const p = fakePage(t), run = p.$('#chat-running');
+  await p.open({ t: 'state', working: true, tasks: RUNS });
+  run.click();
+  p.says({ t: 'state', working: true, tasks: [] });
+  globalThis.cdashPopup.close();
+  assert.equal(p.focused(), run);
+  t.mock.timers.tick(1000);
+  assert.deepEqual([run.hidden, p.focused() === p.$('#chat-close')], [true, true]);
+  p.$('#chat-input').focus();
+  p.says({ t: 'state', working: true, tasks: RUNS }); p.says({ t: 'state', working: true, tasks: [] });
+  assert.equal(p.focused(), p.$('#chat-input'), 'focus that is elsewhere stays');
+});
+test('backticks in a subagent’s title are no code', async t => {
+  const p = fakePage(t), title = p.$('#chat-sheet-title');
+  await p.open(called(1, 't1', 'Fix `npm test`', 5), { t: 'state', working: true });
+  p.lines()[0].click();
+  assert.deepEqual(title.kids, ['Agent: Fix `npm test`']);
 });

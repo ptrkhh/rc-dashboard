@@ -79,10 +79,10 @@
 
   const shown = el => el.getClientRects().length > 0;  // neither removed nor hidden, itself or around it
   const follow = () => { if (at && !shown(at)) close(); };
-  const of = item => JSON.stringify({ ...item, time: undefined }), make = item => ({ of: of(item), el: row(item) });
+  const keyOf = item => JSON.stringify({ ...item, time: undefined }), make = item => ({ key: keyOf(item), el: row(item) });
 
-  // Says whether it opened. `closed` is called once it has closed, by whatever.
-  function open(anchor, items, closed) {
+  // Says whether it opened. `closed` is called once it has closed, by whatever. A screen reader calls it `name`.
+  function open(anchor, items, closed, name = anchor.getAttribute('aria-label') || anchor.textContent) {
     const again = anchor === at;
     close();
     if (again || !shown(anchor)) return false;
@@ -91,7 +91,7 @@
     if (first?.on === menu) first.gone = true;  // one menu gives way to the next
     made = items.map(make);
     menu.replaceChildren(...made.map(r => r.el));
-    menu.setAttribute('aria-label', anchor.getAttribute('aria-label') || anchor.textContent);
+    menu.setAttribute('aria-label', name);
     anchor.setAttribute('aria-haspopup', 'menu');
     anchor.setAttribute('aria-expanded', 'true');
     menu.hidden = veil.hidden = false;
@@ -104,12 +104,13 @@
     return true;
   }
 
-  // New rows for the open menu. One that stays is the same element and is not moved, so neither the focus nor a press on it is lost.
-  function update(items) {
+  // New rows, and a new name, for the open menu. One that stays is the same element: it keeps the focus, and a press on it counts as long as no row above it goes.
+  function update(items, name) {
     if (!at) return;
+    menu.setAttribute('aria-label', name);
     const rows = () => [...menu.querySelectorAll('[role=menuitem]')], had = doc.activeElement, i = rows().indexOf(had), old = made;
     made = items.map(item => {
-      const same = old.findIndex(r => r.of === of(item));
+      const same = old.findIndex(r => r.key === keyOf(item));
       if (same < 0) return make(item);
       const [r] = old.splice(same, 1), time = r.el.lastChild;
       if (item.time !== undefined && time.textContent !== item.time) time.textContent = item.time;

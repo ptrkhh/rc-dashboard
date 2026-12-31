@@ -146,10 +146,10 @@
       return agent && id && state.agents && open ? { id, label: text, time, run: () => open(id) } : { id, note: text, time };
     });
   }
-  const running = c => runningItems(c.state, c.now, c.opts.openAgent);
+  const running = c => runningItems(c.state, c.now, c.opts.openAgent), number = c => (c.state.tasks?.length || 0) + ' running';
 
   function openRunning(c, anchor) {
-    S.list = g.cdashPopup.open(anchor, running(c), () => { S.list = false; });
+    S.list = g.cdashPopup.open(anchor, running(c), () => { S.list = false; }, number(c));
   }
 
   /* ---------- Side chat ---------- */
@@ -221,11 +221,11 @@
   /* ---------- Called on every render and every second ---------- */
 
   function refresh(c) {
-    const n = c.state.tasks?.length || 0;
-    const run = $('#chat-running');
-    run.hidden = !n && !S.list;  // hidden, it would take its list along
-    if (run.textContent !== n + ' running') run.textContent = n + ' running';
-    if (S.list) g.cdashPopup.update(running(c));
+    const run = $('#chat-running'), focused = document.activeElement === run;
+    run.hidden = !c.state.tasks?.length && !S.list;  // hidden, it would take its list along
+    if (focused && run.hidden) $('#chat-close').focus({ preventScroll: true });
+    if (run.textContent !== number(c)) run.textContent = number(c);
+    if (S.list) g.cdashPopup.update(running(c), number(c));
     const was = S.working;
     S.working = !!c.state.working;
     if (showing('diff') && was && !S.working) loadDiff(c);  // a turn ended: its edits are in

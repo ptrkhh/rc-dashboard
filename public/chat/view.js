@@ -935,7 +935,7 @@
     body.textContent = '';
     const title = $('#chat-sheet-title');
     title.textContent = '';
-    labelled(title, row.label);
+    if (row.kind === 'agent') title.textContent = row.label; else labelled(title, row.label);
     for (const call of row.calls) {
       const sec = el('section', 'chat-call');
       const input = call.input || {};
