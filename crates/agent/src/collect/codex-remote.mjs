@@ -612,7 +612,7 @@ async function worker() {
 async function nativeLauncher(statePath, state, script) {
   const dir = await mkdtemp(join(tmpdir(), 'cdash-codex-native-'));
   const resuming = Boolean(state.sid);
-  const { ChatFeed } = await import(new URL('./chat-feed.mjs', import.meta.url));
+  const { ChatFeed, startedBy } = await import(new URL('./chat-feed.mjs', import.meta.url));
   const asks = new Map();
   const dropAsk = id => { asks.delete(id); feed.dropAsk(id); };
   const settleAsyncAsks = replies => {
@@ -673,15 +673,9 @@ async function nativeLauncher(statePath, state, script) {
   };
   // The thread, if this session started it or one of its subagents did; null for any other.
   const subagentOf = async id => {
-    const kid = await threadOf(id), seen = new Set();
-    for (let t = kid; t?.parent && !seen.has(t.parent); t = await threadOf(t.parent)) {
-      if (t.parent === state.sid) {
-        if (kid.path || !paths.has(id)) paths.set(id, kid.path);
-        return kid;
-      }
-      seen.add(t.parent);
-    }
-    return null;
+    const kid = await startedBy(id, state.sid, threadOf);
+    if (kid && (kid.path || !paths.has(id))) paths.set(id, kid.path);
+    return kid;
   };
   const ownTasks = id => [...running.values()].filter(t => threads.get(t.id)?.parent === id);
   // The dashboard card stays Working while a shell or subagent outlives the turn.

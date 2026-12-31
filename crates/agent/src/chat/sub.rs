@@ -6,7 +6,7 @@ use super::hub::{Agents, Attachment, Engine, EngineMsg, Hub, Mail, Sent};
 use super::native::{self, NativeEngine, ACK_WAIT};
 use super::tap::Tap;
 use crate::collect::ctx::Ctx;
-use crate::collect::validate::{assert_valid_sid, Refused};
+use crate::collect::validate::{assert_opencode_sid, assert_valid_sid, Refused};
 use crate::parse::transcript::timestamp_ms;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -144,8 +144,8 @@ async fn feed_hub(ctx: &Arc<Ctx>, name: &str, id: &str, main: Hub) -> Result<Hub
     let Some((tool, sock)) = main.native.clone().filter(|_| main.agents().can) else {
         return Err(Refused::BadRequest("restart this session to open its subagents".into()));
     };
-    // The id of a Codex subagent is that of its thread.
-    if tool == "codex" && assert_valid_sid(id).is_err() {
+    // The id of a Codex subagent is that of its thread, and one of OpenCode has a session of its own.
+    if (if tool == "codex" { assert_valid_sid(id) } else { assert_opencode_sid(id) }).is_err() {
         return Err(no_agent());
     }
     let key = (name.to_string(), id.to_string());
@@ -201,6 +201,7 @@ impl Engine for FeedEngine {
 /// Whether it runs, and whom the session waits for, is the session's to say.
 async fn follow_feed(ctx: Arc<Ctx>, key: (String, String), main: Hub, first: EngineMsg, mut feed: mpsc::Receiver<EngineMsg>, handles: impl Fn() -> usize, tx: mpsc::Sender<EngineMsg>) {
     let (mut next, mut title, mut last) = (Some(first), Value::Null, None);
+    let to = if matches!(main.native, Some(("opencode", _))) { "agent" } else { "main" };
     let mut held = Instant::now();
     loop {
         if let Some(EngineMsg::Sub(sub)) = &mut next {
@@ -208,7 +209,7 @@ async fn follow_feed(ctx: Arc<Ctx>, key: (String, String), main: Hub, first: Eng
         }
         let agents = main.agents();
         let running = agents.running.iter().any(|a| a["id"] == key.1.as_str());
-        let now = json!({"title":title,"running":running,"to":"main","asking":agents.asking});
+        let now = json!({"title":title,"running":running,"to":to,"asking":agents.asking});
         if last.as_ref() != Some(&now) {
             last = Some(now.clone());
             for m in [EngineMsg::Agents(true), EngineMsg::Sub(now)] {
@@ -259,6 +260,7 @@ async fn unwatched(ctx: &Ctx, key: &(String, String), handles: &impl Fn() -> usi
 async fn send(main: &Hub, id: &str, text: &str, cid: &str, events: &mpsc::WeakSender<EngineMsg>) -> Result<Sent, String> {
     match main.to_agent(id, text).await? {
         Mail::Typed => Ok(Sent::Unconfirmed),
+        Mail::Unsure => Ok(Sent::Unsure),
         Mail::Passing(outcome) => {
             let (events, cid) = (events.clone(), cid.to_string());
             tokio::spawn(async move {
@@ -435,6 +437,7 @@ pub(super) const NO_AGENT: &str = "no such agent in this session";
 pub(super) const NOT_PASSED: &str = "The main session did not pass it on";
 pub(super) const UNREAD: &str = "The agent stopped before reading it";
 pub(super) const MAYBE_READ: &str = "The session ended. The agent may still have read this.";
+pub(super) const UNSURE: &str = "No answer from OpenCode. It is not known whether this arrived.";
 pub(super) const WAITED_FOR: &str = "The main session is waiting for this agent. You can write to it once it has finished.";
 
 // Tested with each tool: with fewer words Codex's subagent got the message and did nothing.
@@ -675,7 +678,7 @@ mod tests {
     }
 
     const KID: &str = "01a2c7bb-2db0-7c20-a054-9707f1c41059";
-    /// A Codex session whose supervisor the test plays, on a real socket.
+    /// A session whose supervisor the test plays, on a real socket.
     struct Bridge {
         ctx: Arc<Ctx>,
         name: String,
@@ -685,8 +688,10 @@ mod tests {
         /// All lines from clients, with whose feed they went to.
         heard: Arc<Mutex<Vec<(String, Value)>>>,
         clients: tokio::sync::watch::Sender<Vec<(String, mpsc::UnboundedSender<Value>)>>,
+        /// The answer to a request; with null the connection is gone before there is one.
+        answer: Arc<Mutex<Value>>,
     }
-    async fn bridge(tag: &str, feeds: Value) -> Bridge {
+    async fn bridge(tool: &'static str, tag: &str, feeds: Value) -> Bridge {
         let (ctx, _) = fixture_with(&format!("bridge-{tag}"), "");
         let (name, dir) = (format!("cdash-bridge-{tag}"), tempfile_path(&format!("bridge-{tag}")));
         std::fs::create_dir_all(&dir).unwrap();
@@ -695,10 +700,11 @@ mod tests {
         let feeds: Arc<Mutex<HashMap<String, Vec<Value>>>> = Arc::new(Mutex::new(serde_json::from_value(feeds).unwrap()));
         let heard: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let clients = tokio::sync::watch::Sender::new(Vec::new());
-        let (f, h, c) = (Arc::clone(&feeds), Arc::clone(&heard), clients.clone());
+        let answer = Arc::new(Mutex::new(json!({"ok":true,"data":{"path":"/root/sleeps"}})));
+        let (f, h, c, a) = (Arc::clone(&feeds), Arc::clone(&heard), clients.clone(), Arc::clone(&answer));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (feeds, heard, clients) = (Arc::clone(&f), Arc::clone(&h), c.clone());
+                let (feeds, heard, clients, answer) = (Arc::clone(&f), Arc::clone(&h), c.clone(), Arc::clone(&a));
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
                     let mut lines = BufReader::new(r).lines();
@@ -718,11 +724,11 @@ mod tests {
                             line = lines.next_line() => {
                                 let Ok(Some(line)) = line else { break };
                                 let v: Value = serde_json::from_str(&line).unwrap();
-                                let answer = match v["t"].as_str() {
-                                    Some("req") => json!({"t":"res","rid":v["rid"],"ok":true,"data":{"path":"/root/sleeps"}}),
-                                    _ => json!({"t":"ack","cid":v["cid"],"ok":true}),
-                                };
+                                let mut answer = if v["t"] == "req" { answer.lock().unwrap().clone() } else { json!({"t":"ack","cid":v["cid"],"ok":true}) };
+                                let rid = v["rid"].clone();
                                 heard.lock().unwrap().push((whose.clone(), v));
+                                if answer.is_null() { break; }
+                                if !rid.is_null() { (answer["t"], answer["rid"]) = (json!("res"), rid); }
                                 w.write_all(format!("{answer}\n").as_bytes()).await.unwrap();
                             }
                         }
@@ -733,10 +739,10 @@ mod tests {
             }
         });
         let (engine, rx) = super::super::native::start(sock.clone(), Arc::clone(&ctx.host.log), name.clone(), None);
-        let mut main = Hub::spawn("codex", engine, rx, Arc::clone(&ctx.host.log), name.clone());
-        main.native = Some(("codex", sock));
+        let mut main = Hub::spawn(tool, engine, rx, Arc::clone(&ctx.host.log), name.clone());
+        main.native = Some((tool, sock));
         ctx.chats.lock().await.insert(name.clone(), main.clone());
-        Bridge { ctx, name, main, feeds, heard, clients }
+        Bridge { ctx, name, main, feeds, heard, clients, answer }
     }
     impl Bridge {
         /// Tells all who read this feed.
@@ -783,7 +789,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bridge_without_agents_leaves_them_closed() {
-        let b = bridge("old", json!({"": [{"t":"hello","epoch":"e1","head":0}, {"t":"ready"}]})).await;
+        let b = bridge("codex", "old", json!({"": [{"t":"hello","epoch":"e1","head":0}, {"t":"ready"}]})).await;
         assert!(b.main.ready().await);
         assert_eq!(state(&b.main).await["agents"], false);
         assert_eq!(b.refusal(KID).await, "restart this session to open its subagents");
@@ -793,7 +799,7 @@ mod tests {
     async fn a_feed_that_is_not_the_agents_is_dropped() {
         let mut f = feeds();
         f[KID] = json!([{"t":"hello","epoch":"e1","head":1}, ev(1, prompt("u", None, "for the session")), {"t":"ready"}]);
-        let b = bridge("stranger", f).await;
+        let b = bridge("codex", "stranger", f).await;
         let hub = b.open(KID).await;
         let got = frames(&hub).await;
         assert_eq!(got.iter().map(|f| f["t"].as_str().unwrap()).collect::<Vec<_>>(), ["hello", "state"]);
@@ -804,7 +810,7 @@ mod tests {
     }
     #[tokio::test]
     async fn codex_messages_go_through_the_main_session() {
-        let b = bridge("messages", feeds()).await;
+        let b = bridge("codex", "messages", feeds()).await;
         let hub = b.open(KID).await;
         let sub = |running: bool, asking: bool| json!({"title":"sleep sequence","running":running,"to":"main","asking":asking,"mail":[]});
         assert_eq!(state(&hub).await["sub"], sub(true, false), "never typed to directly, also while it runs");
@@ -840,8 +846,59 @@ mod tests {
         assert_eq!(got, [want(texts[0], true), want(texts[1], true), want(texts[2], false)].concat());
     }
     #[tokio::test]
+    async fn a_codex_session_that_gives_no_answer_passes_nothing_on() {
+        let b = bridge("codex", "no-answer", feeds()).await;
+        let hub = b.open(KID).await;
+        *b.answer.lock().unwrap() = Value::Null;
+        assert_eq!(send(&hub, "c1", "hi").await["error"], "no answer from the session", "it was asked for a name and nothing else");
+        assert_eq!(mail(&state(&hub).await), [["c1", "refused"]]);
+    }
+    #[tokio::test]
+    async fn opencode_messages_go_to_the_subagent_itself() {
+        const OC: &str = "ses_0b1kid";
+        let oc = |v: Value| serde_json::from_str::<Value>(&v.to_string().replace(KID, OC)).unwrap();
+        let b = bridge("opencode", "itself", oc(feeds())).await;
+        for id in [KID, "a1", "", "ses_", "ses_a/../../x", "ses_a?b"] {
+            assert_eq!(b.refusal(id).await, NO_AGENT);
+        }
+        assert!(b.heard.lock().unwrap().iter().all(|(whose, _)| whose.is_empty()), "no session's id has that form");
+        let hub = b.open(OC).await;
+        let sub = |running: bool| json!({"title":"sleep sequence","running":running,"to":"agent","asking":false,"mail":[]});
+        assert_eq!(state(&hub).await["sub"], sub(true));
+        let answers = |v: Value| *b.answer.lock().unwrap() = v;
+        answers(json!({"ok":true,"data":{"typed":true}}));
+        assert_eq!(send(&hub, "c1", "one").await["status"], "sent");
+        assert_eq!(mail(&state(&hub).await), [["c1", "sent"]]);
+        b.says(OC, [ev(2, prompt("u1", Some("steer"), "one"))]);
+        until("its feed shows it", &hub, |s| mail(s).is_empty()).await;
+        assert_eq!(frames(&hub).await[2]["ev"]["cid"], "c1");
+
+        b.says("", [json!({"t":"state","working":false,"waiting":false}), oc(kid_runs(false))]);
+        until("finished, it can still be written to", &hub, |s| s["sub"] == sub(false)).await;
+        send(&hub, "c2", "two").await;
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert_eq!(state(&hub).await["sub"]["mail"], json!([{"cid":"c2","text":"two","status":"sent"}]), "OpenCode has it, and keeps it until it is read");
+
+        answers(json!({"ok":false,"error":"OpenCode API returned HTTP 404"}));
+        assert_eq!(send(&hub, "c3", "three").await["status"], "refused");
+        assert_eq!(state(&hub).await["sub"]["mail"][1], json!({"cid":"c3","text":"three","status":"refused","error":"OpenCode API returned HTTP 404"}));
+        // It may have arrived: nobody is asked to send it again, and its feed tells.
+        for (i, lost) in [json!({"ok":true,"data":{"unsure":true}}), json!({"ok":false,"error":"timed out"}), Value::Null].into_iter().enumerate() {
+            let (cid, text) = (format!("u{i}"), format!("lost {i}"));
+            answers(lost);
+            assert_eq!(send(&hub, &cid, &text).await["status"], "sent");
+            assert_eq!(state(&hub).await["sub"]["mail"][2], json!({"cid":cid,"text":text,"status":"sent","error":UNSURE}));
+            b.says(OC, [ev(3 + i, prompt(&cid, Some("steer"), &text))]);
+            until("it had arrived", &hub, |s| mail(s) == [["c2", "sent"], ["c3", "refused"]]).await;
+        }
+        let asked: Vec<(String, Value)> = b.heard().into_iter().map(|(whose, v)| (whose, json!([v["op"], v["id"], v["text"]]))).collect();
+        assert_eq!(asked, ["one", "two", "three", "lost 0", "lost 1", "lost 2"].map(|text| (String::new(), json!(["agent_send", OC, text]))), "each once, and nothing to the session itself");
+    }
+    #[tokio::test]
     async fn a_codex_subagents_chat_follows_its_feed_while_somebody_looks() {
-        let b = bridge("follows", feeds()).await;
+        let b = bridge("codex", "follows", feeds()).await;
         for id in ["a1", "", "../../../../../../../../../etc/passwd", "zzzzzzzz-2db0-7c20-a054-9707f1c41059"] {
             assert_eq!(b.refusal(id).await, NO_AGENT);
         }

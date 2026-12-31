@@ -5,10 +5,10 @@ pub use super::wire::{ClientFrame, HeldOp};
 use super::asks::check_answer;
 use super::claude::TURN_END_GRACE;
 use super::media::{self, MAX_FILES};
-use super::native::ACK_WAIT;
+use super::native::{ACK_WAIT, NO_ANSWER};
 use super::notify::{NoteKind, Sink};
 use super::queue::Queue;
-use super::sub::{passed_on, MAYBE_READ, NOT_PASSED, UNREAD};
+use super::sub::{passed_on, MAYBE_READ, NOT_PASSED, UNREAD, UNSURE};
 use super::tap::{clean, is_agent, is_cut, MAX_AGENTS};
 use super::turn::{Blocked, Need, Turn, TurnReader};
 use super::wire::sanitize;
@@ -91,6 +91,8 @@ pub enum Sent {
     Done,
     /// The main session was asked to pass it on; an `EngineMsg::Mail` says whether it did.
     Passing,
+    /// For a subagent: no answer came, so it may have arrived.
+    Unsure,
 }
 
 /// How an engine took a message to a subagent.
@@ -100,6 +102,8 @@ pub enum ToAgent {
     Typed,
     /// This prompt asks the main session to pass it on.
     PassOn(String),
+    /// No answer came, so it may have arrived.
+    Unsure,
 }
 
 /// How a message to a subagent went out.
@@ -108,6 +112,8 @@ pub enum Mail {
     Typed,
     /// The main session was asked to pass it on; this says whether it did.
     Passing(oneshot::Receiver<Result<(), String>>),
+    /// No answer came, so it may have arrived.
+    Unsure,
 }
 
 /// What the user chose on an ask card.
@@ -1217,9 +1223,14 @@ impl<E: Engine> Actor<E> {
         if let Some(e) = self.refusal().or(self.stopped_at.map(|_| STOPPING)) {
             return Err(e.into());
         }
-        let ToAgent::PassOn(prompt) = self.engine.to_agent(&id, text).await? else {
-            self.log.push(format!("chat send {} to {id}", self.name));
-            return Ok(Mail::Typed);
+        let prompt = match self.engine.to_agent(&id, text).await? {
+            ToAgent::PassOn(prompt) => prompt,
+            // Codex was only asked what its model calls the subagent.
+            ToAgent::Unsure if self.tool == "codex" => return Err(NO_ANSWER.into()),
+            taken => {
+                self.log.push(format!("chat send {} to {id}", self.name));
+                return Ok(if taken == ToAgent::Unsure { Mail::Unsure } else { Mail::Typed });
+            }
         };
         let sent = self.deliver("", &prompt, &[], self.working).await;
         if let Some(e) = sent["error"].as_str() {
@@ -1373,7 +1384,7 @@ impl<E: Engine> Actor<E> {
             // Its record may show it much later: no `Pending`, which would be given up on.
             Ok(taken) if !self.sub.is_null() => {
                 let (status, src) = if taken == Sent::Passing { ("passing", "passed") } else { ("sent", "steer") };
-                self.post(cid, text, status, None, src);
+                self.post(cid, text, status, (taken == Sent::Unsure).then(|| UNSURE.into()), src);
                 ack(cid, "sent", None)
             }
             Ok(confirmed) => {
@@ -1505,7 +1516,10 @@ impl<E: Engine> Actor<E> {
         if let Some(until) = self.given_up() {
             // Its turn ended without a word of that in the record, as after an API error, or it never arrived.
             self.settle_passing(|p| p.at <= until, Err(NOT_PASSED));
-            self.mail.iter_mut().filter(|m| m.status == "sent" && m.at <= until).for_each(|m| m.refuse(UNREAD));
+            // OpenCode keeps what it took until the subagent reads it, also one that has stopped.
+            if self.tool != "opencode" {
+                self.mail.iter_mut().filter(|m| m.status == "sent" && m.at <= until).for_each(|m| m.refuse(UNREAD));
+            }
         }
         let Some(at) = self.stopped_at else { return };
         let settled = now.duration_since(at) >= STOP_SETTLE || now.duration_since(at.max(self.last_ev)) >= STOP_QUIET;

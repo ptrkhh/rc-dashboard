@@ -19,6 +19,8 @@ use tokio::sync::{mpsc, oneshot};
 
 /// How long a send waits for its ack, and a page for the source.
 pub(crate) const ACK_WAIT: Duration = Duration::from_secs(10);
+/// It was asked, and can have done it all the same.
+pub(super) const NO_ANSWER: &str = "no answer from the session";
 const RETRY: Duration = Duration::from_secs(1);
 /// Consecutive failed connects before the session counts as gone.
 const GIVE_UP: u32 = 5;
@@ -85,10 +87,10 @@ impl NativeEngine {
         }
         match tokio::time::timeout(ACK_WAIT, rx).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("not connected".into()),
+            Ok(Err(_)) => Err(NO_ANSWER.into()),
             Err(_) => {
                 self.shared.reqs.lock().unwrap_or_else(|e| e.into_inner()).remove(&rid);
-                Err("no answer from the session".into())
+                Err(NO_ANSWER.into())
             }
         }
     }
@@ -114,7 +116,7 @@ impl Engine for NativeEngine {
             Ok(Err(_)) => lost("not connected"),
             Err(_) => {
                 self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
-                lost("no answer from the session")
+                lost(NO_ANSWER)
             }
         }
     }
@@ -124,9 +126,16 @@ impl Engine for NativeEngine {
     }
 
     async fn to_agent(&self, id: &str, text: &str) -> Result<ToAgent, String> {
-        let taken = self.request("agent_send", json!({"id": id, "text": text})).await?;
+        let taken = match self.request("agent_send", json!({"id": id, "text": text})).await {
+            // "timed out" is what the supervisor says of an operation that it still waits for.
+            Err(e) if [NO_ANSWER, "timed out"].contains(&e.as_str()) => return Ok(ToAgent::Unsure),
+            r => r?,
+        };
         if taken["typed"] == true {
             return Ok(ToAgent::Typed);
+        }
+        if taken["unsure"] == true {
+            return Ok(ToAgent::Unsure);
         }
         let path = taken["path"].as_str().ok_or("not supported")?;
         Ok(ToAgent::PassOn(pass_on(id, Some(path), text)))
@@ -491,6 +500,8 @@ mod tests {
         for (answer, taken) in [
             (json!({"ok":true,"data":{"path":"/root/scout"}}), Ok(ToAgent::PassOn(pass_on("a1", Some("/root/scout"), "hi")))),
             (json!({"ok":true,"data":{"typed":true}}), Ok(ToAgent::Typed)),
+            (json!({"ok":true,"data":{"unsure":true}}), Ok(ToAgent::Unsure)),
+            (json!({"ok":false,"error":"timed out"}), Ok(ToAgent::Unsure)),
             (json!({"ok":true,"data":null}), Err("not supported".to_string())),
             (json!({"ok":false,"error":"no such agent in this session"}), Err("no such agent in this session".to_string())),
         ] {
@@ -503,8 +514,12 @@ mod tests {
             sup.write_line(&res.to_string()).await;
             assert_eq!(asking.await.unwrap(), taken, "{answer}");
         }
+        let e = Arc::clone(&engine);
+        let asking = tokio::spawn(async move { e.to_agent("a1", "hi").await });
+        sup.read_line().await;
         // One started before this version took its place.
         sup.drop_connection().await;
+        assert_eq!(asking.await.unwrap(), Ok(ToAgent::Unsure), "it was asked, and may have done it");
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e2","head":0}"#).await;
         assert!(matches!(rx.recv().await, Some(EngineMsg::Agents(false))));
@@ -651,13 +666,14 @@ mod tests {
         let pending = tokio::spawn(async move { e.request("y", json!({})).await });
         sup.read_line().await;
         sup.drop_connection().await;
-        assert_eq!(pending.await.unwrap(), Err("not connected".to_string()));
+        assert_eq!(pending.await.unwrap(), Err("no answer from the session".to_string()));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_supervisor_that_is_gone_ends_the_engine() {
         let sock = tempfile_path("gone").join("chat.sock");                  // nothing listens there
-        let (_engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
+        let (engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
+        assert_eq!(engine.to_agent("a1", "hi").await, Err("not connected".into()), "sure not to have arrived");
         assert!(matches!(rx.recv().await, Some(EngineMsg::Ended)));
     }
 

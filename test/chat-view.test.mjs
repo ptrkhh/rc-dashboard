@@ -365,6 +365,9 @@ test('statuses', async t => {
   assert.deepEqual(last(), ['directly', WAIT]);
   p.says(subState(one('sent')));
   assert.deepEqual(last(), ['directly', WAIT]);
+  const unsure = 'No answer from OpenCode. It is not known whether this arrived.';
+  p.says(subState(one('sent', unsure)));
+  assert.deepEqual(last(), ['directly', unsure], 'it may have arrived: no Send again');
   p.says(subState(one('refused', 'The agent stopped before reading it')));
   assert.deepEqual(last(), ['directly', 'The agent stopped before reading it', 'Edit', 'Send again', 'Dismiss']);
   p.says(wrote(1, 'steer', 'directly', { cid }), subState());

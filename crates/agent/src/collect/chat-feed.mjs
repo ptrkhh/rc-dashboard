@@ -58,6 +58,17 @@ export async function stashMedia(dir, bytes) {
   return { ref, mime };
 }
 
+// The session `id`, if `root` started it or one of its subagents did; null for any other. `read` gives what is known of
+// one, with its `parent`, or null.
+export async function startedBy(id, root, read) {
+  const kid = await read(id), seen = new Set();
+  for (let s = kid; s?.parent && !seen.has(s.parent); s = await read(s.parent)) {
+    if (s.parent === root) return kid;
+    seen.add(s.parent);
+  }
+  return null;
+}
+
 const notSupported = async () => { throw Error('not supported'); };
 
 export class ChatFeed {

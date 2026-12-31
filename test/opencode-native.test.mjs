@@ -190,12 +190,13 @@ else {
 
 // A supervisor over a fake OpenCode server that also serves the chat feed's
 // reads (messages, forms, permissions) and records prompts and interrupts.
-async function fixture(t, { flakyMessages = false, withFiles = '', mediaDir = null, rows: testRows = null, revert: startRevert = null, active = false, args = [] } = {}) {
+async function fixture(t, { flakyMessages = false, withFiles = '', mediaDir = null, rows: testRows = null, revert: startRevert = null, active = false, sessions = {}, args = [] } = {}) {
   const { readFileSync, existsSync } = await import('node:fs');
   const { rename } = await import('node:fs/promises');
   const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-chat-'));
   const state = join(dir, 'pane.json'), log = join(dir, 'wire.jsonl'), marker = join(dir, 'emit-event');
   await writeFile(log, '');
+  await writeFile(join(dir, 'sessions.json'), JSON.stringify(sessions));
   await writeFile(state, JSON.stringify({ dir, display_name: 'Chat Session', sid: null, model: 'fixture/model', variant: null }));
   await writeFile(join(dir, 'opencode'), `#!${process.execPath}
 const fs=require('node:fs'), http=require('node:http');
@@ -208,7 +209,12 @@ else {
  const send=(res,data)=>res.end(JSON.stringify(data));
  const server=http.createServer(async(req,res)=>{let raw='';for await(const c of req)raw+=c;const body=raw?JSON.parse(raw):null;const path=req.url.split('?')[0];log({kind:'api',method:req.method,path,body});
  if(path==='/api/event'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"type":"server.connected","data":{}}\\n\\n');streams.add(res);req.on('close',()=>streams.delete(res));return;}
- if(path==='/api/session/active')return send(res,{data:process.env.CDASH_TEST_ACTIVE?{ses_child:{type:'running'}}:{}});
+ // What a test says of single sessions: { info, rows, active, prompt }, with prompt 'drop' or a status for a message it does not take.
+ const sessions=JSON.parse(fs.readFileSync(process.env.CDASH_TEST_SESSIONS,'utf8')),[,,,sid,what,mid]=path.split('/'),one=Object.hasOwn(sessions,sid)?sessions[sid]:{};
+ if(path==='/api/session/active')return send(res,{data:process.env.CDASH_TEST_ACTIVE?{ses_child:{type:'running'}}:Object.fromEntries(Object.entries(sessions).filter(([,s])=>s.active).map(([id])=>[id,{type:'running'}]))});
+ if(one.info&&!what)return send(res,{data:{id:sid,...one.info}});
+ if(one.rows&&what==='message')return send(res,mid?{data:one.rows.find(r=>r.id===mid)}:{data:one.rows,cursor:{}});
+ if(one.prompt&&what==='prompt'){if(one.prompt==='drop')return res.destroy();res.writeHead(one.prompt);return res.end();}
  if(path==='/api/session'&&req.method==='GET')return send(res,{data:[{id:'ses_child',parentID:'ses_fixture',title:'Explore the repo'}]});
  if(path==='/api/shell')return send(res,{data:[{id:'sh_1',status:'running',command:'sleep 60',metadata:{sessionID:'ses_fixture'},time:{started:1789000000000}}]});
  if(path==='/api/session'&&req.method==='POST')return send(res,{data:{id:'ses_fixture'}});
@@ -227,7 +233,7 @@ else {
  if(path==='/api/model')return send(res,{data:[{providerID:'fixture',id:'model',name:'Model',variants:[{id:'high'}],limit:{context:200000}},{providerID:'fixture',id:'other',name:'Other',variants:[]}]});
  if(req.method==='POST'&&/\\/(agent|model|command)$/.test(path)){res.writeHead(204);return res.end();}
  if(path.endsWith('/form')||path.endsWith('/permission'))return send(res,{data:[]});
- if(path.endsWith('/prompt'))return send(res,{data:{id:body.id,sessionID:'ses_fixture',type:'user'}});
+ if(path.endsWith('/prompt'))return send(res,{data:{id:body.id,sessionID:sid,type:'user'}});
  if(path.endsWith('/interrupt'))return send(res,{data:true});
  if(path.endsWith('/generate')&&body.prompt.endsWith('slow'))return res.on('close',()=>log({kind:'aborted',path}));
  if(path.endsWith('/generate'))return send(res,{data:{text:'You asked hello.'}});
@@ -238,7 +244,7 @@ else {
 `, { mode: 0o700 });
   await writeFile(join(dir, 'claude'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(process.env.CDASH_TEST_LOG,JSON.stringify({kind:'claude'})+'\\n');process.exit(1);`, { mode: 0o700 });
   const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--state', state, '--name', 'cdash-fixture', ...args], {
-    cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_TEST_SESSIONS: join(dir, 'sessions.json'), CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
   child.stdout.on('data', b => { output += b; });
@@ -257,6 +263,9 @@ else {
     dir, wait, output: () => output,
     native: () => { try { return JSON.parse(readFileSync(join(dir, 'pane.native'), 'utf8')); } catch { return undefined; } },
     posted: suffix => rows().filter(r => r.kind === 'api' && r.method === 'POST' && r.path.endsWith(suffix)).at(-1)?.body,
+    prompts: () => rows().filter(r => r.kind === 'api' && r.method === 'POST' && r.path.endsWith('/prompt')).map(r => ({ path: r.path, ...r.body })),
+    asked: path => rows().filter(r => r.kind === 'api' && r.path === path).length,
+    sessions: async v => { await writeFile(join(dir, 'sessions.tmp'), JSON.stringify(v)); await rename(join(dir, 'sessions.tmp'), join(dir, 'sessions.json')); },
     reads: () => rows().filter(r => r.kind === 'api' && r.method === 'GET' && r.path.endsWith('/message')).length,
     aborted: () => rows().some(r => r.kind === 'aborted'),
     runner: () => rows().some(r => r.kind === 'claude'),
@@ -585,4 +594,163 @@ test('an OpenCode side question is one generate call with the /btw preamble', { 
   assert.ok(!c.lines.some(l => l.t === 'aside' && l.id === 'q2'));
   assert.ok(!c.lines.some(l => l.t === 'ev' && JSON.stringify(l.ev).includes('what did I ask?')), 'the side question never reaches the conversation');
   c.close();
+});
+
+const MAIN = 'ses_fixture', KID = 'ses_kid', NESTED = 'ses_nested', T0 = 1798647262646, at = ms => new Date(T0 + ms).toISOString();
+const evs = c => c.lines.slice(c.lines.findLastIndex(l => l.t === 'hello')).filter(l => l.t === 'ev').map(l => l.ev);
+// What an event shows, in short.
+const brief = e => e.subtype === 'agent' ? `${e.state} ${e.agent}` : e.type === 'result' ? `end ${e.subtype}` : e.message.content.map(b => b.text ? `${e.src ?? e.type}: ${b.text}` : `${b.type} ${b.id ?? b.tool_use_id}`).join();
+const said = (id, text, ms) => ({ id, type: 'user', time: { created: T0 + ms }, text });
+const replied = (id, ms, ...content) => ({ id, type: 'assistant', time: { created: T0 + ms, completed: T0 + ms + 1 }, content });
+const text = t => ({ type: 'text', text: t });
+// A call of the session's tool `subagent`, as OpenCode 2.6.6 keeps it: completed at once, while the subagent goes on.
+const call = (id, input, sessionID, ms, status = 'completed') => ({ type: 'tool', id, name: 'subagent', time: { created: T0 + ms - 500, ran: T0 + ms }, state: { status, input: { agent: 'general', ...input },
+  content: [text(`The subagent is working in the background (sessionID: ${sessionID}).`)], metadata: sessionID ? { sessionID, status: 'running', truncated: false } : {} } });
+const wentIdle = (id, sessionID, ms) => ({ id, type: 'synthetic', time: { created: T0 + ms }, description: 'Count', text: `<background-result kind="subagent" sessionID="${sessionID}" state="completed">\nTen.\n</background-result>`, metadata: { source: 'subagent', childID: sessionID, agent: 'general', state: 'completed' } });
+const SPAWNED = 'You are a subagent spawned by another session.\n';
+const kid = (more, ...rows) => ({ info: { parentID: MAIN, title: 'Count' }, rows, ...more });
+async function native(t, sessions, opts) {
+  const f = await fixture(t, { sessions, ...opts });
+  await f.wait(() => f.native()?.chat_sock);
+  const open = async agent => { const c = await client(f.native().chat_sock, { after: 0, epoch: null, agent }); t.after(c.close); await until(() => c.lines.some(l => l.t === 'ready')); return c; };
+  const event = (type, sessionID, data) => f.emit({ type: `session.${type}`, data: { sessionID, ...data } });
+  return Object.assign(f, { open, event });
+}
+
+test('an OpenCode subagent has its line, linked by metadata.sessionID', { timeout: 30000 }, async t => {
+  const count = { description: 'Count', prompt: 'Count to ten.' };
+  const main = [said('msg_1', 'go', 0), replied('msg_2', 1000, call('call_1', count, KID, 5000), call('call_2', { description: 'Denied', prompt: 'x' }, null, 5000, 'error')), wentIdle('msg_3', KID, 9000)];
+  const f = await native(t, { [MAIN]: { rows: main }, [KID]: kid() });
+  const c = await f.open();
+  assert.equal(c.lines[0].agents, true);
+  assert.deepEqual(evs(c).map(brief), ['user: go', 'tool_use call_1', `started ${KID}`, 'tool_result call_1', 'tool_use call_2', 'tool_result call_2', `ended ${KID}`]);
+  const [, use, started] = evs(c);
+  assert.deepEqual([use.message.content[0].name, use.message.content[0].input.description], ['Agent', 'Count']);
+  assert.deepEqual({ ...started, uuid: 0 }, { type: 'cdash', subtype: 'agent', state: 'started', agent: KID, call: 'call_1', title: 'Count', ts: at(5000), uuid: 0 }, 'since the call ran, not since the reply began');
+  assert.equal(evs(c).at(-1).ts, at(9000));
+
+  // Live: its session is known a moment after the call. A command beside it can keep the step open for long.
+  const step = (...calls) => ({ ...replied('msg_4', 10000, ...calls), time: { created: T0 + 10000 } });
+  await f.sessions({ [MAIN]: { rows: [...main, step(call('call_3', count, null, 11000, 'running'))] } });
+  await f.event('tool.called', MAIN, { assistantMessageID: 'msg_4' });
+  await until(() => evs(c).length === 8);
+  // Told something more, it has no second line.
+  const calls = [call('call_3', count, 'ses_kid2', 11000), call('call_4', { description: 'Count', prompt: 'Faster.', sessionID: KID }, KID, 12000)];
+  await f.sessions({ [MAIN]: { rows: [...main, step(...calls)] } });
+  await f.event('tool.success', MAIN, { assistantMessageID: 'msg_4' });
+  await until(() => evs(c).length === 13);
+  assert.deepEqual(evs(c).slice(7).map(brief), ['tool_use call_3', 'started ses_kid2', 'tool_result call_3', 'tool_use call_4', `told ${KID}`, 'tool_result call_4']);
+  assert.deepEqual(evs(c).filter(e => e.message?.content[0].type === 'tool_use').map(e => e.message.content[0].name), ['Agent', 'Agent', 'Agent', 'subagent']);
+  // A second read gives the same.
+  await f.event('execution.succeeded', MAIN);
+  await until(() => evs(c).some(e => e.type === 'result'));
+  assert.equal(evs(c).length, 14);
+  // It has told what it found, and the session takes that up.
+  await f.sessions({ [MAIN]: { rows: [...main, step(...calls), wentIdle('msg_5', 'ses_kid2', 13000)] } });
+  await f.event('inbox.delivered', MAIN, { inboxID: 'msg_5' });
+  await until(() => evs(c).length === 15);
+  assert.equal(brief(evs(c).at(-1)), 'ended ses_kid2');
+  assert.ok(!JSON.stringify(c.lines).includes('background-result'), 'what OpenCode tells the model is not shown');
+});
+
+test('its feed has the child’s messages, its first one as the task', { timeout: 30000 }, async t => {
+  const main = [replied('msg_1', 0, call('call_1', { description: 'Count', prompt: 'Count to ten.' }, KID, 500), call('call_2', { description: 'Count', prompt: 'Faster.', sessionID: KID }, KID, 3000))];
+  const rows = [said('msg_k1', SPAWNED + 'Count to ten.', 1000), replied('msg_k2', 2000, text('One.')), said('msg_k3', 'Faster.', 3000), said('msg_k4', SPAWNED + 'typed in its Terminal', 4000),
+    replied('msg_k5', 5000, call('call_n', { description: 'Even', prompt: 'Even ones.' }, NESTED, 5500)), { id: 'msg_k6', type: 'idle', time: { created: T0 + 6000 }, outcome: 'succeeded' }];
+  const nested = { info: { parentID: KID, title: 'Even' }, rows: [said('msg_n1', SPAWNED + 'Even ones.', 5600)], active: true };
+  const f = await native(t, { [MAIN]: { rows: main }, [KID]: kid({ active: true }, ...rows), [NESTED]: nested });
+  const c = await f.open(), before = c.lines.length, streams = f.asked('/api/event');
+  const k = await f.open(KID);
+  assert.deepEqual([k.lines[0].agent, k.lines[0].title, 'agents' in k.lines[0]], [KID, 'Count', false]);
+  assert.deepEqual(evs(k).map(brief), ['task: Count to ten.', 'assistant: One.', 'main: Faster.', `steer: ${SPAWNED}typed in its Terminal`, 'tool_use call_n', `started ${NESTED}`, 'tool_result call_n']);
+  // What it started runs in both lists.
+  const running = x => x.lines.findLast(l => l.t === 'tasks').tasks.filter(x => x.kind === 'agent').map(x => x.title).join();
+  await until(() => running(c) === 'Count,Even' && running(k) === 'Even');
+  await f.event('created', 'ses_odd', { parentID: KID, title: 'Odd' });
+  await f.event('execution.started', 'ses_odd');
+  await until(() => running(c) === 'Count,Even,Odd' && running(k) === 'Even,Odd');
+
+  // Live, and how a round ended. Its questions are none of this chat's.
+  const later = [...rows, said('msg_k7', 'Go on.', 7000), replied('msg_k8', 8000, text('Two.'))];
+  await f.sessions({ [MAIN]: { rows: main }, [KID]: kid({}, ...later), [NESTED]: nested });
+  await f.event('execution.started', KID);
+  await f.event('inbox.delivered', KID, { inboxID: 'msg_k7' });
+  await f.emit({ type: 'form.created', data: { form: { id: 'frm_1', sessionID: KID, fields: [] } } });
+  await f.event('text.ended', KID, { assistantMessageID: 'msg_k8' });
+  await f.event('execution.interrupted', KID);
+  await until(() => evs(k).some(e => e.type === 'result'));
+  assert.deepEqual(evs(k).slice(7).map(brief), ['steer: Go on.', 'assistant: Two.', 'end interrupted']);
+  assert.ok(c.lines.slice(before).every(l => l.t === 'tasks'), 'nothing of it in the main conversation or its state');
+
+  // One reader for all who look. It is gone with the last of them, and a new one starts for the next.
+  const both = await f.open(KID);
+  assert.deepEqual([both.lines[0].epoch, f.asked('/api/event')], [k.lines[0].epoch, streams + 1]);
+  k.close(); both.close();
+  let next = await f.open(KID);
+  while (next.lines[0].epoch === k.lines[0].epoch) { next.close(); next = await f.open(KID); }  // the bridge may not have heard yet that the last one left
+  assert.deepEqual(evs(next).map(brief).slice(-2), ['steer: Go on.', 'assistant: Two.']);
+  await f.sessions({ [MAIN]: { rows: main }, [KID]: kid({}, ...later, replied('msg_k9', 9000, text('Three.'))), [NESTED]: nested });
+  await f.event('text.ended', KID, { assistantMessageID: 'msg_k9' });
+  await until(() => brief(evs(next).at(-1)) === 'assistant: Three.');
+  assert.equal(f.asked(`/api/session/${KID}/message/msg_k9`), 1, 'the one before reads no more');
+  assert.deepEqual(evs(await f.open(NESTED)).map(brief), ['task: Even ones.']);
+});
+
+test('one failed read of a subagent’s messages is made good', { timeout: 30000 }, async t => {
+  const f = await native(t, { [KID]: { ...kid(), rows: 'broken' } });
+  const k = await f.open(KID);
+  assert.deepEqual(evs(k), [], 'open, though nothing could be read');
+  await f.sessions({ [KID]: kid({}, said('msg_k1', SPAWNED + 'Count.', 0)) });
+  await until(() => evs(k).length === 1);
+});
+
+test('a message goes to the child session, running or finished', { timeout: 30000 }, async t => {
+  const main = { rows: [replied('msg_1', 0, call('call_1', { description: 'Count', prompt: 'go on', sessionID: KID }, KID, 500))] };
+  const rows = [said('msg_k1', SPAWNED + 'Count.', 1000)];
+  const f = await native(t, { [MAIN]: main, [KID]: kid({ active: true }, ...rows) });
+  const c = await f.open(), k = await f.open(KID);
+  const send = async (rid, text) => { c.write({ t: 'req', rid, op: 'agent_send', id: KID, text }); const { ok, data, error } = await res(c, rid); return ok ? data : error; };
+  assert.deepEqual(await send(1, 'go on'), { typed: true });
+  await f.sessions({ [MAIN]: main, [KID]: kid({}, ...rows) });
+  assert.deepEqual(await send(2, '/clear\n\nit'), { typed: true }, 'finished; and nothing in it is a command');
+  const sent = f.prompts();
+  assert.deepEqual(sent.map(({ id, ...p }) => p), ['go on', '/clear\n\nit'].map(text => ({ path: `/api/session/${KID}/prompt`, text, delivery: 'steer' })));
+  // Its rows show them as the user's, also when the session has told it the same.
+  await f.sessions({ [MAIN]: main, [KID]: kid({}, ...rows, ...sent.map((p, i) => said(p.id, p.text, 2000 + i))) });
+  for (const { id } of sent) await f.event('inbox.delivered', KID, { inboxID: id });
+  await until(() => evs(k).length === 3);
+  assert.deepEqual(evs(k).slice(1).map(brief), ['steer: go on', 'steer: /clear\n\nit']);
+  // Refused is only what OpenCode said no to. With any other failure it may have the message.
+  for (const [i, [prompt, answer]] of [[400, 'OpenCode API returned HTTP 400'], [404, 'OpenCode API returned HTTP 404'], ['drop', { unsure: true }], [500, { unsure: true }]].entries()) {
+    await f.sessions({ [KID]: kid({ prompt }) });
+    assert.deepEqual(await send(10 + i, 'once'), answer, prompt);
+    assert.equal(f.prompts().length, 3 + i, 'sent once');
+  }
+  assert.ok(!evs(c).some(e => JSON.stringify(e).includes('once')), 'the session hears nothing of it');
+});
+
+test('a session with another parentID is refused', { timeout: 30000 }, async t => {
+  const of = (parentID, title = 'x') => ({ info: { parentID, title }, rows: [said('msg_x', 'secret', 0)] });
+  const alias = of(MAIN);
+  alias.info.id = KID;
+  const f = await native(t, { ses_alias: alias, ses_other: of('ses_else'), ses_else: of(undefined), ses_a: of('ses_b'), ses_b: of('ses_a'), [KID]: of(MAIN), [NESTED]: of(KID) });
+  const c = await f.open();
+  const noId = ['', 'msg_x', `../session/${KID}`, `${KID}/message`, `${KID}?x`], strangers = ['ses_other', 'ses_else', 'ses_a', 'ses_none', 'ses_alias', MAIN, ...noId];
+  const { createConnection } = await import('node:net');
+  for (const [i, id] of strangers.entries()) {
+    const socket = createConnection(f.native().chat_sock); let got = '';
+    socket.on('data', d => { got += d; });
+    socket.write(JSON.stringify({ after: 0, epoch: null, agent: id }) + '\n');
+    await new Promise(r => socket.once('close', r));
+    assert.equal(got, '', id);
+    c.write({ t: 'req', rid: i, op: 'agent_send', id, text: 'hi' });
+    assert.equal((await res(c, i)).error, 'no such agent in this session', id);
+  }
+  assert.deepEqual(f.prompts(), []);
+  assert.deepEqual(noId.map(id => f.asked(`/api/session/${encodeURIComponent(id)}`)), noId.map(() => 0), 'OpenCode is not even asked about what is no id');
+  for (const [rid, id] of [[20, KID], [21, NESTED]]) {
+    c.write({ t: 'req', rid, op: 'agent_send', id, text: 'hi' });
+    assert.deepEqual((await res(c, rid)).data, { typed: true });
+  }
+  assert.deepEqual(f.prompts().map(p => p.path), [KID, NESTED].map(id => `/api/session/${id}/prompt`));
 });
