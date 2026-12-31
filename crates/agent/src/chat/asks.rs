@@ -48,7 +48,7 @@ pub const SETTLE_NET: Duration = Duration::from_secs(2);
 pub const TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 
 /// How much of a tool's input a permission card shows, in characters.
-const INPUT_MAX: usize = 8000;
+pub const INPUT_MAX: usize = 8000;
 
 struct Card {
     ask: Value,
@@ -253,7 +253,11 @@ pub fn decision(tool: &str, input: &Value, a: &Answer) -> Value {
 fn permission(tool: &str, input: &Value) -> String {
     let about = input["description"].as_str().map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|d| !d.is_empty());
     let title = about.map_or(format!("Allow {tool}?"), |d| format!("Allow {tool}: {d}?"));
-    let all = input["command"].as_str().map_or_else(|| format!("{input:#}"), String::from);
+    let (mut rest, mut all) = (input.clone(), format!("{input:#}"));
+    if let (Some(command), Some(o)) = (input["command"].as_str(), rest.as_object_mut()) {
+        o.retain(|k, _| k != "command" && k != "description");
+        all = if o.is_empty() { command.into() } else { format!("{command}\n{rest:#}") };
+    }
     let shown: String = all.chars().take(INPUT_MAX).collect();
     let more = all.chars().count().saturating_sub(INPUT_MAX);
     let cut = if more > 0 { format!("\n… {more} more characters are not shown") } else { String::new() };
@@ -424,6 +428,8 @@ pub(crate) mod tests {
         cards.answer(card["id"].as_str().unwrap(), &picked(&["Allow"], "")).unwrap();
         assert_eq!(rx.await.unwrap(), json!({"behavior":"allow"}));
 
+        let remote = ask("mcp__ssh__run", json!({"command":"ls","description":"List","host":"prod"})).0;
+        assert_eq!(remote["questions"][0]["question"], "Allow mcp__ssh__run: List?\nls\n{\n  \"host\": \"prod\"\n}", "nothing it would do stays hidden");
         let write = json!({"file_path":"/a.txt","content":"x"});
         assert_eq!(ask("Write", write.clone()).0["questions"][0]["question"], "Allow Write?\n{\n  \"content\": \"x\",\n  \"file_path\": \"/a.txt\"\n}");
         assert_eq!(decision("Write", &write, &picked(&["Deny"], "")), json!({"behavior":"deny","message":"The user said no."}));

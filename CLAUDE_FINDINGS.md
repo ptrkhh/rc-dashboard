@@ -401,7 +401,14 @@ a point names the documentation, it is what this version did.
   `rm -rf a/logs/*/*`) and a read stopped by
   `blockReadsOutsideWorkingDirectories` came with `permission_suggestions: []`;
   a command under an "always ask" rule came without the key. A risky delete
-  that such a rule covers as well came with `[]`.
+  that such a rule covers as well came with `[]`, and so did
+  `touch out/asked && rm -rf "$(echo a/b)"` under a rule for `touch`: a plain
+  "allow" ran both without asking. An "allow" with `updatedInput` is checked
+  again, but then the delete prompt returns too. Only the transcript, written
+  afterwards, names the cause (`circuitBreaker`: `dangerousRemoval` or
+  `outsideReadsBlocked`). The documentation says that Claude's own switch has
+  no effect beside an ask rule for Bash, Edit or Read, or beside
+  `blockReadsOutsideWorkingDirectories`.
 - **Subagents.** Their requests carry `agent_id` and `agent_type`. While the
   hook of a background subagent is held, Terminal shows no prompt and the
   session file reads `busy`; the dialog comes only after an empty answer. In
@@ -413,8 +420,15 @@ a point names the documentation, it is what this version did.
   on each tool result, 67 prompts) no other permission prompt appeared.
 - **Two minutes.** In the main conversation an unanswered prompt of this check
   is denied after 120 s, also while the hook is held; the transcript shows it as
-  `"decision":"reject"` with `"circuitBreaker":"dangerousRemoval"`. A subagent's
-  prompt waited for hours.
+  `"decision":"reject"` with `"circuitBreaker":"dangerousRemoval"`; the held
+  request stays open. After three of those, says the documentation, it is denied
+  without a prompt until the next message.
+  `CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1` in the launch environment (not in
+  settings) turns the limit off: the prompt was still open after 126 s. A
+  subagent's prompt waited for hours; stopping the subagent closed its request.
+- **Several hooks.** Claude waits for every matching hook: a second
+  `PermissionRequest` hook that allowed at once had no effect while the first was
+  held, in the main conversation and in a subagent.
 - **Answers.** `{"behavior":"allow"}` ran the command in both. A deny with a
   `message` reached Claude as "Reason: …".
 

@@ -1,10 +1,12 @@
 //! Claude's permission hook. Questions, plan approvals and permission prompts
 //! are held as chat cards until chat answers them. With "Auto-allow risky
-//! deletes" on, the shell prompts bypass mode still shows are allowed at once.
+//! deletes" on, the shell prompts bypass mode still shows are allowed at once,
+//! unless the user's own settings stop commands too.
 //! Served on its own loopback listener; see `serve::serve`.
 
-use super::{asks::TOOLS, tmux_io};
+use super::{asks::{INPUT_MAX, TOOLS}, tmux_io};
 use crate::collect::ctx::Ctx;
+use crate::collect::fsio::read_if;
 use crate::collect::lookup::session_file_for;
 use crate::collect::validate::assert_kill_name;
 use axum::body::Bytes;
@@ -15,6 +17,7 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
@@ -86,9 +89,9 @@ async fn hook(
         StatusCode::OK.into_response()
     };
     let decision = |d: Value| Json(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":d}})).into_response();
-    if leftover(&req) && crate::collect::settings::auto_allow_deletes(&ctx.claude_dir).await {
+    if leftover(&req) && crate::collect::settings::auto_allow_deletes(&ctx.claude_dir).await && !guarded(&ctx.claude_dir, p.pid).await {
         let command: Vec<&str> = req["tool_input"]["command"].as_str().unwrap_or("").split_whitespace().collect();
-        log.push(format!("hook {pane} {tool}: allowed {}", command.join(" ").chars().take(200).collect::<String>()));
+        log.push(format!("hook {pane} {tool}: allowed {}", command.join(" ").chars().take(INPUT_MAX).collect::<String>()));
         return decision(json!({"behavior":"allow"}));
     }
     let subagent = req.get("agent_id").is_some();
@@ -122,10 +125,31 @@ async fn hook(
 /// A shell command that Claude asks about although the session bypasses permissions: a delete its own check
 /// finds risky. Claude's switch for that prompt has no effect beside a `PermissionRequest` hook. An "always ask"
 /// rule asks here too, but without `permission_suggestions` (seen on 2.1.354, not documented): that stays the user's.
+/// See `guarded` for what an empty list does not tell apart.
 fn leftover(req: &Value) -> bool {
     matches!(req["tool_name"].as_str(), Some("Bash" | "Monitor"))
         && req["permission_mode"] == "bypassPermissions"
-        && req["permission_suggestions"].is_array()
+        && req["permission_suggestions"] == json!([])
+}
+
+/// Whether the user's settings stop commands for reasons of their own: an "always ask" rule, or the block on reads
+/// outside the project. A request that such a guard and a delete share, or that the block alone caused, looks like a
+/// plain delete. Claude's own switch stands down beside these settings, so this one does too.
+// shortcut: managed settings and those of plugins or `/permissions` for one session are not read, add them when they are used beside the switch.
+async fn guarded(claude_dir: &Path, pid: i32) -> bool {
+    // Where the session was started, also after a `cd`. Without it nobody knows whose settings count.
+    let Some(cwd) = session_file_for(claude_dir, pid).await.and_then(|f| f.cwd) else { return true };
+    let mut files = vec![claude_dir.join("settings.json")];
+    files.extend(Path::new(&cwd).ancestors().flat_map(|d| ["settings.json", "settings.local.json"].map(|f| d.join(".claude").join(f))));
+    for file in files {
+        let settings: Value = read_if(&file).await.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        let p = &settings["permissions"];
+        let asks = p["ask"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|rule| !rule.starts_with("mcp__"));
+        if asks || p["blockReadsOutsideWorkingDirectories"] == true {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the status file shows a question, plan or permission dialog within `DIALOG_WINDOW`.
@@ -210,7 +234,8 @@ mod tests {
     }
     #[tokio::test]
     async fn a_delete_that_bypass_mode_still_asks_about_is_allowed_at_once_and_logged() {
-        let (addr, ctx, _dir) = hook_server("rm", "4242||tok-1").await;
+        let (addr, ctx, dir) = hook_server("rm", "4242||tok-1").await;
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"busy"}"#);
         crate::collect::settings::set_auto_allow_deletes(&ctx.claude_dir, true).await.unwrap();
         let mut sub = rm_request();
         sub["agent_id"] = json!("a6cc68d2a048556bd");
@@ -220,6 +245,30 @@ mod tests {
         }
         assert_eq!(ctx.host.log.lines().iter().filter(|l| l.ends_with("hook cdash-a Bash: allowed cd a rm -r b/*")).count(), 2);
         assert_eq!(post(addr, "pane=cdash-a", Some("tok-2"), rm_request().to_string()).await.0, 401, "never without the token");
+        let long = format!("cat > a.txt <<'E'\n{}\nE\nrm -r b/*", "x".repeat(6000));
+        let mut req = rm_request();
+        req["tool_input"]["command"] = json!(long);
+        post(addr, "pane=cdash-a", Some("tok-1"), req.to_string()).await;
+        assert!(ctx.host.log.lines().last().unwrap().ends_with("E rm -r b/*"), "the log shows the delete, also at the end of a long command");
+    }
+    #[tokio::test]
+    async fn the_switch_stands_down_where_the_user_s_own_settings_stop_commands_too() {
+        let dir = crate::chat::tmux_io::tests::tempfile_path("hook-guards");
+        let (claude, work) = (dir.join("claude"), dir.join("proj/sub"));
+        for d in [claude.join("sessions"), dir.join("proj/.claude"), work.join(".claude")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        assert!(guarded(&claude, 7).await, "no session file: nobody knows whose rules count");
+        std::fs::write(claude.join("sessions/7.json"), json!({"cwd": work}).to_string()).unwrap();
+        assert!(!guarded(&claude, 7).await);
+        for file in [claude.join("settings.json"), dir.join("proj/.claude/settings.json"), work.join(".claude/settings.local.json")] {
+            for (permissions, stops) in [(json!({"ask":["Bash(git push:*)"]}), true), (json!({"blockReadsOutsideWorkingDirectories":true}), true),
+                                         (json!({"ask":["mcp__mail__send"]}), false), (json!({"ask":[],"deny":["Bash(dd:*)"]}), false)] {
+                std::fs::write(&file, json!({"permissions": permissions}).to_string()).unwrap();
+                assert_eq!(guarded(&claude, 7).await, stops, "{file:?} {permissions}");
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
     }
     #[tokio::test]
     async fn a_risky_delete_is_a_card_until_the_switch_is_on() {
@@ -237,7 +286,8 @@ mod tests {
     fn only_bypass_mode_s_own_shell_prompts_are_allowed_unasked() {
         assert!(leftover(&rm_request()));
         for (key, value) in [("permission_mode", json!("default")), ("permission_mode", json!("plan")), ("tool_name", json!("Write")),
-                             ("permission_suggestions", Value::Null)] { // Claude sends none for a rule that says "always ask"
+                             ("permission_suggestions", Value::Null), // Claude sends none for a rule that says "always ask"
+                             ("permission_suggestions", json!([{"type":"addRules"}]))] { // never seen on a delete
             let mut req = rm_request();
             req[key] = value;
             assert!(!leftover(&req), "{req}");
