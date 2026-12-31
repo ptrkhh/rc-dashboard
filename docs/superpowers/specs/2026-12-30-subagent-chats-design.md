@@ -150,7 +150,7 @@ started it, so the line can be linked at once), `description`, `model`, `spawnDe
 - A message that was passed on for you is a `coordinator` one too. It is yours when the main chat has the passing-on prompt
   for this subagent with the same text. One that the main session reworded stands as "From the main session".
 - A fourth kind, `task-notification` (524 records here), has the same two forms. These are automatic notes, such as a
-  background command that completed. Hide them.
+  background command that completed. Hide them, and any kind that is not in this list.
 - A typed message is in the file only once the agent has read it. Until then only the screen shows it, as `1 queued` in the
   agent's row.
 
@@ -226,12 +226,15 @@ Esc without looking, which with a subagent on the screen stops that subagent, an
 - A subagent is called what its path ends with ("sleep sequence"). Subagents of subagents count in the main session's
   "N running" too: the session does work, and the list is the way to open them.
 
-### OpenCode (seen on 2.6.6)
+### OpenCode (seen on 2.2.6 and 2.6.6)
 
 - Each subagent is a session whose `parentID` is the main one. The same `/prompt` call as for the main session takes a
   message for it.
-- Tested only on an empty child session, because the model server was down. Check it with a working subagent first. If it
-  does not take messages while it works, its chat is read-only until it has finished, and says so.
+- Tested on 2026-12-31 with a scripted model: a subagent takes a message while it works, while the main session waits for
+  it, in the background and after it has finished. The same message ID sent again is not delivered a second time.
+- 2.6.6 always runs a subagent in the background. In 2.2.6 the main session waits for it unless `background` is set, and
+  the stored tool call names the child session only at the end. Until then the event `session.tool.progress` names it. If
+  that was missed, the line is linked by title, and only when exactly one child fits.
 
 ## Approaches
 
@@ -260,8 +263,8 @@ Esc without looking, which with a subagent on the screen stops that subagent, an
 - When a message counts as not passed on: at the latest when the main session's turn ends and it has sent this subagent
   nothing since the request. If it has sent something, the message counts as passed on, also when it was reworded: Send
   again would deliver it twice. Whether the text is the same only decides how it is shown.
-- Messages to subagents of subagents (4 of 676 here): through the main session. This was not tested; if it does not work,
-  they are read-only.
+- Messages to subagents of subagents (4 of 676 here): through the main session. Tested on 2026-12-30 with Claude Code
+  2.1.354 and on 2026-12-31 with Codex 0.179.0.
 
 ## Limits
 

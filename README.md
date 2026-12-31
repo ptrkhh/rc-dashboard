@@ -28,7 +28,7 @@
 Coding agents do their best work while you are away from the keyboard, until they stop to ask you something. RC Dashboard puts every session in your pocket, so one question never stalls an afternoon of work.
 
 - **Launch from anywhere.** Tap **+**, pick a project, choose Claude Code, Codex or OpenCode with the model and effort you want, and tap **Launch**. Or resume an earlier session, with a summary of where it left off.
-- **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy.
+- **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy, or open one of its subagents to watch it and write to it.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
 - **Get your agent past the login.** When a website wants a password, a one-time code or a CAPTCHA, open the agent's browser from your phone and do that step yourself. The agent carries on from the same page.
