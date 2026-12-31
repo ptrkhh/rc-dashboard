@@ -164,8 +164,9 @@ contains the whole command, ready to use:
   after an update, Linux adds " (deleted)" to it. An AppImage uses `$APPIMAGE`
   instead: its executable sits in a temporary mount that is gone once the app
   is closed;
-- `CLAUDE_DIR=…` in front when the agent has one. A session does not inherit
-  it, and the command would write to the wrong folder.
+- `CLAUDE_DIR=…` in front, always, with the folder the agent uses. A session does
+  not inherit the agent's, and its shell may set another one: the command would
+  write to the wrong folder.
 
 The guide also contains the time zone of the user's browser. **(my call)**
 
