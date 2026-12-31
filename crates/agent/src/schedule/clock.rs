@@ -1,6 +1,6 @@
 //! When a schedule is due, and every sentence about that time. `now` is always passed in.
 
-use super::{date_time, time, zone, Day, Outcome, Run, Schedule, When};
+use super::{date_time, time, zone, Day, Late, Outcome, Run, Schedule, When};
 use jiff::civil::{Date, DateTime};
 use jiff::{Timestamp, ToSpan};
 
@@ -146,19 +146,30 @@ pub fn when_text(s: &Schedule) -> String {
     }
 }
 
-/// What came of the newest run, by the day and time it started.
-pub fn last_text(s: &Schedule, last: Option<&Run>, now: i64) -> String {
-    let Some(run) = last else { return "No runs yet".into() };
+/// How late it may start, in one line.
+pub fn late_text(late: Late) -> String {
+    if late.run {
+        format!("Starts up to {} late", time_left(i64::from(late.minutes) * 60_000))
+    } else {
+        "Never starts late".into()
+    }
+}
+
+/// `today at 07:00`, else `Mon 4 Jan at 07:00`.
+fn day_and_time(s: &Schedule, t: i64, now: i64) -> String {
     // Only a hand-edited file holds a zone or a time that does not convert: the default keeps that from panicking.
-    let started = local(s, run.started).unwrap_or_default();
-    let day = day_word(started.date(), local(s, now).unwrap_or_default().date());
-    let at = clock(started);
-    let on = format!("{day} at {at}");
+    let at = local(s, t).unwrap_or_default();
+    let day = day_word(at.date(), local(s, now).unwrap_or_default().date());
+    format!("{day} at {}", clock(at))
+}
+
+/// What came of a run, by the day and time it started.
+fn outcome_text(s: &Schedule, run: &Run, now: i64) -> String {
+    let on = day_and_time(s, run.started, now);
     let reason = run.reason.as_deref();
-    let what = match run.outcome {
+    match run.outcome {
         None if run.blocked => format!("needs you, {on}"),
-        None if day == "today" => format!("running since {at}"),
-        None => format!("running since {on}"),
+        None => format!("running since {}", on.strip_prefix("today at ").unwrap_or(&on)),
         Some(Outcome::Finished) => format!("finished, {on}"),
         Some(Outcome::Asked) => format!("needs you, {on}"),
         Some(Outcome::Failed) => match reason {
@@ -167,14 +178,27 @@ pub fn last_text(s: &Schedule, last: Option<&Run>, now: i64) -> String {
         },
         Some(Outcome::Skipped) => format!("skipped, {}", reason.unwrap_or(&on)),
         Some(Outcome::Stopped) => format!("ended by you, {on}"),
+    }
+}
+
+/// What came of the newest run.
+pub fn last_text(s: &Schedule, last: Option<&Run>, now: i64) -> String {
+    last.map_or("No runs yet".into(), |run| format!("Last run: {}", outcome_text(s, run, now)))
+}
+
+/// A line of the list of runs. A skipped one also says when it was due: the reasons of two can be the same.
+pub fn run_text(s: &Schedule, run: &Run, now: i64) -> String {
+    let mut text = match (run.outcome, run.due, &run.reason) {
+        (Some(Outcome::Skipped), Some(due), Some(why)) => format!("skipped, {}: {why}", day_and_time(s, due, now)),
+        _ => outcome_text(s, run, now),
     };
-    format!("Last run: {what}")
+    text[..1].make_ascii_uppercase();
+    text
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::schedule::Late;
 
     const WORKDAYS: [Day; 5] = [Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri];
     /// Wednesday, 21:37 in Jakarta.
@@ -392,6 +416,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_line_of_the_list_of_runs() {
+        let s = jakarta();
+        let run = |outcome, reason: Option<&str>| {
+            let (started, due) = (ms("2027-01-03T20:41Z"), Some(ms("2027-01-03T20:00Z")));
+            run_text(&s, &Run { started, due, outcome, reason: reason.map(Into::into), ..Run::default() }, ms("2027-01-05T00:00Z"))
+        };
+        assert_eq!(run(Some(Outcome::Finished), None), "Finished, Mon 4 Jan at 03:41");
+        assert_eq!(run(Some(Outcome::Failed), Some("model not found")), "Failed, Mon 4 Jan at 03:41: model not found");
+        // Without the day, two of these would read the same.
+        let skipped = run(Some(Outcome::Skipped), Some("the previous run was still going"));
+        assert_eq!(skipped, "Skipped, Mon 4 Jan at 03:00: the previous run was still going");
+        assert_eq!(run(None, None), "Running since Mon 4 Jan at 03:41");
+    }
+
+    #[test]
+    fn how_late_it_may_start() {
+        let text = |run, minutes| late_text(Late { run, minutes });
+        assert_eq!(text(true, 30), "Starts up to 30 minutes late");
+        assert_eq!(text(true, 1), "Starts up to 1 minute late");
+        assert_eq!(text(true, 1440), "Starts up to 1 day late");
+        assert_eq!(text(false, 30), "Never starts late");
+    }
+
+    #[test]
     fn what_does_not_parse_never_panics() {
         for s in [
             weekly("Mars/Base", &WEEK, &["03:00"]),
@@ -403,6 +451,7 @@ pub(super) mod tests {
             next_text(&s, 0, ms(NOW), true);
             when_text(&s);
             last_text(&s, Some(&Run::default()), ms(NOW));
+            run_text(&s, &Run::default(), ms(NOW));
         }
         let s = jakarta();
         assert_eq!(next_due(&s, i64::MAX), None);

@@ -278,7 +278,7 @@ fn shaped(s: &str, like: &str) -> bool {
         && s.bytes().zip(like.bytes()).all(|(b, l)| if l == b'0' { b.is_ascii_digit() } else { b == l })
 }
 
-fn zone(name: &str) -> Option<TimeZone> {
+pub(crate) fn zone(name: &str) -> Option<TimeZone> {
     TimeZone::get(name).ok().filter(|z| !z.is_unknown())
 }
 
@@ -332,7 +332,7 @@ fn folder(claude_dir: &Path, id: &str) -> Option<PathBuf> {
     is_id(id).then(|| claude_dir.join(ROOT).join(id))
 }
 
-fn missing() -> io::Error {
+pub(crate) fn missing() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "no such schedule")
 }
 

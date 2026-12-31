@@ -343,7 +343,13 @@ pub async fn post_launch(
     State(ctx): State<Arc<Ctx>>,
     Json(body): Json<LaunchBody>,
 ) -> Result<Response, ApiError> {
-    let name = launch_session(&ctx, &body.dir, &body.model, &body.effort, body.variant.as_deref()).await?;
+    let name = launch_for_user(&ctx, &body.dir, &body.model, &body.effort, body.variant.as_deref()).await?;
+    Ok(Json(serde_json::json!({ "name": name })).into_response())
+}
+
+/// Launches a session that the page opens next.
+pub(super) async fn launch_for_user(ctx: &Arc<Ctx>, dir: &str, model: &str, effort: &str, variant: Option<&str>) -> Result<String, Refused> {
+    let name = launch_session(ctx, dir, model, effort, variant).await?;
     ctx.forget_running();
     ctx.open_session(&name);
 
@@ -351,8 +357,8 @@ pub async fn post_launch(
     // and does not fail the launch. The route resolves the directory before
     // recording it; `launch_session` received the raw value.
     let places_file = ctx.places_file.clone();
-    let resolved = std::path::absolute(&body.dir)
-        .unwrap_or_else(|_| std::path::PathBuf::from(&body.dir))
+    let resolved = std::path::absolute(dir)
+        .unwrap_or_else(|_| std::path::PathBuf::from(dir))
         .to_string_lossy()
         .into_owned();
     let log = Arc::clone(&ctx.host.log);
@@ -362,7 +368,7 @@ pub async fn post_launch(
         }
     });
 
-    Ok(Json(serde_json::json!({ "name": name })).into_response())
+    Ok(name)
 }
 
 pub async fn post_resume(

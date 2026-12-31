@@ -1,11 +1,13 @@
 //! `cdash-agent schedule`, as the tool in a setup chat calls it.
 #![allow(clippy::disallowed_types)]
+mod common;
 
 use cdash_agent::schedule::text::{command, guide, remember_executable, Launch};
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
 
 /// What a shell or a careless copy would change.
 const WILD: &str = "Run `date`, then $(id) and $HOME.\n\nSay \"it's done\" \\ 'done' 🎉\n\n\tIndented.\n";
@@ -176,4 +178,72 @@ fn the_guides_own_commands_work() {
     assert_eq!(saved(&sh(&save.replace("/path/to/that/file", &quoted(&file)))), id);
     assert_eq!(std::fs::read_dir(dir.join("cdash-schedules")).unwrap().count(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Ends with the test, also when that fails.
+struct Agent(Child);
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// An update replaces the agent's file while it runs, and Linux then calls the old one "… (deleted)".
+#[tokio::test]
+async fn a_setup_chat_gets_the_agents_path_after_its_file_was_replaced() {
+    let home = scratch("replaced");
+    let (dir, bin, agent) = (home.join("claude"), home.join(".local/bin"), home.join("cdash agent"));
+    std::fs::create_dir_all(dir.join("sessions")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(dir.join("sessions/4242.json"), json!({"sessionId": "sid-1", "cwd": home, "status": "idle"}).to_string()).unwrap();
+    let quoted = |p: &Path| format!("'{}'", p.to_str().unwrap().replace('\'', r"'\''"));
+    // Copied by a child: a file this process has open for writing could not be run.
+    let install = |from: &Path, to: &Path| {
+        let script = "cp \"$1\" \"$2.new\" && chmod 755 \"$2.new\" && mv -f \"$2.new\" \"$2\"";
+        assert!(Command::new("sh").args(["-c", script, "sh"]).args([from, to]).status().unwrap().success());
+    };
+    let pastes = home.join("pastes");
+    for (name, script) in [
+        ("tmux", format!("#!/bin/sh\ncase \"$1\" in\ndisplay-message) echo '4242||' ;;\nload-buffer) cat \"$4\" > {} ;;\nesac\n", quoted(&pastes))),
+        ("claude", "#!/bin/sh\n".into()),
+    ] {
+        std::fs::write(home.join("stub"), script).unwrap();
+        install(&home.join("stub"), &bin.join(name));
+    }
+    let built = Path::new(env!("CARGO_BIN_EXE_cdash-agent"));
+    install(built, &agent);
+
+    // Nothing of this computer's own agent: `~/.local/bin` comes first on its PATH, and tmux would look for its server in `home`.
+    let mut server = Command::new(&agent);
+    server.env_clear().env("HOME", &home).env("CLAUDE_DIR", &dir).env("TMUX_TMPDIR", &home);
+    server.envs([("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/false"), ("PORT", "0"), ("CDASH_HOOK_PORT", "0")]);
+    let mut server = Agent(server.stdout(Stdio::piped()).spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let addr = line.trim().rsplit_once("http://").expect("it says where it listens").1.to_string();
+
+    install(built, &agent);
+    #[cfg(target_os = "linux")]
+    assert!(std::fs::read_link(format!("/proc/{}/exe", server.0.id())).unwrap().to_str().unwrap().ends_with(" (deleted)"));
+
+    let body = json!({"dir": home, "model": "haiku", "timeZone": "Asia/Jakarta"}).to_string();
+    let res = common::send(&addr, "POST", "/api/schedules/setup", &[], Some(("application/json", &body))).await;
+    assert_eq!(res.status().as_u16(), 200);
+    let mut guide = String::new();
+    for _ in 0..300 {
+        guide = std::fs::read_to_string(&pastes).unwrap_or_default();
+        if guide.ends_with("step 1.") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let weekly = guide.split("```\n").nth(1).expect("the guide came");
+    assert!(weekly.starts_with(&format!("CLAUDE_DIR={} {} schedule save <<'SCHEDULE'\n", quoted(&dir), quoted(&agent))), "{weekly}");
+    let o = feed(Command::new("sh").arg("-c").arg(weekly), "");
+    assert!(out(&o).ends_with(" at 07:00, Jakarta time.\n"), "{o:?}");
+    let list = common::send(&addr, "GET", "/api/schedules", &[], None).await.text().await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&list).unwrap()["schedules"][0]["name"], "Morning summary");
+    drop(server);
+    std::fs::remove_dir_all(&home).unwrap();
 }

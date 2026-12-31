@@ -1,4 +1,4 @@
-use super::routes;
+use super::{routes, schedules};
 use crate::auth::config::{AuthConfig, GuardKind};
 use crate::auth::layer::{guard_mw, GuardState};
 use crate::collect::ctx::Ctx;
@@ -73,6 +73,11 @@ crate::guarded_routes! {
     post "/api/purge" => routes::post_purge,
     post "/api/delete" => routes::post_delete,
     post "/api/logout" => routes::post_logout,
+    get "/api/schedules" => schedules::get_schedules,
+    post "/api/schedules/switch" => schedules::post_switch,
+    post "/api/schedules/run" => schedules::post_run,
+    post "/api/schedules/delete" => schedules::post_delete,
+    post "/api/schedules/setup" => schedules::post_setup,
     get "/api/remote" => routes::get_remote,
     post "/api/remote/code" => routes::post_remote_code,
     post "/api/remote/link" => routes::post_remote_link,
