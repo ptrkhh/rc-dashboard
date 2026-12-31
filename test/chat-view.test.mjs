@@ -23,6 +23,11 @@ test('the status is the first that fits', () => {
   assert.equal(says({}, done, []), '', 'nothing was said yet');
   assert.equal(says({}, { state: 'starting', since: NOW }), '');
 });
+test('what the agent itself wrote into the chat is no reply that finished', () => {
+  const own = { t: 'ev', seq: 2, ev: { ...reply.ev, own: true } }, done = { state: 'finished', since: min(130) };
+  assert.equal(says({}, done, [own]), '', 'above "The setup did not start."');
+  assert.equal(says({}, done, [reply, own]), 'Finished 2h ago');
+});
 test('the status in the first minute, and where nobody knows since when', () => {
   assert.equal(says({ working: true }, { state: 'working', since: min(0.5) }), 'work: Working');
   assert.equal(says({ working: true }, { state: 'finished', since: min(50) }), 'work: Working', 'the list is a moment behind: 50m is how long it was done');

@@ -25,7 +25,7 @@
   const pending = s => s.mine.some(m => m.seq == null && (m.status === 'sending' || m.status === 'sent'));
 
   const busy = s => s.working || s.waiting || s.asks.length > 0 || pending(s);
-  const replied = s => cdashChatStore.rows(s).some(r => r.kind === 'text');
+  const said = s => cdashChatStore.rows(s).filter(r => r.kind === 'text');
   // It waits, and no card says for what: only its Terminal can answer.
   const inTerminal = (s, now) => cdashChatStore.needsTerminal(s, now - (s.waitSince || 0));
 
@@ -40,7 +40,7 @@
     if (s.working) return say(state === 'working' && ago && ago !== 'now' ? 'Working, ' + ago : 'Working', 'work');
     if (need === 'reply') return say('Asked you' + past(','), 'you');
     if (need === 'error') return say('Stopped with an error' + past(','), 'you');
-    if ((state === 'finished' || state === 'seen') && replied(s)) return say('Finished' + past('') + (background ? ', still running in background' : ''));
+    if ((state === 'finished' || state === 'seen') && said(s).some(r => !r.own)) return say('Finished' + past('') + (background ? ', still running in background' : ''));
     return say('');
   }
 
@@ -849,7 +849,7 @@
   function renderEnd(log) {
     const x = c, { state: s, row: r, end } = x;
     if (log.lastChild !== end) log.append(end);
-    const on = !!r && s.heard && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && replied(s);
+    const on = !!r && s.heard && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && said(s).length > 0;
     const confirm = r?.background ? 'End it, and what still runs?' : 'End it?';
     if (x.endAs !== confirm) g.cdashPopup.sure(end, { label: 'End session', confirm, run: () => x.opts.end() });
     x.endAs = confirm;
@@ -992,6 +992,6 @@
     statusText,
     asking,
     // Whether the agent will not list this session under Earlier: a conversation of Claude's needs three replies for that.
-    tooShort: name => !!c && c.opts.name === name && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant').length < 3,
+    tooShort: name => !!c && c.opts.name === name && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant' && !ev.own).length < 3,
   };
 })(typeof globalThis === 'undefined' ? this : globalThis);

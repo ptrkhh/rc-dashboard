@@ -2873,6 +2873,21 @@ async function chatStatus() {
   assert.equal(await older.locator('.chat-end').isVisible(), false, 'no End session before the feed has said that it rests');
   older.chats[CHECKOUT](state({}));
   await until(() => older.locator('#chat-state').innerText(), 'Working', 'without a time');
+
+  // Only a line of the agent's own stands there: nothing finished, and the session can still be ended.
+  const say = (seq, text, more) => page.chats[BINARIES]({ t: 'ev', seq, ev: { type: 'assistant', ts: min(9), message: { id: `o${seq}`, content: [{ type: 'text', text }] }, ...more } });
+  page.chats[BINARIES]({ t: 'hello', epoch: 'own', tool: 'claude', first: 1, reset: true });
+  say(1, 'The setup did not start.', { own: true });
+  page.chats[BINARIES](state({ working: false }));
+  await change({ state: 'finished', need: null, since: min(9), background: false });
+  await until(() => page.locator('.chat-end').isVisible(), true, 'End session under the line');
+  assert.equal(await status(), '');
+  const short = () => page.evaluate(name => cdashChat.tooShort(name), BINARIES);
+  say(2, 'One.'); say(3, 'Two.');
+  await until(status, 'Finished 9m ago', 'a reply');
+  assert.equal(await short(), true, 'the line is none of the three');
+  say(4, 'Three.');
+  await until(short, false, 'three replies');
   assert.deepEqual([...page.errors, ...older.errors], []);
 }
 

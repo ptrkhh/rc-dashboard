@@ -573,7 +573,7 @@ impl<E: Engine> Actor<E> {
                     }
                     Some(Cmd::AsideCancel { id }) => self.engine.aside_cancel(&id).await,
                     Some(Cmd::Say { text }) => {
-                        self.append_own(json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}}));
+                        self.append_own(json!({"type":"assistant","own":true,"message":{"role":"assistant","content":[{"type":"text","text":text}]}}));
                         // A tool that never got ready has no history to wait for.
                         self.admit();
                     }
@@ -2215,8 +2215,8 @@ mod tests {
             frames.into_iter().filter(|f| f["t"] == "ev").map(|f| (f["seq"].as_u64().unwrap(), f["ev"].clone())).collect()
         };
         let backlog = |s: Subscription| -> Vec<Value> { s.backlog.iter().map(|f| serde_json::from_str(f).unwrap()).collect() };
-        // As the page draws a reply.
-        let line = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Not started. Try again?"}]}});
+        // As the page draws a reply, but marked: nothing has finished.
+        let line = json!({"type":"assistant","own":true,"message":{"role":"assistant","content":[{"type":"text","text":"Not started. Try again?"}]}});
 
         // Before any message.
         settle(&hub, &tx).await;
