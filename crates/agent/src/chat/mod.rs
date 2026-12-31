@@ -62,7 +62,8 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str) -> Result<hub::Hub, Refused> {
     };
     if native.is_none() {
         let sf = crate::collect::lookup::session_file_for(&ctx.claude_dir, pid).await;
-        project = sf.and_then(|f| f.cwd).and_then(|c| last_component(&c));
+        // Claude writes its file some time after its launch.
+        project = sf.and_then(|f| f.cwd).or(pane.dir).and_then(|c| last_component(&c));
     }
     let notes = notify::Sink { ctx: Arc::clone(ctx), project: project.unwrap_or_else(|| name.to_string()) };
     let log = Arc::clone(&ctx.host.log);

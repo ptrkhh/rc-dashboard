@@ -23,8 +23,9 @@ test('project model query uses a private metadata lease and strips Claude creden
   await writeFile(join(dir, 'opencode'), `#!${process.execPath}
 const http = require('node:http'), fs = require('node:fs');
 fs.writeFileSync(process.env.CDASH_TEST_LOG, JSON.stringify({args:process.argv.slice(2), leaked:!!process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN, config:JSON.parse(process.env.OPENCODE_CONFIG_CONTENT)}));
-let asked = 0; // like OpenCode 2.4.3, the first answer comes before the catalog has loaded
-const server = http.createServer((req,res) => { if (req.headers.authorization !== 'Basic '+Buffer.from('opencode:'+process.env.OPENCODE_PASSWORD).toString('base64')) { res.writeHead(401); return res.end(); } res.end(JSON.stringify({ data: asked++ ? [{providerID:'fixture',id:'model/one',name:'Project Model',variants:[{id:'deep'}]}] : [] })); });
+let asked = 0; // like OpenCode 2.6.6: nothing before the catalog has loaded, then for a moment only the built-in models
+const own = {providerID:'fixture',id:'model/one',name:'Project Model',variants:[{id:'deep'}]}, builtIn = {providerID:'opencode',id:'free',name:'Free',variants:[]};
+const server = http.createServer((req,res) => { if (req.headers.authorization !== 'Basic '+Buffer.from('opencode:'+process.env.OPENCODE_PASSWORD).toString('base64')) { res.writeHead(401); return res.end(); } res.end(JSON.stringify({ data: [[], [builtIn]][asked++] || [own, builtIn] })); });
 server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({url:'http://127.0.0.1:'+server.address().port})));
 process.stdin.resume(); process.stdin.on('end',()=>server.close());
 `, { mode: 0o700 });
@@ -38,7 +39,7 @@ process.stdin.resume(); process.stdin.on('end',()=>server.close());
     child.once('error', reject);
     child.once('exit', code => code ? reject(Error(stderr)) : done(JSON.parse(stdout)));
   });
-  assert.equal(result[0].value, 'opencode:fixture/model/one');
+  assert.deepEqual(result.map(m => m.value), ['opencode:fixture/model/one', 'opencode:opencode/free']);
   assert.deepEqual(result[0].variants, ['deep']);
   const server = JSON.parse(await readFile(log, 'utf8'));
   assert.equal(server.leaked, false);

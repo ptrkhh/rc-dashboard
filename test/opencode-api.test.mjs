@@ -4,13 +4,24 @@ import { createServer } from 'node:http';
 import { mkdtemp, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OpenCode, normalizeModels, startServer } from '../crates/agent/src/collect/opencode-api.mjs';
+import { OpenCode, listModels, normalizeModels, startServer } from '../crates/agent/src/collect/opencode-api.mjs';
 
 test('model catalog preserves provider and slash-containing model IDs and variants', () => {
   const [model] = normalizeModels({ data: [{ providerID: 'nvidia', id: 'deepseek-ai/deepseek-v4.1-flash', name: 'DeepSeek', variants: [{ id: 'fast' }, { id: 'deep' }] }] });
   assert.equal(model.value, 'opencode:nvidia/deepseek-ai/deepseek-v4.1-flash');
   assert.equal(model.model, 'nvidia/deepseek-ai/deepseek-v4.1-flash');
   assert.deepEqual(model.variants, ['fast', 'deep']);
+});
+
+test('the model list counts once two answers in a row agree, and after five seconds as it is', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now += 500);
+  const list = (...ids) => ids.map(id => ({ providerID: 'p', id }));
+  const ask = async answers => { let n = 0; const models = await listModels({ request: async () => ({ data: answers(n++) }) }); return [models.map(m => m.model), n]; };
+  assert.deepEqual(await ask(n => [[], [], list('free'), list('own', 'free')][n] ?? list('free', 'own')), [['p/free', 'p/own'], 5], 'two empty ones say nothing, and their order does not matter');
+  const [last, asked] = await ask(n => list('a', `b${n}`));
+  assert.deepEqual(last, ['p/a', `p/b${asked - 1}`], 'never the same twice');
+  assert.deepEqual((await ask(() => []))[0], [], 'nobody has a model');
 });
 
 test('private lease uses environment credential and ends on close', async () => {

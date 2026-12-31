@@ -560,6 +560,10 @@ impl<E: Engine> Actor<E> {
         Some(Blocked { need, text: text.into(), since })
     }
 
+    fn subagent(&self) -> bool {
+        self.tasks.iter().any(|t| t["kind"] == "agent")
+    }
+
     /// Publishes what is going on, and tells the session list when that changed.
     fn publish_now(&self) {
         let now = (self.live && !self.ended).then(|| Now {
@@ -568,7 +572,7 @@ impl<E: Engine> Actor<E> {
             blocked: self.blocked(),
             turn: self.reader.turn.clone(),
             background: !self.tasks.is_empty(),
-            subagent: self.tasks.iter().any(|t| t["kind"] == "agent"),
+            subagent: self.subagent(),
         });
         let changed = self.now.send_if_modified(|old| {
             let changed = *old != now;
@@ -748,7 +752,14 @@ impl<E: Engine> Actor<E> {
                 match ev["subtype"].as_str() {
                     // A held message about to leave on its own is not the end, and an open card still waits.
                     Some("success") if self.asks.is_empty() && !self.queue.list().first().is_some_and(|h| h.auto) => {
-                        self.note(if self.reader.turn.question.is_some() { NoteKind::Ask } else { NoteKind::Done })
+                        if self.reader.turn.question.is_some() {
+                            self.note(NoteKind::Ask);
+                        } else if self.tool != "codex" && self.subagent() {
+                            // It goes on by itself when the subagent is done, and the end of that turn is the one to tell.
+                            self.reader.turn.told = false;
+                        } else {
+                            self.note(NoteKind::Done);
+                        }
                     }
                     Some("error_during_execution") => self.note(NoteKind::Error),
                     _ => {}
@@ -1671,6 +1682,37 @@ mod tests {
         tx.send(turn_end("success")).await.unwrap();
         settle(&hub, &tx).await;
         assert_eq!(note_kinds(&mut notes), ["done", "error", "done"], "a Stop or Esc (interrupted) never notifies");
+    }
+
+    #[tokio::test]
+    async fn finished_waits_for_the_turn_a_subagent_sets_off() {
+        let agent = |runs: bool| EngineMsg::Tasks(if runs { vec![json!({"id":"b1","kind":"agent"}), json!({"id":"b2","kind":"shell"})] } else { vec![json!({"id":"b2","kind":"shell"})] });
+        let (hub, tx, _ctx, mut notes) = rig_noting(true);
+        tx.send(agent(true)).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "go"), says("k1", "Waiting for it."), result("s1")]).await;
+        assert!(note_kinds(&mut notes).is_empty(), "it goes on by itself");
+        assert!(!hub.now().unwrap().turn.told);
+        tx.send(agent(false)).await.unwrap();
+        play(&hub, &tx, vec![says("k2", "It is done."), result("s2")]).await;
+        assert_eq!(note_kinds(&mut notes), ["done"], "a shell may run for good");
+        assert!(hub.now().unwrap().turn.told);
+        // What needs the user is said at once.
+        tx.send(agent(true)).await.unwrap();
+        play(&hub, &tx, vec![prompt("u2", "go"), says("k3", "Merge it?"), result("s3")]).await;
+        tx.send(turn_end("error_during_execution")).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(note_kinds(&mut notes), ["ask", "error"]);
+
+        // Codex never goes on.
+        let (_, _, ctx, mut notes) = rig_noting(true);
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let engine = FakeEngine { calls: Calls::default(), sent: Sent::Confirmed, slow: None, has: 0, fail_rewind: false };
+        let hub = Hub::spawn_with("codex", engine, rx, Arc::clone(&ctx.host.log), "cdash-a".into(), Some(Sink { ctx, project: "proj".into() }));
+        for m in [EngineMsg::Ready, agent(true)] {
+            tx.send(m).await.unwrap();
+        }
+        play(&hub, &tx, vec![prompt("u1", "go"), says("k1", "Waiting for it."), result("s1")]).await;
+        assert_eq!(note_kinds(&mut notes), ["done"]);
     }
 
     #[tokio::test]

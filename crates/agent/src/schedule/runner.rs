@@ -3,7 +3,7 @@
 use super::rules::{closable, decide, ending, going, progress, Progress, Step};
 use super::start::{send_first, turn_began, READY_WITHIN, TURN_WITHIN};
 use super::text::opening;
-use super::{folder, load_all, load_state, missing, new_id, save_state, Outcome, Run, Schedule, State};
+use super::{folder, is_id, load_all, load_state, missing, new_id, save_state, Outcome, Run, Schedule, State};
 use crate::chat::hub;
 use crate::chat::notify::{NoteKind, Sink};
 use crate::chat::{hub_for, last_component, tmux_io};
@@ -41,7 +41,7 @@ pub struct Shared {
     book: tokio::sync::Mutex<Book>,
     /// What went wrong and is in the log: the loop would repeat it every 5 s.
     said: Mutex<HashSet<String>>,
-    /// Sessions the user ended, runs or not: only the loop knows, and one just launched not even that yet.
+    /// Sessions the user ended, runs or not, until that is written down.
     ended: Mutex<HashSet<String>>,
 }
 
@@ -51,7 +51,8 @@ struct Book {
     lock: Option<Arc<File>>,
     /// By schedule id.
     jobs: BTreeMap<String, Job>,
-    /// Runs of deleted schedules, until their sessions carry no mark any more.
+    /// Runs of deleted schedules and of damaged states, until their sessions carry no mark any more.
+    // Not simply every mark of no open run: nothing in a session tells whether an agent on another folder started it.
     // shortcut: forgotten when the agent stops; have `delete` take the marks away if one is ever left.
     left: HashSet<String>,
     /// Schedules that could not be read at the last look.
@@ -90,7 +91,8 @@ enum Look {
     /// Its chat was not read yet, or tmux does not answer.
     Silent,
     Gone,
-    Says(Progress),
+    /// And whether something runs in the background: when that ends, the tool can begin another turn a moment later.
+    Says(Progress, bool),
 }
 
 /// tmux sessions, each with the run it is marked with.
@@ -106,8 +108,10 @@ pub fn spawn(ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>) {
                 _ = every.tick() => tick(&ctx, now_ms() as i64).await,
             }
         }
+        let mut book = ctx.schedules.book.lock().await;
+        book.write_ended(&ctx).await; // a click while the last tick ran
         // An app can start its server again in the same process.
-        ctx.schedules.book.lock().await.lock = None;
+        book.lock = None;
         ctx.schedules.owner.store(false, Ordering::Relaxed);
     });
 }
@@ -122,7 +126,10 @@ pub(crate) async fn tick(ctx: &Arc<Ctx>, now: i64) {
         }
     }
     ctx.schedules.owner.store(book.lock.is_some(), Ordering::Relaxed);
-    let Some(lock) = book.lock.clone() else { return };
+    let Some(lock) = book.lock.clone() else {
+        ctx.schedules.ended.lock().unwrap_or_else(|e| e.into_inner()).clear(); // nothing here will ask for them
+        return;
+    };
     let readable = book.read(ctx, now).await;
     let open = !book.left.is_empty() || book.jobs.values().any(|job| job.state.runs.iter().any(|r| r.open));
     let marks = if open { marks(ctx).await } else { None };
@@ -165,11 +172,15 @@ pub async fn run_now(ctx: &Arc<Ctx>, id: &str) -> Result<String, Refused> {
     launched.await.unwrap_or_else(|_| Err(Refused::Failed("The start broke off.".into())))
 }
 
-/// The user ended this session from the dashboard: if it was a run, that is no failure. The next look writes it down, so
-/// nobody waits for a tick, and nothing is written once another agent has the lock.
+/// The user ended this session from the dashboard: if it was a run, that is no failure. Written down at once, as the agent
+/// can be killed before the next look; only while a tick runs is it left to the next one, so that nobody waits.
 // shortcut: ended through a second agent on this folder it still counts as one, leave it a note in the schedule's folder if that shows.
-pub fn ended_by_user(ctx: &Ctx, session: &str) {
+pub async fn ended_by_user(ctx: &Arc<Ctx>, session: &str) {
     ctx.schedules.ended.lock().unwrap_or_else(|e| e.into_inner()).insert(session.into());
+    if let Ok(mut book) = ctx.schedules.book.try_lock() {
+        book.write_ended(ctx).await;
+        publish(ctx, &book);
+    }
 }
 
 impl Book {
@@ -180,7 +191,8 @@ impl Book {
         // Files are replaced in one step, so one that fails twice is not just being written.
         for id in broken.iter().filter(|id| self.broken.contains(*id)) {
             if complain(ctx, format!("schedule {id}: its schedule.json cannot be read, so it does not run")) {
-                Sink { ctx: Arc::clone(ctx), project: "Schedule".into() }.note(&format!("schedule-{id}"), NoteKind::Error);
+                let project = self.jobs.get(id).map_or("Schedule".into(), |job| job.schedule.name.clone());
+                Sink { ctx: Arc::clone(ctx), project }.note(&format!("schedule-{id}"), NoteKind::Error);
             }
         }
         self.broken = broken.into_iter().collect();
@@ -199,7 +211,7 @@ impl Book {
                 job.schedule = s;
                 continue;
             }
-            match first_state(ctx, &s, now).await {
+            match first_state(ctx, &s, now, &mut self.left).await {
                 Ok(state) => {
                     let (saved, starting, seen) = (state.clone(), HashSet::new(), HashMap::new());
                     self.jobs.insert(s.id.clone(), Job { schedule: s, state, saved, starting, seen });
@@ -207,29 +219,51 @@ impl Book {
                 Err(e) => drop(complain(ctx, format!("schedule {}: its runs cannot be read, so none starts: {e}", s.id))),
             }
         }
-        let mut ended = ctx.schedules.ended.lock().unwrap_or_else(|e| e.into_inner());
-        for run in self.jobs.values_mut().flat_map(|job| &mut job.state.runs).filter(|r| r.open) {
-            if run.session.as_ref().is_some_and(|name| ended.remove(name)) {
-                if run.outcome.is_none() {
-                    (run.outcome, run.ended) = (Some(Outcome::Stopped), Some(now));
+        self.write_ended(ctx).await;
+        readable
+    }
+
+    /// Writes down which runs the user ended. Without the lock the state is another agent's.
+    async fn write_ended(&mut self, ctx: &Ctx) {
+        if self.lock.is_none() {
+            return;
+        }
+        {
+            let mut ended = ctx.schedules.ended.lock().unwrap_or_else(|e| e.into_inner());
+            for job in self.jobs.values_mut() {
+                for run in job.state.runs.iter_mut().filter(|r| r.open && r.session.as_ref().is_some_and(|name| ended.remove(name))) {
+                    if run.outcome.is_none() {
+                        (run.outcome, run.ended) = (Some(Outcome::Stopped), Some(now_ms() as i64));
+                    }
+                    (run.open, run.blocked) = (false, false);
+                    job.starting.remove(&run.id);
                 }
-                (run.open, run.blocked) = (false, false);
+            }
+            // A later run could get the same name. But one of these may be a run that is just being launched.
+            if self.jobs.values().all(|job| job.starting.is_empty()) {
+                ended.clear();
             }
         }
-        readable
+        for job in self.jobs.values_mut() {
+            let _ = job.save(ctx).await; // the loop tries again, and says so
+        }
     }
 }
 
 /// The state a schedule left on disk. One that is damaged is set aside: with everything until now handled, the job
 /// neither repeats nor stops for good.
-async fn first_state(ctx: &Arc<Ctx>, s: &Schedule, now: i64) -> io::Result<State> {
+async fn first_state(ctx: &Arc<Ctx>, s: &Schedule, now: i64, left: &mut HashSet<String>) -> io::Result<State> {
     let damage = match load_state(&ctx.claude_dir, &s.id).await {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => e,
         read => return read,
     };
     // Copied, then written over: a crash in between must not leave a schedule without a state, which would run again.
     let folder = folder(&ctx.claude_dir, &s.id).ok_or_else(missing)?;
-    tokio::fs::copy(folder.join("state.json"), folder.join("state.broken.json")).await?;
+    let broken = folder.join("state.broken.json");
+    tokio::fs::copy(folder.join("state.json"), &broken).await?;
+    // Its runs are forgotten, so their sessions go on as ordinary ones. What is still there of the file names them.
+    let text = tokio::fs::read(broken).await?;
+    left.extend(String::from_utf8_lossy(&text).split('"').filter(|id| is_id(id)).map(String::from));
     let state = State { handled: now, runs: Vec::new() };
     save_state(&ctx.claude_dir, &s.id, &state).await?;
     ctx.host.log.push(format!("schedule {}: state.json was damaged and is now state.broken.json: {damage}", s.id));
@@ -300,7 +334,7 @@ impl Job {
         let marks = if self.state.runs.iter().any(|r| r.open) { marks(ctx).await } else { None };
         for run in self.state.runs.iter_mut().filter(|r| r.open) {
             let (look, _) = look(ctx, run, marks.as_ref()).await;
-            if look == Look::Says(Progress::Going) {
+            if matches!(look, Look::Says(Progress::Going, _)) {
                 return Some(STILL_GOING);
             }
             let trusted = |seen: &Seen| seen.settled(now) && (look != Look::Silent || seen.look == Look::Silent);
@@ -321,7 +355,7 @@ impl Job {
             let counts = match look {
                 Look::Silent => false,
                 // Not a chat's first answer: Claude's lacks its status, cards and tasks.
-                Look::Says(Progress::Going | Progress::Blocked) => before.as_ref().is_some_and(|b| b.look != Look::Silent),
+                Look::Says(Progress::Going | Progress::Blocked, _) => before.as_ref().is_some_and(|b| b.look != Look::Silent),
                 // These end the run, so they must hold: between a subagent's end and the turn it triggers nothing seems
                 // to run, and `ended_by_user` comes a moment after the session is gone.
                 _ => same,
@@ -333,8 +367,8 @@ impl Job {
             }
             // The mark refuses its prompts, which is right only while it works alone.
             let alone = match &look {
-                Look::Says(Progress::Blocked | Progress::Regular) => false,
-                Look::Says(Progress::Ended(outcome, _)) if counts => *outcome != Outcome::Asked && chat.is_some_and(|c| c.background),
+                Look::Says(Progress::Blocked | Progress::Regular, _) => false,
+                Look::Says(Progress::Ended(outcome, _), background) if counts => *outcome != Outcome::Asked && *background,
                 _ => true,
             };
             if marked && !alone {
@@ -362,10 +396,10 @@ impl Job {
         for id in closable(&self.state.runs) {
             let Some(run) = self.state.runs.iter_mut().find(|r| r.id == id) else { continue };
             // Asked once more: if the user wrote since, it is theirs.
-            let (look, chat) = look(ctx, run, marks).await;
-            let over = matches!(look, Look::Says(Progress::Ended(..))) && self.seen.get(&id).is_some_and(|s| s.counts && s.look == look);
+            let (look, _) = look(ctx, run, marks).await;
+            let over = matches!(look, Look::Says(Progress::Ended(..), false)) && self.seen.get(&id).is_some_and(|s| s.counts && s.look == look);
             let Some(name) = run.session.clone().filter(|name| over && !ctx.focused(name)) else { continue };
-            if chat.is_some_and(|c| !c.background) && kill_session(ctx, &name).await.is_ok() {
+            if kill_session(ctx, &name).await.is_ok() {
                 run.open = false;
             }
         }
@@ -399,7 +433,7 @@ async fn look(ctx: &Arc<Ctx>, run: &mut Run, marks: Option<&Marks>) -> (Look, Op
     // This also keeps its chat open when no device wants notes.
     let Some(chat) = hub_for(ctx, name).await.ok().and_then(|hub| hub.now()) else { return (Look::Silent, None) };
     read_times(run, &chat);
-    (Look::Says(progress(run, &chat)), Some(chat))
+    (Look::Says(progress(run, &chat), chat.background), Some(chat))
 }
 
 /// What the chat tells of the run's own message, and of the newest end that a hub told the user of.
@@ -421,14 +455,14 @@ fn read_times(run: &mut Run, chat: &hub::Now) {
             if own - sent <= ms(within) { own } else { sent }
         });
     }
-    if turn.live {
+    if turn.told {
         run.ended = whole(turn.ended).filter(|t| *t >= sent).or(run.ended);
     }
 }
 
 /// Writes down how a run is.
 async fn act(ctx: &Arc<Ctx>, s: &Schedule, run: &mut Run, look: &Look, chat: Option<&hub::Now>, marked: bool) {
-    let (Look::Says(progress), Some(chat)) = (look, chat) else {
+    let (Look::Says(progress, _), Some(chat)) = (look, chat) else {
         if run.outcome.is_none() {
             fail(ctx, s, run, if run.sent.is_some() { GONE } else { NEVER_REACHED });
         }
@@ -626,12 +660,13 @@ new-session)
     name=$4 dir=$6
     while [ "$1" != --session-id ]; do shift; done
     printf '{"sessionId":"%s","cwd":"%s","status":"idle"}' "$2" "$dir" > "sessions/$pid.json"
+    [ -e late ] && mv "sessions/$pid.json" .
     echo "$pid" > "pid/$name"; printf %s "$mark" > "tmux/$name" ;;
 list-sessions)
     [ -e silent ] && exit 2
     [ -n "$(ls tmux)" ] || exit 1
     for f in tmux/*; do printf '%s|%s\n' "${f#tmux/}" "$(cat "$f")"; done ;;
-display-message) t=${4#=}; t=${t%:}; [ -e "tmux/$t" ] || exit 1; echo "$(cat "pid/$t")||" ;;
+display-message) t=${4#=}; t=${t%:}; [ -e "tmux/$t" ] || exit 1; echo "$(cat "pid/$t")|||DIR/proj" ;;
 has-session) [ -e "tmux/$t" ] || exit 1 ;;
 kill-session) rm "tmux/$t" ;;
 set-option) [ -e busy ] && exit 1; : > "tmux/$4" ;;
@@ -1218,7 +1253,7 @@ esac
         r.schedule(ID, |_| {}).await;
         r.finished_before("cdash-a", &[]).await;
         kill_session(&r.ctx, "cdash-a").await.unwrap();
-        ended_by_user(&r.ctx, "cdash-a");
+        ended_by_user(&r.ctx, "cdash-a").await;
         r.tick().await;
         let run = r.last().await;
         assert_eq!((run.outcome, run.open), (Some(Outcome::Finished), false));
@@ -1424,11 +1459,19 @@ esac
         let mut r = rig("damaged");
         r.schedule(ID, |_| {}).await;
         let (file, aside) = (r.folder().join("state.json"), r.folder().join("state.broken.json"));
-        std::fs::write(&file, r#"{"handled":17"#).unwrap();
+        let damaged = r#"{"handled":17,"runs":[{"id":"11111111","due":17,"started":17,"session":"cdash-a"#;
+        std::fs::write(&file, damaged).unwrap();
+        r.session("cdash-a", "11111111");
+        r.session("cdash-other", "99999999"); // the run of an agent on another folder, for all we know
         let at = r.now;
         r.ticks(2).await;
+        assert!(!r.marked("cdash-a"), "nobody follows it any more, so its prompts have to reach the user");
+        assert!(r.marked("cdash-other"));
+        let calls = r.tmux();
+        r.tick().await;
+        assert_eq!(r.tmux(), calls, "then tmux is left alone");
         assert_eq!(r.state().await, State { handled: at, runs: Vec::new() });
-        assert_eq!(std::fs::read_to_string(aside).unwrap(), r#"{"handled":17"#);
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), damaged);
         assert_eq!(r.noted(), [("schedule-0a1b2c3d".into(), "error")]);
         assert!(r.ctx.host.log.lines().iter().any(|l| l.contains("state.broken.json")));
         assert_eq!(r.called("new-session"), 0);
@@ -1938,13 +1981,14 @@ esac
         r.tick().await;
         assert_eq!((r.last().await.outcome, r.last().await.open), (Some(Outcome::Stopped), false));
         assert_eq!((r.noted().len(), r.runs().len()), (0, 0));
+        assert!(ctx.schedules.ended.lock().unwrap().is_empty(), "no start is under way any more");
         // Nor is one that is ended before the agent's first look.
         let mut r = rig("end-early");
         r.schedule(ID, |_| {}).await;
         r.session("cdash-a", "11111111");
         r.stored(r.due, vec![went("11111111", "cdash-a", r.due - 9_500)]).await;
         kill_session(&r.ctx, "cdash-a").await.unwrap();
-        ended_by_user(&r.ctx, "cdash-a");
+        ended_by_user(&r.ctx, "cdash-a").await;
         r.ticks(3).await;
         assert_eq!((r.last().await.outcome, r.noted().len()), (Some(Outcome::Stopped), 0));
     }
@@ -1956,7 +2000,7 @@ esac
         let name = r.starts().await;
         r.tick().await;
         kill_session(&r.ctx, &name).await.unwrap();
-        ended_by_user(&r.ctx, &name);
+        ended_by_user(&r.ctx, &name).await;
         assert!(run_now(&r.ctx, ID).await.is_ok());
         assert_eq!(r.state().await.runs[0].outcome, Some(Outcome::Stopped));
     }
@@ -1971,7 +2015,7 @@ esac
         r.ctx.schedules.book.lock().await.lock = None;
         let next = State { handled: r.due + MINUTE, runs: Vec::new() }; // what the next agent wrote
         r.stored(next.handled, Vec::new()).await;
-        ended_by_user(&r.ctx, &name);
+        ended_by_user(&r.ctx, &name).await;
         assert!(run_now(&r.ctx, ID).await.is_err());
         assert_eq!(r.state().await, next);
     }
@@ -1995,5 +2039,135 @@ esac
         std::fs::write(&file, "{").unwrap();
         r.ticks(3).await;
         assert_eq!((said(&r), r.noted().len()), (1, 0), "once is enough");
+
+        // One the loop knows is called by its name.
+        let mut r = rig("broken-known");
+        r.schedule(ID, |s| s.on = false).await;
+        r.tick().await;
+        std::fs::write(r.folder().join("schedule.json"), "{").unwrap();
+        r.ticks(2).await;
+        assert_eq!(r.notes.try_recv().unwrap().project, "Job 0a1b2c3d");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_goes_on_by_itself_says_finished_once() {
+        for goes_on in [true, false] {
+            let mut r = rig(&format!("goes-on-{goes_on}"));
+            r.schedule(ID, |_| {}).await;
+            r.session("cdash-a", "11111111");
+            let sent = now_ms() as i64;
+            r.stored(r.due, vec![went("11111111", "cdash-a", sent)]).await;
+            let tool = r.plays("cdash-a").await;
+            let agent = EngineMsg::Tasks(vec![json!({"id":"b1","kind":"agent","title":"x"})]);
+            for m in [EngineMsg::Ready, working(true), ev(typed("Fetch the data."), sent + 5), agent, ev(says("Waiting."), sent + 9), ev(success(), sent + 10), working(false)] {
+                tool.send(m).await.unwrap();
+            }
+            r.sees("cdash-a", "only its subagent works", |n| !n.busy && n.subagent).await;
+            r.ticks(3).await;
+            assert_eq!((r.last().await.outcome, r.noted()), (None, vec![]), "it is not over");
+            tool.send(EngineMsg::Tasks(Vec::new())).await.unwrap();
+            if goes_on {
+                for m in [working(true), ev(says("Done."), sent + 20), ev(success(), sent + 30), working(false)] {
+                    tool.send(m).await.unwrap();
+                }
+            }
+            let end = if goes_on { sent + 25 } else { sent };
+            r.sees("cdash-a", "its last end", |n| !n.busy && !n.subagent && n.turn.ended.is_some_and(|t| t as i64 > end)).await;
+            r.ticks(4).await;
+            assert_eq!((r.last().await.outcome, r.noted()), (Some(Outcome::Finished), vec![("cdash-a".into(), "done")]), "{goes_on}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_note_names_the_folder_though_claude_wrote_no_file_yet() {
+        let mut r = rig("late-file");
+        r.schedule(ID, |_| {}).await;
+        std::fs::write(r.dir.join("late"), "").unwrap();
+        r.tick().await;
+        let name = r.until("it is launched", |r| r.session.is_some()).await.session.unwrap();
+        eventually("its chat is open", || r.ctx.chats.try_lock().is_ok_and(|chats| chats.contains_key(&name))).await;
+        let file = format!("{}.json", std::fs::read_to_string(r.dir.join("pid").join(&name)).unwrap().trim());
+        std::fs::rename(r.dir.join(&file), r.dir.join("sessions").join(&file)).unwrap();
+        r.takes().await;
+        r.ends(&name, says("Done.")).await;
+        let note = r.notes.try_recv().unwrap();
+        assert_eq!((note.session, note.project.as_str()), (name, "proj"));
+    }
+
+    #[tokio::test]
+    async fn background_work_that_just_ended_may_set_off_a_turn() {
+        let mut r = rig("just-ended");
+        r.schedule(ID, |_| {}).await;
+        for (name, id, more) in [("cdash-a", "11111111", vec![task("local_bash", true)]), ("cdash-b", "22222222", vec![])] {
+            r.session(name, id);
+            r.writes_at(name, r.due - 9_000, &[typed("Fetch the data."), says("Done."), end()]);
+            r.writes_at(name, r.due - 9_000, &more);
+        }
+        r.stored(r.due, vec![finished("11111111", "cdash-a", r.due - 9_005), finished("22222222", "cdash-b", r.due - 9_005)]).await;
+        r.tick().await;
+        for name in ["cdash-a", "cdash-b"] {
+            r.sees(name, "its chat was read", |_| true).await;
+        }
+        r.ticks(3).await;
+        r.writes("cdash-a", &[task("local_bash", false)]);
+        r.sees("cdash-a", "nothing runs", |n| !n.background && !n.busy).await;
+        r.tick().await;
+        assert!(r.alive("cdash-a") && r.marked("cdash-a"), "one look can fall between the two");
+        r.tick().await;
+        assert!(!r.alive("cdash-a") && r.alive("cdash-b"));
+    }
+
+    #[tokio::test]
+    async fn what_the_user_ended_is_on_disk_before_the_agent_stops() {
+        // The agent can be killed at any time, so it is written down at once.
+        let mut r = rig("stop-click");
+        r.schedule(ID, |_| {}).await;
+        r.session("cdash-a", "11111111");
+        r.writes_at("cdash-a", r.due - 9_000, &[typed("Fetch the data.")]);
+        r.status("cdash-a", "busy");
+        r.stored(r.due, vec![went("11111111", "cdash-a", r.due - 9_500)]).await;
+        r.catches_up("cdash-a").await;
+        assert_eq!(r.runs().len(), 1);
+        kill_session(&r.ctx, "cdash-a").await.unwrap();
+        ended_by_user(&r.ctx, "cdash-a").await;
+        assert_eq!((r.last().await.outcome, r.last().await.open, r.runs().len()), (Some(Outcome::Stopped), false, 0));
+
+        // Not while a tick runs, so a server that stops looks once more.
+        let r = rig("stop-look");
+        r.schedule(ID, |s| s.since = i64::MAX).await;
+        r.session("cdash-a", "11111111");
+        r.stored(r.due, vec![went("11111111", "cdash-a", r.due - 9_500)]).await;
+        let (stop, stopped) = watch::channel(false);
+        spawn(Arc::clone(&r.ctx), stopped);
+        eventually("the first tick is over", || r.runs().len() == 1).await;
+        let tick = r.ctx.schedules.book.lock().await;
+        ended_by_user(&r.ctx, "cdash-a").await;
+        stop.send(true).unwrap();
+        drop(tick);
+        eventually("it lets go", || !r.ctx.schedules.owner.load(Ordering::Relaxed)).await;
+        assert_eq!(r.last().await.outcome, Some(Outcome::Stopped));
+    }
+
+    #[tokio::test]
+    async fn the_name_of_an_ended_session_is_forgotten() {
+        let kept = |r: &Rig| r.ctx.schedules.ended.lock().unwrap().len();
+        let mut a = rig("forgets");
+        let mut b = agent_on(a.dir.clone(), a.due, a.now);
+        for r in [&mut a, &mut b] {
+            r.tick().await;
+            ended_by_user(&r.ctx, "cdash-other").await;
+            r.tick().await;
+            assert_eq!(kept(r), 0);
+        }
+        // One that is just being launched is in no list yet, so then every name counts.
+        std::fs::write(a.dir.join("slow"), "").unwrap();
+        a.schedule(ID, |_| {}).await;
+        a.tick().await;
+        ended_by_user(&a.ctx, "cdash-other").await;
+        a.tick().await;
+        assert_eq!(kept(&a), 1);
+        a.takes().await;
+        a.tick().await;
+        assert_eq!(kept(&a), 0);
     }
 }

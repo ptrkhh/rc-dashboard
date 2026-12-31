@@ -144,10 +144,16 @@ export function normalizeModels(payload) {
   });
 }
 
-// OpenCode 2.4.3 answers an empty catalog for a second or two after readiness, until its providers load.
+// After readiness OpenCode answers an empty catalog for up to two seconds (2.4.3), then for a moment only its built-in
+// models (2.6.6), until its providers load. So two answers in a row have to name the same ones.
 export async function listModels(client) {
   const deadline = Date.now() + 5000;
-  let payload;
-  while (!(payload = await client.request('/api/model')).data?.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 250));
-  return normalizeModels(payload);
+  let before;
+  for (;;) {
+    const models = normalizeModels(await client.request('/api/model'));
+    const names = models.map(({ model }) => model).sort().join('\n');
+    if ((names && names === before) || Date.now() >= deadline) return models;
+    before = names;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
 }

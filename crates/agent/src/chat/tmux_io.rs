@@ -166,18 +166,20 @@ pub struct Pane {
     pub bare: bool,
     /// The token Claude's permission hook sends, when it was launched with one.
     pub hook: Option<String>,
+    /// The folder its tool runs in.
+    pub dir: Option<String>,
 }
 
 pub async fn pane(runner: &Runner, name: &str) -> Option<Pane> {
     let out = runner
-        .run_checked("tmux", &["display-message", "-p", "-t", &target(name), "#{pane_pid}|#{@cdash_kind}|#{@cdash_hook}"], "tmux chat pane")
+        .run_checked("tmux", &["display-message", "-p", "-t", &target(name), "#{pane_pid}|#{@cdash_kind}|#{@cdash_hook}|#{pane_current_path}"], "tmux chat pane")
         .await
         .ok()?;
-    let mut f = out.trim().split('|');
+    let mut f = out.trim().splitn(4, '|'); // the folder last: its name can hold a `|`
     let pid = f.next()?.parse().ok()?;
     let bare = f.next()? == "terminal";
-    let hook = f.next().filter(|h| !h.is_empty()).map(String::from);
-    Some(Pane { pid, bare, hook })
+    let mut text = || f.next().filter(|s| !s.is_empty()).map(String::from);
+    Some(Pane { pid, bare, hook: text(), dir: text() })
 }
 
 #[cfg(test)]
@@ -334,13 +336,14 @@ pub(crate) mod tests {
         assert!(lines[1].split(' ').skip(3).all(|k| k == "C-u"));
     }
     #[tokio::test]
-    async fn pane_reads_the_pid_the_kind_and_the_hook_token() {
-        for (i, (answer, bare, hook)) in [("4242|", false, None), ("4242|terminal|", true, None), ("4242||tok-1", false, Some("tok-1"))].into_iter().enumerate() {
+    async fn pane_reads_the_pid_the_kind_the_hook_token_and_the_folder() {
+        let cases = [("4242|", false, None, None), ("4242|terminal||", true, None, None), ("4242||tok-1|/w/a|b", false, Some("tok-1"), Some("/w/a|b"))];
+        for (i, (answer, bare, hook, folder)) in cases.into_iter().enumerate() {
             let dir = tempfile_path(&format!("pane-{i}"));
             std::fs::create_dir_all(&dir).unwrap();
             let runner = Runner::new(stub_tmux(&dir, answer, 0), Arc::new(LogBuffer::new()));
             let p = pane(&runner, "cdash-a").await.unwrap();
-            assert_eq!((p.pid, p.bare, p.hook.as_deref()), (4242, bare, hook));
+            assert_eq!((p.pid, p.bare, p.hook.as_deref(), p.dir.as_deref()), (4242, bare, hook, folder));
         }
     }
     #[test]

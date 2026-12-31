@@ -36,8 +36,9 @@ pub struct Turn {
     pub started: Option<f64>,
     /// The newest end seen: while a turn runs, the one before it.
     pub ended: Option<f64>,
-    /// That end was read as it happened, not from the history.
-    pub live: bool,
+    /// The user needs no note of that end: the hub gave one as it came, or had a reason not to. Not so for one from the
+    /// history, or beside a subagent that still works.
+    pub told: bool,
     pub error: Option<String>,
     pub question: Option<String>,
     /// The user's newest message, also one sent mid-turn.
@@ -81,14 +82,14 @@ impl TurnReader {
             if ev["failed"] == true {
                 // Claude mostly writes no end after an API error.
                 self.open = false;
-                (self.turn.ended, self.turn.live) = (self.last, now.is_some());
+                (self.turn.ended, self.turn.told) = (self.last, now.is_some());
                 self.turn.error = text.or_else(|| Some(FAILED.into()));
             } else if text.is_some() {
                 self.text = text;
             }
         } else if ev["type"] == "result" && self.open {
             self.open = false;
-            (self.turn.ended, self.turn.live) = (self.last, now.is_some());
+            (self.turn.ended, self.turn.told) = (self.last, now.is_some());
             (self.turn.error, self.turn.question) = (None, None);
             let text = self.text.take();
             match ev["subtype"].as_str() {
@@ -142,7 +143,7 @@ mod tests {
     #[test]
     fn a_turn_starts_at_its_prompt_and_ends_with_its_question() {
         let t = read(&[prompt(T[0]), says(T[1], "Working on it."), says(T[1], "Done. Merge it?"), ends(T[2], "success")]);
-        assert_eq!(t, Turn { started: Some(at(T[0])), ended: Some(at(T[2])), live: false, error: None, question: Some("Merge it?".into()), prompted: Some(at(T[0])) });
+        assert_eq!(t, Turn { started: Some(at(T[0])), ended: Some(at(T[2])), told: false, error: None, question: Some("Merge it?".into()), prompted: Some(at(T[0])) });
     }
 
     #[test]
@@ -216,7 +217,7 @@ mod tests {
         failed["failed"] = json!(true);
         let mut r = TurnReader::default();
         for e in [prompt(T[0]), failed.clone()] { r.feed(&e, None); }
-        let ended = Turn { started: Some(at(T[0])), ended: Some(at(T[1])), live: false, error: Some("API Error: overloaded".into()), question: None, prompted: Some(at(T[0])) };
+        let ended = Turn { started: Some(at(T[0])), ended: Some(at(T[1])), told: false, error: Some("API Error: overloaded".into()), question: None, prompted: Some(at(T[0])) };
         assert_eq!((r.open(), &r.turn), (false, &ended));
         r.feed(&ends(T[2], "error_during_execution"), None);
         assert_eq!((r.open(), &r.turn), (false, &ended), "Claude rarely writes this end, and it adds nothing");
@@ -240,10 +241,10 @@ mod tests {
         r.feed(&prompt(T[0]), None);
         r.feed(&says(T[1], "ok"), None);
         r.feed(&end, None);
-        assert_eq!((r.turn.ended, r.turn.live), (Some(at(T[1])), false));
+        assert_eq!((r.turn.ended, r.turn.told), (Some(at(T[1])), false));
         r.feed(&prompt(T[2]), None);
         r.feed(&end, Some(5e12));
-        assert_eq!((r.turn.ended, r.turn.live), (Some(5e12), true));
+        assert_eq!((r.turn.ended, r.turn.told), (Some(5e12), true));
     }
 
     #[test]
