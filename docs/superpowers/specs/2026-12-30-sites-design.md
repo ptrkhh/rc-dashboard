@@ -89,7 +89,7 @@ review of the plan.
 | Loading a framed site anew | A new frame element never asks about unsaved work. `location.replace` in the same frame does (Chromium, WebKit) |
 | Clipboard | Once the dashboard may read it, every framed site reads it without a question. Without `clipboard-read`, Ctrl+V still pastes (Chromium) |
 | The dashboard's service worker | Keeps the answer of `/.cdash/ping` and gives it again when the site's address cannot be reached (Chromium) |
-| A popup of the site moves the dashboard's window; a page load through a site's own service worker | Blocked by the browser; still arrives as `navigate` (both Chromium and WebKit) |
+| A popup of the site moves the dashboard's window; a page load through a site's own service worker | Blocked by the browser; still arrives as `navigate` (both Chromium and WebKit; Firefox sends `same-origin`) |
 | The built feature in Firefox 159 and WebKit 27.2, through the agent's real relay-facing router, on a stand-in for the relay's domain (2026-12-31) | Opening, a WebSocket, × after a page load in the site and opening it again, ↗, and signing in again with unsaved text: all work. On `localhost` Firefox frames the site and WebKit opens it in its own tab. Service workers were off in WebKit: the test tool's build hangs on the dashboard's own, on `master` too |
 
 Also read from the kernel's tables in the development container, without any
@@ -246,8 +246,10 @@ For a request with a valid site cookie:
    pipe after its 101, so subprotocols pass through untouched. One body gets a line
    in front: a service worker's script (`Service-Worker: script`). An offline-ready
    site's worker answers every page load from its own store, `/.cdash/enter` too, so
-   the code never arrived and the site stayed at 503. The line runs first and keeps
-   the worker away from `/.cdash/`.
+   the code never arrived and the site stayed at 503. The line runs first, hands the
+   code in itself and goes on to `/`. Where the site uses navigation preload, the
+   browser has sent that page load already: the line takes its answer, because a
+   second one would find the code used.
 6. **Nothing answering** is a 503 page: "No website answers on port 8888. Start
    it, then reload." Not 502 or 504, which Cloudflare replaces with its own page.
 
@@ -399,8 +401,10 @@ for a place like any other.
   for HTML files, may miss its pictures, because the browser calls those requests
   cross-site.
 - A service worker that is a module and adds its listener in a file it imports runs
-  before the line that keeps it away from `/.cdash/`. If it also answers every page
+  before the line that keeps it away from `/.cdash/enter`. If it also answers every page
   load, ↗ and the apps cannot sign in to that site again until its data is cleared.
+  The same goes for a worker whose script the site sends compressed even when asked
+  not to: nothing can go in front of that.
 - Logins that return to a registered `localhost` address will not come back to
   the site's relay address.
 - Traffic passes Cloudflare and the relay operator, like the dashboard's.

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 // Just enough DOM for the view: elements by id, iframes, and a history that a frame adds steps to.
 let active = null;
@@ -617,4 +618,29 @@ test('renew: on this machine its ping has 3 seconds too', async () => {
   calls = [];
   await sites.renew();
   assert.deepEqual(of('fetch'), [['fetch', 'http://8888.localhost:7433/.cdash/ping', { credentials: 'include', signal: 'after 3000 ms' }]]);
+});
+
+test("the agent's line before a site's worker hands a code in once", async () => {
+  const rust = readFileSync(new URL('../crates/agent/src/sites/forward.rs', import.meta.url), 'utf8');
+  const line = rust.match(/WORKER_GUARD: &str =\s*"([^]*?)";/)[1].replace(/\\\n\s*/g, '');
+  const ask = async (path, { preloaded, ok = true } = {}) => {
+    const sent = [], res = { ok };
+    let listener, answer, stopped = false;
+    new Function('addEventListener', 'fetch', 'Response', line)((_, f) => { listener = f; }, async (...a) => { sent.push(a); return res; }, { redirect: to => `on to ${to}` });
+    listener({
+      request: { url: `https://site.test${path}` },
+      preloadResponse: Promise.resolve(preloaded),
+      stopImmediatePropagation() { stopped = true; },
+      respondWith(a) { answer = a; },
+    });
+    answer = await answer;
+    return { stopped, answer: answer === res ? 'as it came' : answer, sent };
+  };
+  const enter = '/.cdash/enter?code=c', url = `https://site.test${enter}`;
+  // Left to the browser, Chromium and WebKit send a preloaded page load a second time, and the code is used up.
+  assert.deepEqual(await ask(enter, { preloaded: 'preloaded' }), { stopped: true, answer: 'preloaded', sent: [] });
+  // By its address alone: Firefox does not send a page load on as one, and the agent's 204 to it leaves an empty tab.
+  assert.deepEqual(await ask(enter), { stopped: true, answer: 'on to /', sent: [[url]] });
+  assert.deepEqual(await ask(enter, { ok: false }), { stopped: true, answer: 'as it came', sent: [[url]] }, 'a refusal is shown');
+  assert.deepEqual(await ask('/lab?next=/.cdash/enter', { preloaded: 'preloaded' }), { stopped: false, answer: undefined, sent: [] }, "the site's own");
 });
