@@ -1,3 +1,4 @@
+use axum::http::{header::COOKIE, HeaderMap};
 use std::time::Duration;
 
 /// The `__Host-` prefix is refused by browsers unless the cookie is `Secure`,
@@ -11,11 +12,18 @@ pub const COOKIE_NAME_INSECURE: &str = "cdash_sid";
 /// The session of one local site; see `sites::sessions`.
 pub const SITE_COOKIE: &str = "__Host-cdash_site";
 
+/// The cookie called `name`, out of every `Cookie` header's bytes: a site's script can set a neighbour
+/// that is not ASCII, and `to_str` would drop the whole header, ours with it.
+pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    let all: Vec<_> = headers.get_all(COOKIE).iter().map(|v| String::from_utf8_lossy(v.as_bytes())).collect();
+    read_cookie(Some(&all.join(";")), name)
+}
+
 /// Last-wins on duplicates, deterministic, and never panics. This is the one
 /// piece of hand-rolled parsing on attacker-influenced input; it is exempt
 /// from "do not hand-roll" because it is small enough for a test to discharge.
 /// Trims ASCII only: a browser gives a name padded with anything else no `__Host-` protection.
-pub fn read_cookie(header: Option<&str>, name: &str) -> Option<String> {
+fn read_cookie(header: Option<&str>, name: &str) -> Option<String> {
     let mut found = None;
     for pair in header?.split(';') {
         let Some((k, v)) = pair.split_once('=') else { continue };

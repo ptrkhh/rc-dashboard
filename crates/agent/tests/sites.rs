@@ -391,6 +391,46 @@ async fn the_cookie_is_found_among_cookies_that_are_not_ascii() {
     assert_eq!(s.seen().len(), seen);
 }
 
+/// A site can set such a neighbour for the relay's whole domain, and on this machine for every port.
+#[tokio::test]
+async fn the_dashboard_finds_its_cookie_among_cookies_that_are_not_ascii() {
+    let (h, s) = (setup().await, site().await);
+    let policy = decide(Some(&hash_password("a good long password").unwrap()), "127.0.0.1".parse().unwrap(), None, false).unwrap();
+    let password = PasswordState::new(policy, DEFAULT_PENDING_MAX);
+    let b = serve(cfg(tempdir("neighbour"), Some(password), GuardKind::Password)).await.unwrap();
+    let local = b.addr.to_string();
+    for relayed in [true, false] {
+        let (addr, host, origin, site_host) = match relayed {
+            true => (&h.relay, ADDR.to_string(), format!("https://{ADDR}"), relay_host(s.port)),
+            false => (&local, local.clone(), format!("http://{local}"), format!("{}.localhost:{}", s.port, b.addr.port())),
+        };
+        for form in ["Cookie: name=Jos\u{e9}; OURS\r\n", "Cookie: name=Jos\u{e9}\r\nCookie: OURS\r\n", "Cookie: OURS\r\nCookie: name=Jos\u{e9}\r\n"] {
+            let ours = match relayed {
+                true => signed_in(&h).await,
+                false => cookie(&send(addr, "POST", "/api/login", &[], Some(("application/json", "{\"password\":\"a good long password\"}"))).await),
+            };
+            let ask = |what: &str, cookies: &str, body: &str| {
+                let json = format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len());
+                raw(addr, format!("{what} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n{cookies}{json}Connection: close\r\n\r\n{body}"))
+            };
+            let both = form.replace("OURS", &ours);
+            for path in ["/", "/api/sessions"] {
+                let answer = ask(&format!("GET {path}"), &both, "").await;
+                assert!(answer.starts_with("HTTP/1.1 200"), "{path} {both:?}: {answer}");
+            }
+            let answer = ask("POST /api/sites/open", &both, &format!("{{\"port\":{}}}", s.port)).await;
+            let opened = answer.split_once("\r\n\r\n").and_then(|(_, body)| serde_json::from_str(body).ok()).unwrap_or_else(|| panic!("{both:?}: {answer}"));
+            let entered = at(addr, &site_host, "GET", &enter_path(&opened), &[]).await;
+            assert_eq!(entered.status(), 204, "the site's session stands on this sign-in: {both:?}");
+
+            let answer = ask("POST /api/logout", &both, "{}").await;
+            assert!(answer.starts_with("HTTP/1.1 200"), "{both:?}: {answer}");
+            let answer = ask("GET /api/sessions", &format!("Cookie: {ours}\r\n"), "").await;
+            assert!(answer.starts_with("HTTP/1.1 401"), "signed out: {both:?}: {answer}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn only_the_site_itself_may_send_more_than_a_page_load() {
     let (h, s, ck) = opened().await;

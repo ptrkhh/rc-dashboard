@@ -104,6 +104,7 @@ pub(crate) async fn by_host(State(relay): State<Relay>, req: Request, next: Next
         refused();
         return too_many(framer);
     };
+    // Dropped in this order: a request that waits for `shared` then finds its stream free, and is refused if it is not.
     proxy(&relay, &label, framer, control, (permit, shared), req).await
 }
 

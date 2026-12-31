@@ -2,22 +2,23 @@
 //! second time, behind an account session instead of `CDASH_AUTH`.
 //!
 //! Everything here comes from `LinkState` and the configured relay domain.
-//! `Host`, `X-Forwarded-*` and `Cf-*` are the visitor's (the relay only routes),
-//! so nothing is read from them, and there is no peer address to trust.
+//! `Host`, `X-Forwarded-*` and `Cf-*` are the visitor's (the relay only routes).
+//! `Host` tells a site's address from the dashboard's (`sites::front`) and grants
+//! nothing; nothing is read from the others, and there is no peer address to trust.
 
 use super::service::ServiceError;
 use super::sessions::{AccountSessions, ACCOUNT_SESSION_TTL};
 use super::state::LinkState;
 use super::Account;
-use crate::auth::cookie::{read_cookie, set_cookie, COOKIE_NAME_SECURE};
+use crate::auth::cookie::{cookie, set_cookie, COOKIE_NAME_SECURE};
 use crate::auth::layer::unauthorized;
 use crate::collect::ctx::Ctx;
 use crate::http::serve::{embedded_asset, frame_deny, guarded_router};
 use crate::sites::front::{self, Door, Front};
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
-    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN,
-    REFERRER_POLICY, SET_COOKIE, UPGRADE,
+    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, LOCATION, ORIGIN, REFERRER_POLICY,
+    SET_COOKIE, UPGRADE,
 };
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state, Next};
@@ -95,9 +96,7 @@ fn open_url(w: &Web, next_path: &str) -> String {
 }
 
 async fn account_guard(State(w): State<Arc<Web>>, req: Request, next: Next) -> Response {
-    let cookie = req.headers().get(COOKIE).and_then(|v| v.to_str().ok());
-    if read_cookie(cookie, COOKIE_NAME_SECURE).is_some_and(|sid| w.account.sessions.is_valid(&sid))
-    {
+    if cookie(req.headers(), COOKIE_NAME_SECURE).is_some_and(|sid| w.account.sessions.is_valid(&sid)) {
         return next.run(req).await;
     }
     if req.uri().path().starts_with("/api/") {

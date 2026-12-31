@@ -39,6 +39,7 @@ impl SiteSessions {
         let now = Instant::now();
         let mut maps = self.lock();
         maps.codes.retain(|_, (_, until)| *until > now);
+        // shortcut: where the dashboard asks for no sign-in these stay until the agent restarts, give them an age when their number matters
         maps.sessions.retain(|_, s| (s.live)());
         maps.codes.insert(code.clone(), (Entry { origin: origin.into(), live }, now + CODE_LIFE));
         code

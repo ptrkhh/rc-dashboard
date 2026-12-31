@@ -2,7 +2,7 @@
 
 use crate::account::sessions::ACCOUNT_SESSION_TTL;
 use crate::account::web::never_cached;
-use crate::auth::cookie::{read_cookie, set_site_cookie, SITE_COOKIE};
+use crate::auth::cookie::{cookie, set_site_cookie, SITE_COOKIE};
 use crate::auth::login::PasswordState;
 use crate::collect::browser::{read_port_map, PROBE_DEADLINE};
 use crate::collect::ctx::Ctx;
@@ -13,7 +13,7 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
     ACCEPT, ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
-    COOKIE, HOST, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE, UPGRADE,
+    HOST, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE, UPGRADE,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{from_fn_with_state, Next};
@@ -71,7 +71,7 @@ async fn answer(front: &Front, site: &Site, mut req: Request) -> Response {
     if req.uri().path() == "/.cdash/enter" {
         return enter(front, site, &req);
     }
-    let session = site_sid(req.headers()).and_then(|sid| front.ctx.sites.live(&sid, &site.origin));
+    let session = cookie(req.headers(), SITE_COOKIE).and_then(|sid| front.ctx.sites.live(&sid, &site.origin));
     if req.uri().path() == "/.cdash/ping" {
         return ping(site, req.headers(), session.is_some());
     }
@@ -102,13 +102,6 @@ async fn answer(front: &Front, site: &Site, mut req: Request) -> Response {
         let text = format!("Nothing is running on port {}. Start it, then reload.", site.port);
         page(StatusCode::SERVICE_UNAVAILABLE, site, &text, "")
     })
-}
-
-/// The site's cookie, out of every `Cookie` header's bytes: a site's script can set a neighbour that
-/// is not ASCII, and `to_str` would drop the whole header, ours with it.
-fn site_sid(headers: &HeaderMap) -> Option<String> {
-    let all: Vec<_> = headers.get_all(COOKIE).iter().map(|v| String::from_utf8_lossy(v.as_bytes())).collect();
-    read_cookie(Some(&all.join(";")), SITE_COOKIE)
 }
 
 /// Swaps a code for the site's cookie. The code is the proof, whoever sends it.

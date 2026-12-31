@@ -1,5 +1,5 @@
 use crate::account::web::RelayVisit;
-use crate::auth::cookie::{read_cookie, COOKIE_NAME_SECURE};
+use crate::auth::cookie::{cookie, COOKIE_NAME_SECURE};
 use crate::collect::browse::list_dirs;
 use crate::collect::ctx::Ctx;
 use crate::collect::places::read_places;
@@ -438,7 +438,7 @@ pub async fn post_sites_open(
         return Err(closed("debugging port"));
     }
     let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
-    let sid = |name| read_cookie(header(axum::http::header::COOKIE), name).unwrap_or_default();
+    let sid = |name| cookie(&headers, name).unwrap_or_default();
     let local = local_origin(header(axum::http::header::HOST), port);
     let direct = (!matches!(door, Door::Relay { .. })).then(|| format!("http://localhost:{port}/"));
     let site: Option<(String, Live)> = match door {
@@ -653,8 +653,7 @@ pub async fn post_logout(
 ) -> Response {
     if let Some(axum::Extension(visit)) = relay {
         use crate::auth::cookie::clear_cookie;
-        let cookie = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok());
-        if let Some(sid) = read_cookie(cookie, COOKIE_NAME_SECURE) {
+        if let Some(sid) = cookie(&headers, COOKIE_NAME_SECURE) {
             visit.sessions.revoke(&sid);
         }
         return (
