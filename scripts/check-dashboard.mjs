@@ -2665,7 +2665,7 @@ const bar = page => page.locator('.chat-bar button').evaluateAll(all => all.filt
 }).sort((a, b) => a.l - b.l));
 const menuOf = async (page, button = '#chat-more') => { await page.locator(button).click(); await page.locator('#popup').waitFor(); return page.locator('#popup > *').evaluateAll(all => all.map(e => `${e.textContent}${e.ariaDisabled === 'true' || e.disabled ? ' (off)' : ''}`).filter(Boolean)); };
 const popupOpen = page => page.locator('#popup').isVisible();
-const TASKS = [{ id: 'b1', name: 'npm run dev' }, { id: 'b2', name: 'a long test' }];
+const TASKS = [{ id: 'a1', kind: 'agent', title: 'Look for every place that still reads the old price and say what each one does with it', started: min(4) }, { id: 'b1', kind: 'shell', title: 'npm run dev', started: min(75) }];
 
 async function chatBar(width, height) {
   const phone = width < 720, page = await open(width, { height });
@@ -2692,11 +2692,15 @@ async function chatBar(width, height) {
   await page.keyboard.press('ArrowDown');
   assert.notEqual(await page.evaluate(() => document.activeElement.textContent), 'Running for 12m', 'a line that cannot be chosen');
   await page.keyboard.press('Escape');
-  if (phone) {
-    await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: '2 running' }).click();
-    await until(() => page.locator('#chat-sheet').isVisible(), true, 'what runs');
-    await page.locator('#chat-sheet-close').click();
-  }
+  // What runs, below its number or in the place of the ⋯ menu.
+  if (on.some(b => b.id === 'running')) await page.locator('#chat-running').click();
+  else { await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: '2 running' }).click(); }
+  await until(() => page.locator('#popup .popup-title').allInnerTexts().then(all => all.join()), TASKS.map(t => t.title).join(), 'what runs');
+  assert.deepEqual(await page.locator('#popup').evaluate(menu => [...menu.children].map(row => {
+    const [time, all] = [row.lastChild, menu].map(e => e.getBoundingClientRect());
+    return [time.right <= all.right && time.height < 30, row.offsetHeight];
+  })), [[true, 44], [true, 44]], 'a long title leaves the time its place');
+  await page.keyboard.press('Escape');
   // The second line is where the settings are, as high as a finger, and the bar stays as low as it is.
   const tall = await page.locator('.chat-bar').evaluate(e => e.offsetHeight);
   assert.ok(tall <= (phone ? 54 : 68), `the bar is ${tall} px high`);

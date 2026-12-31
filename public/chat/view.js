@@ -87,6 +87,8 @@
     log.addEventListener('click', e => {
       const b = e.target.closest('[data-tools]');
       if (b && c) showTools(b.dataset.tools);
+      const a = e.target.closest('[data-agent]');
+      if (a && c) c.opts.openAgent(a.dataset.agent);
       const v = e.target.closest('[data-view]');
       if (v && c) cdashAttach.view(v.dataset.view);
     });
@@ -117,12 +119,12 @@
     $('#chat-sheet-close').addEventListener('click', () => $('#chat-sheet').close());
     $('#chat-changes').addEventListener('click', () => { if (c) cdashSheets.openDiff(c); });
     $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
-    $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c); });
+    $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c, $('#chat-running')); });
     $('#chat-browser').addEventListener('click', () => c?.opts.openBrowser());
     $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
     // Only CSS knows what the bar has room for. The rest is in the menu.
     $('#chat-more').addEventListener('click', () => {
-      const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
+      const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', x => cdashSheets.openRunning(x, $('#chat-more'))], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
       x?.opts.menu($('#chat-more'), rest.map(([b, run]) => ({ label: b.textContent, run: () => { if (c === x) run(x); } })));
     });
     log.addEventListener('click', e => {
@@ -236,13 +238,13 @@
     $('#chat-project').textContent = '';
     delete $('.chat-heading').dataset.copy;
     $('#chat-foot').hidden = false;
-    $('#chat-more').hidden = true;  // closes the menu of the session before
+    $('#chat-more').hidden = $('#chat-running').hidden = true;  // closes the menu of the session before
     $('#chat-log').textContent = '';
     $('#chat-jump').hidden = true;
     $('#chat').hidden = false;
     $('#chat-input').value = opts.store.get(draftKey()) || '';
     grow();
-    c.clock = setInterval(() => { if (!c || still(c)) return; renderStatus(); cdashSheets.refresh(c); }, 1000);
+    c.clock = setInterval(() => { if (!c || still(c)) return; renderStatus(); renderTimes(); cdashSheets.refresh(c); }, 1000);
     const x = c;
     x.send = f => c === x && sendFrame(f);  // for the sheets: never onto a later chat's socket
     x.uploads = new cdashAttach.Uploads({
@@ -586,12 +588,17 @@
       }
       return n;
     }
-    if (r.kind === 'tools') {
+    if (r.kind === 'tools' || r.kind === 'agent') {
       const failed = r.calls.some(call => call.error);
       const b = el('button', 'chat-tool' + (r.running ? ' running' : failed ? ' failed' : ''));
       b.type = 'button';
-      b.dataset.tools = r.key;
-      b.append(el('span', r.running ? 'chat-spinner' : 'chat-tool-dot'), labelled(el('span', 'chat-tool-label'), r.label));
+      if (r.agent && c.opts.openAgent) b.dataset.agent = r.agent; else b.dataset.tools = r.key;
+      b.append(el('span', r.running ? 'chat-spinner' : 'chat-tool-dot'), r.kind === 'agent' ? el('span', 'chat-tool-label', r.label) : labelled(el('span', 'chat-tool-label'), r.label));
+      if (r.kind === 'agent') {
+        const time = el('span', 'chat-tool-time', lasted(r));
+        time.setAttribute('aria-live', 'off');  // the log is read out, and this changes every second
+        b.append(time);
+      }
       return b;
     }
     if (r.kind === 'shell') {
@@ -659,6 +666,16 @@
     return node;
   }
 
+  // How long a subagent has run or ran; '' where its end is not known.
+  const lasted = r => r.running || r.ended ? cdashSheets.elapsed(r.started, r.running ? c.now : Date.parse(r.ended)) : '';
+  function renderTimes() {
+    for (const r of c.rows || []) {
+      if (r.kind !== 'agent' || !r.running) continue;
+      const time = c.nodes.get(r.key).el.querySelector('.chat-tool-time'), text = lasted(r);
+      if (time.textContent !== text) time.textContent = text;
+    }
+  }
+
   function render() {
     const x = c;
     if (!x) return;
@@ -699,6 +716,7 @@
     renderEnd(log);
     renderAsked(rows);
     renderBar();
+    renderTimes();
     renderBanner();
     renderTodo();
     cdashSheets.refresh(x);

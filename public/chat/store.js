@@ -18,6 +18,7 @@
     answered: new Map(), // ask id -> {ok, error}; forgotten once the ask leaves `asks`
     setReply: null,      // {ok, error} of the last settings change
     usage: null, tasks: [], stateTodo: null,  // from the state frame; stateTodo is the hub's checklist
+    agents: false, waits: [], runs: 'false',  // whether subagents can be opened, those the session waits for, and what their lines were drawn from
   });
 
   const isPrompt = ev => ev.type === 'user' && !(Array.isArray(ev.message?.content) && ev.message.content.some(b => b?.type === 'tool_result'));
@@ -89,7 +90,11 @@
         s.streams.set(f.id, (s.streams.get(f.id) || '') + f.text);
         break;
       case 'state':
-        Object.assign(s, { usage: f.usage ?? null, tasks: f.tasks ?? [], stateTodo: f.todo ?? null });
+        Object.assign(s, { usage: f.usage ?? null, tasks: f.tasks ?? [], stateTodo: f.todo ?? null, agents: f.agents === true, waits: f.waits ?? [] });
+        {
+          const runs = JSON.stringify(s.agents && [s.tasks, s.waits]);
+          if (runs !== s.runs) { s.runs = runs; s.rev++; }
+        }
         Object.assign(s, { working: !!f.working, waiting: !!f.waiting, ended: !!f.ended, unreadable: !!f.unreadable, held: f.held || [] });
         Object.assign(s, { asks: f.asks ?? [], settings: f.settings ?? {}, hooks: f.hooks !== false, waiting_for: f.waiting_for ?? null, heard: true });
         for (const id of s.answered.keys()) if (!s.asks.some(a => a.id === id)) s.answered.delete(id);
@@ -239,9 +244,9 @@
   const canRewind = (s, row) => row?.kind === 'user' && !!row.uuid && row.src !== 'steer' && !(s.working || s.waiting || s.ended || s.unreadable || s.mine?.some(m => m.status === 'sending'));
 
   function rows(s) {
-    // An idle session hides stale queued events, so a change of `working` rebuilds when the events hold one.
-    const queued = [...s.events.values()].some(e => e.subtype === 'queued');
-    if (s.memo?.rev !== s.rev || (queued && s.memo.idle !== (!s.working && !s.waiting))) s.memo = { rev: s.rev, idle: !s.working && !s.waiting, rows: build(s) };
+    // An idle session hides stale queued events and has no subagent at work, so a change of `working` rebuilds where there can be one.
+    const either = s.agents || [...s.events.values()].some(e => e.subtype === 'queued');
+    if (s.memo?.rev !== s.rev || (either && s.memo.idle !== (!s.working && !s.waiting))) s.memo = { rev: s.rev, idle: !s.working && !s.waiting, rows: build(s) };
     return s.memo.rows;
   }
 
@@ -251,6 +256,7 @@
     for (const q of seqs) { const e = s.events.get(q); if (e.type === 'cdash' && e.subtype === 'retract') gone.add(e.uuid); }
     const out = [];
     const calls = new Map();  // tool_use id -> call
+    const lines = new Map();  // a subagent's line, by the id of its call and by its own
     let lastResult = -1;
     for (const q of seqs) {
       const e = s.events.get(q);
@@ -277,7 +283,10 @@
           if (b.type === 'tool_use') {
             const c = { id: b.id, name: b.name, input: b.input, result: null, error: false, done: false, at: q };
             calls.set(b.id, c);
-            if (last?.kind === 'tools' && last.name === b.name) last.calls.push(c);
+            if (s.agents && b.name === 'Agent') {
+              lines.set(b.id, { kind: 'agent', key: 'e' + q, title: b.input?.description, agent: null, started: null, ended: null, calls: [c], ts: e.ts });
+              out.push(lines.get(b.id));
+            } else if (last?.kind === 'tools' && last.name === b.name) last.calls.push(c);
             else out.push({ kind: 'tools', key: 'e' + q, name: b.name, calls: [c], ts: e.ts });
           }
         }
@@ -285,6 +294,11 @@
         lastResult = q;
         if (e.subtype === 'interrupted') out.push({ kind: 'note', key: 'e' + q, text: 'Stopped' });
         if (e.subtype === 'error_during_execution') out.push({ kind: 'note', key: 'e' + q, text: 'Turn ended with an error' });
+      } else if (e.type === 'cdash' && e.subtype === 'agent') {
+        const r = lines.get(e.call ?? e.agent);  // none when its call is further up than what is loaded
+        if (r && e.call) { Object.assign(r, { agent: e.agent, title: e.title || r.title }); lines.set(e.agent, r); }
+        if (r && e.state === 'started') Object.assign(r, { started: e.ts ?? null, ended: null });
+        if (r && e.state === 'ended') r.ended = e.ts ?? null;
       } else if (e.type === 'cdash' && e.subtype === 'shell') {
         out.push({ kind: 'shell', key: 'e' + q, command: e.command, stdout: '', stderr: '' });
       } else if (e.type === 'cdash' && e.subtype === 'shell_output') {
@@ -295,6 +309,15 @@
       } else if (e.type === 'cdash' && e.subtype === 'queued') {
         out.push({ kind: 'user', key: 'e' + q, text: e.text, status: 'queued' });
       }
+    }
+    for (const r of out) {
+      if (r.kind !== 'agent') continue;
+      const [c] = r.calls;
+      r.label = r.title ? 'Agent: ' + r.title : 'Agent';
+      r.agent ??= s.waits.find(w => w.call === c.id)?.id ?? null;
+      const now = r.agent && [...s.waits, ...s.tasks.filter(t => t.kind === 'agent')].find(t => t.id === r.agent);
+      r.running = !!now || !c.done && !r.ended && c.at > lastResult && (s.working || s.waiting);
+      if (r.running) Object.assign(r, { started: now?.started ?? r.started ?? r.ts ?? null, ended: null });
     }
     for (const r of out) {
       if (r.kind !== 'tools') continue;
@@ -332,6 +355,7 @@
         : r.kind === 'staged' ? r.count
         : r.kind === 'text' ? r.text.length + '|' + r.streaming
         : r.kind === 'tools' ? [r.label, r.running, r.calls.map(c => c.error ? 'e' : c.done ? 'd' : 'r').join('')].join('|')
+        : r.kind === 'agent' ? [r.label, r.agent, r.running, r.running || r.started + r.ended, r.calls[0].error].join('|')  // the view keeps the time of a running one
         : r.kind === 'shell' ? [r.command, r.stdout.length, r.stderr.length].join('|')
         : r.text;
     }

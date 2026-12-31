@@ -349,3 +349,79 @@ test('a chat knows when the latest messages it was promised are in', () => {
   S.apply(s, hello({ epoch: 'e2', first: 11, head: 40 }));
   assert.deepEqual([s.head, s.due], [0, 40], 'a rewound chat starts over');
 });
+
+/* ---------- Subagents ---------- */
+const at = min => `2026-12-30T10:0${min}:00Z`;
+const starts = (id, description, ts) => ({ ...use('c' + id, id, 'Agent', { description, prompt: 'Count.' }), ts });
+const agent = (state, id, ts, more) => ({ type: 'cdash', subtype: 'agent', state, agent: id, ts, ...more });
+const AGENTS = { ...WORKING, agents: true, tasks: [], waits: [] }, REST = { ...AGENTS, working: false };
+const task = (id, title, started) => ({ id, kind: 'agent', title, started });
+const lines = s => S.rows(s).map(r => [r.kind, r.label, r.agent, r.running, r.started, r.ended]);
+// Alpha runs in the background from 10:01 on.
+const ALPHA = [hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, done('r1', 't1', 'launched')), ev(3, agent('started', 'a1', at(1), { call: 't1', title: 'Alpha loop' }))];
+
+test('every subagent has a line of its own, with its title, time and state', () => {
+  const s = feed([...ALPHA, ev(4, starts('t2', 'Beta check', at(2))), ev(5, starts('t3', 'Gamma', at(3))),
+    { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1)), { id: 'b1', kind: 'shell', title: 'npm test', started: at(1) }], waits: [{ id: 'a2', call: 't2', title: 'Beta check', started: at(2) }] }]);
+  assert.deepEqual(lines(s), [
+    ['agent', 'Agent: Alpha loop', 'a1', true, at(1), null],
+    ['agent', 'Agent: Beta check', 'a2', true, at(2), null],
+    ['agent', 'Agent: Gamma', null, true, at(3), null],
+  ], 'in the background, waited for, and one that nobody has named yet');
+  assert.deepEqual(S.rows(s)[0].calls.map(c => c.input.prompt), ['Count.'], 'its details are there');
+  assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), AGENTS]))[0][1], 'Agent', 'nobody has named it');
+  assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), ev(2, agent('started', 'a1', at(1), { call: 't1', title: 'Scout' })), AGENTS]))[0][1], 'Agent: Scout', 'its own event has');
+});
+test('a finished one keeps its line and how long it ran', () => {
+  const s = feed([...ALPHA, { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1))] }]);
+  assert.equal(S.rows(s)[0].running, true);
+  S.apply(s, AGENTS);
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', false, at(1), null]], 'the state alone changes the line');
+  S.apply(s, ev(4, agent('ended', 'a1', at(4))));
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', false, at(1), at(4)]]);
+  // One that the session waited for: both events come with its result.
+  const f = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, done('r1', 't1', 'counted')), ev(3, agent('started', 'a1', at(0), { call: 't1', title: 'Alpha loop' })), ev(4, agent('ended', 'a1', at(2))), AGENTS]);
+  assert.deepEqual(lines(f), [['agent', 'Agent: Alpha loop', 'a1', false, at(0), at(2)]]);
+});
+test('one that was started again runs again on the same line', () => {
+  const s = feed([...ALPHA, ev(4, agent('ended', 'a1', at(4))), ev(5, agent('told', 'a1', at(6))), ev(6, agent('started', 'a1', at(6), { title: 'Go on, please' })), { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(6))] }]);
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', true, at(6), null]], 'under its own title');
+  S.apply(s, ev(7, agent('ended', 'a1', at(8))));
+  S.apply(s, AGENTS);
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', false, at(6), at(8)]], 'the time of the last run');
+});
+test('one whose end is not in the record is finished and has no time', () => {
+  assert.deepEqual(lines(feed([...ALPHA, AGENTS])), [['agent', 'Agent: Alpha loop', 'a1', false, at(1), null]]);
+  const open = [hello(), ev(1, starts('t1', 'Alpha loop', at(0)))], still = s => S.rows(s)[0].running;
+  assert.equal(still(feed([...open, REST])), false, 'its call has no result, and the chat rests');
+  assert.equal(still(feed([...open, { ...REST, waiting: true }])), true, 'it asks for a permission');
+  const s = feed([...open, AGENTS]);
+  assert.equal(still(s), true);
+  assert.equal(still(S.apply(s, REST)), false, 'nothing but `working` has changed');
+  assert.equal(still(feed([...open, ev(2, { type: 'result', subtype: 'interrupted' }), AGENTS])), false, 'stopped, and another turn runs');
+  assert.equal(still(feed([...open, ev(2, agent('started', 'a1', at(1), { call: 't1' })), ev(3, agent('ended', 'a1', at(2))), AGENTS])), false, 'its end says more than a result that is missing');
+});
+test('without `agents` the lines stay as they were', () => {
+  const s = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, starts('t2', 'Beta check', at(1))), { ...WORKING, tasks: [task('a1', 'Alpha loop', at(0))] }]);
+  assert.deepEqual(S.rows(s).map(r => [r.kind, r.label, r.running]), [['tools', 'Agent ×2', true]]);
+  S.apply(s, AGENTS);
+  assert.deepEqual(S.rows(s).map(r => r.label), ['Agent: Alpha loop', 'Agent: Beta check'], 'the state can come after the events');
+});
+test('an event for a call further up than what is loaded changes nothing and throws nothing', () => {
+  const s = feed([hello({ first: 11 }), ev(11, prompt('u1', 'hi')), ev(12, agent('ended', 'a1', at(3))), ev(13, agent('started', 'a2', at(4), { call: 't9', title: 'Beta' })), ev(14, agent('started', 'a1', at(5), { title: 'Alpha loop' })),
+    { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(5))] }]);
+  assert.deepEqual(S.rows(s).map(r => r.kind), ['user']);
+  S.apply(s, { t: 'page', events: [{ seq: 1, ev: starts('t1', 'Alpha loop', at(0)) }, { seq: 2, ev: agent('started', 'a1', at(1), { call: 't1', title: 'Alpha loop' }) }], more: false });
+  assert.deepEqual(lines(s)[0], ['agent', 'Agent: Alpha loop', 'a1', true, at(5), null], 'and counts once its line is there');
+});
+test('a line is drawn anew when it shows something else, and only then', () => {
+  const s = feed([...ALPHA, { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1))] }]), rows = S.rows(s), sigs = [rows[0].sig];
+  S.apply(s, { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1))], usage: { cost: 1 } });
+  assert.equal(S.rows(s), rows, 'the same list');
+  S.apply(s, AGENTS); sigs.push(S.rows(s)[0].sig);
+  S.apply(s, ev(4, agent('ended', 'a1', at(4)))); sigs.push(S.rows(s)[0].sig);
+  assert.equal(new Set(sigs).size, 3, sigs.join('  '));
+  const unnamed = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), AGENTS]), before = S.rows(unnamed)[0].sig;
+  S.apply(unnamed, { ...AGENTS, waits: [{ id: 'a1', call: 't1', title: 'Alpha loop', started: at(0) }] });
+  assert.notEqual(S.rows(unnamed)[0].sig, before, 'it can be opened now');
+});

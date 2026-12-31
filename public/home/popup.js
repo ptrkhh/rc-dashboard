@@ -4,6 +4,7 @@
   const doc = g.document;
   const menu = doc.getElementById('popup'), veil = doc.getElementById('popup-veil'), say = doc.getElementById('say');
   let at = null, watch = null, y = 0;  // the anchor of the open menu, and the height it was placed at
+  let made = [], told = null;  // its rows, each with the item it was made of, and who wants to know that it closed
   let held = null;  // the key whose repeats are swallowed until it is pressed anew
   const buzz = ms => { try { g.navigator?.vibrate?.(ms); } catch {} };
 
@@ -34,20 +35,28 @@
     };
   }
 
+  // Something with a time runs: it has a spinner.
+  function fill(el, text, time) {
+    if (time === undefined) el.textContent = text;
+    else for (const [cls, words] of [['chat-spinner', ''], ['popup-title', text], ['popup-time', time]]) {
+      const part = doc.createElement('span');
+      part.className = cls;
+      part.textContent = words;
+      el.append(part);
+    }
+    return el;
+  }
+
   function row(item) {
     if (item === '-') return doc.createElement('hr');
-    if (item.note !== undefined) {
-      const note = doc.createElement('p');
-      note.textContent = item.note;
-      return note;
-    }
+    if (item.note !== undefined) return fill(doc.createElement('p'), item.note, item.time);
     const link = item.href && !item.off;
     const el = doc.createElement(link ? 'a' : 'button');
     if (link) Object.assign(el, { href: item.href, target: '_blank', rel: 'noopener' });
     else el.type = 'button';
     el.setAttribute('role', 'menuitem');
     el.tabIndex = -1;
-    el.textContent = item.label;
+    fill(el, item.label, item.time);
     if (item.danger) el.classList.add('danger');
     const run = () => { close(); item.run?.(); };  // a rejected promise stays unhandled, so it shows
     if (item.off) el.setAttribute('aria-disabled', 'true');
@@ -70,13 +79,18 @@
 
   const shown = el => el.getClientRects().length > 0;  // neither removed nor hidden, itself or around it
   const follow = () => { if (at && !shown(at)) close(); };
+  const of = item => JSON.stringify({ ...item, time: undefined }), make = item => ({ of: of(item), el: row(item) });
 
-  function open(anchor, items) {
+  // Says whether it opened. `closed` is called once it has closed, by whatever.
+  function open(anchor, items, closed) {
     const again = anchor === at;
     close();
-    if (again || !shown(anchor)) return;
+    if (again || !shown(anchor)) return false;
     at = anchor;
-    menu.replaceChildren(...items.map(row));
+    told = closed;
+    if (first?.on === menu) first.gone = true;  // one menu gives way to the next
+    made = items.map(make);
+    menu.replaceChildren(...made.map(r => r.el));
     menu.setAttribute('aria-label', anchor.getAttribute('aria-label') || anchor.textContent);
     anchor.setAttribute('aria-haspopup', 'menu');
     anchor.setAttribute('aria-expanded', 'true');
@@ -87,6 +101,24 @@
     if (!g.history.state?.menu) g.history.pushState({ ...g.history.state, menu: true }, '');  // Back closes it, and nothing under it
     watch = new g.MutationObserver(follow);
     watch.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    return true;
+  }
+
+  // New rows for the open menu. One that stays is the same element and is not moved, so neither the focus nor a press on it is lost.
+  function update(items) {
+    if (!at) return;
+    const rows = () => [...menu.querySelectorAll('[role=menuitem]')], had = doc.activeElement, i = rows().indexOf(had), old = made;
+    made = items.map(item => {
+      const same = old.findIndex(r => r.of === of(item));
+      if (same < 0) return make(item);
+      const [r] = old.splice(same, 1), time = r.el.lastChild;
+      if (item.time !== undefined && time.textContent !== item.time) time.textContent = item.time;
+      return r;
+    });
+    for (const r of old) r.el.remove();
+    made.forEach(({ el }, n) => { if (menu.children[n] !== el) menu.insertBefore(el, menu.children[n] ?? null); });
+    if (i >= 0 && doc.activeElement !== had) (rows().includes(had) ? had : rows()[Math.min(i, rows().length - 1)] || menu).focus({ preventScroll: true });
+    place();
   }
 
   function close() {
@@ -97,6 +129,7 @@
     menu.hidden = veil.hidden = true;  // the rows stay until the next open: a tapped link still has to be followed
     anchor.setAttribute('aria-expanded', 'false');
     if (anchor.isConnected) anchor.focus({ preventScroll: true });
+    told?.();
     g.setTimeout(() => g.cdashHome.tidy());  // later: the row may open something, with a step on top of this one
   }
 
@@ -113,7 +146,7 @@
     if (type === 'pointerdown') { if (near(first) && time - first.time < TWICE) again.set(id, first); else again.delete(id); }
     if (type === 'click' && !e.detail) return;  // by a key or a script
     const whose = id ?? [...again.keys()].find(k => near(again.get(k))), last = again.get(whose);  // a mousedown does not say, nor does Safari's click
-    if (near(last) && closed(last.on)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (near(last) && (last.gone || closed(last.on))) { e.preventDefault(); e.stopImmediatePropagation(); }
     else if (type === 'click') first = { on: e.target.closest(ON_TOP), x, y, time };
     if (type === 'click') again.delete(whose);  // a screen reader's click has no press before it
   }, true);
@@ -142,5 +175,5 @@
   // A taller window shortens what can scroll, so a folding keyboard scrolls too: only a moved anchor counts.
   doc.addEventListener('scroll', e => { if (at && e.target.contains(at) && Math.abs(at.getBoundingClientRect().top - y) >= 1) close(); }, true);
 
-  g.cdashPopup = { open, close, sure };
+  g.cdashPopup = { open, update, close, sure };
 })(typeof globalThis === 'undefined' ? this : globalThis);

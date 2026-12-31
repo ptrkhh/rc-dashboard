@@ -339,6 +339,11 @@ button, input, select, textarea { font: inherit; }
   color: var(--text); background: none; border: 0; border-radius: var(--r-md);
 }
 #popup p { padding: 6px 12px; font-size: var(--fs-md); color: var(--text-muted); overflow-wrap: anywhere; }
+/* Something that runs, and for how long. */
+#popup:has(.popup-time) { min-width: min(300px, calc(100vw - 16px)); }
+#popup :is(button, p):has(> .popup-time) { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.popup-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.popup-time, .chat-tool-time { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 #popup hr { border: 0; border-top: 1px solid var(--border); margin: 6px; }
 :where(html:not(.touch)) #popup :is(button, a):hover { background: var(--surface-hover); }
 :where(html.touch) #popup :is(button, a):active:not([aria-disabled]) { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
@@ -684,6 +689,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 
 .chat-bar .chat-bar-btn { flex: none; min-height: 44px; gap: 7px; padding: 0 12px; font-size: var(--fs-lg); font-weight: 560; }
 .chat-bar .chat-bar-btn svg { width: 18px; height: 18px; }
+.chat-bar [aria-expanded="true"] { background: var(--fill-hover); color: var(--text); }
 /* A narrow chat (a phone, or beside the main screen in a small window) keeps the icons, and the title its room. */
 @container chat (max-width: 720px) {
   .chat-bar .chat-bar-btn:not(#chat-running) { width: 44px; padding: 0; }
@@ -805,6 +811,13 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-tool-dot { flex: none; width: 5px; height: 5px; margin-inline: 4.5px; border-radius: 50%; background: var(--text-faint); }
 .chat-tool.failed .chat-tool-dot { background: var(--danger); }
 .chat-tool.running { color: var(--text); }
+.chat-tool-time:empty { display: none; }
+/* A line that opens its subagent is as high as a finger. */
+.chat-tool[data-agent] { min-height: 44px; }
+.chat-tool[data-agent]::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 0 1px; rotate: -45deg;
+  border: solid var(--text-faint); border-width: 0 1.5px 1.5px 0;
+}
 .chat-spinner {
   flex: none; width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--border-strong); border-top-color: var(--work);
@@ -812,7 +825,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 }
 @keyframes chat-spin { to { transform: rotate(360deg); } }
 /* Without its connection nothing looks as if it still worked, neither this nor the caret. */
-#chat.away .chat-spinner, #chat.away .chat-text ::after { animation: none; }
+#chat.away .chat-spinner, #chat.away ~ #popup .chat-spinner, #chat.away .chat-text ::after { animation: none; }
 
 .chat-shell { align-self: stretch; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
 .chat-shell pre { margin: 0; padding: 8px 12px; font: var(--fs-md)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1052,10 +1065,6 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-usage-title { margin: 0 0 2px; font-size: var(--fs-lg); font-weight: 600; }
 .chat-usage-row { display: flex; gap: 8px; }
 .chat-usage-label { flex: none; min-width: 7em; color: var(--text-muted); }
-.chat-task { display: flex; gap: 10px; align-items: baseline; }
-.chat-task-kind { flex: none; font-weight: 600; }
-.chat-task-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.chat-task-time { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .chat-aside-q { width: 100%; resize: vertical; padding: 8px 12px; font: inherit; }
 .chat-aside-out { display: flex; flex-direction: column; gap: 8px; }
 .chat-aside-out .btn { align-self: flex-end; }
