@@ -188,7 +188,7 @@ mod tests {
     use crate::chat::claude::tests::{ctx_with_path, write_session};
     use crate::chat::notify::NoteKind;
     use crate::chat::hub_for;
-    use crate::chat::tmux_io::tests::{eventually, install_stub, tempfile_path};
+    use crate::chat::tmux_io::tests::{eventually, install_stub, pass, tempfile_path};
     use crate::collect::ctx::{Ctx, FocusGuard};
     use crate::collect::sessions::now_ms;
     use crate::http::serve::router;
@@ -561,12 +561,7 @@ esac
         eventually("the guide is sent", || r.ctx.host.log.lines().iter().any(|l| l.contains(&format!("chat send {name}")))).await;
         let hub = hub_for(&r.ctx, name).await.unwrap();
         std::fs::write(r.dir.join("hold"), "").unwrap(); // tmux takes its time to say that the session is there
-        tokio::time::pause();
-        for _ in 0..61 {
-            tokio::time::advance(Duration::from_secs(1)).await;
-            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(20))).await.unwrap(); // or tmux runs out of time
-        }
-        tokio::time::resume();
+        pass(61).await;
         assert_eq!(hub.now().map(|n| n.busy), Some(false));
         claude_is(&r.dir, "busy");
         eventually("a turn runs", || hub.now().is_some_and(|n| n.busy)).await;
@@ -635,18 +630,24 @@ esac
             if status == "idle" {
                 eventually("the guide is sent", || r.ctx.host.log.lines().iter().any(|l| l.contains(&format!("chat send {name}")))).await;
             }
-            tokio::time::pause();
-            // A second past its limit and no more, or the paused clock also ends the last question to tmux.
-            tokio::time::sleep(Duration::from_secs(if status == "idle" { 61 } else { 91 })).await;
-            tokio::time::resume();
+            pass(if status == "idle" { 61 } else { 91 }).await;
             eventually("it gives up", || r.ctx.host.log.lines().iter().any(|l| l.contains(&format!("schedule setup {name}: ")))).await;
+            let mut got = Vec::new();
+            let mut told = || {
+                got.extend(std::iter::from_fn(|| noted.try_recv().ok()).map(|n| (n.session, n.project, n.kind)));
+                got.len() >= notes
+            };
+            eventually("it is noted", &mut told).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let got: Vec<_> = std::iter::from_fn(|| noted.try_recv().ok()).map(|n| (n.session, n.project, n.kind)).collect();
+            told(); // and nothing more
             assert_eq!(got, vec![(name.to_string(), "proj".to_string(), NoteKind::Error); notes], "{tag}");
             if end != "gone" {
                 let hub = hub_for(&r.ctx, name).await.unwrap();
-                let chat = tokio::time::timeout(Duration::from_secs(10), hub.subscribe(None, None)).await.expect(tag).unwrap();
+                let mut chat = tokio::time::timeout(Duration::from_secs(10), hub.subscribe(None, None)).await.expect(tag).unwrap();
                 let said = "\"text\":\"The setup did not start. End this session and try again.\"";
+                while !chat.backlog.iter().any(|f| f.contains(said)) {
+                    chat.backlog.push(tokio::time::timeout(Duration::from_secs(10), chat.live.recv()).await.expect(tag).unwrap());
+                }
                 assert_eq!(chat.backlog.iter().filter(|f| f.contains(said)).count(), 1, "{tag}: {:?}", chat.backlog);
             }
         }

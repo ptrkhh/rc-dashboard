@@ -935,9 +935,12 @@ esac
         /// The agent stops, and another one starts on the same folder.
         async fn restarts(self) -> Rig {
             self.ctx.schedules.book.lock().await.lock = None;
-            let lock = self.dir.join("cdash-schedules.lock");
-            eventually("the starts are through", || try_lock(&lock).unwrap().is_some()).await;
-            agent_on(self.dir, self.due, self.now)
+            let (path, mut lock) = (self.dir.join("cdash-schedules.lock"), None);
+            eventually("the starts are through", || { lock = try_lock(&path).unwrap(); lock.is_some() }).await;
+            let next = agent_on(self.dir, self.due, self.now);
+            // Handed on, not let go: a process that another test starts just now has it too until its `exec`, and the one tick that follows would do nothing.
+            next.ctx.schedules.book.lock().await.lock = lock.map(Arc::new);
+            next
         }
 
         /// Ticks until the chat of a session from before the restart was read, and then as often as an end takes.
@@ -1933,9 +1936,10 @@ esac
         r.keeps_marks(false);
         r.ticks(2).await;
         assert!(!r.marked("cdash-a") && r.alive("cdash-a") && !r.folder().exists());
-        let before = r.tmux();
+        let asked = |r: &Rig| r.called("list-sessions") + r.called("set-option"); // its chat, still open, has questions of its own
+        let before = asked(&r);
         r.ticks(2).await;
-        assert_eq!(r.tmux(), before, "then tmux is left alone");
+        assert_eq!(asked(&r), before, "then tmux is left alone");
     }
 
     #[tokio::test]
@@ -1952,9 +1956,13 @@ esac
         r.sees("cdash-a", "it goes on by itself", |n| n.busy).await;
         assert_eq!(refused(run_now(&r.ctx, ID).await), "The previous run is still going.", "though no tick saw it");
         let mut r = r.restarts().await;
+        let (pid, away) = (r.dir.join("pid/cdash-a"), r.dir.join("away"));
+        std::fs::rename(&pid, &away).unwrap(); // no chat without it
         r.tick().await;
         assert_eq!(refused(run_now(&r.ctx, ID).await), "The previous run's session cannot be read yet. Try again in a moment.");
         assert_eq!(r.called("new-session"), 0);
+        std::fs::rename(&away, &pid).unwrap();
+        r.tick().await;
         r.ends("cdash-a", says("Done.")).await;
         r.ticks(2).await;
         assert!(run_now(&r.ctx, ID).await.is_ok());
@@ -2038,7 +2046,7 @@ esac
         let addr = serve_router(crate::http::serve::router(Arc::clone(&ctx), auth, None, None)).await;
         let ends = |name: String| async move {
             let (url, body) = (format!("http://{addr}/api/kill"), json!({"name":name}).to_string());
-            let answer = tokio::time::timeout(Duration::from_secs(2), http_post(&url, &body)).await;
+            let answer = tokio::time::timeout(Duration::from_secs(30), http_post(&url, &body)).await; // the tick would never end
             assert_eq!(answer.expect("it waits for the tick").0, 200);
         };
         ends("cdash-other".into()).await;

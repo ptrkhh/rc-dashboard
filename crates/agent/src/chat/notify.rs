@@ -290,9 +290,10 @@ pub(crate) mod tests {
         let ctx = ctx_with_path(dir, String::new());
         let inbox = fake_push_service().await;
         let (ka, pa, aa) = device();
-        // A closed port: connecting to 127.0.0.1:1 hangs under WSL2.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let dead = Sub { endpoint: format!("http://{closed}/push/dead"), p256dh: ece::b64(&pa), auth: ece::b64(&aa), added: 1 };
+        // A closed port, held so that no other test gets it: connecting to 127.0.0.1:1 hangs under WSL2.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let dead = Sub { endpoint: format!("http://{}/push/dead", closed.local_addr().unwrap()), p256dh: ece::b64(&pa), auth: ece::b64(&aa), added: 1 };
         push::add(&ctx, dead).await.unwrap();
         push::add(&ctx, sub(&inbox, "gone", &pa, &aa)).await.unwrap();
         push::add(&ctx, sub(&inbox, "a", &pa, &aa)).await.unwrap();

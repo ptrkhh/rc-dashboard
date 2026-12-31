@@ -290,6 +290,19 @@ pub(crate) mod tests {
         panic!("never happened: {what}");
     }
 
+    /// So many seconds go by on the paused clock. A process starts and ends in each: a call to a stub that is under way
+    /// meanwhile takes as long as that on a loaded machine, and would run into its limit of 5 s if the clock jumped.
+    #[allow(clippy::disallowed_types)] // the Runner's own limit would run on the paused clock
+    pub(crate) async fn pass(secs: u64) {
+        tokio::time::pause();
+        for _ in 0..secs {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let took = tokio::task::spawn_blocking(|| std::process::Command::new("sh").args(["-c", "sleep 0.01"]).status());
+            assert!(took.await.unwrap().unwrap().success());
+        }
+        tokio::time::resume();
+    }
+
     #[tokio::test]
     async fn paste_loads_a_private_file_pastes_bracketed_then_presses_enter() {
         let (runner, dir) = stub_runner("paste");
