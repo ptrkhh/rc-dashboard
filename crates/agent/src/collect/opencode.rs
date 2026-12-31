@@ -182,8 +182,12 @@ async fn query(ctx: &Ctx, args: &[&str]) -> Result<serde_json::Value, Refused> {
         )
         .await
         .map_err(Refused::Failed)?;
-    serde_json::from_str(&output)
-        .map_err(|_| Refused::Failed("OpenCode metadata returned invalid JSON".into()))
+    let value: serde_json::Value = serde_json::from_str(&output)
+        .map_err(|_| Refused::Failed("OpenCode metadata returned invalid JSON".into()))?;
+    match value.get("error").and_then(|v| v.as_str()) {
+        Some(error) => Err(Refused::Failed(error.to_owned())),
+        None => Ok(value),
+    }
 }
 
 async fn discover_models(ctx: &Ctx, dir: &str) -> Result<Vec<ModelChoice>, Refused> {
@@ -578,7 +582,10 @@ mod tests {
         // A project with nothing to fall back on still reports the failure.
         let other = dir.join("other");
         std::fs::create_dir_all(&other).unwrap();
-        assert!(models(&ctx, other.to_str().unwrap()).await.is_err());
+        assert_eq!(models(&ctx, other.to_str().unwrap()).await.unwrap_err(), Refused::Failed("offline".into()));
+        // So does a run: nobody sits at its terminal to look.
+        let run = launch(&ctx, other.to_str().unwrap(), "nvidia/any", None, None, Some("0a1b2c3d")).await;
+        assert_eq!(run, Err(Refused::Failed("offline".into())));
     }
 
     #[tokio::test]

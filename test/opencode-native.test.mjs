@@ -47,6 +47,20 @@ process.stdin.resume(); process.stdin.on('end',()=>server.close());
   assert.equal(server.args.includes('--service'), false);
 });
 
+test('what fails is answered with its reason: the agent reads nothing but the answer', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-fails-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'opencode'), '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+  await writeFile(join(dir, 'ses_a.owned.json'), JSON.stringify({ sid: 'ses_a', dir, display_name: 'a' }));
+  for (const args of [['--models', '--dir', dir], ['--threads', '--root', dir, '--limit', '9'], ['--delete', '--root', dir, '--session', 'ses_a']]) {
+    const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), ...args], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'ignore'] });
+    let stdout = '';
+    child.stdout.on('data', value => stdout += value);
+    const code = await new Promise((done, reject) => { child.once('error', reject); child.once('close', done); });
+    assert.deepEqual([args[0], code, JSON.parse(stdout || '{}')], [args[0], 0, { error: 'OpenCode exited before readiness' }]);
+  }
+});
+
 // Runs `--threads` against a fake `opencode` serving one session per `<sid>.owned.json` in `dir`.
 async function threadRows(dir, limit) {
   await writeFile(join(dir, 'opencode'), `#!${process.execPath}
