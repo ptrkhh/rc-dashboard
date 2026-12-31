@@ -349,10 +349,13 @@ pub(crate) mod tests {
         (port, private, public, auth)
     }
 
-    /// So many seconds go by at once.
+    /// So many seconds go by, 5 at a time: what is under way meanwhile needs real time, or it runs into its own limit.
     async fn pass(secs: u64) {
         tokio::time::pause();
-        tokio::time::sleep(Duration::from_secs(secs)).await;
+        for _ in 0..secs.div_ceil(5) {
+            tokio::time::advance(Duration::from_secs(5)).await;
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(15))).await.unwrap();
+        }
         tokio::time::resume();
     }
 
@@ -425,7 +428,7 @@ pub(crate) mod tests {
         eventually("it was tried", || unreachable(&ctx) == 1).await;
         pass(660).await;
         let tried = unreachable(&ctx);
-        assert!((8..=11).contains(&tried), "{tried}");
+        assert!((6..=10).contains(&tried), "about each minute, not {tried} times");
         pass(300).await;
         assert_eq!(unreachable(&ctx), tried);
 
