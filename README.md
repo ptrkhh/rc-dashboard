@@ -31,6 +31,7 @@ Coding agents do their best work while you are away from the keyboard, until the
 - **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy, or open one of its subagents to watch it and write to it.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
+- **Put a job on a schedule.** Describe it once in a chat, such as a summary every morning, and it starts by itself at its times. Each run is a normal session: watch it, answer it or carry on in it. [How it works](#schedules)
 - **Get your agent past the login.** When a website wants a password, a one-time code or a CAPTCHA, open the agent's browser from your phone and do that step yourself. The agent carries on from the same page.
 - **See what runs on your computer.** Open JupyterLab, or the site your agent is building, on your phone through the relay, without opening a port. [Sites](#sites) shows how.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. Use it directly without a dashboard account, or [link a computer to the relay](#open-it-from-anywhere) to reach it without opening a port.
@@ -305,6 +306,18 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 
 </details>
 
+<details id="schedules">
+<summary><b>Schedules</b>: jobs that start by themselves</summary>
+
+**Schedules**, in the main **⋯** menu, starts sessions by itself: once, or every week on the days and times you choose.
+
+- **Setting one up.** Choose **New schedule**, pick a folder, model and effort, and tap **Set up**. A chat opens that asks what the job is, what it may do without you and when it runs. It offers to try the job once, and saves the schedule after your yes. Every run uses the folder, model and effort of that chat. To change a schedule later, open it and choose **Change in chat**. Small models follow the rules of a job less reliably, so for a job that can do damage, choose a larger one and let it work on a copy.
+- **Runs.** A run is a normal session, marked with a clock. If it ends with a question, it waits under **Needs you**. A finished run is ended once a later one finishes, a failed one once a later one finishes, fails or asks. You can resume both under **Earlier**. One that waits for your answer or that you wrote in stays open. While a run is still working, the next one is skipped.
+- **The computer has to be on,** and the agent running. The Linux and macOS desktop apps run it themselves, so there the app has to stay open. A run that is up to 30 minutes late still starts; you can choose another limit in the setup, or that a late run never starts. A run that comes too late is skipped, and the list of schedules says so.
+- **A run has full access to the computer,** like every session the dashboard starts, and nobody is there to stop it. What you told it not to do is an instruction, not a sandbox. Text from strangers, such as mail or replies, can try to steer a run, so let it ask you before it posts or sends anything. Claude Code still asks about deletes (`rm`) it finds risky, and about commands it cannot read well enough to rule one out. In a run these go ahead unasked, so a mistaken delete does too. Anything else it asks about, such as a command under your own "always ask" rules, is refused, and the run goes on without it.
+
+</details>
+
 <details>
 <summary><b>Browser view setup</b></summary>
 
@@ -374,8 +387,8 @@ Each device has its own switch, **Notifications**, in the main **⋯** menu; a d
 - While the phone sleeps, a finished turn can arrive late; questions and errors are sent as urgent. If more than four sessions notify while the phone is off or asleep, some of those notifications may not arrive.
 - Removing a computer or signing out in the Android app ends its notifications. If you remove or unlink the computer elsewhere, or use **Sign out everywhere**, they go on until the app next starts, so a lost phone can keep showing computer and project names on its lock screen.
 - On a phone without Google Play services, or when registering fails, the Android app runs a background service instead, for the server you are viewing. It shows a quiet permanent notification (`Watching for replies`) and asks to be exempt from battery optimisation. If you decline, the service still runs, but Android may cut the connection while the phone sleeps.
-- A notification appears when a session finishes a turn, stops with an error, or needs your answer. The title is the project folder.
-- Push services see only encrypted payloads, and the payload they carry holds only a session name, a project folder name, a kind and a time. No message text, tool names or file names.
+- A notification appears when a session finishes a turn, stops with an error, or needs your answer, and when a scheduled run is skipped (once a day while the same run holds up several) or cannot start. The title is the project folder, or the schedule's name for a run that never became a session.
+- Push services see only encrypted payloads, and the payload they carry holds only a session name, a project folder name or a schedule's name, a kind and a time. No message text, tool names or file names.
 
 Windows notification behaviour is not yet checked on a real device. On Android, a real phone has got its address from Google's push service. Not yet checked there: a notification arriving that way, a sleeping phone, taps, removing a computer, and a phone without Google Play services.
 

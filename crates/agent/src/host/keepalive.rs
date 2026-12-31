@@ -3,12 +3,15 @@
 //! A detached tmux session is not a client, and neither is a dashboard talking
 //! to this agent over localhost, so closing the last terminal powered the
 //! distro off and took every cdash session with it ("The system will power off
-//! now!" in the pane). While any `cdash-*` session exists, the agent holds one
-//! `wsl.exe` client of its own, launched back into this distro through interop,
-//! and releases it when the last session ends so an idle distro still stops.
+//! now!" in the pane). While any `cdash-*` session exists, or a schedule has a
+//! run ahead, the agent holds one `wsl.exe` client of its own, launched back
+//! into this distro through interop, and releases it after that so an idle
+//! distro still stops.
 
-use super::cmd::Runner;
+use crate::collect::ctx::Ctx;
+use crate::collect::sessions::now_ms;
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
+use crate::schedule;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -81,9 +84,15 @@ fn watch(pid: u32, lease: &Path) -> String {
     format!("while kill -0 {pid} 2>/dev/null && [ -e '{lease}' ]; do sleep 1; done")
 }
 
+/// A session would die with the distro, and a schedule would not start in a stopped one.
+async fn wanted(ctx: &Ctx) -> bool {
+    let out = ctx.runner.run("tmux", &["list-panes", "-a", "-F", PANE_FORMAT], "tmux list-panes").await;
+    !parse_tmux_panes(&out).is_empty() || schedule::run_ahead(&ctx.claude_dir, now_ms() as i64).await
+}
+
 /// A no-op outside WSL. `WSL_DISTRO_NAME` is set for every process WSL starts,
 /// and it names the distro to hold, so the client never wakes a different one.
-pub fn spawn(runner: Arc<Runner>) {
+pub fn spawn(ctx: Arc<Ctx>) {
     let Some(distro) = std::env::var("WSL_DISTRO_NAME").ok().filter(|d| !d.is_empty()) else {
         return;
     };
@@ -95,10 +104,7 @@ pub fn spawn(runner: Arc<Runner>) {
         let mut tick = tokio::time::interval(TICK);
         loop {
             tick.tick().await;
-            let out = runner
-                .run("tmux", &["list-panes", "-a", "-F", PANE_FORMAT], "tmux list-panes")
-                .await;
-            held.reconcile(!parse_tmux_panes(&out).is_empty()).await;
+            held.reconcile(wanted(&ctx).await).await;
         }
     });
 }
@@ -106,6 +112,9 @@ pub fn spawn(runner: Arc<Runner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::claude::tests::ctx_with_path;
+    use crate::chat::tmux_io::tests::{stub_tmux, tempfile_path};
+    use crate::host::cmd::Runner;
     use crate::host::log::LogBuffer;
 
     fn pid(k: &KeepAlive) -> Option<u32> {
@@ -196,5 +205,24 @@ mod tests {
         let r = run_watch(i32::MAX as u32 - 1, &l, Duration::from_secs(5)).await;
         let _ = std::fs::remove_file(&l);
         assert!(r.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_distro_is_wanted_for_a_session_or_a_run_ahead() {
+        let ctx = |tag: &str, panes: &str| {
+            let dir = tempfile_path(tag);
+            std::fs::create_dir_all(&dir).unwrap();
+            ctx_with_path(dir.clone(), stub_tmux(&dir, panes, 0))
+        };
+        assert!(wanted(&ctx("keepalive-session", "cdash-a|4242|1785050000||/proj")).await);
+        let idle = ctx("keepalive-idle", "");
+        assert!(!wanted(&idle).await);
+        let job = serde_json::json!({
+            "name": "Nightly", "dir": std::env::temp_dir(), "model": "sonnet", "instructions": "Go.",
+            "when": {"days": ["mon"], "times": ["03:00"]}, "timeZone": "UTC",
+        });
+        let draft = schedule::check(&idle.claude_dir, &job.to_string(), 0).unwrap();
+        schedule::save(&idle.claude_dir, draft, 0).await.unwrap();
+        assert!(wanted(&idle).await);
     }
 }

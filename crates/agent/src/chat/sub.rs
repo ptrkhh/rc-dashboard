@@ -2,7 +2,7 @@
 //! pass a message on.
 
 use super::claude::{self, Tail, TICK};
-use super::hub::{same, Agents, Attachment, Engine, EngineMsg, Hub, Mail, Sent};
+use super::hub::{same, Agents, Attachment, Engine, EngineMsg, Hub, Mail, NotSent, Sent};
 use super::native::{self, NativeEngine, ACK_WAIT};
 use super::tap::Tap;
 use crate::collect::ctx::Ctx;
@@ -194,7 +194,7 @@ struct FeedEngine {
 }
 
 impl Engine for FeedEngine {
-    async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+    async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, NotSent> {
         send(&self.main, &self.id, text, cid, &self.events).await
     }
 
@@ -267,7 +267,7 @@ async fn unwatched(ctx: &Ctx, key: &(String, String), handles: &impl Fn() -> usi
 
 /// Gives a message to the subagent `id` through its session's hub. Once the session has it, nothing here sends it a second
 /// time. What becomes of one that has to be passed on comes in `events`.
-async fn send(main: &Hub, id: &str, text: &str, cid: &str, events: &mpsc::WeakSender<EngineMsg>) -> Result<Sent, String> {
+async fn send(main: &Hub, id: &str, text: &str, cid: &str, events: &mpsc::WeakSender<EngineMsg>) -> Result<Sent, NotSent> {
     match main.to_agent(id, text).await? {
         Mail::Typed => Ok(Sent::Unconfirmed),
         Mail::Unsure => Ok(Sent::Unsure),
@@ -308,7 +308,7 @@ struct SubEngine {
 }
 
 impl Engine for SubEngine {
-    async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+    async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, NotSent> {
         send(&self.main, &self.id, text, cid, &self.events).await
     }
 
@@ -546,7 +546,7 @@ mod tests {
                 _ => Ok(ToAgent::Typed),
             }
         }
-        async fn send(&self, text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+        async fn send(&self, text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, NotSent> {
             self.0.lock().unwrap().push(text.into());
             Ok(Sent::Unconfirmed)
         }

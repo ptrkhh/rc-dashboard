@@ -264,7 +264,7 @@ async function refreshModels(g, dir = $('#dir').value.trim()) {
       ...latestModels(models.filter(model => model.value.startsWith('codex:'))),
       ...models.filter(model => model.value.startsWith('opencode:')),
     ];
-    const items = [...modelChoices, TERMINAL], again = items.find(model => model.value === lastChoice.model.value);
+    const items = [...modelChoices, ...(form.schedule ? [] : [TERMINAL])], again = items.find(model => model.value === lastChoice.model.value);
     if (again) lastChoice.model = again; // with the label and variants of this list
     modelDD.setItems(items, again ? again.value : 'sonnet', !!again); updateEfforts();
   };
@@ -605,7 +605,7 @@ more.onclick = () => {
   if (!history.state?.menu) history.pushState({ ...history.state, menu: true }, ''); // Back closes it, and nothing under it
 };
 // Focus goes back to ⋯ first, so the dialog's showModal() records it as where to return (the row is hidden by then).
-for (const sel of ['#server-switch', '#agent-update', '#remote-toggle', '#logs-open']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
+for (const sel of ['#server-switch', '#agent-update', '#remote-toggle', '#schedules-open', '#logs-open']) $(sel).addEventListener('click', () => { closeMore(); more.focus(); });
 document.addEventListener('click', e => {
   // composedPath, not target: a row's own handler can replace the icon that was clicked (Theme does), which detaches e.target before this runs.
   const path = e.composedPath();
@@ -1423,6 +1423,24 @@ $('#servers').addEventListener('cancel', e => { e.preventDefault(); cdashServers
 Object.assign(cdashServers, { invoke, api, poll: () => poll(), icon: name => Object.assign(document.createElement('template'), { innerHTML: ICONS[name] }).content.firstElementChild });
 cdashServers.start(pageMode);
 
+/* Schedules: the dialog lives in schedules.js. `started` is a session that no list has yet. */
+Object.assign(cdashSchedules, {
+  api, toast,
+  onNew: () => openNew(cdashHome.where().tab, { schedule: true }),
+  openChat: (name, started) => {
+    if (started) { cdashHome.started({ name, ...started, stay: true }); poll(); }
+    cdashHome.go({ chat: name });
+    if (unsaved()) toast('The chat opens when you close the form below.'); // with typed text in it: `go` waits for that
+  },
+  resume: s => { for (const id of ['#schedule', '#schedules']) $(id).close(); cdashHome.resume(s); }, // its toast has a button, and under a dialog that is out of reach
+});
+$('#schedules-open').innerHTML = ICONS.clock;
+$('#schedules-open').onclick = () => cdashSchedules.open();
+for (const id of ['#schedules', '#schedule']) {
+  $(`${id}-close`).innerHTML = ICONS.x;
+  $(`${id}-close`).onclick = () => $(id).close();
+}
+
 /* Remote Control switch: one setting on the agent, so every device shows the same state after its next poll. */
 let remoteControl = true;
 // Claude Code does the registering, so without it the switch is off and cannot be turned on.
@@ -1501,8 +1519,15 @@ async function syncPush(pm, key, post) {
 let pendingOpen = null;
 function noteOpen(s) {
   if (!listed) { pendingOpen = s; return; }
-  if (lastRunning.some(r => r.name === s && r.chat)) cdashHome.go({ chat: s });
-  else toast('This session has ended.');
+  if (s.startsWith('schedule-')) return cdashSchedules.open(s.slice('schedule-'.length)); // a skipped run has no session
+  if (lastRunning.some(r => r.name === s && r.chat)) return cdashHome.go({ chat: s });
+  // A run that was closed since is still in the list of its schedule.
+  return api('/api/schedules', undefined, pollSignal()).then(d => {
+    if (!d?.schedules) throw new Error(NO_ANSWER); // it stopped half-way
+    const of = d.schedules.find(x => x.runs.some(r => r.session === s));
+    if (of?.runs.some(r => r.session === s && r.open)) cdashHome.go({ chat: s }); // it started while this page was hidden, so the list is from before
+    else if (of) cdashSchedules.open(of.id); else toast('This session has ended.');
+  }).catch(e => toast(e.status === 404 ? 'This session has ended.' : e.message)); // an older agent has no schedules
 }
 function flushOpen() {
   const s = pendingOpen;
@@ -1582,25 +1607,28 @@ function stepped(dlg, key) {
 }
 
 $('#logs-open').innerHTML = ICONS.lines;
-for (const id of ['#logs-dialog', '#new', '#picker', '#rename', '#site-port']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
+for (const id of ['#logs-dialog', '#new', '#picker', '#rename', '#site-port', '#schedules', '#schedule']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
 const showSheet = stepped($('#chat-sheet'), 'sheet'), showLogs = stepped($('#logs-dialog'), 'logs');
 cdashRemote.show = stepped($('#remote'), 'remote');
+const showSchedule = { schedules: stepped($('#schedules'), 'schedules'), schedule: stepped($('#schedule'), 'schedule') };
+cdashSchedules.show = key => showSchedule[key]();
 $('#logs-open').onclick = () => { showLogs(); poll(); };
 $('#logs-close').innerHTML = ICONS.x;
 $('#logs-close').onclick = () => $('#logs-dialog').close();
 
 /* ---------- New session ---------- */
 const newDlg = $('#new'), showNew = stepped(newDlg, 'new');
-let form = { dir: '' }; // one for each time the dialog opens: the folder it came with, when that was, whether it is being launched, and when a launch closed it
+let form = { dir: '' }; // one for each time the dialog opens: the folder it came with, whether it sets up a schedule, when that was, whether it is being launched, and when a launch closed it
 const typed = () => newDlg.open && $('#dir').value.trim() !== form.dir;
 function paintLaunch() {
-  $('#launch').textContent = form.busy ? 'Launching…' : 'Launch';
+  $('#launch').textContent = form.schedule ? (form.busy ? 'Setting up…' : 'Set up') : form.busy ? 'Launching…' : 'Launch';
   $('#launch').disabled = form.busy || !$('#dir').value.trim();
 }
 
-function openNew(dir) {
+function openNew(dir, { schedule = false } = {}) {
   if (performance.now() - form.launched < 500) return; // the second tap of two on Launch, see there
-  form = { dir: dir || '', at: performance.now(), busy: false };
+  form = { dir: dir || '', schedule, at: performance.now(), busy: false };
+  $('#new-title').textContent = schedule ? 'New schedule' : 'New session';
   $('#dir').value = form.dir;
   $('#launch-error').textContent = '';
   paintLaunch();
@@ -1626,8 +1654,8 @@ newDlg.addEventListener('close', () => { if (!newDlg.open) $('#dir').value = '';
 // On a phone Launch and the plus lie in the same place, so the second tap of two on one lands on the other. Its detail is 2, except
 // perhaps on iOS: there only the time tells. Enter is meant, however fast: its click has the detail 0.
 $('#launch').addEventListener('click', e => { if (e.detail > 1 || (e.detail && e.timeStamp - form.at < 500)) e.preventDefault(); });
-// Launch closes the dialog and the plus has the focus again: a held Enter would go round and launch each time.
-for (const el of [newDlg, $('#new-fab')]) el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
+// Launch closes the dialog and the plus has the focus again: a held Enter would go round and launch each time. So would Run now, and a schedule open and close.
+for (const el of [newDlg, $('#new-fab'), $('#schedules'), $('#schedule')]) el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
 $('#launcher').addEventListener('submit', async e => {
   e.preventDefault();
   refreshModels(gen); // Enter can be faster than the pause after typing: the model chosen last, if this folder may have it
@@ -1638,11 +1666,14 @@ $('#launcher').addEventListener('submit', async e => {
   $('#launch-error').textContent = '';
   paintLaunch();
   try {
-    const { name } = await api('/api/launch', { dir, ...selection });
+    const { name } = (await (mine.schedule ? api('/api/schedules/setup', { dir, ...selection, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) : api('/api/launch', { dir, ...selection }))) ?? {};
+    if (mine.schedule && !name) throw new Error(NO_ANSWER); // it stopped half-way
     const stay = !shown();
     if (!stay) mine.launched = performance.now();
     mine.dir = $('#dir').value.trim(); // launched, so nothing typed is lost now
-    cdashHome.started({ name, dir, stay }); // opening the project closes the dialog, and until then the button stays off
+    // Opening the project, or the chat, closes the dialog, and until then the button stays off.
+    if (mine.schedule && !stay) cdashSchedules.setUp(name, { dir });
+    else cdashHome.started({ name, dir, stay });
   } catch (err) {
     mine.busy = false;
     paintLaunch();

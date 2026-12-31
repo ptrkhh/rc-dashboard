@@ -38,7 +38,7 @@
   const pending = s => s.mine.some(m => m.seq == null && (m.status === 'sending' || m.status === 'sent'));
 
   const busy = s => s.working || s.waiting || s.asks.length > 0 || pending(s);
-  const replied = s => cdashChatStore.rows(s).some(r => r.kind === 'text');
+  const said = s => cdashChatStore.rows(s).filter(r => r.kind === 'text');
   // It waits, and no card says for what: only its Terminal can answer.
   const inTerminal = (s, now) => cdashChatStore.needsTerminal(s, now - (s.waitSince || 0));
 
@@ -54,7 +54,7 @@
     if (s.working) return say(state === 'working' && ago && ago !== 'now' ? 'Working, ' + ago : 'Working', 'work');
     if (need === 'reply') return say('Asked you' + past(','), 'you');
     if (need === 'error') return say('Stopped with an error' + past(','), 'you');
-    if ((state === 'finished' || state === 'seen') && replied(s)) return say('Finished' + past('') + (background ? ', still running in background' : ''));
+    if ((state === 'finished' || state === 'seen') && said(s).some(r => !r.own)) return say('Finished' + past('') + (background ? ', still running in background' : ''));
     return say('');
   }
 
@@ -87,13 +87,15 @@
     }, true);
     // A held Enter on a line would go on pressing the ← that gets the focus. On the arrows of the search it goes through the matches.
     $('#chat').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat && e.target.closest('button') && !$('#chat-find').contains(e.target)) e.preventDefault(); });
-    log.addEventListener('scroll', () => {
+    const scrolled = () => {
       if (!c) return;
       if (log.scrollTop !== c.held) c.held = null;
       c.follow = atEnd(log) && c.held == null;
       $('#chat-jump').hidden = atEnd(log);
       askPage(log);
-    });
+    };
+    log.addEventListener('scroll', scrolled);
+    log.addEventListener('toggle', scrolled, true);  // the opened guide moves the end away: it is read from its top
     $('#chat-jump').addEventListener('click', () => {
       if (!c) return;
       c.follow = true;
@@ -123,7 +125,7 @@
       const act = t.closest('[data-act]')?.dataset.act;
       if (act === 'copy') c.opts.copy(row.text);
       else if (act === 'rewind') { if (cdashChatStore.canRewind(c.state, row)) showRewind(row); }
-      else if (!t.closest('button, a, input') && !getSelection().toString()) toggleActions(row.key);
+      else if (!t.closest('button, a, input, summary') && !getSelection().toString()) toggleActions(row.key);
     });
     log.addEventListener('keydown', e => {
       if (!c || (e.key !== 'Enter' && e.key !== ' ') || !e.target.dataset?.row) return;
@@ -606,6 +608,10 @@
     return [lost && ['edit', 'Edit'], !c.state.ended && status === (c.opts.agent ? 'refused' : 'unconfirmed') && ['again', 'Send again'], ['dismiss', 'Dismiss']].filter(Boolean);
   }
 
+  // How schedule/guide.md begins: the agent sends it as the first message of a chat that sets up a schedule.
+  const GUIDE = 'You are setting up a schedule together with the user: a job that starts by itself at set times';
+  const isGuide = text => !!text?.startsWith(GUIDE);
+
   function build(r) {
     if (r.kind === 'text') {
       const n = el('div', 'chat-text' + (r.streaming ? ' streaming' : ''));
@@ -639,7 +645,8 @@
     if (r.kind === 'user') {
       const n = el('div', 'chat-user chat-' + r.status);
       if (r.files?.length) n.append(files(r.files));
-      if (r.text || !r.files?.length) n.append(el('div', 'chat-bubble', r.text));
+      if (r.text || !r.files?.length) n.append(el(isGuide(r.text) ? 'details' : 'div', 'chat-bubble', r.text));
+      n.querySelector('details')?.prepend(el('summary', '', 'Setup guide'));
       const text = status(r);
       if (text) {
         const meta = el('div', 'chat-meta', text);
@@ -772,6 +779,7 @@
       } else if (n.sig !== sig) {
         const fresh = decorate(r, acted);
         const focused = document.activeElement === n.el;
+        if (n.el.querySelector('details[open]')) fresh.querySelector('details')?.setAttribute('open', '');
         n.el.replaceWith(fresh);
         if (focused) fresh.focus({ preventScroll: true });  // Enter or Space on a message keeps the keyboard there
         Object.assign(n, { el: fresh, sig });
@@ -962,7 +970,7 @@
   function renderEnd(log) {
     const x = c, { state: s, row: r, end } = x;
     if (log.lastChild !== end) log.append(end);
-    const on = !!r && s.heard && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && replied(s);
+    const on = !!r && s.heard && ['finished', 'seen', undefined].includes(r.state) && !busy(s) && !s.ended && said(s).length > 0;
     const confirm = r?.background ? 'End it, and what still runs?' : 'End it?';
     if (x.endAs !== confirm) g.cdashPopup.sure(end, { label: 'End session', confirm, run: () => x.opts.end() });
     x.endAs = confirm;
@@ -1090,6 +1098,7 @@
   }
 
   g.cdashChat = {
+    isGuide,
     focusActive,
     watchFocus,
     focusNow,
@@ -1105,6 +1114,6 @@
     statusText,
     asking,
     // Whether the agent will not list this session under Earlier: a conversation of Claude's needs three replies for that.
-    tooShort: name => !!c && c.opts.name === name && !c.opts.agent && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant').length < 3,
+    tooShort: name => !!c && c.opts.name === name && !c.opts.agent && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant' && !ev.own).length < 3,
   };
 })(typeof globalThis === 'undefined' ? this : globalThis);

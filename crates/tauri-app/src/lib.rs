@@ -719,7 +719,7 @@ fn host_platform() -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(inproc_agent)]
-    if cdash_agent::collect::codex_proxy::run_if_requested() { return; }
+    if cdash_agent::collect::codex_proxy::run_if_requested() || cdash_agent::schedule::cli::run_if_requested() { return; }
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_notification::init()).manage(notify::NotifyState::default());

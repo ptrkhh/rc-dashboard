@@ -80,9 +80,32 @@ pub fn assert_agent_id(id: &str) -> Result<(), BadRequest> {
     if ok { Ok(()) } else { Err(BadRequest("bad agent id".to_string())) }
 }
 
+pub const CODEX_PREFIX: &str = "codex:";
+pub const OPENCODE_PREFIX: &str = "opencode:";
+
+/// Which tool a launch's model belongs to, with the name of that tool's own model.
+#[derive(Debug, PartialEq)]
+pub enum Tool<'a> {
+    OpenCode(&'a str),
+    /// `None`: bare `codex`, the legacy default.
+    Codex(Option<&'a str>),
+    /// A Claude model, `terminal`, or nothing that is known.
+    Other,
+}
+
+pub fn model_tool(model: &str) -> Tool<'_> {
+    if let Some(model) = model.strip_prefix(OPENCODE_PREFIX) {
+        Tool::OpenCode(model)
+    } else if model == "codex" {
+        Tool::Codex(None)
+    } else {
+        model.strip_prefix(CODEX_PREFIX).map_or(Tool::Other, |m| Tool::Codex(Some(m)))
+    }
+}
+
 /// Codex model picks are `codex:<model>`; bare `codex` is the legacy default.
 pub fn is_codex_model(model: &str) -> bool {
-    model == "codex" || model.starts_with("codex:")
+    matches!(model_tool(model), Tool::Codex(_))
 }
 
 /// The picker value for a full model id from a transcript (`claude-opus-5-5`
@@ -177,6 +200,17 @@ mod tests {
         // makes it structural rather than a flag nobody set.
         assert!(assert_valid_sid("2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34\nrm -rf /").is_err());
         assert!(assert_kill_name("cdash-ok\nrm -rf /").is_err());
+    }
+
+    #[test]
+    fn a_launch_model_names_its_tool_by_prefix() {
+        assert_eq!(model_tool("codex"), Tool::Codex(None));
+        assert_eq!(model_tool("codex:gpt-b"), Tool::Codex(Some("gpt-b")));
+        assert_eq!(model_tool("codex:"), Tool::Codex(Some("")), "the launch refuses it, by name");
+        assert_eq!(model_tool("opencode:a/b:c"), Tool::OpenCode("a/b:c"));
+        for other in ["opus", "terminal", "opencode", "codexx", ""] {
+            assert_eq!(model_tool(other), Tool::Other, "{other:?}");
+        }
     }
 
     #[test]

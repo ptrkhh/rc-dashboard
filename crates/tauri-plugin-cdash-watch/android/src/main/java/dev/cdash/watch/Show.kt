@@ -20,8 +20,9 @@ fun Context.postNote(json: String, base: String, name: String) {
     val p = o.optString("p", s)
     val k = o.optString("k")
     val text = textFor(k) ?: return
-    if (s.isEmpty()) return
-    showNote(tagOf(base, s), channelFor(k), p, text, name, o.optLong("t")) {
+    val at = o.optLong("t")
+    if (s.isEmpty() || !isNew(tagOf(base, s), k, at)) return
+    showNote(tagOf(base, s), channelFor(k), p, text, name, at) {
         putExtra(EXTRA_BASE, base)
         putExtra(EXTRA_CHAT, s)
         putExtra(EXTRA_TITLE, p)

@@ -273,27 +273,30 @@ pub(crate) async fn stopped(stop: Option<axum::Extension<tokio::sync::watch::Rec
     }
 }
 
-/// One `data:` line per note. Ends when the server stops, so `Bound::stop`
-/// never waits on an open stream. A lagged receiver skips ahead.
+/// One `data:` line per note, first those kept from the last ten minutes. Ends when the server stops, so `Bound::stop` never waits on an
+/// open stream. A lagged receiver skips ahead.
 pub async fn get_notify(
     State(ctx): State<Arc<Ctx>>,
     stop: Option<axum::Extension<tokio::sync::watch::Receiver<bool>>>,
 ) -> axum::response::sse::Sse<impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>> {
     use axum::response::sse::{Event, KeepAlive};
+    use futures_util::StreamExt;
     use tokio::sync::broadcast::error::RecvError;
-    let stream = futures_util::stream::unfold((ctx.notes.subscribe(), Box::pin(stopped(stop))), |(mut rx, mut stopped)| async move {
+    let (waiting, rx) = ctx.schedules.kept.listen(&ctx.notes);
+    let live = futures_util::stream::unfold((rx, Box::pin(stopped(stop))), |(mut rx, mut stopped)| async move {
         loop {
             tokio::select! {
                 _ = &mut stopped => return None,
                 r = rx.recv() => match r {
-                    Ok(n) => return Some((Ok(Event::default().data(n.payload())), (rx, stopped))),
+                    Ok(n) => return Some((n, (rx, stopped))),
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return None,
                 },
             }
         }
     });
-    axum::response::sse::Sse::new(stream)
+    let notes = futures_util::stream::iter(waiting).chain(live);
+    axum::response::sse::Sse::new(notes.map(|n| Ok(Event::default().data(n.payload()))))
         .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)))
 }
 
@@ -359,7 +362,13 @@ pub async fn post_launch(
     State(ctx): State<Arc<Ctx>>,
     Json(body): Json<LaunchBody>,
 ) -> Result<Response, ApiError> {
-    let name = launch_session(&ctx, &body.dir, &body.model, &body.effort, body.variant.as_deref()).await?;
+    let name = launch_for_user(&ctx, &body.dir, &body.model, &body.effort, body.variant.as_deref()).await?;
+    Ok(Json(serde_json::json!({ "name": name })).into_response())
+}
+
+/// Launches a session that the page opens next.
+pub(super) async fn launch_for_user(ctx: &Arc<Ctx>, dir: &str, model: &str, effort: &str, variant: Option<&str>) -> Result<String, Refused> {
+    let name = launch_session(ctx, dir, model, effort, variant).await?;
     ctx.forget_running();
     ctx.open_session(&name);
 
@@ -367,8 +376,8 @@ pub async fn post_launch(
     // and does not fail the launch. The route resolves the directory before
     // recording it; `launch_session` received the raw value.
     let places_file = ctx.places_file.clone();
-    let resolved = std::path::absolute(&body.dir)
-        .unwrap_or_else(|_| std::path::PathBuf::from(&body.dir))
+    let resolved = std::path::absolute(dir)
+        .unwrap_or_else(|_| std::path::PathBuf::from(dir))
         .to_string_lossy()
         .into_owned();
     let log = Arc::clone(&ctx.host.log);
@@ -378,7 +387,7 @@ pub async fn post_launch(
         }
     });
 
-    Ok(Json(serde_json::json!({ "name": name })).into_response())
+    Ok(name)
 }
 
 pub async fn post_resume(
@@ -397,6 +406,7 @@ pub async fn post_kill(
     Json(body): Json<NameBody>,
 ) -> Result<Response, ApiError> {
     kill_session(&ctx, &body.name).await?;
+    crate::schedule::runner::ended_by_user(&ctx, &body.name).await;
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 

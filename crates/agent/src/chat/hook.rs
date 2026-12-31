@@ -89,6 +89,10 @@ async fn hook(
         StatusCode::OK.into_response()
     };
     let decision = |d: Value| Json(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":d}})).into_response();
+    // A scheduled run's own command hooks answer (`run_asks`); a card here would hold it for good.
+    if !TOOLS.contains(&tool) && tmux_io::scheduled(&ctx.runner, pane).await {
+        return empty("scheduled run");
+    }
     if leftover(&req) && crate::collect::settings::auto_allow_deletes(&ctx.claude_dir).await && !guarded(&ctx.claude_dir, p.pid).await {
         let command: Vec<&str> = req["tool_input"]["command"].as_str().unwrap_or("").split_whitespace().collect();
         log.push(format!("hook {pane} {tool}: allowed {}", command.join(" ").chars().take(INPUT_MAX).collect::<String>()));
@@ -232,6 +236,16 @@ mod tests {
     fn rm_request() -> Value {
         json!({"prompt_id":"p","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"cd a\nrm -r b/*"},"permission_suggestions":[]})
     }
+    #[tokio::test]
+    async fn a_scheduled_run_s_prompt_is_never_a_card() {
+        let (addr, ctx, dir) = hook_server("run", "4242||tok-1").await;
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"waiting","waitingFor":"permission prompt"}"#);
+        let script = "#!/bin/sh\ncase \"$*\" in *cdash_schedule*) echo run:0123abcd;; *) echo '4242||tok-1';; esac\n";
+        crate::chat::tmux_io::tests::install_stub(&dir, "tmux", script);
+        assert_eq!(post(addr, "pane=cdash-a", Some("tok-1"), rm_request().to_string()).await, (200, String::new()));
+        assert!(ctx.host.log.lines().last().unwrap().ends_with("hook cdash-a Bash: empty (scheduled run)"));
+    }
+
     #[tokio::test]
     async fn a_delete_that_bypass_mode_still_asks_about_is_allowed_at_once_and_logged() {
         let (addr, ctx, dir) = hook_server("rm", "4242||tok-1").await;

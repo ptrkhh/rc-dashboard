@@ -8,6 +8,9 @@ function validURL(value) {
   return url.origin;
 }
 
+// Once fetch has answered, a garbage collection can take the request that ties its signal to the body (undici, Node 22).
+const until = (signal, body) => body.pipeThrough(new TransformStream(), { signal });
+
 export class OpenCode {
   constructor({ url, password }) {
     this.url = validURL(url);
@@ -17,28 +20,30 @@ export class OpenCode {
   }
   async request(path, { method = 'GET', body, signal, timeout = 15000 } = {}) {
     if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('Invalid API path');
+    const ends = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
     let response;
     try {
-      response = await fetch(this.url + path, { method, redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout), headers: { authorization: `Basic ${Buffer.from(`opencode:${this.password}`).toString('base64')}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      response = await fetch(this.url + path, { method, redirect: 'error', signal: ends, headers: { authorization: `Basic ${Buffer.from(`opencode:${this.password}`).toString('base64')}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     } catch (cause) {
       if (signal?.aborted) throw cause;
-      throw new Error('OpenCode API request failed');
+      // `unknown`: the server may have the request. A chat send reports it, and a schedule then counts its message as sent.
+      throw Object.assign(new Error('OpenCode API request failed'), { unknown: cause.cause?.code !== 'ECONNREFUSED' });
     }
-    if (!response.ok) { const error = new Error(`OpenCode API returned HTTP ${response.status}`); error.status = response.status; throw error; }
+    if (!response.ok) { const error = new Error(`OpenCode API returned HTTP ${response.status}`); error.status = response.status; error.unknown = response.status >= 500; throw error; }
     if (response.status === 204) return;
     const chunks = []; let size = 0;
     const max = /^\/api\/session\/[^/?]+\/message(?:[/?]|$)/.test(path) ? this.rowMax : this.bodyMax;
     try {
-      for await (const chunk of response.body) {
+      for await (const chunk of until(ends, response.body)) {
         size += chunk.length;
-        if (size > max) throw new Error('OpenCode API response too large');
+        if (size > max) throw Object.assign(new Error('OpenCode API response too large'), { unknown: true });
         chunks.push(chunk);
       }
     } catch (error) {
       if (error.message === 'OpenCode API response too large' || signal?.aborted) throw error;
-      throw new Error('OpenCode API response failed');
+      throw Object.assign(new Error('OpenCode API response failed'), { unknown: true });
     }
-    try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw new Error('Invalid OpenCode API JSON response'); }
+    try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Object.assign(new Error('Invalid OpenCode API JSON response'), { unknown: true }); }
   }
   async messages(sid, { maxPages = 100 } = {}) {
     const messages = [], cursors = new Set(); let cursor;
@@ -62,7 +67,7 @@ export class OpenCode {
         if (!response.ok) throw new Error(`OpenCode event stream HTTP ${response.status}`);
         onConnected();
         const decoder = new TextDecoder(); let buffer = '', skipping = false;
-        for await (const chunk of response.body) {
+        for await (const chunk of until(signal, response.body)) {
           buffer = (buffer + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, '\n');
           let end;
           for (;;) {
@@ -143,10 +148,16 @@ export function normalizeModels(payload) {
   });
 }
 
-// OpenCode 2.4.3 answers an empty catalog for a second or two after readiness, until its providers load.
+// After readiness OpenCode answers an empty catalog for up to two seconds (2.4.3), then for a moment only its built-in
+// models (2.6.6), until its providers load. So two answers in a row have to name the same ones, turned off or not.
 export async function listModels(client) {
   const deadline = Date.now() + 5000;
-  let payload;
-  while (!(payload = await client.request('/api/model')).data?.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 250));
-  return normalizeModels(payload);
+  let before;
+  for (;;) {
+    const answer = await client.request('/api/model');
+    const names = Array.isArray(answer?.data) ? answer.data.map(model => `${model.providerID}/${model.id}`).sort().join('\n') : '';
+    if ((names && names === before) || Date.now() >= deadline) return normalizeModels(answer);
+    before = names;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
 }

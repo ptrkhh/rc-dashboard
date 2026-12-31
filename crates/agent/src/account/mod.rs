@@ -14,6 +14,7 @@ pub mod tunnel;
 pub mod web;
 
 use crate::collect::ctx::Ctx;
+use crate::collect::fsio::try_lock;
 use checkin::{check_in_once, CheckOutcome};
 use config::AccountConfig;
 use serde::Serialize;
@@ -21,8 +22,7 @@ use service::ServiceError;
 use sha2::{Digest, Sha256};
 use state::LinkState;
 use std::fs::File;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify};
@@ -177,7 +177,7 @@ impl Supervisor {
 
     async fn tick(&mut self) {
         if self.lock.is_none() {
-            match try_lock(&self.account.claude_dir) {
+            match try_lock(&state::lock_path(&self.account.claude_dir)) {
                 Ok(Some(f)) => self.lock = Some(f),
                 Ok(None) => return self.account.set_status(RemoteStatus::OtherAgent),
                 Err(e) => return self.error(format!("cannot take cdash-remote.lock: {e}")),
@@ -301,24 +301,6 @@ impl Supervisor {
     async fn restart_tunnel(&mut self, st: &LinkState) {
         self.stop_tunnel().await;
         self.ensure_tunnel(st).await;
-    }
-}
-
-/// `Ok(None)`: another open file description holds the lock, in this process or
-/// another (`flock` locks belong to the open file, so two agents in one test
-/// process exclude each other too). Closing the file frees it.
-fn try_lock(claude_dir: &Path) -> io::Result<Option<File>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(state::lock_path(claude_dir))?;
-    match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(f)),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
-        Err(e) => Err(e.into()),
     }
 }
 

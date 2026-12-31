@@ -505,3 +505,83 @@ Observed 2026-11-16; not a supported contract.
 - **Day rows.** A transcript whose first half was dated a day earlier, resumed
   with `claude --resume`, showed one day separator between the two days and
   none before the first.
+
+## Scheduled runs (Claude Code 2.1.354, codex-cli 0.179.0, OpenCode 2.6.6)
+
+Observed 2026-12-30; not a supported contract.
+
+### The first message of a brand-new session
+
+`crates/agent/tests/first_message_live.rs` launches a session, sends one message
+the moment its chat is ready and waits for the end of the turn. Five of five
+passed in each tool, the three tools side by side. From the start of the launch:
+
+| | Turn seen to begin | Turn over |
+|---|---|---|
+| Claude Code, haiku | 1.3 s | 1.6 to 1.8 s |
+| Codex, gpt-6-luna at low | 3.9 to 4.4 s | 5.2 to 6.4 s |
+| OpenCode | 2.4 s | 2.7 to 2.8 s |
+
+- OpenCode ran with its real server and TUI, but no model of this computer
+  answered that day: its first model's address was pointed at a local stand-in
+  that says "pong".
+- Codex failed at first. Its state file has no pid until node has started, about
+  40 ms after the launch. A chat asked for in that moment, as here, read the
+  pane as Claude, and the Claude chat kept for it never got ready. The chat
+  socket itself is there after about 1.6 s. The same was fixed for OpenCode in
+  #94.
+
+### Refusing what Claude would ask
+
+With `--dangerously-skip-permissions`, `"permissions":{"ask":["Bash(touch:*)"]}`
+in `--settings` and this hook, both beside `"tui":"fullscreen"`:
+
+```json
+{"hooks":{"PermissionRequest":[{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'"}]}]}}
+```
+
+- A `touch` was refused at once in the main session and in a subagent. The tool
+  result is an error whose text is `message`, no file appeared, and the turn
+  went on to its end.
+- `AskUserQuestion` still showed its question. `ExitPlanMode` was not tried.
+- The subagent ran in the background although a foreground one was asked for.
+  The turn ended, and Claude began another by itself when the subagent was done.
+- The hook command sees `TMUX_PANE` and reaches its pane's tmux: with the run's mark it refused beside the
+  question hook (nothing on its port), after `set-option -u` the same session showed the prompt (haiku).
+- tmux 3.3a: `show-options -qv` prints nothing and exits 0 also for a pane that is not there, so the command asks
+  `display-message` for `#{pane_id}|#{@cdash_schedule}`: for such a pane the id comes back empty.
+- A tmux client hands its stdout to the server: with a frozen server, `$(tmux …)` stays open after the client is
+  killed, until the server resumes. So the command reads the answer through a file (and answers after 5 s).
+- Since 2026-12-31 what Claude's check for risky deletes stops goes ahead in a run. A request under an "ask" rule
+  has no `permission_suggestions`; one of that check ends in `"permission_suggestions":[]}`. In a marked
+  session `rm -rf a/logs/*/*` ran, in the main conversation and in a subagent, and `touch` was refused. After
+  `set-option -u` the same kind of delete showed the prompt (haiku).
+
+### Questions and MCP forms
+
+What the session list showed. The form came from a made-up stdio server whose
+tool sends `elicitation/create`.
+
+| | A question | An MCP form |
+|---|---|---|
+| Claude Code | "Needs you" with a card; without the permission hook "Waiting for you in Terminal." | "Needs you": "Waiting for you in Terminal." |
+| Codex | "Needs you" with a card (`request_user_input_async`); the turn ends and the card stays | never shown: Codex answers `{"action":"decline"}` itself within 1 ms and the turn goes on |
+| OpenCode | "Needs you" with a card | "Needs you", with a card when every field is text or a choice, else "Waiting for you in Terminal." |
+
+OpenCode files a form of an MCP server under the session id `"global"`, with
+`"metadata":{"kind":"mcp-elicitation","server","message"}`:
+
+- `form.created`, `form.replied` and `form.cancelled` carry that id. The form is
+  listed at `/api/session/global/form` and answered at
+  `/api/session/global/form/<id>/reply`; under the conversation's own id the
+  list is empty and the reply is a 404. Until the dashboard read that list too,
+  the row said "Working" for as long as the form was open.
+- Nothing in it names the conversation. One a subagent caused, or a `/new`
+  conversation in the terminal, looks the same.
+- Each `opencode serve` keeps its own. A second server, also in the same folder,
+  got neither the event nor the form, and answered a reply with 404. So all of
+  them belong to the pane whose server has them.
+- A field without a title gets its key as title. A yes/no field has the type
+  `boolean`, which no card can answer.
+
+"Waiting for you in Terminal." comes 5 s after the wait began (`ASK_AFTER`).

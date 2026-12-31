@@ -36,8 +36,12 @@ pub struct Turn {
     pub started: Option<f64>,
     /// The newest end seen: while a turn runs, the one before it.
     pub ended: Option<f64>,
+    /// That end was read as it happened, not from the history.
+    pub live: bool,
     pub error: Option<String>,
     pub question: Option<String>,
+    /// The user's newest message, also one sent mid-turn.
+    pub prompted: Option<f64>,
 }
 
 #[derive(Default)]
@@ -62,6 +66,9 @@ impl TurnReader {
         if prompt.as_deref().and_then(|t| t.split_whitespace().next()).is_some_and(|word| ["/model", "/effort"].contains(&word)) {
             return;
         }
+        if prompt.is_some() && ev["peer"] != true {
+            self.turn.prompted = time.or(self.turn.prompted);
+        }
         let assistant = ev["type"] == "assistant";
         if prompt.is_some() && ev["src"] != "steer" {
             // Also when a turn is open: replayed Codex and OpenCode turns never get an end.
@@ -77,14 +84,14 @@ impl TurnReader {
             if ev["failed"] == true {
                 // Claude mostly writes no end after an API error.
                 self.open = false;
-                self.turn.ended = self.last;
+                (self.turn.ended, self.turn.live) = (self.last, now.is_some());
                 self.turn.error = text.or_else(|| Some(FAILED.into()));
             } else if text.is_some() {
                 self.text = text;
             }
         } else if ev["type"] == "result" && self.open {
             self.open = false;
-            self.turn.ended = self.last;
+            (self.turn.ended, self.turn.live) = (self.last, now.is_some());
             (self.turn.error, self.turn.question) = (None, None);
             let text = self.text.take();
             match ev["subtype"].as_str() {
@@ -138,7 +145,44 @@ mod tests {
     #[test]
     fn a_turn_starts_at_its_prompt_and_ends_with_its_question() {
         let t = read(&[prompt(T[0]), says(T[1], "Working on it."), says(T[1], "Done. Merge it?"), ends(T[2], "success")]);
-        assert_eq!(t, Turn { started: Some(at(T[0])), ended: Some(at(T[2])), error: None, question: Some("Merge it?".into()) });
+        assert_eq!(t, Turn { started: Some(at(T[0])), ended: Some(at(T[2])), live: false, error: None, question: Some("Merge it?".into()), prompted: Some(at(T[0])) });
+    }
+
+    #[test]
+    fn the_users_newest_message_counts_wherever_it_lands() {
+        let with = |mut ev: Value, key: &str, v: Value| { ev[key] = v; ev };
+        let mut r = TurnReader::default();
+        r.feed(&prompt(T[0]), None);
+        r.feed(&says(T[1], "Working on it."), None);
+        assert_eq!(r.turn.prompted, Some(at(T[0])), "a reply is no message");
+        r.feed(&with(prompt(T[1]), "src", json!("steer")), Some(5e12));
+        assert_eq!((r.turn.prompted, r.turn.started), (Some(at(T[1])), Some(at(T[0]))), "mid-turn, and its own time also when live");
+        r.feed(&with(prompt(T[2]), "message", json!({"content":"/model opus"})), None);
+        r.feed(&with(prompt(T[2]), "message", json!({"content":[{"type":"tool_result"}]})), None);
+        r.feed(&with(prompt(T[2]), "peer", json!(true)), None);
+        r.feed(&with(prompt(T[2]), "ts", Value::Null), None);
+        assert_eq!(r.turn.prompted, Some(at(T[1])));
+        r.feed(&ends(T[2], "success"), None);
+        r.feed(&says(T[3], "The tests passed."), None);
+        assert_eq!((r.turn.prompted, r.turn.started), (Some(at(T[1])), Some(at(T[3]))), "a turn the tool started itself");
+        r.feed(&prompt(T[4]), None);
+        assert_eq!(r.turn.prompted, Some(at(T[4])));
+    }
+
+    #[test]
+    fn what_claude_gets_from_a_tool_or_another_session_is_no_message_of_the_user() {
+        let queued = |mode: &str, origin: &str, text: &str| json!({"type":"attachment","uuid":"q1","timestamp":T[2],"attachment":{"type":"queued_command","commandMode":mode,"prompt":text,"origin":{"kind":origin}}}).to_string();
+        let user = |t: &str, source: &str, text: &str| json!({"type":"user","uuid":t,"timestamp":t,"promptSource":source,"message":{"role":"user","content":text}}).to_string();
+        let prompted = |record: String| of_transcript(&format!("{}\n{record}\n", user(T[0], "typed", "go"))).prompted;
+        for record in [
+            user(T[2], "system", "<task-notification>\n<task-id>x</task-id>"),
+            user(T[2], "system", "Continue where you stopped."),
+            queued("task-notification", "task-notification", "<task-notification>\n<task-id>x</task-id>"),
+            queued("prompt", "peer", "<agent-message from=\"a1\">done</agent-message>"),
+        ] {
+            assert_eq!(prompted(record.clone()), Some(at(T[0])), "{record}");
+        }
+        assert_eq!(prompted(queued("prompt", "human", "use -j4")), Some(at(T[2])));
     }
 
     #[test]
@@ -175,7 +219,7 @@ mod tests {
         failed["failed"] = json!(true);
         let mut r = TurnReader::default();
         for e in [prompt(T[0]), failed.clone()] { r.feed(&e, None); }
-        let ended = Turn { started: Some(at(T[0])), ended: Some(at(T[1])), error: Some("API Error: overloaded".into()), question: None };
+        let ended = Turn { started: Some(at(T[0])), ended: Some(at(T[1])), live: false, error: Some("API Error: overloaded".into()), question: None, prompted: Some(at(T[0])) };
         assert_eq!((r.open(), &r.turn), (false, &ended));
         r.feed(&ends(T[2], "error_during_execution"), None);
         assert_eq!((r.open(), &r.turn), (false, &ended), "Claude rarely writes this end, and it adds nothing");
@@ -199,10 +243,10 @@ mod tests {
         r.feed(&prompt(T[0]), None);
         r.feed(&says(T[1], "ok"), None);
         r.feed(&end, None);
-        assert_eq!(r.turn.ended, Some(at(T[1])));
+        assert_eq!((r.turn.ended, r.turn.live), (Some(at(T[1])), false));
         r.feed(&prompt(T[2]), None);
         r.feed(&end, Some(5e12));
-        assert_eq!(r.turn.ended, Some(5e12));
+        assert_eq!((r.turn.ended, r.turn.live), (Some(5e12), true));
     }
 
     #[test]

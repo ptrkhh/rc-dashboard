@@ -31,7 +31,7 @@ self.addEventListener('fetch', e => {
   }, async () => (await caches.match(e.request)) || Response.error()));
 });
 
-const TEXT = { done: 'Finished', error: 'Stopped with an error', ask: 'Needs your answer' };
+const TEXT = { done: 'Finished', error: 'Stopped with an error', ask: 'Needs your answer', missed: 'Scheduled run skipped' };
 self.addEventListener('push', e => {
   let n = null;
   try { n = e.data && e.data.json(); } catch {}       // unreadable payload: fall through to the generic note

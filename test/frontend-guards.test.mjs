@@ -122,7 +122,7 @@ test('⋯ directly precedes its menu, which holds the header buttons in order', 
   assert.match(html.slice(moreEnd), /^\s*<div id="more-menu" class="cb-menu more-menu" hidden>/, '#more directly precedes #more-menu');
   const menu = html.slice(moreEnd, html.indexOf('</div>', moreEnd));
   assert.deepEqual([...menu.matchAll(/<label class="more-row"><button id="([^"]+)"/g)].map(m => m[1]),
-    ['server-switch', 'agent-update', 'rc-toggle', 'deletes-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle', 'logs-open'],
+    ['server-switch', 'agent-update', 'rc-toggle', 'deletes-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle', 'schedules-open', 'logs-open'],
     'the rows keep the header buttons\' ids and order, and Logs is last');
 });
 
@@ -190,7 +190,7 @@ test('project model loads do not let stale responses replace the active project 
   const code = source.slice(source.indexOf('function latestModels('), source.indexOf('function toast('));
   const dir = { value: '/a' }, calls = [], pending = [];
   const context = {
-    TERMINAL: { value: 'terminal', label: 'Terminal' }, MODELS: [{ value: 'sonnet', label: 'Claude' }, { value: 'opus', label: 'Claude Opus' }], EFFORTS: ['medium'], effortLabel: String, gen: 1,
+    TERMINAL: { value: 'terminal', label: 'Terminal' }, MODELS: [{ value: 'sonnet', label: 'Claude' }, { value: 'opus', label: 'Claude Opus' }], EFFORTS: ['medium'], effortLabel: String, gen: 1, form: {},
     $: selector => selector === '#dir' ? dir : {},
     buildDropdown: (_el, _label, _items, initial) => ({ value: initial, setItems() {}, setLabel() {} }),
     api: path => { calls.push(path); return new Promise((resolve, reject) => pending.push({ resolve, reject })); },
@@ -397,7 +397,7 @@ test('refreshing a project catalog preserves its selected OpenCode model', async
   let now = 1000;
   const pending = [], dropdowns = [], dir = { value: '/project' };
   const context = {
-    TERMINAL: { value: 'terminal', label: 'Terminal' }, MODELS: [{ value: 'sonnet', label: 'Claude' }], EFFORTS: ['medium'], effortLabel: String, gen: 1,
+    TERMINAL: { value: 'terminal', label: 'Terminal' }, MODELS: [{ value: 'sonnet', label: 'Claude' }], EFFORTS: ['medium'], effortLabel: String, gen: 1, form: {},
     Date: { now: () => now }, $: selector => selector === '#dir' ? dir : {}, toast() {},
     buildDropdown: (_el, _label, _items, initial) => {
       const dd = { value: initial, setLabel() {}, setItems(items, fallback) { if (!items.some(item => item.value === this.value)) this.value = fallback; } };
@@ -1405,12 +1405,33 @@ test('the switch says why it cannot work here', () => {
   assert.equal(notifyBlocked(env({})), '');
   assert.equal(notifyBlocked(env({ tauri: true, secure: false, push: false })), '', 'the apps use their own channel');
 });
-test('a tapped notification opens its chat, or says the session has ended', () => {
-  const c = notifyHelpers({ lastRunning: [{ name: 'cdash-a', chat: true }] });
+test('a tapped notification opens its chat, its schedule, or says the session has ended', async () => {
+  const schedules = [], answers = [{ schedules: [{ id: '9a1b2c3d', runs: [] }, { id: '0a1b2c3d', runs: [{ text: 'Skipped' }, { session: 'cdash-run' }] }] }, { schedules: [{ id: '0a1b2c3d', runs: [{ session: 'cdash-new', open: true }, { session: 'cdash-run' }] }] }, { schedules: [] }, Object.assign(new Error('Not Found'), { status: 404 }),
+    {}, new Error('The agent did not answer.'), Object.assign(new Error('Computer offline'), { status: 503 }), Object.assign(new Error('Internal Server Error'), { status: 500 })];
+  const c = notifyHelpers({ NO_ANSWER: 'The agent did not answer.', lastRunning: [{ name: 'cdash-a', chat: true }], cdashSchedules: { open: id => schedules.push(id) },
+    pollSignal: () => 'a limit', api: async (path, body, signal) => { assert.deepEqual([path, body, signal], ['/api/schedules', undefined, 'a limit']); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
   c.noteOpen('cdash-a');
-  c.noteOpen('cdash-gone');
-  assert.deepEqual(c.opened, ['cdash-a']);
-  assert.deepEqual(c.toasts, ['This session has ended.']);
+  c.noteOpen('schedule-5a1b2c3d');
+  assert.deepEqual([c.opened, schedules, answers.length], [['cdash-a'], ['5a1b2c3d'], 8], 'a skipped run has no session, only its schedule');
+  await c.noteOpen('cdash-run');
+  assert.deepEqual([schedules, c.toasts], [['5a1b2c3d', '0a1b2c3d'], []], 'a run that was closed since');
+  await c.noteOpen('cdash-new');
+  assert.deepEqual([c.opened.splice(1), schedules.length, c.toasts], [['cdash-new'], 2, []], 'a run that started while the page was hidden is not in its list yet');
+  await c.noteOpen('cdash-gone');
+  await c.noteOpen('cdash-gone');
+  assert.deepEqual([c.opened, schedules.length, c.toasts], [['cdash-a'], 2, ['This session has ended.', 'This session has ended.']], 'also with an agent that has no schedules');
+  c.toasts.length = 0;
+  for (let i = 0; i < 4; i++) await c.noteOpen('cdash-run');
+  assert.deepEqual([c.toasts, schedules.length], [['The agent did not answer.', 'The agent did not answer.', 'Computer offline', 'Internal Server Error'], 2], 'stopped half-way, none, a computer that is off, a fault: nobody knows whether it has ended');
+});
+test('a chat of the Schedules dialog that has to wait for typed text says so', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('Object.assign(cdashSchedules, {'), src.indexOf("$('#schedules-open').innerHTML"));
+  const did = [], ctx = { typing: false, api() {}, poll() {}, unsaved: () => ctx.typing, toast: text => did.push(text), cdashHome: { started() {}, go: to => did.push(to.chat) }, cdashSchedules: {} };
+  runInNewContext(code, ctx);
+  ctx.cdashSchedules.openChat('cdash-a', { dir: '/proj' });
+  ctx.typing = true;
+  ctx.cdashSchedules.openChat('cdash-b');
+  assert.deepEqual(did, ['cdash-a', 'cdash-b', 'The chat opens when you close the form below.']);
 });
 test('a tap before the first session list waits for it', () => {
   const c = notifyHelpers({ listed: false, lastRunning: [{ name: 'cdash-a', chat: true }] });

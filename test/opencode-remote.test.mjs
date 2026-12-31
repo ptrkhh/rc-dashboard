@@ -338,6 +338,23 @@ test('interactive OpenCode forms direct the Claude user to Terminal', async () =
   assert.equal(statuses.at(-1)[0], 'requires_action');
 });
 
+test('a form of an MCP server directs the Claude user to Terminal until it is settled', async () => {
+  const { RemoteBridge } = await import('../crates/agent/src/collect/opencode-remote.mjs');
+  const sent = [], statuses = [];
+  const remote = { sid: 'remote', event: async payload => sent.push(payload), state: async (...args) => statuses.push(args[0]) };
+  const form = { id: 'frm_mcp', sessionID: 'global' };
+  const client = { request: async path => ({ data: path === '/api/session/global/form' ? [form] : [] }) };
+  const bridge = new RemoteBridge(client, remote, { sid: 'ses_test', model: 'fixture/model' }, async () => {});
+  await bridge.nativeEvent({ type: 'form.created', data: { form } });
+  assert.equal(statuses.at(-1), 'requires_action');
+  await bridge.syncForms();
+  assert.equal(sent.length, 1, 'told once');
+  await bridge.nativeEvent({ type: 'session.execution.started', data: { sessionID: 'ses_test' } });
+  assert.equal(statuses.at(-1), 'requires_action', 'a turn that starts meanwhile does not hide it');
+  await bridge.nativeEvent({ type: 'form.replied', data: { id: 'frm_mcp', sessionID: 'global' } });
+  assert.equal(statuses.at(-1), 'running');
+});
+
 test('a lost prompt response retries the saved native ID', async () => {
   let attempts = 0, original, saved;
   const server = createServer(async (request, response) => {

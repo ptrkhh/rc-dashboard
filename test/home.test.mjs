@@ -1118,7 +1118,7 @@ function launcher() {
     addEventListener: (_, f) => listeners.push(f), clearTimeout() {}, setTimeout() {}, closeOtherMenus() {},
     modelDD: { value: 'opus' }, effortDD: { value: 'high' }, refreshModels: (_, dir) => { calls.push(['models', dir ?? $('#dir').value]); },
     api: (path, body) => new Promise((yes, no) => { asked.push({ path, body: { ...body }, yes, no: text => no(new Error(text)) }); }),
-    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashRemote: {},
+    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashRemote: {}, cdashSchedules: { setUp: (name, s) => calls.push(['setUp', name, { ...s }]) }, Intl, NO_ANSWER: 'The agent did not answer.',
     // As home.js: the step of what has closed goes.
     cdashHome: { started: s => calls.push(['started', { ...s }]), tidy() { const id = { new: '#new', picker: '#picker', logs: '#logs-dialog' }[Object.keys(history.state).at(-1)]; if (id && !$(id).open) history.back(); } },
   };
@@ -1186,9 +1186,9 @@ test('the second tap of two starts nothing and opens nothing; Enter counts at on
   p.openNew('/proj/infra');
   assert.deepEqual(p.says(), [true, '/proj/infra', 'Launch', false, ''], 'it was closed before, by the user');
 });
-test('a held Enter is one Enter, in the dialog and on the plus', () => {
+test('a held Enter is one Enter, in the dialog, on the plus and in the Schedules dialogs', () => {
   const p = launcher();
-  for (const on of ['#new', '#new-fab']) assert.deepEqual([p.enter(on, false), p.enter(on, true)], [true, false], on);
+  for (const on of ['#new', '#new-fab', '#schedules', '#schedule']) assert.deepEqual([p.enter(on, false), p.enter(on, true)], [true, false], on);
 });
 test('a refused launch keeps the dialog open with what was typed, says why, and can be tried again', async () => {
   const p = launcher();
@@ -1207,6 +1207,46 @@ test('a refused launch keeps the dialog open with what was typed, says why, and 
   await p.settled();
   assert.equal(p.$('#launch').disabled, true, 'the second click of two launches no second one');
   assert.deepEqual([p.typed(), p.calls.slice(-2)], [false, [['started', { name: 'new', dir: '/proj/nowhere', stay: false }], ['poll']]], 'nothing typed holds the page back any more');
+});
+test('New schedule is the same form with its own words, and opens the chat that sets it up', async () => {
+  const p = launcher(), words = () => [p.$('#new-title').textContent, p.$('#launch').textContent];
+  p.openNew('/proj/storefront', { schedule: true }); p.pass(1000);
+  assert.deepEqual(words(), ['New schedule', 'Set up']);
+  p.launch();
+  assert.deepEqual([words()[1], p.asked[0].path, p.asked[0].body], ['Setting up…', '/api/schedules/setup', { dir: '/proj/storefront', model: 'opus', effort: 'high', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }]);
+  p.asked[0].yes({ name: 'cdash-setup' });
+  await p.settled();
+  assert.deepEqual([p.calls.filter(([what]) => what === 'started' || what === 'setUp'), p.typed()], [[['setUp', 'cdash-setup', { dir: '/proj/storefront' }]], false]);
+  p.$('#new').close(); p.pass(1000);
+  p.open('/proj/storefront');
+  assert.deepEqual(words(), ['New session', 'Launch']);
+  p.launch();
+  assert.equal(p.asked[1].path, '/api/launch');
+  assert.equal('timeZone' in p.asked[1].body, false);
+  // Closed before the answer came, it opens nothing: the session stands in the list.
+  p.$('#new').close();
+  p.openNew('/proj/infra', { schedule: true }); p.pass(1000); p.launch(); p.$('#new').close();
+  p.asked[2].yes({ name: 'cdash-later' });
+  await p.settled();
+  assert.deepEqual(p.calls.at(-2), ['started', { name: 'cdash-later', dir: '/proj/infra', stay: true }]);
+});
+test('an answer that stops half-way sets nothing up as far as the form knows, and it says so', async () => {
+  for (const answer of [{}, null]) {  // the app gives null
+    const p = launcher();
+    p.openNew('/proj/storefront', { schedule: true }); p.pass(1000); p.launch();
+    p.asked[0].yes(answer);
+    await p.settled();
+    assert.deepEqual([p.says(), p.calls.filter(([what]) => what === 'started' || what === 'setUp')], [[true, '/proj/storefront', 'Set up', false, 'The agent did not answer.'], []]);
+  }
+});
+test('a launch whose answer stops half-way has started all the same, and is not offered again', async () => {
+  for (const answer of [{}, null]) {
+    const p = launcher();
+    p.open('/proj/storefront'); p.launch();
+    p.asked[0].yes(answer);
+    await p.settled();
+    assert.deepEqual([p.says()[4], p.calls.filter(([what]) => what === 'started')], ['', [['started', { name: undefined, dir: '/proj/storefront', stay: false }]]]);
+  }
 });
 test('a launch whose dialog was closed meanwhile opens nothing, and says so when it is refused', async () => {
   const p = launcher();
@@ -1908,6 +1948,15 @@ test('Resume: the row leaves at once, the session starts in its project, and the
   action.run();
   assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again', null, null]]);
   assert.equal(p.doc.activeElement, p.$('#chat-input'), 'the toast has gone, and the chat has the focus');
+});
+test('a closed run of a schedule is resumed as from Earlier, with the model it had, also when no list has it', async () => {
+  const p = await earlier({ past: pasts(3) }), give = p.held('/api/resume');
+  p.home.resume({ sid: 'run-1', displayName: 'Morning summary', dir: '/proj/infra' });
+  assert.deepEqual([posts(p), toasts(p), p.past().length], [[['/api/resume', { sid: 'run-1' }]], ['Starting Morning summary…'], 3]);
+  await give({ name: 'again' });
+  assert.deepEqual([toasts(p).at(-1), startingOf(p).length], ['Morning summary is running', 1]);
+  p.calls.findLast(([what]) => what === 'toast')[2].run();
+  assert.equal(p.where().chat, 'again');
 });
 test('for a second after a row has left, a finger or the mouse resumes nothing, and the keyboard does', async () => {
   const p = await earlier({ past: pasts(6) }), begun = () => posts(p).filter(([path]) => path === '/api/resume').map(([, { sid }]) => sid);

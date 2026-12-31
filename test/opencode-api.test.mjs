@@ -4,13 +4,28 @@ import { createServer } from 'node:http';
 import { mkdtemp, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OpenCode, normalizeModels, startServer } from '../crates/agent/src/collect/opencode-api.mjs';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { OpenCode, listModels, normalizeModels, startServer } from '../crates/agent/src/collect/opencode-api.mjs';
 
 test('model catalog preserves provider and slash-containing model IDs and variants', () => {
   const [model] = normalizeModels({ data: [{ providerID: 'nvidia', id: 'deepseek-ai/deepseek-v4.1-flash', name: 'DeepSeek', variants: [{ id: 'fast' }, { id: 'deep' }] }] });
   assert.equal(model.value, 'opencode:nvidia/deepseek-ai/deepseek-v4.1-flash');
   assert.equal(model.model, 'nvidia/deepseek-ai/deepseek-v4.1-flash');
   assert.deepEqual(model.variants, ['fast', 'deep']);
+});
+
+test('the model list counts once two answers in a row agree, and after five seconds as it is', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (done, ms) => { now += ms; setImmediate(done); });
+  const list = (...ids) => ids.map(id => ({ providerID: 'p', id }));
+  const ask = async answers => { let n = 0; const models = await listModels({ request: async () => ({ data: answers(n++) }) }); return [models.map(m => m.model), n]; };
+  assert.deepEqual(await ask(n => [[], [], list('free'), list('own', 'free')][n] ?? list('free', 'own')), [['p/free', 'p/own'], 5], 'two empty ones say nothing, and their order does not matter');
+  const [last, asked] = await ask(n => list('a', `b${n}`));
+  assert.deepEqual(last, ['p/a', `p/b${asked - 1}`], 'never the same twice');
+  assert.deepEqual((await ask(() => []))[0], [], 'nobody has a model');
+  assert.deepEqual(await ask(() => list('own').map(m => ({ ...m, enabled: false }))), [[], 2], 'all of them turned off is an answer too');
 });
 
 test('private lease uses environment credential and ends on close', async () => {
@@ -224,6 +239,21 @@ test('an event bigger than the limit is skipped and the stream stays up', async 
     assert.deepEqual([events, connections], [['one', 'two'], 1]);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
+
+test('a signal still ends a stream and an answer after a garbage collection', async () => {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc');
+  const server = createServer((req, res) => { res.writeHead(200); res.write('{'); setTimeout(gc, 50); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const ends = call => Promise.race([call.then(() => 'ended', error => error.message), new Promise(resolve => setTimeout(resolve, 1000, 'hangs'))]);
+  try {
+    const client = new OpenCode({ url: `http://127.0.0.1:${server.address().port}`, password: 'fixture' });
+    const controller = new AbortController();
+    assert.equal(await ends(client.subscribe(() => {}, () => setTimeout(() => controller.abort(), 100), controller.signal)), 'ended');
+    assert.equal(await ends(client.request('/api/model', { timeout: 100 })), 'OpenCode API response failed');
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
 test('message rows may exceed the body limit, and a page too large is read one row at a time', async () => {
   const rows = ['r1', 'r2'].map(id => ({ id, type: 'user', text: 'x'.repeat(40 * 1024) })), limits = [];
   const server = createServer((req, res) => {

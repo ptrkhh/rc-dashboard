@@ -147,8 +147,9 @@ pub async fn terminal_supported(ctx: &Ctx, name: &str) -> bool {
 pub async fn snapshot(ctx: &Ctx, name: &str, pid: i32) -> Option<CodexSession> {
     let s: CodexSession =
         serde_json::from_str(&read_if(&root(ctx).join(format!("{name}.json"))).await?).ok()?;
-    // An archived snapshot must not claim a later pane that reused its name.
-    if s.pid != Some(pid) { return None; }
+    // An archived snapshot must not claim a later pane that reused its name. A new one has no pid until
+    // node has started; read as Claude in that moment, the pane kept a chat hub that never got ready.
+    if s.pid.is_some_and(|p| p != pid) { return None; }
     // Native metadata belongs to the supervisor, so an RC outage cannot freeze
     // it. The worker separately owns its remote delivery checkpoint.
     if s.native_terminal {
@@ -198,12 +199,29 @@ pub async fn link(ctx: &Ctx, name: &str) -> Option<String> {
     read_if(&root(ctx).join(format!("{name}.link"))).await
 }
 
+/// Bare `codex` names no model, so there is no catalog to say what it supports.
+pub(crate) fn assert_default_effort(effort: &str) -> Result<(), Refused> {
+    assert_effort(effort)?;
+    if effort == "max" {
+        return Err(Refused::BadRequest("Choose a GPT model to select its supported efforts".into()));
+    }
+    Ok(())
+}
+
+/// The agent's own file, which a session starts again for its claude.ai side. The server asks for it as it starts: after
+/// an update, Linux adds " (deleted)" to the path of a running executable.
+pub fn executable() -> &'static std::io::Result<PathBuf> {
+    static EXE: std::sync::OnceLock<std::io::Result<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(std::env::current_exe)
+}
+
 pub async fn launch(
     ctx: &Arc<Ctx>,
     dir: &str,
     model: Option<&str>,
     effort: &str,
     previous: Option<CodexSession>,
+    run: Option<&str>,
 ) -> Result<String, Refused> {
     for program in ["codex", "node"] {
         if !has_binary(&ctx.host.path, program) {
@@ -245,12 +263,7 @@ pub async fn launch(
             }
             Some(choice)
         } else {
-            assert_effort(effort)?;
-            if effort == "max" {
-                return Err(Refused::BadRequest(
-                    "Choose a GPT model to select its supported efforts".into(),
-                ));
-            }
+            assert_default_effort(effort)?;
             None
         }
     } else {
@@ -347,7 +360,7 @@ pub async fn launch(
         .await
         .map_err(|e| Refused::Failed(e.to_string()))?;
     super::spawn::trust(ctx, &control.to_string_lossy()).await;
-    let agent = std::env::current_exe().map_err(|e| Refused::Failed(format!("agent executable: {e}")))?;
+    let agent = executable().as_ref().map_err(|e| Refused::Failed(format!("agent executable: {e}")))?;
     let agent_env = format!("CDASH_CODEX_AGENT={}", agent.display());
     let media_env = format!("CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display());
     let (script, state) = (script.to_string_lossy(), state.to_string_lossy());
@@ -358,6 +371,9 @@ pub async fn launch(
     // Off: the bridge runs the session without its claude.ai runner.
     if !super::settings::remote_control(ctx).await {
         args.push("--no-remote-control");
+    }
+    if let Some(run) = run {
+        args.extend_from_slice(&[";", "set-option", "-t", &name, "@cdash_schedule", run]);
     }
     ctx.runner.run_checked("tmux", &args, "tmux new-session").await.map_err(Refused::Failed)?;
     ctx.host.log.push(format!("launch Codex → {name}"));
@@ -395,7 +411,7 @@ pub async fn resume(
         effort: t.effort,
         ..Default::default()
     };
-    let name = launch(ctx, &dir, model.as_deref(), &effort, Some(previous)).await?;
+    let name = launch(ctx, &dir, model.as_deref(), &effort, Some(previous), None).await?;
     ctx.unpurge(sid);
     Ok(Some(name))
 }
@@ -579,6 +595,19 @@ mod tests {
         state.sid = Some("other-thread".into());
         std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         assert_eq!(snapshot(&ctx, "cdash-test", 42).await.unwrap().model.as_deref(), Some("old"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_starting_codex_pane_is_codex_without_chat_never_claude() {
+        let (dir, ctx) = codex_ctx("starting");
+        install_stub(&dir, "tmux", "#!/bin/sh\necho '42||'\n"); // pane pid 42, not a bare terminal
+        std::fs::create_dir_all(root(&ctx)).unwrap();
+        // What launch() writes before tmux starts the bridge. That adds its pid first, its chat socket once Codex is up.
+        std::fs::write(root(&ctx).join("cdash-test.json"), r#"{"dir":"/tmp","native_terminal":true}"#).unwrap();
+        assert!(snapshot(&ctx, "cdash-test", 42).await.is_some_and(|s| s.chat_sock.is_none()));
+        assert!(crate::chat::hub_for(&ctx, "cdash-test").await.is_err(), "no chat until the bridge serves it");
+        assert!(ctx.chats.lock().await.is_empty(), "no Claude hub is kept for the pane");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -792,10 +821,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_is_marked_in_the_same_tmux_call() {
+        let (dir, ctx) = codex_ctx("run");
+        let path = dir.to_str().unwrap();
+        crate::collect::spawn::launch_session(&ctx, path, "codex:gpt-b", "low", None).await.unwrap();
+        let name = crate::collect::spawn::launch_run(&ctx, path, "codex:gpt-b", "low", None, "0123abcd").await.unwrap();
+        let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
+        let launches: Vec<_> = args.lines().filter(|l| l.starts_with("new-session")).collect();
+        assert!(!launches[0].contains("@cdash_schedule"), "{args}");
+        assert!(launches[1].ends_with(&format!(" ; set-option -t {name} @cdash_schedule 0123abcd")), "{args}");
+    }
+
+    #[tokio::test]
     async fn an_old_codex_version_is_refused_before_creating_a_session() {
         let (dir, ctx) = codex_ctx("old-cli");
         install_stub(&dir, "codex", "#!/bin/sh\necho codex-cli 0.161.0\n");
-        let error = launch(&ctx, dir.to_str().unwrap(), Some("gpt-b"), "low", None).await.unwrap_err();
+        let error = launch(&ctx, dir.to_str().unwrap(), Some("gpt-b"), "low", None, None).await.unwrap_err();
         assert!(matches!(error, Refused::BadRequest(ref m) if m.contains("0.162.1")));
         assert!(!dir.join("tmux-args").exists());
         assert!(!root(&ctx).exists());
@@ -923,7 +964,7 @@ mod tests {
                     default_effort: "low".into(),
                 }],
             ));
-            let err = launch(&ctx, dir.to_str().unwrap(), Some("gpt-check"), "low", None)
+            let err = launch(&ctx, dir.to_str().unwrap(), Some("gpt-check"), "low", None, None)
                 .await
                 .unwrap_err();
             let reason = if installed { "codex login" } else { "not installed" };

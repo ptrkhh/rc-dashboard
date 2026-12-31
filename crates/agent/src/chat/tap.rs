@@ -223,15 +223,21 @@ impl Tap {
     }
 
     /// `<task-notification>` text, wherever it was recorded: a finished task ends. An agent whose own
-    /// background work still runs is `completed` too, but may go on, and then notifies again. So does one that read
-    /// a message as it ended: no record says that it went on, so it ends unlisted. `first` is false for a notification
-    /// that was in an earlier record too. Claude sometimes queues the same one twice within a second: that is one end.
+    /// background work still runs is `completed` too, but may go on, and then notifies again. It may also never
+    /// do so (a server it left running), hence `waits`. A Monitor that expires says so in an event, without a status.
+    /// So does one that read a message as it ended: no record says that it went on, so it ends unlisted. `first` is
+    /// false for a notification that was in an earlier record too. Claude sometimes queues the same one twice within
+    /// a second: that is one end.
     fn notified(&mut self, text: &str, first: bool) -> Vec<Value> {
         let mut out = Vec::new();
         for chunk in text.split("<task-notification>").skip(1) {
             let done = between(chunk, "<status>", "</status>").is_some_and(|s| ["completed", "failed", "killed", "stopped"].contains(&s.trim()));
             let waits = between(chunk, "<summary>", "</summary>").is_some_and(|s| s.trim().ends_with("is waiting on its own background work"));
-            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>").map(str::trim)) {
+            let expired = between(chunk, "<event>", "</event>").is_some_and(|s| s.trim_start().starts_with("[Monitor expired"));
+            let Some(id) = between(chunk, "<task-id>", "</task-id>").map(str::trim) else { continue };
+            if done && waits {
+                self.tasks.iter_mut().filter(|t| t["id"] == id).for_each(|t| t["waits"] = json!(true));
+            } else if done || expired {
                 let note = BuildHasherDefault::<DefaultHasher>::default().hash_one(chunk);
                 let known = self.known.iter_mut().find(|k| first && k.id == id);
                 let unlisted = known.is_some_and(|k| k.note.replace(note) != Some(note));
@@ -308,7 +314,7 @@ impl Tap {
                     })
                     .collect();
                 out.push(self.todo_event());
-            } else if ["Bash", "Agent", "SendMessage", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
+            } else if ["Bash", "Monitor", "Agent", "SendMessage", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
                 self.calls.retain(|c| c.id != id);
                 if self.calls.len() >= MAX_CALLS {
                     self.calls.remove(0); // its result never came
@@ -328,6 +334,11 @@ impl Tap {
                 if let Some(id) = id_of(&res["backgroundTaskId"]) {
                     let title = input["description"].as_str().or(input["command"].as_str()).unwrap_or("");
                     self.start_task(id, "shell", title, r.timestamp.as_ref(), None);
+                }
+            }
+            "Monitor" => {
+                if let Some(id) = id_of(&res["taskId"]) {
+                    self.start_task(id, "shell", input["description"].as_str().unwrap_or(""), r.timestamp.as_ref(), None);
                 }
             }
             "Agent" => {
@@ -352,6 +363,7 @@ impl Tap {
                 let title = known.unwrap_or_else(|| input["summary"].as_str().or(input["message"].as_str()).unwrap_or("").to_string());
                 // It had ended or failed, and runs again.
                 if !res["resumedAgentId"].is_null() {
+                    self.end_task(&id); // it may be listed as one that waits
                     out.extend(self.start_task(id, "agent", &title, r.timestamp.as_ref(), None));
                 } else if res["inlineHandback"].is_object() {
                     out.extend(waited_for(&id, &title, at, None));
@@ -599,7 +611,8 @@ impl Tap {
         out
     }
 
-    /// Rule 3: a message Claude absorbed mid-turn has no `user` record, only this.
+    /// Rule 3: a message Claude absorbed mid-turn has no `user` record, only this. One from a subagent or
+    /// another session is marked `peer`, for `TurnReader`; chat pages do not read it.
     fn steer(&mut self, r: &Rec) -> Option<Value> {
         let a = r.attachment.as_ref()?;
         if a["type"] != "queued_command" || a["commandMode"] != "prompt" {
@@ -613,7 +626,11 @@ impl Tap {
             return None;
         }
         self.list(r, text.clone(), &raw, images);
-        Some(prompt_event(r.uuid.as_deref(), &text, "steer", files))
+        let mut ev = prompt_event(r.uuid.as_deref(), &text, "steer", files);
+        if a["origin"]["kind"] == "peer" {
+            ev["peer"] = json!(true);
+        }
+        Some(ev)
     }
 }
 
@@ -1140,7 +1157,11 @@ mod tests {
         send(&mut tap, json!({"to":"ac01226bd47b85051","summary":"Resume the clip","message":"Go on."}), resumed.clone());
         assert_eq!(tap.tasks(), row("Resume the clip"), "this record does not say what it was started for");
         tap.feed(&ended("completed", "Agent \"Clip\" is waiting on its own background work", "Interim."));
-        assert_eq!(tap.tasks(), row("Resume the clip"), "its shell still runs, and it notifies again");
+        let mut waits = row("Resume the clip");
+        waits[0]["waits"] = json!(true);
+        assert_eq!(tap.tasks(), waits, "its shell still runs, and it may notify again");
+        send(&mut tap, json!({"to":"ac01226bd47b85051","message":"Look once more."}), resumed.clone());
+        assert_eq!(tap.tasks(), row("Look once more."), "it works again");
         tap.feed(&ended("completed", "Agent \"Clip\" finished", "It is waiting on its own background work"));
         assert!(tap.tasks().is_empty(), "only the summary says that it waits, not what the agent wrote");
         send(&mut tap, json!({"to":"ac01226bd47b85051","message":"Go on."}), resumed);
@@ -1307,6 +1328,27 @@ mod tests {
             json!({"state":"started","agent":ALPHA,"call":"toolu_a","title":"Alpha loop","ts":T[1],"uuid":"r-toolu_a"}),
             json!({"state":"ended","agent":ALPHA,"ts":T[5],"uuid":"n"}),
         ]);
+    }
+    #[test]
+    fn a_monitor_runs_until_its_stream_ends_it_expires_or_is_stopped() {
+        let note = |rest: &str| json!({"type":"queue-operation","operation":"enqueue","content":format!(
+            "<task-notification>\n<task-id>b7</task-id>\n<summary>Monitor event: \"The file\"</summary>\n{rest}\n</task-notification>")}).to_string();
+        let call = |tap: &mut Tap, name: &str, input: Value, res: Value| {
+            tap.feed(&json!({"type":"assistant","uuid":"s1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":name,"input":input}]}}).to_string());
+            tap.feed(&json!({"type":"user","uuid":"s2","timestamp":"2026-12-28T01:55:28.505Z","toolUseResult":res,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}).to_string());
+        };
+        let runs = [json!({"id":"b7","kind":"shell","title":"The file","started":"2026-12-28T01:55:28.505Z"})];
+        let mut tap = Tap::default();
+        for end in ["<status>completed</status>", "<event>[Monitor expired after 30m with 2 events delivered. Re-arm it if you still need the watch.]</event>"] {
+            call(&mut tap, "Monitor", json!({"description":"The file","command":"x"}), json!({"taskId":"b7","timeoutMs":1800000,"persistent":false}));
+            tap.feed(&note("<event>half of it is here</event>"));
+            assert_eq!(tap.tasks(), runs, "an event ends nothing");
+            tap.feed(&note(end));
+            assert!(tap.tasks().is_empty(), "{end}");
+        }
+        call(&mut tap, "Monitor", json!({"description":"The file","command":"x"}), json!({"taskId":"b7","timeoutMs":1800000,"persistent":false}));
+        call(&mut tap, "TaskStop", json!({"task_id":"b7"}), json!({"task_id":"b7"}));
+        assert!(tap.tasks().is_empty());
     }
     #[test]
     fn what_a_session_keeps_is_bounded_and_odd_records_change_nothing() {
