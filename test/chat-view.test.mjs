@@ -1,9 +1,10 @@
 // What the chat's bar and its last reply say, from the feed and the session's row in the list.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 for (const file of ['home/sessions.js', 'chat/store.js', 'chat/view.js']) await import(`../public/${file}`);
-const { statusText, asking } = globalThis.cdashChat, S = globalThis.cdashChatStore;
+const { statusText, asking, isGuide } = globalThis.cdashChat, S = globalThis.cdashChatStore;
 
 const NOW = Date.UTC(2026, 11, 24, 12), min = n => NOW - n * 60000;
 const reply = { t: 'ev', seq: 1, ev: { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Done.' }] } } };
@@ -51,4 +52,10 @@ test('the question is the last paragraph that holds it, whatever marks and space
   assert.equal(find(['One?', 'Two? Yes.', 'Three.'], 'Not in there?'), 'Two? Yes.', 'else the last one with a question mark');
   assert.equal(find(['One?', 'Two.'], ''), 'One?');
   assert.equal(find(['One.', 'Two.'], 'Not in there?'), null);
+});
+
+test('the setup guide of a schedule is known by its first words, and nothing else is', () => {
+  const guide = readFileSync(new URL('../crates/agent/src/schedule/guide.md', import.meta.url), 'utf8');
+  assert.equal(isGuide(guide), true, 'view.js and guide.md begin alike');
+  for (const text of [undefined, '', 'Read this: ' + guide, 'This is a run of the schedule "Client data", due at 03:00. '.repeat(200)]) assert.equal(isGuide(text), false);
 });

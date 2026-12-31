@@ -80,7 +80,7 @@
   /* ---------- The bar ---------- */
   const $ = s => document.querySelector(s);
   const BLOCK = 'p, li, pre, td, th, h1, h2, h3, h4, h5, h6, div';
-  const NOT_SAID = 'button, .chat-files, .chat-actions';
+  const NOT_SAID = 'button, summary, .chat-files, .chat-actions';
   let io = null;        // from view.js: chat() is the open one, its `find` the search while the bar is open; send, schedule
   let timer = 0;
   let back = null;      // what had the focus before the bar
@@ -122,6 +122,7 @@
   // The first hit a third down the log, and in sight in a code block or table that scrolls sideways.
   function goTo(row, hit) {
     const log = $('#chat-log'), range = document.createRange();
+    hit?.[0].parentElement.closest('details')?.setAttribute('open', '');
     if (hit) { range.setStart(hit[0], hit[1]); range.setEnd(hit[2], hit[3]); } else range.selectNode(row);
     const wide = hit?.[0].parentElement.closest('pre, table');
     if (wide) {

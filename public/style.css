@@ -753,6 +753,8 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
   background: var(--mine); color: var(--text); line-height: 1.6;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* The setup guide of a schedule. All of the closed bubble opens it. */
+.chat-bubble summary { margin: -10px -16px; padding: 10px 16px; border-radius: inherit; cursor: pointer; }
 .chat-user.chat-sending .chat-bubble, .chat-user.chat-queued .chat-bubble { opacity: 0.65; }
 .chat-user:is(.chat-refused, .chat-returned, .chat-unconfirmed) .chat-bubble { background: transparent; box-shadow: inset 0 0 0 1px var(--danger); }
 .chat-meta { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }

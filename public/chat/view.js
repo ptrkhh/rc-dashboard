@@ -71,13 +71,15 @@
       e.preventDefault();
       e.stopPropagation();
     }, true);
-    log.addEventListener('scroll', () => {
+    const scrolled = () => {
       if (!c) return;
       if (log.scrollTop !== c.held) c.held = null;
       c.follow = atEnd(log) && c.held == null;
       $('#chat-jump').hidden = atEnd(log);
       askPage(log);
-    });
+    };
+    log.addEventListener('scroll', scrolled);
+    log.addEventListener('toggle', scrolled, true);  // the opened guide moves the end away: it is read from its top
     $('#chat-jump').addEventListener('click', () => {
       if (!c) return;
       c.follow = true;
@@ -105,7 +107,7 @@
       const act = t.closest('[data-act]')?.dataset.act;
       if (act === 'copy') c.opts.copy(row.text);
       else if (act === 'rewind') { if (cdashChatStore.canRewind(c.state, row)) showRewind(row); }
-      else if (!t.closest('button, a, input') && !getSelection().toString()) toggleActions(row.key);
+      else if (!t.closest('button, a, input, summary') && !getSelection().toString()) toggleActions(row.key);
     });
     log.addEventListener('keydown', e => {
       if (!c || (e.key !== 'Enter' && e.key !== ' ') || !e.target.dataset?.row) return;
@@ -528,6 +530,10 @@
 
   const STATUS = { sending: 'Sending…', queued: 'Waiting for Claude', held: 'Held', unconfirmed: 'Not confirmed', returned: 'Not sent', refused: 'Not sent' };
 
+  // How schedule/guide.md begins: the agent sends it as the first message of a chat that sets up a schedule.
+  const GUIDE = 'You are setting up a schedule together with the user: a job that starts by itself at set times';
+  const isGuide = text => !!text?.startsWith(GUIDE);
+
   function build(r) {
     if (r.kind === 'text') {
       const n = el('div', 'chat-text' + (r.streaming ? ' streaming' : ''));
@@ -561,7 +567,8 @@
     if (r.kind === 'user') {
       const n = el('div', 'chat-user chat-' + r.status);
       if (r.files?.length) n.append(files(r.files));
-      if (r.text || !r.files?.length) n.append(el('div', 'chat-bubble', r.text));
+      if (r.text || !r.files?.length) n.append(el(isGuide(r.text) ? 'details' : 'div', 'chat-bubble', r.text));
+      n.querySelector('details')?.prepend(el('summary', '', 'Setup guide'));
       if (r.status !== 'sent') {
         const meta = el('div', 'chat-meta', STATUS[r.status] + (r.error ? ': ' + r.error : ''));
         if (r.cid && ['unconfirmed', 'returned', 'refused'].includes(r.status)) {
@@ -683,6 +690,7 @@
       } else if (n.sig !== sig) {
         const fresh = decorate(r, acted);
         const focused = document.activeElement === n.el;
+        if (n.el.querySelector('details[open]')) fresh.querySelector('details')?.setAttribute('open', '');
         n.el.replaceWith(fresh);
         if (focused) fresh.focus({ preventScroll: true });  // Enter or Space on a message keeps the keyboard there
         Object.assign(n, { el: fresh, sig });
@@ -977,6 +985,7 @@
   }
 
   g.cdashChat = {
+    isGuide,
     focusActive,
     watchFocus,
     focusNow,

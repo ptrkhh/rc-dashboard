@@ -2843,6 +2843,66 @@ async function searchesChat(width) {
   assert.deepEqual(page.errors, []);
 }
 
+/* The guide that sets up a schedule is the first message of its chat, ten screens long: it comes folded, and only it does. */
+async function foldsGuide(width, theme) {
+  const page = await open(width, { theme }), text = await readFile(join(ROOT, 'crates/agent/src/schedule/guide.md'), 'utf8'), long = 'A long message of the user. '.repeat(150);
+  const say = (...frames) => frames.forEach(f => page.chats[GUEST](f)), ev = (seq, ev) => ({ t: 'ev', seq, ev });
+  const mine = text => ({ type: 'user', uuid: text.slice(0, 9), message: { role: 'user', content: text } }), reply = text => ({ type: 'assistant', uuid: text, message: { id: text, role: 'assistant', content: [{ type: 'text', text }] } });
+  const hello = more => ({ t: 'hello', epoch: 'setup', tool: 'claude', find: true, first: 1, head: 2, reset: true, ...more });
+  const guide = page.locator('#chat-log details'), top = guide.locator('summary'), log = page.locator('#chat-log'), at = async () => Math.round((await top.boundingBox()).y), isOpen = () => guide.evaluate(e => e.open);
+  page.states[GUEST] = { working: false };
+  await inChat(page, GUEST);
+  say(hello(), ev(1, mine(text)), ev(2, reply('What is the job?')));
+  await until(() => page.locator('#chat-log [data-row]').count(), 2, 'its messages');
+  assert.deepEqual([await isOpen(), await guide.innerText()], [false, 'Setup guide']);
+  const { height } = await top.boundingBox();
+  assert.ok(height >= 44 && height < 60 && height === (await guide.boundingBox()).height, `one line that a finger hits, and all of it opens: ${height}`);
+
+  // It is read from its top, whatever comes below.
+  const was = await at();
+  await top.click();
+  await until(isOpen, true, 'a tap opens it');
+  for (let n = 3; n < 6; n++) { say(ev(n, reply(`Word ${n}. ${'And more. '.repeat(40)}`))); await page.waitForTimeout(60); }
+  assert.deepEqual([await isOpen(), await at(), await page.locator('#chat-jump').isHidden(), await page.locator('.chat-actions').count()], [true, was, false, 0], 'the next frames leave it as it is');
+  assert.equal(await log.evaluate(e => e.scrollWidth <= e.clientWidth), true, 'nothing is wider than the chat');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/guide-${width}-${theme}.png` });
+
+  // Its text is a message like any other.
+  await page.evaluate(() => { window.copied = []; navigator.clipboard.writeText = async text => { window.copied.push(text); }; });
+  await guide.click({ position: { x: 40, y: 200 } });
+  await until(() => page.locator('.chat-actions button').allInnerTexts().then(all => all.join()), 'Copy,Rewind to here', 'what can be done with it');
+  assert.equal(await isOpen(), true, 'though its row was drawn anew');
+  await page.locator('.chat-actions button', { hasText: 'Copy' }).click();
+  await until(() => page.evaluate(() => window.copied.join()), text, 'all of it is copied');
+  await top.focus();
+  await page.keyboard.press('Enter');
+  await until(isOpen, false, 'a key closes it');
+  assert.equal(await top.evaluate(e => e === document.activeElement), true, 'and stays there');
+
+  // A match inside opens it, once: who closes it is not fought.
+  await page.keyboard.press('Control+f');
+  await page.keyboard.type('nobody there');
+  await until(async () => [await page.locator('#chat-find-n').innerText(), await isOpen()].join(), '1 of 1,true', 'the match opens it');
+  const seen = () => page.evaluate(() => { const [r] = CSS.highlights.get('chat-find-now'), x = document.createRange(); x.setStart(r.startContainer, r.startOffset); x.setEnd(r.endContainer, r.endOffset); const a = x.getBoundingClientRect(), log = document.querySelector('#chat-log').getBoundingClientRect(); return a.height > 0 && a.top >= log.top && a.bottom <= log.bottom; });
+  assert.equal(await seen(), true, 'in sight');
+  await top.click();
+  say(ev(6, reply('One more.')));
+  await page.waitForTimeout(100);
+  assert.equal(await isOpen(), false);
+  await page.keyboard.press('Control+f');
+  await page.keyboard.press('Escape');
+
+  // Among older messages, which come above what is read. Every other long message stays as it is.
+  say(hello({ epoch: 'later', first: 31, head: 32 }), ev(31, mine(long)), ev(32, reply('The latest')));
+  await until(() => page.sent.some(f => f.t === 'page'), true, 'older ones are wanted');
+  assert.equal(await guide.count(), 0);
+  const last = page.locator('#chat-log [data-row]').last(), place = async () => Math.round((await last.boundingBox()).y), before = await place();
+  say({ t: 'page', events: Array.from({ length: 30 }, (_, i) => ({ seq: i + 1, ev: i ? reply(`Line ${i}`) : mine(text) })), more: false });
+  await until(() => guide.count(), 1, 'the guide is there');
+  assert.deepEqual([await isOpen(), await place(), await page.locator('div.chat-bubble').innerText()], [false, before, long]);
+  assert.deepEqual(page.errors, []);
+}
+
 /* What the bar says follows the list; what it cannot know it leaves out. */
 async function chatStatus() {
   const page = await open(1280), status = () => page.locator('#chat-state').innerText(), change = more => news(page, { ...page.data, running: page.data.running.map(r => r.name === BINARIES ? { ...r, ...more } : r) });
@@ -3226,6 +3286,7 @@ async function holds() {
 const checks = [
   ...[[320, 640], [390, 844], [720, 900], [844, 390], [1010, 700], [1280, 900]].map(([w, h]) => [`the chat's bar at ${w} × ${h} px`, () => chatBar(w, h)]),
   ...[320, 390, 1280].map(width => [`search in a chat at ${width} px`, () => searchesChat(width)]),
+  ...[[320, 'light'], [390, 'dark'], [1280, 'light']].map(([width, theme]) => [`the setup guide is folded at ${width} px, ${theme}`, () => foldsGuide(width, theme)]),
   ['the chat says where its session stands', chatStatus],
   ['the question in a reply stands out', chatAsks],
   ...[390, 1280].map(width => [`End session under the last reply at ${width} px`, () => endBelow(width)]),
