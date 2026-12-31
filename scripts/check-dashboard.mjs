@@ -1001,6 +1001,7 @@ async function newSession(width) {
   await until(() => over(page), 'new', 'a choice closes the picker');
   assert.deepEqual([await dir.inputValue(), await focus(page)], ['/proj/mobile-app', 'launch']);
 
+  await page.waitForTimeout(650);  // on a phone Launch lies where Select was, and popup.js takes a tap there within 600 ms for the second of two
   page.refusal = 'not a directory: /proj/mobile-app';
   await launch.click();
   await until(() => page.locator('#launch-error').innerText(), page.refusal, 'the refusal');
