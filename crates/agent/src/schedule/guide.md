@@ -43,7 +43,7 @@ Use each account and tool the job needs once now, read-only: send, post and chan
 Only for a job that handles items one by one, such as replies or mails. Put every one of these rules into the instructions, with the full path of the list. A mark at the source, such as "answered", does not replace the list: it does not show what was asked about, and the next run would ask again.
 
 - Keep a list, in a file of its own in the folder, of every item that was handled or asked about, and beside each whether it is done or waits for the user. If there is none yet, start an empty one. Read it first and skip what is on it.
-- If items from this run wait for the user, end with a question about them. If only items from earlier runs wait, name them in one sentence and ask nothing. If both, name the earlier ones first, then ask about the new ones.
+- If items from this run wait for the user, end with a question about them. If only items from earlier runs wait, name them in one sentence and ask nothing about them. If both, name the earlier ones first, then ask about the new ones.
 - Write each item down right away: a handled one before going on to the next, one to ask about before asking.
 - Check at the source too where that is possible, for example whether a reply was already answered.
 - When the user answers a question about an item, do what they say and mark it as done.
