@@ -369,6 +369,9 @@ test('every subagent has a line of its own, with its title, time and state', () 
     ['agent', 'Agent: Gamma', null, true, at(3), null],
   ], 'in the background, waited for, and one that nobody has named yet');
   assert.deepEqual(S.rows(s)[0].calls.map(c => c.input.prompt), ['Count.'], 'its details are there');
+  // OpenCode lists one that is waited for among those that run as well.
+  S.apply(s, { ...AGENTS, tasks: [task('a3', 'Gamma', at(5))], waits: [{ id: 'a3', call: 't3', title: 'Gamma', started: at(3) }] });
+  assert.deepEqual(lines(s)[2], ['agent', 'Agent: Gamma', 'a3', true, at(3), null], 'since its call');
   assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), AGENTS]))[0][1], 'Agent', 'nobody has named it');
   assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), ev(2, agent('started', 'a1', at(1), { call: 't1', title: 'Scout' })), AGENTS]))[0][1], 'Agent: Scout', 'its own event has');
 });

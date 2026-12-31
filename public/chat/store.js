@@ -71,7 +71,7 @@
   function deliver(s, mail) {
     const was = JSON.stringify(s.mine), ids = new Set(mail.map(l => l.cid));
     for (const { cid, text, status, error } of mail) {
-      if (s.dropped.has(cid) && ['refused', 'passed'].includes(status)) continue;  // its `forget` is still on the way
+      if (s.dropped.has(cid) && (error || status === 'passed')) continue;  // its `forget` is still on the way
       const m = s.mine.find(x => x.cid === cid) ?? s.mine[s.mine.push({ cid, text, files: [] }) - 1];
       Object.assign(m, { status, error, seq: null, listed: true });
     }

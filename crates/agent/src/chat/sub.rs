@@ -220,7 +220,7 @@ async fn follow_feed(ctx: Arc<Ctx>, key: (String, String), main: Hub, first: Eng
         }
         match next {
             Some(EngineMsg::Ended) => return,
-            Some(m @ (EngineMsg::Ev(_) | EngineMsg::Delta { .. } | EngineMsg::Tasks(_) | EngineMsg::Reset | EngineMsg::Ready | EngineMsg::Unreadable)) => {
+            Some(m @ (EngineMsg::Ev(_) | EngineMsg::Delta { .. } | EngineMsg::Tasks(_) | EngineMsg::Waits(_) | EngineMsg::Reset | EngineMsg::Ready | EngineMsg::Unreadable)) => {
                 if tx.send(m).await.is_err() {
                     return;
                 }
@@ -873,6 +873,13 @@ mod tests {
         until("its feed shows it", &hub, |s| mail(s).is_empty()).await;
         assert_eq!(frames(&hub).await[2]["ev"]["cid"], "c1");
 
+        // The session waits for it, and it for another one: OpenCode takes a message all the same.
+        let wait = |id: &str| json!([{"id":id,"call":"call_1","title":"sleep sequence","started":T[0]}]);
+        b.says("", [json!({"t":"waits","waits":wait(OC)})]);
+        until("its line has its id", &b.main, |s| s["waits"] == wait(OC)).await;
+        b.says(OC, [json!({"t":"waits","waits":wait("ses_0b1nested")})]);
+        assert_eq!(until("so has that of its own", &hub, |s| s["waits"] == wait("ses_0b1nested")).await["sub"], sub(true));
+
         b.says("", [json!({"t":"state","working":false,"waiting":false}), oc(kid_runs(false))]);
         until("finished, it can still be written to", &hub, |s| s["sub"] == sub(false)).await;
         send(&hub, "c2", "two").await;
@@ -893,8 +900,41 @@ mod tests {
             b.says(OC, [ev(3 + i, prompt(&cid, Some("steer"), &text))]);
             until("it had arrived", &hub, |s| mail(s) == [["c2", "sent"], ["c3", "refused"]]).await;
         }
+        b.readers("", 1).await; // connected again
+        // Typed again after no answer, only the second one arrived. A refused one can only be meant if there is no other.
+        let unsure = || answers(json!({"ok":true,"data":{"unsure":true}}));
+        unsure();
+        send(&hub, "x1", "again").await;
+        answers(json!({"ok":true,"data":{"typed":true}}));
+        send(&hub, "x2", "again").await;
+        b.says(OC, [ev(6, prompt("x2", Some("steer"), "again"))]);
+        until("it is the second", &hub, |s| mail(s) == [["c2", "sent"], ["c3", "refused"], ["x1", "sent"]]).await;
+        answers(json!({"ok":false,"error":"no"}));
+        send(&hub, "x3", "again").await;
+        b.says(OC, [ev(7, prompt("x1", Some("steer"), "again"))]);
+        until("then the first", &hub, |s| mail(s) == [["c2", "sent"], ["c3", "refused"], ["x3", "refused"]]).await;
+
+        unsure();
+        send(&hub, "y1", "never came").await;
+        send(&hub, "y2", "nor did this").await;
+        for cid in ["c2", "c3", "x3", "y1"] {
+            assert!(hub.command(ClientFrame::Forget { cid: cid.into() }).await.is_none());
+        }
+        assert_eq!(mail(&state(&hub).await), [["c2", "sent"], ["y2", "sent"]], "OpenCode has the one that is left");
+        b.says(OC, [ev(8, prompt("u2", Some("steer"), "two"))]);
+        until("read", &hub, |s| mail(s) == [["y2", "sent"]]).await;
+        // As a refused one, it waits a day to be seen, and not for as long as the session lives.
+        drop(hub);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(23 * 3600)).await;
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(b.ctx.subchats.lock().await.len(), 1);
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        assert_eq!(b.ctx.subchats.lock().await.len(), 0);
+
         let asked: Vec<(String, Value)> = b.heard().into_iter().map(|(whose, v)| (whose, json!([v["op"], v["id"], v["text"]]))).collect();
-        assert_eq!(asked, ["one", "two", "three", "lost 0", "lost 1", "lost 2"].map(|text| (String::new(), json!(["agent_send", OC, text]))), "each once, and nothing to the session itself");
+        assert_eq!(asked, ["one", "two", "three", "lost 0", "lost 1", "lost 2", "again", "again", "again", "never came", "nor did this"].map(|text| (String::new(), json!(["agent_send", OC, text]))), "each once, and nothing to the session itself");
     }
     #[tokio::test]
     async fn a_codex_subagents_chat_follows_its_feed_while_somebody_looks() {

@@ -561,8 +561,9 @@ struct Letter {
 }
 
 impl Letter {
+    /// One without an answer is not: nothing more may ever come of it.
     fn under_way(&self) -> bool {
-        ["sent", "passing"].contains(&self.status)
+        ["sent", "passing"].contains(&self.status) && self.error.is_none()
     }
     fn refused(&self) -> bool {
         self.status == "refused"
@@ -1006,7 +1007,7 @@ impl<E: Engine> Actor<E> {
             let Some(settled) = self.mail.iter().position(|m| !m.under_way()) else { break };
             self.mail.remove(settled);
         }
-        let keeps = |m: &Letter| m.under_way() || m.refused() && m.at.elapsed() < UNSEEN;
+        let keeps = |m: &Letter| m.under_way() || m.error.is_some() && m.at.elapsed() < UNSEEN;
         self.kept_open = if self.mail.iter().any(keeps) { self.own.upgrade() } else { None };
     }
 
@@ -1080,10 +1081,10 @@ impl<E: Engine> Actor<E> {
             if let Some(p) = self.passing.iter_mut().find(|p| !p.seen && same(&p.prompt, &text)) {
                 p.seen = true;
             }
-            // A refused one only if no other waits for this event. Then it was read after all, and Send again would
-            // deliver it twice.
-            let oldest = |refused: bool| self.mail.iter().position(|m| m.refused() == refused && m.shown_by(&ev) && same(&m.text, &text));
-            if let Some(i) = oldest(false).or_else(|| oldest(true)) {
+            // One without an answer only if no other waits for this event, and a refused one last of all. Then it was read
+            // after all, and Send again would deliver it twice.
+            let shown = self.mail.iter().enumerate().filter(|(_, m)| m.shown_by(&ev) && same(&m.text, &text));
+            if let Some((i, _)) = shown.min_by_key(|(_, m)| (m.refused(), m.error.is_some())) {
                 ev["cid"] = json!(self.mail.remove(i).cid);
             }
             self.turn_ok = false;

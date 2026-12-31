@@ -570,9 +570,9 @@
     return r.status === 'sending' && c.state.sub.to === 'main' ? MAIL.passing : MAIL[r.status] ?? STATUS[r.status];
   }
   // What can be done about it. Nothing is ever resent on its own: the owner decides.
-  function choices({ cid, status }) {
+  function choices({ cid, status, error }) {
     const lost = ['unconfirmed', 'returned', 'refused'].includes(status);
-    if (!cid || !lost && status !== 'passed') return [];
+    if (!cid || !lost && status !== 'passed' && !(status === 'sent' && error)) return [];
     // To a subagent an unconfirmed one may still arrive. After the end nothing goes out.
     return [lost && ['edit', 'Edit'], !c.state.ended && status === (c.opts.agent ? 'refused' : 'unconfirmed') && ['again', 'Send again'], ['dismiss', 'Dismiss']].filter(Boolean);
   }

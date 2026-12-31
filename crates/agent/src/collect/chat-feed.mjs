@@ -78,6 +78,7 @@ export class ChatFeed {
   #settingsJson = '';
   #usage = null;
   #tasks = [];
+  #waits = null;
   #log = [];
   #uuids = new Set();
   #approvals = new Set();
@@ -129,6 +130,13 @@ export class ChatFeed {
     tasks = tasks.map(t => (typeof t.title === 'string' && t.title.length > 80 ? { ...t, title: [...t.title].slice(0, 80).join('') } : t));
     this.#tasks = tasks;
     this.#broadcast({ t: 'tasks', tasks });
+  }
+
+  // The subagents that the session waits for: { id, call, title, started }, with the ID of the call.
+  setWaits(waits) {
+    if (JSON.stringify(waits) === JSON.stringify(this.#waits ?? [])) return;
+    this.#waits = waits;
+    this.#broadcast({ t: 'waits', waits });
   }
 
   // A side answer is live only; long text is split so no line passes LINE_MAX.
@@ -293,6 +301,7 @@ export class ChatFeed {
     out.push(this.#asksLine() + '\n'); // also when empty: a reconnecting agent drops asks settled meanwhile
     if (this.#settings) out.push(JSON.stringify({ t: 'settings', settings: this.#settings }) + '\n');
     out.push(JSON.stringify({ t: 'tasks', tasks: this.#tasks }) + '\n'); // also when empty, like asks
+    if (this.#waits) out.push(JSON.stringify({ t: 'waits', waits: this.#waits }) + '\n');
     if (this.#usage) out.push(JSON.stringify({ t: 'usage', usage: this.#usage }) + '\n');
     if (this.#ready) out.push('{"t":"ready"}\n');
     return out.join('');

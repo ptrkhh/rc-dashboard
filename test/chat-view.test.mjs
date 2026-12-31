@@ -367,7 +367,7 @@ test('statuses', async t => {
   assert.deepEqual(last(), ['directly', WAIT]);
   const unsure = 'No answer from OpenCode. It is not known whether this arrived.';
   p.says(subState(one('sent', unsure)));
-  assert.deepEqual(last(), ['directly', unsure], 'it may have arrived: no Send again');
+  assert.deepEqual(last(), ['directly', unsure, 'Dismiss'], 'it may have arrived: no Send again');
   p.says(subState(one('refused', 'The agent stopped before reading it')));
   assert.deepEqual(last(), ['directly', 'The agent stopped before reading it', 'Edit', 'Send again', 'Dismiss']);
   p.says(wrote(1, 'steer', 'directly', { cid }), subState());
@@ -404,6 +404,14 @@ test('no Send again and no "Not confirmed" while it waits, however long', async 
     assert.deepEqual(p.mine(), waits, 'also over a new connection');
   }
   assert.equal(p.messages().length, 3, 'and nothing goes out by itself');
+});
+test('a message that may have arrived can be dismissed on every device', async t => {
+  const unsure = subState({ mail: [letter('c1', 'one', 'sent', 'no answer'), letter('c2', 'two', 'sent')] }), p = await subPage(t, {}, unsure);
+  assert.deepEqual(p.mine(), [['one', 'No answer', 'Dismiss'], ['two', WAIT]]);
+  p.press('Dismiss'); p.draw();
+  assert.deepEqual([p.mine(), p.sent.at(-1)], [[['two', WAIT]], { t: 'forget', cid: 'c1' }]);
+  p.says({ ...unsure, usage: { cost: 1 } });  // it was on its way when Dismiss was tapped
+  assert.deepEqual(p.mine(), [['two', WAIT]]);
 });
 test('one that the agent never answered is not confirmed after a new connection, and only the user’s own words send it again', async t => {
   const p = await subPage(t, {}, subState());

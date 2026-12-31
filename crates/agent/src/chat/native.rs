@@ -306,6 +306,7 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
                 Some("settings") => EngineMsg::Settings(v["settings"].take()),
                 Some("usage") => EngineMsg::Usage(v["usage"].take()),
                 Some("tasks") => EngineMsg::Tasks(v["tasks"].as_array().cloned().unwrap_or_default()),
+                Some("waits") => EngineMsg::Waits(v["waits"].as_array().cloned().unwrap_or_default()),
                 Some("aside") => {
                     let id = v["id"].as_str().unwrap_or_default();
                     let done = v["done"] == true;
@@ -698,8 +699,10 @@ mod tests {
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
         sup.write_line(r#"{"t":"usage","usage":{"cwd":"/w"}}"#).await;
         sup.write_line(r#"{"t":"tasks","tasks":[{"id":"b1"}]}"#).await;
+        sup.write_line(r#"{"t":"waits","waits":[{"id":"a1"}]}"#).await;
         assert!(matches!(tokio::time::timeout(Duration::from_secs(30), rx.recv()).await, Ok(Some(EngineMsg::Usage(u))) if u["cwd"] == "/w"));
         assert!(matches!(rx.recv().await, Some(EngineMsg::Tasks(t)) if t.len() == 1));
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(30), rx.recv()).await, Ok(Some(EngineMsg::Waits(w))) if w == [json!({"id":"a1"})]));
         let asking = tokio::spawn(async move { let r = engine.aside("q1", "why?").await; (r, engine) });
         let req: Value = serde_json::from_str(&sup.read_line().await).unwrap();
         assert_eq!((req["op"].as_str(), req["id"].as_str(), req["text"].as_str()), (Some("aside"), Some("q1"), Some("why?")));
