@@ -90,8 +90,9 @@ or pulls need a login.
 **Update the relay before the agents.** An older relay does not know the sites'
 addresses, `<label>-<port>.<relay-domain>`, and answers them with its "This
 computer isn't connected" page, so the dashboard says "The site could not be
-opened." To update, run `docker compose pull` and `docker compose up -d` in
-`deploy/relay`; from a checkout, update it and run `docker compose up -d --build`.
+opened." In `deploy/relay`, run `docker compose pull` and `docker compose up -d`.
+If you build the image yourself, update the checkout and run
+`docker compose up -d --build`.
 
 An agent is built with `CDASH_RELAY_DOMAIN`, `CDASH_ACCOUNT_URL` and
 `CDASH_ACCOUNT_KEY` compiled in, or is given them at run time. Until all three are

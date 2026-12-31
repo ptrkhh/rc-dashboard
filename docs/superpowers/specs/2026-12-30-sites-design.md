@@ -1,7 +1,9 @@
 # Sites: open what runs on `localhost`, from anywhere — design
 
 Date: 2026-12-30
-Status: approved by the user on 2026-12-30. Nothing is built.
+Status: approved by the user on 2026-12-30 and built in the branch `feat/sites`.
+Still to be checked by hand: the list "By hand, before release" under
+[Testing](#testing).
 Plan: `docs/superpowers/plans/2026-12-30-sites.md`
 
 Builds on `2026-12-05-remote-access-design.md` (the relay, accounts and
@@ -385,6 +387,12 @@ for a place like any other.
   page does not reload itself: ⟳ does, and ↗ is not affected. Through the relay,
   where both addresses are one site to the browser, it should work (tried with a
   stand-in server only).
+- A site's script can set cookies for the relay's whole domain. The dashboard
+  reads past them, but many large ones could make a browser's requests too big,
+  for every computer on that relay, until its cookies are cleared.
+- A page that a site puts into a sandboxed frame of its own, as JupyterLab does
+  for HTML files, may miss its pictures, because the browser calls those requests
+  cross-site.
 - Logins that return to a registered `localhost` address will not come back to
   the site's relay address.
 - Traffic passes Cloudflare and the relay operator, like the dashboard's.

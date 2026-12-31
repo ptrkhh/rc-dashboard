@@ -32,7 +32,7 @@ Coding agents do their best work while you are away from the keyboard, until the
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
 - **Get your agent past the login.** When a website wants a password, a one-time code or a CAPTCHA, open the agent's browser from your phone and do that step yourself. The agent carries on from the same page.
-- **See what runs on your computer.** Open JupyterLab, or the site your agent is building, on your phone without opening a port. [Sites](#sites) shows how.
+- **See what runs on your computer.** Open JupyterLab, or the site your agent is building, on your phone through the relay, without opening a port. [Sites](#sites) shows how.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. Use it directly without a dashboard account, or [link a computer to the relay](#open-it-from-anywhere) to reach it without opening a port.
 
 ## A closer look
@@ -338,7 +338,7 @@ The stream shows page content. Browser dialogs, saved-password menus and operati
 3. The first time, JupyterLab asks for its token: the part after `token=` in the address it printed. `jupyter server list` shows it again.
 4. On a phone, tap the folder icon at the top left to close the file panel and get more room.
 
-**What is listed:** websites started from the chat's folder or a folder in it. On Android, the list has websites from the whole phone, not only from that folder. **Other port…** opens another one by its port number. The dashboard's own ports and a browser's debugging port are never listed or opened.
+**What is listed:** websites started from the chat's folder or a folder in it. Sites you have open stay in the list, also in another chat. On Android, the list has websites from the whole phone, not only from that folder. **Other port…** opens another one by its port number. The dashboard's own ports and a browser's debugging port are never listed or opened.
 
 **While a site is open:**
 
@@ -347,9 +347,9 @@ The stream shows page content. Browser dialogs, saved-password menus and operati
 - **↗** opens it in its own tab.
 - **×** hides it. It stays loaded, with what you typed, until you reload or leave the dashboard. **Close** next to it in the Sites menu ends that; the program itself keeps running.
 
-If the dashboard says you're signed out, for example after the agent restarted, tap **Sign in again** instead of reloading: the site and your unsaved work stay. JupyterLab reconnects by itself; if it still shows "Server Connection Error", close that box.
+If the dashboard says you're signed out, for example after the agent restarted, tap **Sign in again** instead of reloading. It opens a new tab: sign in there, then come back to this one. The site and your unsaved work stay. JupyterLab reconnects by itself; if it still shows "Server Connection Error", close that box.
 
-**Who can open it:** it takes the same sign-in as the dashboard, and there are no public links. A site cannot read or control the dashboard. Through the relay, Cloudflare and the relay operator can see its traffic, like the dashboard's.
+**Who can open it:** it takes the same sign-in as the dashboard, and there are no public links. A site cannot read or control the dashboard, but a hostile one could still keep your browser out until you clear its cookies. Through the relay, Cloudflare and the relay operator can see its traffic, like the dashboard's.
 
 **Limits:**
 
