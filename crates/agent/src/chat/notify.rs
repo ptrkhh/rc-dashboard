@@ -1,4 +1,4 @@
-//! What a hub tells the notifier: a session finished, failed or wants an answer.
+//! What the notifier is told: a session finished, failed or wants an answer, or a scheduled run was skipped.
 
 use crate::collect::ctx::Ctx;
 use serde_json::json;
@@ -10,6 +10,7 @@ pub enum NoteKind {
     Done,
     Error,
     Ask,
+    Missed,
 }
 
 impl NoteKind {
@@ -18,6 +19,7 @@ impl NoteKind {
             NoteKind::Done => "done",
             NoteKind::Error => "error",
             NoteKind::Ask => "ask",
+            NoteKind::Missed => "missed",
         }
     }
 }
@@ -190,6 +192,12 @@ pub(crate) mod tests {
             serde_json::from_str::<Value>(&n.payload()).unwrap(),
             json!({"s":"cdash-a","p":"my \"proj\"","k":"ask","t":1_789_000_000u64})
         );
+    }
+
+    #[test]
+    fn a_skipped_run_is_missed_under_its_stand_in_id() {
+        let n = Note { session: "schedule-0a1b2c3d".into(), project: "Client data".into(), kind: NoteKind::Missed, at: 7 };
+        assert_eq!(n.payload(), r#"{"k":"missed","p":"Client data","s":"schedule-0a1b2c3d","t":7}"#);
     }
 
     #[tokio::test]

@@ -62,8 +62,10 @@ test('a push shows one notification per session, titled with the project', async
   const w = worker();
   for (const [k, t] of [['done', 1], ['ask', 2]]) await pushed(w, JSON.stringify({ s: 'cdash-a', p: 'proj', k, t }));
   await pushed(w, JSON.stringify({ s: 'cdash-b', p: 'other', k: 'error', t: 3 }));
+  await pushed(w, JSON.stringify({ s: 'schedule-0a1b2c3d', p: 'Client data', k: 'missed', t: 4 }));
   assert.deepEqual(w.shown.map(n => [n.title, n.body, n.tag]),
-    [['proj', 'Finished', 'cdash-a'], ['proj', 'Needs your answer', 'cdash-a'], ['other', 'Stopped with an error', 'cdash-b']]);
+    [['proj', 'Finished', 'cdash-a'], ['proj', 'Needs your answer', 'cdash-a'], ['other', 'Stopped with an error', 'cdash-b'],
+      ['Client data', 'Scheduled run skipped', 'schedule-0a1b2c3d']]);
 });
 test('a push that cannot be read still shows a notification', async () => {
   const w = worker();

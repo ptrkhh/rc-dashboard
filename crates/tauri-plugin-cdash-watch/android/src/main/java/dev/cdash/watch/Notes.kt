@@ -23,6 +23,7 @@ fun textFor(kind: String): String? = when (kind) {
     "done" -> "Finished"
     "error" -> "Stopped with an error"
     "ask" -> "Needs your answer"
+    "missed" -> "Scheduled run skipped"
     else -> null
 }
 
@@ -44,7 +45,7 @@ fun reconnectText(name: String) = "Open $name to reconnect"
 /** Two computers can have a session of the same name, and each keeps its own notification. */
 fun tagOf(base: String, session: String) = "$base $session"
 
-/** Android sets importance per channel: answers and errors interrupt, finished turns do not. */
+/** Android sets importance per channel: only finished turns do not interrupt. */
 fun channelFor(kind: String): String = if (kind == "done") CHANNEL_DONE else CHANNEL_REPLIES
 
 /**

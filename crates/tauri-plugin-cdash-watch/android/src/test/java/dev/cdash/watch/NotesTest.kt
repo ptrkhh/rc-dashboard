@@ -20,6 +20,7 @@ class NotesTest {
     @Test fun textsAndChannels() {
         assertEquals("Finished", textFor("done")); assertEquals("Stopped with an error", textFor("error"))
         assertEquals("Needs your answer", textFor("ask")); assertNull(textFor("later"))
+        assertEquals("Scheduled run skipped", textFor("missed")); assertEquals(CHANNEL_REPLIES, channelFor("missed"))
         assertEquals(CHANNEL_REPLIES, channelFor("ask")); assertEquals(CHANNEL_REPLIES, channelFor("error")); assertEquals(CHANNEL_DONE, channelFor("done"))
     }
     @Test fun tagsKeepComputersApart() {

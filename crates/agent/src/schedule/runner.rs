@@ -261,10 +261,14 @@ impl Job {
         match decide(&self.schedule, &self.state, now) {
             Step::Wait => Ok(()),
             Step::Start { due } => self.start(ctx, lock, Some(due), now).await.map(drop),
-            Step::Skip { due, reason, .. } => {
+            Step::Skip { due, reason, notify } => {
                 let (outcome, reason) = (Some(Outcome::Skipped), Some(reason));
                 self.add(Run { id: new_id()?, due: Some(due), started: now, outcome, reason, ended: Some(now), ..Run::default() });
                 self.state.handled = due;
+                // Before the save: one that fails must not lose the note, and this due time is not looked at again.
+                if notify {
+                    note(ctx, &self.schedule, None, NoteKind::Missed);
+                }
                 self.save(ctx).await
             }
         }
@@ -1052,6 +1056,34 @@ esac
     }
 
     #[tokio::test]
+    async fn a_skipped_run_is_told_once_a_day_behind_one_that_goes() {
+        // Too late to start: the computer was off.
+        let mut r = rig("missed");
+        r.schedule(ID, |s| s.late = Late { run: false, minutes: 30 }).await;
+        r.at_due(6);
+        r.tick().await;
+        let n = r.notes.try_recv().unwrap();
+        assert_eq!((n.session.as_str(), n.project.as_str(), n.kind.as_str()), ("schedule-0a1b2c3d", "Job 0a1b2c3d", "missed"));
+        r.ticks(3).await;
+        assert_eq!((r.noted(), r.last().await.outcome), (vec![], Some(Outcome::Skipped)));
+        // Held up by a run that goes: the day's first skip is told, the next is not. Noon, so that both are on one day.
+        let mut r = rig("missed-held-up");
+        r.due += 12 * 60 * MINUTE - r.due % (24 * 60 * MINUTE);
+        r.now = r.due + 1_000;
+        r.schedule(ID, |_| {}).await;
+        r.session("cdash-a", "11111111");
+        r.writes_at("cdash-a", r.due - 9_000, &[typed("Fetch the data.")]);
+        r.status("cdash-a", "busy");
+        r.stored(r.due - MINUTE, vec![went("11111111", "cdash-a", r.due - 9_500)]).await;
+        r.catches_up("cdash-a").await;
+        assert_eq!(r.noted(), [("schedule-0a1b2c3d".into(), "missed")]);
+        r.at_due(1);
+        r.ticks(2).await;
+        let st = r.state().await;
+        assert_eq!((st.handled, st.runs.len(), st.runs[0].outcome, r.noted()), (r.due + MINUTE, 3, None, vec![]));
+    }
+
+    #[tokio::test]
     async fn a_crash_before_the_message_is_a_failure() {
         for tag in ["crash-early", "crash-late"] {
             let mut r = rig(tag);
@@ -1166,7 +1198,7 @@ esac
         let st = r.state().await;
         assert_eq!(st.runs[0].outcome, None);
         assert_eq!(st.runs[1].reason.as_deref(), Some("the previous run was still going"), "but not kept quiet for good");
-        assert_eq!((r.called("new-session"), r.noted().len()), (0, 0));
+        assert_eq!((r.called("new-session"), r.noted()), (0, vec![("schedule-0a1b2c3d".into(), "missed")]));
     }
 
     #[tokio::test]
@@ -1486,7 +1518,7 @@ esac
         let run = r.state().await.runs[0].clone();
         assert_eq!((run.outcome, run.open, run.answered), (Some(Outcome::Finished), false, true));
         assert_eq!(r.called("set-option -u -t cdash-a"), 1);
-        assert_eq!(r.noted(), [("cdash-a".into(), "done")]);
+        assert_eq!(r.noted(), [("schedule-0a1b2c3d".into(), "missed"), ("cdash-a".into(), "done")]);
         r.at_due(2);
         r.starts().await;
     }

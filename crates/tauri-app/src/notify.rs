@@ -53,6 +53,7 @@ pub fn text_for(kind: &str) -> Option<&'static str> {
         "done" => Some("Finished"),
         "error" => Some("Stopped with an error"),
         "ask" => Some("Needs your answer"),
+        "missed" => Some("Scheduled run skipped"),
         _ => None,
     }
 }
@@ -326,8 +327,8 @@ mod tests {
     #[test]
     fn texts_backoff_and_ids() {
         assert_eq!(
-            ["done", "error", "ask", "later"].map(text_for),
-            [Some("Finished"), Some("Stopped with an error"), Some("Needs your answer"), None]
+            ["done", "error", "ask", "missed", "later"].map(text_for),
+            [Some("Finished"), Some("Stopped with an error"), Some("Needs your answer"), Some("Scheduled run skipped"), None]
         );
         assert_eq!(
             (FIRST_BACKOFF, next_backoff(FIRST_BACKOFF), next_backoff(Duration::from_secs(200))),
