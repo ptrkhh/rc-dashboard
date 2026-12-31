@@ -21,6 +21,9 @@ pub struct WireNote {
     pub s: String,
     pub p: String,
     pub k: String,
+    /// When it happened, in Unix seconds; 0 when unknown.
+    #[serde(default)]
+    pub t: u64,
 }
 
 /// Splits the event stream into notes: `data: {json}` lines, across chunk
@@ -155,6 +158,8 @@ struct Inner {
     watcher: Option<tauri::async_runtime::JoinHandle<()>>,
     shown: HashMap<i32, (String, String)>,
     latest: Option<(String, String)>,
+    /// Kind and time of the last note of each id: an agent sends recent ones again to every stream that opens.
+    told: HashMap<i32, (String, u64)>,
 }
 
 #[derive(Default)]
@@ -171,10 +176,16 @@ impl NotifyState {
         extra.or_else(|| id.and_then(|i| g.shown.get(&i).cloned())).or_else(|| g.latest.clone())
     }
 
-    fn record(&self, id: i32, s: &str, p: &str) {
+    /// False for a note that was shown already.
+    fn record(&self, id: i32, n: &WireNote) -> bool {
         let mut g = self.inner();
-        g.shown.insert(id, (s.to_owned(), p.to_owned()));
-        g.latest = Some((s.to_owned(), p.to_owned()));
+        let this = (n.k.clone(), n.t);
+        if n.t > 0 && g.told.insert(id, this.clone()) == Some(this) {
+            return false;
+        }
+        g.shown.insert(id, (n.s.clone(), n.p.clone()));
+        g.latest = Some((n.s.clone(), n.p.clone()));
+        true
     }
 
     pub fn clear(&self, id: i32) {
@@ -245,7 +256,9 @@ pub fn on_tap(app: &AppHandle) {
 fn show(app: &AppHandle, n: &WireNote) {
     let Some(body) = text_for(&n.k) else { return };
     let id = note_id(&n.s);
-    app.state::<NotifyState>().record(id, &n.s, &n.p);
+    if !app.state::<NotifyState>().record(id, n) {
+        return;
+    }
     let nt = app.notification();
     let _ = nt.remove_active(vec![id]); // replaces the old note on Linux; a no-op elsewhere
     let _ = nt.builder().id(id).title(&n.p).body(body).extra("s", &n.s).extra("p", &n.p).show();
@@ -319,7 +332,7 @@ mod tests {
     fn stream_lines_become_notes_across_chunk_boundaries() {
         let mut l = Lines::default();
         let a = l.push(b"data: {\"s\":\"cdash-a\",\"p\":\"proj\",\"k\":\"done\",\"t\":1}\n\n: keep\n\ndata: {\"s\":\"cd");
-        assert_eq!(a, [WireNote { s: "cdash-a".into(), p: "proj".into(), k: "done".into() }]);
+        assert_eq!(a, [WireNote { s: "cdash-a".into(), p: "proj".into(), k: "done".into(), t: 1 }]);
         let b = l.push(b"ash-b\",\"p\":\"q\",\"k\":\"ask\",\"t\":2}\r\n\r\ndata: not json\n\n");
         assert_eq!(b.iter().map(|n| n.s.as_str()).collect::<Vec<_>>(), ["cdash-b"]);
     }
@@ -380,6 +393,19 @@ mod tests {
             ]
         );
         assert_eq!(aumid_commands(false, ""), [s(&["delete", key, "/f"])]);
+    }
+
+    #[test]
+    fn a_note_that_comes_again_after_a_reconnect_is_shown_once() {
+        let st = NotifyState::default();
+        let shown = |s: &str, k: &str, t: u64| st.record(note_id(s), &WireNote { s: s.into(), p: "p".into(), k: k.into(), t });
+        assert!(shown("cdash-a", "error", 5));
+        assert!(shown("cdash-b", "error", 5), "another session");
+        assert!(!shown("cdash-a", "error", 5), "sent again");
+        st.clear(note_id("cdash-a"));
+        assert!(!shown("cdash-a", "error", 5), "also once the user has seen it");
+        assert!(shown("cdash-a", "ask", 5) && shown("cdash-a", "ask", 6), "something new");
+        assert!(shown("cdash-c", "done", 0) && shown("cdash-c", "done", 0), "without a time nothing tells them apart");
     }
 
     #[test]

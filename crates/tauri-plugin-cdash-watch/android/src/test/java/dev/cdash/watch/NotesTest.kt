@@ -63,4 +63,9 @@ class NotesTest {
         listOf(404, 500, 502, 503).forEach { assertEquals(Outcome.RETRY, outcomeOf(it)) }
         assertEquals("Open Workstation to reconnect", reconnectText("Workstation"))
     }
+    @Test fun aNoteThatComesAgainAfterAReconnectIsShownOnce() {
+        assertEquals(listOf(true, true, false), listOf(isNew("a", "error", 5), isNew("b", "error", 5), isNew("a", "error", 5)))
+        assertEquals(listOf(true, true), listOf(isNew("a", "ask", 5), isNew("a", "ask", 6)))
+        assertEquals(listOf(true, true), listOf(isNew("c", "done", 0), isNew("c", "done", 0))) // without a time nothing tells them apart
+    }
 }

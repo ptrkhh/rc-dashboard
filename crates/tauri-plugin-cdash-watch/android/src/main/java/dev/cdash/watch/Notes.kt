@@ -3,6 +3,7 @@ package dev.cdash.watch
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 // The pure rules of the watch, kept apart so a JVM unit test can pin them.
 
@@ -44,6 +45,14 @@ fun reconnectText(name: String) = "Open $name to reconnect"
 
 /** Two computers can have a session of the same name, and each keeps its own notification. */
 fun tagOf(base: String, session: String) = "$base $session"
+
+private val told = ConcurrentHashMap<String, String>()
+
+/**
+ * Whether the note is not the one last shown under `tag`: an agent sends recent ones again to every stream that opens.
+ * `at` is 0 when unknown.
+ */
+fun isNew(tag: String, kind: String, at: Long): Boolean = at <= 0 || "$kind $at".let { told.put(tag, it) != it }
 
 /** Android sets importance per channel: only finished turns do not interrupt. */
 fun channelFor(kind: String): String = if (kind == "done") CHANNEL_DONE else CHANNEL_REPLIES

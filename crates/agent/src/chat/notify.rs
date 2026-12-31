@@ -108,7 +108,7 @@ impl Kept {
     }
 
     /// For a stream that opens: what is kept, and every note from now on. Also what an earlier stream got: that one may be
-    /// from before the computer slept, with nobody there any more. A device that has the note replaces it.
+    /// from before the computer slept, with nobody there any more. An app shows the same note once.
     pub fn listen(&self, notes: &broadcast::Sender<Note>) -> (Vec<Note>, broadcast::Receiver<Note>) {
         let kept = self.recent();
         (kept.iter().map(|k| k.note.clone()).collect(), notes.subscribe())
