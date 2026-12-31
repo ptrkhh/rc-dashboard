@@ -1,4 +1,4 @@
-/// The last sentence ending in `?` within the reply's last three paragraphs.
+/// The last sentence ending in `?`, `？` or `؟` within the reply's last three paragraphs.
 pub fn question(reply: &str) -> Option<String> {
     let mut paragraphs: Vec<Vec<&str>> = Vec::new();
     let (mut open, mut fence) = (false, None::<&str>);
@@ -59,6 +59,7 @@ fn asked(line: &str) -> Option<String> {
             '"' => closed(rest, 1, "\"", &mut unclosed),
             '“' => closed(rest, '“'.len_utf8(), "”", &mut unclosed),
             '«' => closed(rest, '«'.len_utf8(), "»", &mut unclosed),
+            '「' => closed(rest, '「'.len_utf8(), "」", &mut unclosed),
             // Stopping at the next bracket of either kind keeps a run of `[` linear.
             '[' => rest[1..].find(['[', ']']).map(|k| k + 1).filter(|&k| rest[k..].starts_with("](")).and_then(|k| closed(rest, k + 2, ")", &mut unclosed)),
             // Punctuation at the end of a URL belongs to the sentence.
@@ -74,11 +75,12 @@ fn asked(line: &str) -> Option<String> {
         text.push(c);
         i += c.len_utf8();
         let next = line[i..].chars().next();
-        if c == '?' && next.is_none_or(|n| n.is_whitespace() || "*_)".contains(n)) {
+        // No space follows a sentence in Chinese or Japanese.
+        if c == '？' || matches!(c, '?' | '؟') && next.is_none_or(|n| n.is_whitespace() || "*_)".contains(n)) {
             found = Some((start..text.len(), i));
         }
         // Bold marks are stripped, so what follows them is what follows the full stop.
-        if matches!(c, '.' | '!' | '?') && line[i..].trim_start_matches("**").trim_start_matches("__").starts_with(char::is_whitespace) {
+        if matches!(c, '。' | '！' | '？') || matches!(c, '.' | '!' | '?' | '؟') && line[i..].trim_start_matches("**").trim_start_matches("__").starts_with(char::is_whitespace) {
             start = text.len();
         }
     }
@@ -176,6 +178,20 @@ mod tests {
             ("Should I merge [PR 12](https://example.com/pull/12)?", "Should I merge PR 12?"),
         ] {
             assert_eq!(question(reply).as_deref(), Some(want), "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_question_mark_of_another_script_asks_too() {
+        for (reply, want) in [
+            ("要約を書きました。マージしますか？", Some("マージしますか？")),
+            ("已经完成。要现在合并吗？请告诉我。", Some("要现在合并吗？")),
+            ("**マージしますか？**", Some("マージしますか？")),
+            ("انتهيت. هل أدمجه الآن؟", Some("هل أدمجه الآن؟")),
+            ("ボタンは「削除しますか？」と表示します。", None),
+            ("完成しました。", None),
+        ] {
+            assert_eq!(question(reply).as_deref(), want, "{reply}");
         }
     }
 
