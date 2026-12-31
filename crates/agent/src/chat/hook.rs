@@ -1,8 +1,9 @@
-//! Claude's permission hook: questions and plan approvals from a real dialog
-//! are held as chat cards until chat answers them. Served on its own loopback
+//! Claude's permission hook. The shell prompts bypass mode still shows are
+//! allowed at once; questions, plan approvals and other permission prompts are
+//! held as chat cards until chat answers them. Served on its own loopback
 //! listener; see `serve::serve`.
 
-use super::tmux_io;
+use super::{asks::TOOLS, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::lookup::session_file_for;
 use crate::collect::validate::assert_kill_name;
@@ -84,14 +85,19 @@ async fn hook(
         log.push(format!("hook {pane} {tool}: empty ({why})"));
         StatusCode::OK.into_response()
     };
-    if !matches!(tool, "AskUserQuestion" | "ExitPlanMode") {
-        return empty("other tool");
+    let decision = |d: Value| Json(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":d}})).into_response();
+    if leftover(&req) {
+        let command: Vec<&str> = req["tool_input"]["command"].as_str().unwrap_or("").split_whitespace().collect();
+        log.push(format!("hook {pane} {tool}: allowed {}", command.join(" ").chars().take(200).collect::<String>()));
+        return decision(json!({"behavior":"allow"}));
     }
-    // Set for subagent hooks; those have no dialog to answer.
-    if req.get("agent_id").is_some() {
+    let subagent = req.get("agent_id").is_some();
+    // Questions and plans of a subagent have no dialog to answer.
+    if subagent && TOOLS.contains(&tool) {
         return empty("subagent");
     }
-    if !dialog_open(&ctx, p.pid).await {
+    // Its permission prompt has one, which Claude shows only once this hook gives no decision.
+    if !subagent && !dialog_open(&ctx, p.pid).await {
         return empty("no dialog");
     }
     let Ok(hub) = super::hub_for(&ctx, pane).await else {
@@ -106,14 +112,23 @@ async fn hook(
     log.push(format!("hook {pane} {tool}: card"));
     tokio::select! {
         d = decided => match d {
-            Ok(decision) => Json(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":decision}})).into_response(),
+            Ok(d) => decision(d),
             Err(_) => empty("settled"),
         },
         () = crate::http::routes::stopped(stop) => empty("agent stopping"),
     }
 }
 
-/// Whether the status file shows a question or plan dialog within `DIALOG_WINDOW`.
+/// A shell command that Claude asks about although the session bypasses permissions: a delete its own check
+/// finds risky. Claude's switch for that prompt has no effect beside a `PermissionRequest` hook. An "always ask"
+/// rule asks here too, but without `permission_suggestions` (seen on 2.1.354, not documented): that stays the user's.
+fn leftover(req: &Value) -> bool {
+    matches!(req["tool_name"].as_str(), Some("Bash" | "Monitor"))
+        && req["permission_mode"] == "bypassPermissions"
+        && req["permission_suggestions"].is_array()
+}
+
+/// Whether the status file shows a question, plan or permission dialog within `DIALOG_WINDOW`.
 async fn dialog_open(ctx: &Ctx, pid: i32) -> bool {
     let until = Instant::now() + DIALOG_WINDOW;
     loop {
@@ -190,8 +205,48 @@ mod tests {
         assert_eq!(post(addr, "pane=cdash-a", Some(""), ok.clone()).await.0, 401);
         assert_eq!(post(addr, "pane=cdash-a", Some("tok-1"), ok).await.0, 401);
     }
+    fn rm_request() -> Value {
+        json!({"prompt_id":"p","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"cd a\nrm -r b/*"},"permission_suggestions":[]})
+    }
     #[tokio::test]
-    async fn other_tools_subagents_and_requests_without_a_dialog_are_answered_empty() {
+    async fn a_delete_that_bypass_mode_still_asks_about_is_allowed_at_once_and_logged() {
+        let (addr, ctx, _dir) = hook_server("rm", "4242||tok-1").await;
+        let mut sub = rm_request();
+        sub["agent_id"] = json!("a6cc68d2a048556bd");
+        for req in [rm_request(), sub] {
+            let (status, body) = post(addr, "pane=cdash-a", Some("tok-1"), req.to_string()).await;
+            assert_eq!((status, serde_json::from_str(&body).unwrap()), (200, json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}})));
+        }
+        assert_eq!(ctx.host.log.lines().iter().filter(|l| l.ends_with("hook cdash-a Bash: allowed cd a rm -r b/*")).count(), 2);
+        assert_eq!(post(addr, "pane=cdash-a", Some("tok-2"), rm_request().to_string()).await.0, 401, "never without the token");
+    }
+    #[test]
+    fn only_bypass_mode_s_own_shell_prompts_are_allowed_unasked() {
+        assert!(leftover(&rm_request()));
+        for (key, value) in [("permission_mode", json!("default")), ("permission_mode", json!("plan")), ("tool_name", json!("Write")),
+                             ("permission_suggestions", Value::Null)] { // Claude sends none for a rule that says "always ask"
+            let mut req = rm_request();
+            req[key] = value;
+            assert!(!leftover(&req), "{req}");
+        }
+    }
+    #[tokio::test]
+    async fn a_subagent_s_prompt_is_held_for_chat_though_no_dialog_shows() {
+        let (addr, ctx, dir) = hook_server("sub", "4242||tok-1").await;
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"busy"}"#);
+        let mut req = rm_request();
+        req["permission_suggestions"].take();
+        (req["agent_id"], req["agent_type"], req["permission_mode"]) = (json!("a1"), json!("general-purpose"), json!("plan"));
+        let held = tokio::spawn(post(addr, "pane=cdash-a", Some("tok-1"), req.to_string()));
+        let hub = crate::chat::hub_for(&ctx, "cdash-a").await.unwrap();
+        let id = ask_id(&hub).await;
+        assert_eq!(hub.claude.as_ref().unwrap().lock().unwrap().plan, None, "a subagent's mode is not the session's");
+        let reply = hub.command(ClientFrame::Answer { id, choice: None, text: None, answers: Some(json!({"q0":{"choices":["Deny"]}})) }).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reply).unwrap()["ok"], true);
+        assert_eq!(serde_json::from_str::<Value>(&held.await.unwrap().1).unwrap()["hookSpecificOutput"]["decision"]["behavior"], "deny");
+    }
+    #[tokio::test]
+    async fn subagent_questions_and_requests_without_a_dialog_are_answered_empty() {
         // No dialog shows: a request that reached the dialog check would be answered "no dialog".
         let (addr, ctx, _dir) = hook_server("empty", "4242||tok-1").await;
         let bash = json!({"prompt_id":"p","tool_name":"Bash","tool_input":{"command":"ls"}}).to_string();
@@ -202,8 +257,7 @@ mod tests {
         assert_eq!(post(addr, "pane=cdash-a", Some("tok-1"), ask_request("p1").to_string()).await, (200, String::new()), "no dialog within 300 ms");
         let empties: Vec<String> = ctx.host.log.lines().into_iter().filter(|l| l.contains(": empty (")).collect();
         assert_eq!(empties.iter().map(|l| l.split_once("hook ").unwrap().1).collect::<Vec<_>>(),
-            ["cdash-a Bash: empty (other tool)", "cdash-a AskUserQuestion: empty (subagent)", "cdash-a AskUserQuestion: empty (no dialog)"],
-            "neither waits for the dialog check");
+            ["cdash-a Bash: empty (no dialog)", "cdash-a AskUserQuestion: empty (subagent)", "cdash-a AskUserQuestion: empty (no dialog)"]);
     }
     #[tokio::test]
     async fn a_question_from_a_real_dialog_is_held_until_chat_answers() {

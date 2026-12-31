@@ -131,7 +131,7 @@ RC Dashboard drives live coding sessions, so treat access to it like access to y
 
 - The agent listens on **127.0.0.1** with authentication **off** by default.
 - For direct network access, set **CDASH_BIND** and a guard in **CDASH_AUTH** (password, bearer token, Cloudflare Access or a trusted proxy), or put the agent behind a protected tunnel.
-- Sessions launch with broad permissions: Claude Code runs with `--dangerously-skip-permissions`.
+- Sessions launch with broad permissions: Claude Code runs with `--dangerously-skip-permissions`, and the dashboard also approves the risky deletes (`rm`) that Claude Code still asks about in that mode. A mistaken `rm` runs without a question. Each approval is in the agent's log.
 - The [hosted relay](#open-it-from-anywhere) grants access to linked computers through your Google or GitHub sign-in.
 
 <details>
@@ -141,7 +141,7 @@ RC Dashboard drives live coding sessions, so treat access to it like access to y
 |---|---|---|
 | **PORT** | 23274 | Listening port. Set to 0 to choose an available port. |
 | **CDASH_BIND** | 127.0.0.1 | Listen address. Network access requires an explicit bind address. |
-| **CDASH_HOOK_PORT** | 23275 | Loopback port where Claude Code sessions send questions and plan approvals to chat. If another agent holds it, new sessions answer in Terminal. |
+| **CDASH_HOOK_PORT** | 23275 | Loopback port where Claude Code sessions send questions, plan approvals and permission prompts to chat. If another agent holds it, new sessions answer in Terminal. |
 | **CLAUDE_DIR** | ~/.claude | Claude configuration and project directory. |
 | **DISK_EXTRA** | — | Optional second disk mount to report, such as /mnt/d. |
 | **ANTHROPIC_BASE_URL** | https://api.anthropic.com | HTTPS base URL for Claude usage lookup. |
@@ -294,7 +294,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 - Each tool call is one line; tap it for the command, input, output and any error.
 - A message sent while the session works is held by the dashboard and listed above the composer with **Send now**, **Edit** and **Remove**. When a turn ends on its own, the next held message goes out, one per turn.
 - **Stop** interrupts the running turn. After a stop, from any door, held messages stay held until you choose what to do with each. A Claude Code prompt stopped before any reply is marked not sent and its text can be edited.
-- Questions and plan approvals appear as cards above the composer and can be answered from chat; the first answer from any door wins and the card closes everywhere. Permission prompts and other dialogs still point to Terminal, as do Claude Code sessions started before upgrading until they are restarted.
+- Questions and plan approvals appear as cards above the composer and can be answered from chat; the first answer from any door wins and the card closes everywhere. Claude Code's permission prompts are cards too, with **Allow** and **Deny**; one from a subagent shows only in chat until it is answered. Other dialogs still point to Terminal, as do Claude Code sessions started before upgrading until they are restarted.
 - Type `/` for the session's commands. The chip at the top shows the model, effort and plan mode (for OpenCode, the variant and agent); tap it for the session settings, where a change waits for **Apply** and the context, token and plan-limit usage is shown. Claude Code's pickers work while the session is idle, and a model or effort change there also becomes the default for new Claude sessions; Codex applies changes from the next turn.
 - Attach images and files with the paperclip, by pasting into the message box or by dropping them on the chat (20 MB per file, 10 per message). Images in the conversation show as thumbnails; tap one to see it full screen. Claude Code gets images as pasted attachments, Codex gets images and OpenCode images and PDFs as their own attachments, and every other file goes to the tool as a path it reads itself.
 - Uploads stay on the host in `~/.cache/cdash/uploads/<session>` (or under `$XDG_CACHE_HOME`), readable only by you, and are deleted when the session ends and after 7 days. Images seen in history are kept in `~/.cache/cdash/media` and removed after 7 days unused. Codex and OpenCode sessions started before upgrading need a restart to show images.

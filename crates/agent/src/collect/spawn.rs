@@ -154,7 +154,7 @@ pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool) -> String 
             // A pane name is what keeps the JSON and the URL below well formed.
             debug_assert!(assert_kill_name(name).is_ok(), "not a pane name");
             format!(
-                r#"{base},"hooks":{{"PermissionRequest":[{{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}]}}}}"#
+                r#"{base},"hooks":{{"PermissionRequest":[{{"matcher":"*","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}]}}}}"#
             )
         }
     }
@@ -1296,7 +1296,7 @@ mod tests {
     #[test]
     fn the_hook_settings_are_exactly_the_spec_s() {
         assert_eq!(hook_settings(None, true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}}"#);
-        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
+        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
         assert!(hook_settings(Some((23275, "cdash-p-1200-abc")), false).starts_with(r#"{"tui":"fullscreen","remoteControlAtStartup":false,"hooks":{"#));
     }
     #[tokio::test]

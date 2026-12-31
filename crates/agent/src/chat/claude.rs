@@ -165,7 +165,9 @@ pub type LiveRef = Arc<Mutex<Live>>;
 impl Live {
     /// Holds a hook request as a card; the receiver yields the decision.
     pub fn hold(&mut self, req: &Value, now: std::time::Instant) -> Option<tokio::sync::oneshot::Receiver<Value>> {
-        self.plan = Some(req["permission_mode"] == "plan");
+        if req.get("agent_id").is_none() {
+            self.plan = Some(req["permission_mode"] == "plan");
+        }
         let rx = self.cards.add(req, now)?;
         self.wake.notify_one();
         Some(rx)
