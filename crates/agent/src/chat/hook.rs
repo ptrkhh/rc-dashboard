@@ -1,7 +1,7 @@
-//! Claude's permission hook. The shell prompts bypass mode still shows are
-//! allowed at once; questions, plan approvals and other permission prompts are
-//! held as chat cards until chat answers them. Served on its own loopback
-//! listener; see `serve::serve`.
+//! Claude's permission hook. Questions, plan approvals and permission prompts
+//! are held as chat cards until chat answers them. With "Auto-allow risky
+//! deletes" on, the shell prompts bypass mode still shows are allowed at once.
+//! Served on its own loopback listener; see `serve::serve`.
 
 use super::{asks::TOOLS, tmux_io};
 use crate::collect::ctx::Ctx;
@@ -86,7 +86,7 @@ async fn hook(
         StatusCode::OK.into_response()
     };
     let decision = |d: Value| Json(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":d}})).into_response();
-    if leftover(&req) {
+    if leftover(&req) && crate::collect::settings::auto_allow_deletes(&ctx.claude_dir).await {
         let command: Vec<&str> = req["tool_input"]["command"].as_str().unwrap_or("").split_whitespace().collect();
         log.push(format!("hook {pane} {tool}: allowed {}", command.join(" ").chars().take(200).collect::<String>()));
         return decision(json!({"behavior":"allow"}));
@@ -211,6 +211,7 @@ mod tests {
     #[tokio::test]
     async fn a_delete_that_bypass_mode_still_asks_about_is_allowed_at_once_and_logged() {
         let (addr, ctx, _dir) = hook_server("rm", "4242||tok-1").await;
+        crate::collect::settings::set_auto_allow_deletes(&ctx.claude_dir, true).await.unwrap();
         let mut sub = rm_request();
         sub["agent_id"] = json!("a6cc68d2a048556bd");
         for req in [rm_request(), sub] {
@@ -219,6 +220,18 @@ mod tests {
         }
         assert_eq!(ctx.host.log.lines().iter().filter(|l| l.ends_with("hook cdash-a Bash: allowed cd a rm -r b/*")).count(), 2);
         assert_eq!(post(addr, "pane=cdash-a", Some("tok-2"), rm_request().to_string()).await.0, 401, "never without the token");
+    }
+    #[tokio::test]
+    async fn a_risky_delete_is_a_card_until_the_switch_is_on() {
+        let (addr, ctx, dir) = hook_server("rm-ask", "4242||tok-1").await;
+        write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"waiting","waitingFor":"permission prompt"}"#);
+        let held = tokio::spawn(post(addr, "pane=cdash-a", Some("tok-1"), rm_request().to_string()));
+        let hub = crate::chat::hub_for(&ctx, "cdash-a").await.unwrap();
+        let id = ask_id(&hub).await;
+        let answers = json!({"q0":{"choices":["Allow"]}});
+        hub.command(ClientFrame::Answer { id, choice: None, text: None, answers: Some(answers) }).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&held.await.unwrap().1).unwrap()["hookSpecificOutput"]["decision"]["behavior"], "allow");
+        assert!(!ctx.host.log.lines().iter().any(|l| l.contains(": allowed ")));
     }
     #[test]
     fn only_bypass_mode_s_own_shell_prompts_are_allowed_unasked() {

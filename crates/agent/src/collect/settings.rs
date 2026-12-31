@@ -2,6 +2,7 @@ use super::ctx::Ctx;
 use super::fsio::{read_if, write_atomic};
 use super::validate::Refused;
 use crate::host::probe::has_binary;
+use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,7 @@ pub async fn blocked(ctx: &Ctx) -> Option<&'static str> {
     let answer = ctx.runner
         .run_capped("claude", &["auth", "status"], "Claude sign-in status", Duration::from_secs(5), 64 * 1024)
         .await.ok()
-        .and_then(|c| serde_json::from_str::<serde_json::Value>(&c.out).ok());
+        .and_then(|c| serde_json::from_str::<Value>(&c.out).ok());
     let out = answer.is_some_and(|v| v["loggedIn"] == false);
     *cache = Some((Instant::now(), out));
     out.then_some("signed-out")
@@ -40,17 +41,36 @@ pub async fn blocked(ctx: &Ctx) -> Option<&'static str> {
 /// On unless the file says off, so a missing or unreadable file keeps the behaviour from
 /// before the switch.
 async fn switched_on(claude_dir: &Path) -> bool {
-    let json = read_if(&claude_dir.join(FILE)).await;
-    let v = json.and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
-    v.and_then(|v| v["remoteControl"].as_bool()) != Some(false)
+    saved(claude_dir).await["remoteControl"] != false
 }
 
 pub async fn set_remote_control(claude_dir: &Path, on: bool) -> Result<(), Refused> {
+    save(claude_dir, "remoteControl", on).await
+}
+
+/// Whether the risky deletes Claude Code asks about run without a question. Off unless the file says on.
+pub async fn auto_allow_deletes(claude_dir: &Path) -> bool {
+    saved(claude_dir).await["autoAllowDeletes"] == true
+}
+
+pub async fn set_auto_allow_deletes(claude_dir: &Path, on: bool) -> Result<(), Refused> {
+    save(claude_dir, "autoAllowDeletes", on).await
+}
+
+/// The saved settings, always an object: empty when the file is missing or unreadable.
+async fn saved(claude_dir: &Path) -> Value {
+    let v = read_if(&claude_dir.join(FILE)).await.and_then(|j| serde_json::from_str(&j).ok());
+    v.filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+/// Changes one setting and keeps the others.
+async fn save(claude_dir: &Path, key: &str, on: bool) -> Result<(), Refused> {
     let _guard = WRITE.lock().await;
-    let json = serde_json::json!({ "remoteControl": on }).to_string();
-    write_atomic(&claude_dir.join(FILE), &json, ".tmp")
+    let mut all = saved(claude_dir).await;
+    all[key] = on.into();
+    write_atomic(&claude_dir.join(FILE), &all.to_string(), ".tmp")
         .await
-        .map_err(|e| Refused::Failed(format!("Could not save the Remote Control setting: {e}")))
+        .map_err(|e| Refused::Failed(format!("Could not save the setting: {e}")))
 }
 
 #[cfg(test)]
@@ -69,5 +89,20 @@ mod tests {
         assert!(switched_on(&d).await);
         std::fs::write(d.join(FILE), "{not json").unwrap();
         assert!(switched_on(&d).await, "unreadable file: on");
+    }
+
+    #[tokio::test]
+    async fn risky_deletes_ask_until_switched_on_and_the_two_switches_keep_each_other() {
+        let d = std::env::temp_dir().join(format!("cdash-settings-deletes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!auto_allow_deletes(&d).await, "no file: ask");
+        std::fs::write(d.join(FILE), "{not json").unwrap();
+        assert!(!auto_allow_deletes(&d).await, "unreadable file: ask");
+        set_auto_allow_deletes(&d, true).await.unwrap();
+        set_remote_control(&d, false).await.unwrap();
+        assert!(auto_allow_deletes(&d).await && !switched_on(&d).await);
+        set_auto_allow_deletes(&d, false).await.unwrap();
+        assert!(!auto_allow_deletes(&d).await && !switched_on(&d).await);
     }
 }

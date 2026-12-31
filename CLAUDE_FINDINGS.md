@@ -407,6 +407,14 @@ a point names the documentation, it is what this version did.
   session file reads `busy`; the dialog comes only after an empty answer. In
   the main conversation the dialog shows beside the held hook (`waiting`,
   `permission prompt`).
+- **Not only deletes.** The same check asks about a command it cannot parse,
+  such as a heredoc that writes ordinary code; that request also came with
+  `permission_suggestions: []`. In six weeks of transcripts (`permissionDecision`
+  on each tool result, 67 prompts) no other permission prompt appeared.
+- **Two minutes.** In the main conversation an unanswered prompt of this check
+  is denied after 120 s, also while the hook is held; the transcript shows it as
+  `"decision":"reject"` with `"circuitBreaker":"dangerousRemoval"`. A subagent's
+  prompt waited for hours.
 - **Answers.** `{"behavior":"allow"}` ran the command in both. A deny with a
   `message` reached Claude as "Reason: …".
 
