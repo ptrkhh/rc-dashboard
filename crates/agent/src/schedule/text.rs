@@ -2,6 +2,7 @@
 
 use super::clock::{clock, local, same_day, time_left};
 use super::{zone, Run, Schedule};
+use crate::collect::validate::{model_tool, Tool};
 use crate::http::serve::claude_dir_from_env;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -81,9 +82,15 @@ impl Agent {
             Some(id) => CHANGE.replace("{id}", id),
         };
         let app = if self.in_app { "\n\nTell the user that the desktop app has to stay open: while it is closed, nothing starts." } else { "" };
+        // What only another tool needs is left out: a small model in Codex asked the user about Claude's permission prompts.
+        let tool = match model_tool(&launch.model) {
+            Tool::Codex(_) => "Codex",
+            Tool::OpenCode(_) => "OpenCode",
+            Tool::Other => "Claude Code",
+        };
+        let text: String = GUIDE.split_inclusive('\n').filter(|l| l.strip_prefix("Only in ").is_none_or(|l| l.starts_with(tool))).collect();
         let launch = serde_json::to_string_pretty(launch).unwrap_or_default();
-        GUIDE
-            .replace("{begin}", &begin)
+        text.replace("{begin}", &begin)
             .replace("{app}", app)
             .replace("{zone}", time_zone)
             .replace("{now}", &now.strftime(DATE_TIME).to_string())
@@ -101,7 +108,7 @@ The user wants to change a schedule that is saved already. Read it first:
 ```
 
 Tell the user in a few plain sentences what it does and when it runs, and ask what to change. If the user wants another \
-folder or model, say that this needs a new schedule, made with New schedule, and that they delete this one.
+folder, model or effort, say that this needs a new schedule, made with New schedule, and that they delete this one.
 
 Go only through the steps that the change touches and leave everything else as it is. Then show the whole schedule and \
 wait for a yes, as in step 9.
@@ -189,8 +196,6 @@ mod tests {
         assert!(new.contains(&format!("{} save <<'SCHEDULE'", command())), "{new}");
         assert!(new.contains("time zone Asia/Jakarta, where it was "));
         assert!(new.contains("not a sandbox"));
-        assert!(new.contains("Adding an `allow` rule does not help"));
-        assert!(new.contains("Only in Codex: a run there ends its reply even while a subagent still works"));
         let steps: Vec<&str> = new.lines().filter_map(|l| l.strip_prefix("## ")).collect();
         assert_eq!(steps.len(), 10);
         assert!((1..=9).all(|n| steps[n - 1].starts_with(&format!("{n}. "))), "{steps:?}");
@@ -198,10 +203,19 @@ mod tests {
 
         let change = guide(&launch(), "Asia/Jakarta", Some("0123abcd"));
         assert!(change.contains(&format!("{} show 0123abcd\n", command())), "{change}");
-        assert!(change.contains("another folder or model, say that this needs a new schedule"));
+        assert!(change.contains("another folder, model or effort, say that this needs a new schedule"));
         for text in [new, change] {
             assert!(!["{command}", "{launch}", "{zone}", "{now}", "{tomorrow}", "{app}", "{begin}"].iter().any(|p| text.contains(p)), "{text}");
             assert!(text.len() <= MAX_TEXT);
+        }
+    }
+
+    #[test]
+    fn what_only_another_tool_needs_is_left_out() {
+        let (claude, codex) = ("Adding an `allow` rule does not help", "waits for all its subagents before it ends its reply");
+        for (model, prompts, subagents) in [("haiku", true, false), ("codex:gpt-b", false, true), ("opencode:lab/qwen", false, false)] {
+            let text = guide(&Launch { model: model.into(), ..launch() }, "Asia/Jakarta", None);
+            assert_eq!((text.contains(claude), text.contains(codex)), (prompts, subagents), "{model}");
         }
     }
 
