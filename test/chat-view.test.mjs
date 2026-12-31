@@ -704,16 +704,24 @@ test('a file that was still on its way stays with the message, and is not taken 
   p.write('What does it say?');
   assert.deepEqual(p.messages(), [], 'nothing goes out without it');
 });
-test('back from a subagent, a question of the main session comes before the line', async t => {
-  const p = fakePage(t, { openAgent() {} });
-  await p.open(...TWO, { t: 'state' });
-  await goTo(p, 'a2', null, subState());
-  Object.assign(p.opts, { agent: null, left: 'a2' });
-  p.$('#chat-close').focus();
-  const opened = p.open();
-  globalThis.cdashChat.row({ name: 'cdash-a', title: 'Fix login', state: 'needs', need: 'reply' });
-  p.draw(); await opened;
-  assert.ok(!p.lines()[1].seen, 'it stands at the end');
+test('back from a subagent, a question that came meanwhile comes before the line, and one from before does not', async t => {
+  const p = fakePage(t, { openAgent() {} }), asks = since => globalThis.cdashChat.row({ name: 'cdash-a', title: 'Fix login', state: 'needs', need: 'reply', since });
+  const seen = async (before, press) => {
+    await goTo(p, null, null, ...TWO, { t: 'state' });
+    if (before) asks(before);
+    await goTo(p, 'a2', null, subState());
+    if (press) p.$('#chat-sub-main').click();
+    Object.assign(p.opts, { agent: null, left: 'a2' });
+    p.$('#chat-close').focus();
+    const opened = p.open();
+    asks(2);
+    p.draw(); await opened;
+    const line = p.lines()[1];
+    globalThis.cdashChat.close();
+    return !!line.seen;
+  };
+  p.opts.openMain = () => {};
+  assert.deepEqual([await seen(null), await seen(1), await seen(2), await seen(2, true)], [false, false, true, false], 'the button always leads to the question');
 });
 test('another session, or the same one opened from the list, starts anew', async t => {
   const p = fakePage(t);

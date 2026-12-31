@@ -150,18 +150,21 @@ pub(super) fn on_border(line: &str) -> Option<(bool, &str)> {
     })
 }
 
-/// Whether a subagent may be on a screen without a list, in a session called `own`. Claude gives the box and what is below
+/// Whether a subagent may be on a screen without a list, in a session that can be called what `own` says. Claude gives the box and what is below
 /// it half the pane, and cuts it from the end: the list goes first, then the box's lower border, then its text. The upper
 /// border stays, with what the subagent is called: its description, `@` and a name, or while an earlier prompt is in the
 /// box nothing but `History 1/1`. So whatever is not the session's own name counts.
-fn may_hide_subagent(screen: &str, own: &str) -> bool {
+fn may_hide_subagent(screen: &str, own: &[String]) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
+    // The screen has a space more after some emoji.
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    let is_own = |name: &str| own.iter().any(|own| fits(&squash(name), &squash(own)) != Fit::No);
     // What is typed can look like a border, but stands after `❯` or two spaces.
     let borders = lines.iter().enumerate().rev().filter(|(_, l)| !l.starts_with('❯') && !l.starts_with("  ")).filter_map(|(i, l)| Some((i, on_border(l)?.1)));
     // The box has two borders: with two that name nobody, a line above them is the conversation's.
     match borders.take(2).find(|(_, name)| !name.is_empty()) {
         // With less than half the pane nothing is cut: a list would be there.
-        Some((top, name)) => lines.len() - top + 1 >= lines.len() / 2 && fits(name, own) == Fit::No,
+        Some((top, name)) => lines.len() - top + 1 >= lines.len() / 2 && !is_own(name),
         // Three lines have no room even for the border.
         None => lines.len() <= 3,
     }
@@ -250,7 +253,7 @@ async fn back(tui: &impl Tui, mut seen: bool) -> Result<(), String> {
         let Some(l) = list(&screen) else {
             // A dialog that opened meanwhile hides the list, and maybe a subagent behind it. Only a box that is not a subagent's is home.
             let mains = in_box(&screen).is_some() && subagent.is_none_or(|name: Option<String>| name.is_some() && border(&screen) != name);
-            let home = at_home(&screen) && (!seen || mains) && !tui.own_name().await.is_some_and(|own| may_hide_subagent(&screen, &own));
+            let home = at_home(&screen) && (!seen || mains) && !tui.own_names().await.is_some_and(|own| may_hide_subagent(&screen, &own));
             return if home { Ok(()) } else { Err(NOT_HOME.into()) };
         };
         if at_home(&screen) {
@@ -457,15 +460,20 @@ pub(super) mod tests {
         assert_eq!(screens.len(), 20);
         for (who, s) in screens {
             assert!(list(s).is_none(), "{who}");
-            assert_eq!(at_home(s) && !may_hide_subagent(s, "my own name"), who.starts_with("main"), "{who}:\n{s}");
+            assert_eq!(at_home(s) && !may_hide_subagent(s, &["my own name".into()]), who.starts_with("main"), "{who}:\n{s}");
         }
         // With room for a list there would be one, so it is the main session's, whatever its box says.
         for border in ["─── History 7/7 ─────", "──────── Clip probe ─"] {
             let s = format!("{}{border}\n❯ go on\n─────────────────────\n  ⏵⏵ auto mode on\n\n", "● Done.\n".repeat(19));
-            assert!(!may_hide_subagent(&s, ""), "{s}");
+            assert!(!may_hide_subagent(&s, &[]), "{s}");
         }
         // A line of the conversation can end like a border.
-        assert!(!may_hide_subagent("● Done ─\n\n─────\n❯ go on\n─────\n  ⏵⏵ auto mode on\n", ""));
+        assert!(!may_hide_subagent("● Done ─\n\n─────\n❯ go on\n─────\n  ⏵⏵ auto mode on\n", &[]));
+        // As captured: one more space after an emoji of two characters. And what `--agent` made the session run as.
+        for (name, own) in [("🚀 Ship ⚠️  fix 👩\u{200d}💻 now", vec!["🚀 Ship ⚠️ fix 👩\u{200d}💻 now".to_string()]), ("reviewer", vec!["proj-f5".into(), "reviewer".into()])] {
+            let s = format!("● Done.\n● Done.\n● Done.\n\n\n──────── {name} ─\n❯ \n");
+            assert!(!may_hide_subagent(&s, &own) && may_hide_subagent(&s, &own[..own.len() - 1]), "{s}");
+        }
     }
     #[test]
     fn a_status_line_or_a_kind_of_agent_called_main_is_not_the_main_session() {
@@ -762,8 +770,8 @@ pub(super) mod tests {
         async fn input(&self) -> Option<String> {
             input_text(&self.drawn(true))
         }
-        async fn own_name(&self) -> Option<String> {
-            self.started.then(|| self.model().now.names[0].clone())
+        async fn own_names(&self) -> Option<Vec<String>> {
+            self.started.then(|| vec![self.model().now.names[0].clone()])
         }
         async fn clear(&self, _text: &str) {
             self.model().change(Instant::now()).text.clear();

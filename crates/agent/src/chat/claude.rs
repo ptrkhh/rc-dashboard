@@ -569,10 +569,10 @@ impl Tui for TmuxTui<'_> {
     async fn input(&self) -> Option<String> {
         tmux_io::input_text(&tmux_io::capture_styled(&self.ctx.runner, self.name).await.ok()?)
     }
-    async fn own_name(&self) -> Option<String> {
+    async fn own_names(&self) -> Option<Vec<String>> {
         let file = session_file_for(&self.ctx.claude_dir, self.pid).await?;
         let (transcript, _) = conversation_file(self.ctx, &file.session_id?, &[&file.cwd?]).await?;
-        tokio::fs::metadata(sub::folder(&transcript)).await.ok().map(|_| file.name.unwrap_or_default())
+        tokio::fs::metadata(sub::folder(&transcript)).await.ok().map(|_| [file.name, file.agent].into_iter().flatten().collect())
     }
     /// Cleared now when the box takes keys, else before the next send. Whoever is on screen: a long text can hide the
     /// list that leads home.

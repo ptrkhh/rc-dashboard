@@ -139,7 +139,11 @@
     $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c, $('#chat-running')); });
     $('#chat-browser').addEventListener('click', () => c?.opts.openBrowser());
     $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
-    $('#chat-sub-main').addEventListener('click', () => c?.opts.openMain());
+    $('#chat-sub-main').addEventListener('click', () => {
+      const main = c && under.get(draftKey({ name: c.opts.name }));
+      if (main) main.need = null;  // to the question, also when it was there before
+      c?.opts.openMain();
+    });
     // Only CSS knows what the bar has room for. The rest is in the menu.
     $('#chat-more').addEventListener('click', () => {
       const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', x => cdashSheets.openRunning(x, $('#chat-more'))], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
@@ -235,7 +239,7 @@
   // `left` is the subagent whose chat was just closed.
   function open(opts) {
     const same = c?.opts.name === opts.name, below = same ? under : new Map(), kept = opts.left && below.get(draftKey(opts));
-    if (same && !opts.left) below.set(draftKey(), { state: c.state, files: c.uploads.ready(), unsent: c.uploads.items.filter(i => i.file && !['done', 'refused'].includes(i.state)).map(i => i.file) });
+    if (same && !opts.left) below.set(draftKey(), { state: c.state, need: c.row?.need && c.row.since, files: c.uploads.ready(), unsent: c.uploads.items.filter(i => i.file && !['done', 'refused'].includes(i.state)).map(i => i.file) });
     if (c) close();
     under = below;
     kept?.state.streams.clear();  // what came of them meanwhile is missing
@@ -294,7 +298,7 @@
       buffered: () => x.carrier?.bufferedAmount ?? 0,
       onChange: () => { if (c === x) schedule(); },
     });
-    if (kept) { x.uploads.restore(kept.files); kept.unsent.forEach(f => x.uploads.add(f)); }
+    if (kept) { x.uploads.restore(kept.files); kept.unsent.forEach(f => x.uploads.add(f)); x.knew = kept.need; }
     x.unwatch = watchFocus(on => { for (const ws of x.sockets) post(ws, { t: 'focus', on }); });
     schedule();
     connect();
@@ -809,12 +813,12 @@
   }
 
   // Back from a subagent, once the latest messages are in: to its line, unless the user has gone on or the session needs an
-  // answer, which stands at the end. Says whether the log has to stay where it is now.
+  // answer that it did not need before, which stands at the end. Says whether the log has to stay where it is now.
   function toLeft(x, log) {
     if (!x.left || !x.state.heard) return false;
     const r = x.rows.find(r => r.kind === 'agent' && r.agent === x.left), at = document.activeElement;
     x.left = null;
-    if (!r || x.row?.need || x.state.asks.length || x.state.waiting || at && at !== document.body && at !== $('#chat-close')) return false;
+    if (!r || x.row?.need && x.row.since !== x.knew || x.state.asks.length || x.state.waiting || at && at !== document.body && at !== $('#chat-close')) return false;
     const line = x.nodes.get(r.key).el;
     line.scrollIntoView({ block: 'nearest' });
     line.focus({ preventScroll: true });

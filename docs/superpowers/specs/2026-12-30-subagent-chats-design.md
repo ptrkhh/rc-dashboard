@@ -44,8 +44,8 @@ The same chat screen, with the same messages, tool lines, live updates and older
   field says so, with a button to the main chat, and the message stays in the field. A question in its text, or an error it
   stopped with, shows there too, but you can go on typing.
 - **← goes back to the chat it was opened from,** which for a subagent of a subagent is another subagent. The phone's own
-  Back does the same. That chat is as you left it: at the line you opened, with a half-written answer on a card, refused
-  messages and unsent files.
+  Back does the same. That chat is as you left it: at the line you opened, or at the end when the main session has
+  asked something since, with a half-written answer on a card, refused messages and unsent files.
 - **When it has finished,** a line above the field says "This agent has finished. The main session will pass your message
   on." (Not for OpenCode, which takes it directly.)
 - **When the main session has gone on to another conversation,** as after `/clear`, the chat says "This agent's chat has
@@ -185,7 +185,9 @@ cursor and `●` the one on screen:
   the end: first the list, then the box's lower border, then its text. Going by the list alone, a subagent on screen then
   looks like the main session. The upper border tells: any name on it that is not the session's own is a subagent's. That is
   its description, `@` and its name for a forked skill, or "History 1/1" while an earlier prompt is in the box. If a
-  subagent may be on screen, press nothing. With room for a list and none there, it is the main session.
+  subagent may be on screen, press nothing. A session that runs as an agent has that one's name there: `--agent` is in the
+  session's file, the `agent` setting is not, so in a small pane it counts as a subagent until it gets a name. With room
+  for a list and none there, it is the main session.
 - **A row does not say which subagent it is.** Its text changes while the subagent works, and in a narrow pane (45 columns;
   a phone's Terminal leaves the pane that size) it has none. Go by its place in the list, and if the border shows another
   one, try the next row.
