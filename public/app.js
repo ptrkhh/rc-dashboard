@@ -1589,8 +1589,8 @@ $('#launcher').addEventListener('submit', async e => {
   $('#launch-error').textContent = '';
   paintLaunch();
   try {
-    const { name } = await (mine.schedule ? api('/api/schedules/setup', { dir, ...selection, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) : api('/api/launch', { dir, ...selection }));
-    if (!name) throw new Error(NO_ANSWER); // it stopped half-way
+    const { name } = (await (mine.schedule ? api('/api/schedules/setup', { dir, ...selection, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) : api('/api/launch', { dir, ...selection }))) ?? {};
+    if (mine.schedule && !name) throw new Error(NO_ANSWER); // it stopped half-way
     const stay = !shown();
     if (!stay) mine.launched = performance.now();
     mine.dir = $('#dir').value.trim(); // launched, so nothing typed is lost now

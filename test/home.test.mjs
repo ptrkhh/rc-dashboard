@@ -1049,13 +1049,22 @@ test('New schedule is the same form with its own words, and opens the chat that 
   await p.settled();
   assert.deepEqual(p.calls.at(-2), ['started', { name: 'cdash-later', dir: '/proj/infra', stay: true }]);
 });
-test('an answer that stops half-way launches nothing as far as the form knows, and it says so', async () => {
-  for (const [schedule, label] of [[true, 'Set up'], [false, 'Launch']]) {
+test('an answer that stops half-way sets nothing up as far as the form knows, and it says so', async () => {
+  for (const answer of [{}, null]) {  // the app gives null
     const p = launcher();
-    p.openNew('/proj/storefront', { schedule }); p.pass(1000); p.launch();
-    p.asked[0].yes({});
+    p.openNew('/proj/storefront', { schedule: true }); p.pass(1000); p.launch();
+    p.asked[0].yes(answer);
     await p.settled();
-    assert.deepEqual([p.says(), p.calls.filter(([what]) => what === 'started' || what === 'setUp')], [[true, '/proj/storefront', label, false, 'The agent did not answer.'], []]);
+    assert.deepEqual([p.says(), p.calls.filter(([what]) => what === 'started' || what === 'setUp')], [[true, '/proj/storefront', 'Set up', false, 'The agent did not answer.'], []]);
+  }
+});
+test('a launch whose answer stops half-way has started all the same, and is not offered again', async () => {
+  for (const answer of [{}, null]) {
+    const p = launcher();
+    p.open('/proj/storefront'); p.launch();
+    p.asked[0].yes(answer);
+    await p.settled();
+    assert.deepEqual([p.says()[4], p.calls.filter(([what]) => what === 'started')], ['', [['started', { name: undefined, dir: '/proj/storefront', stay: false }]]]);
   }
 });
 test('a launch whose dialog was closed meanwhile opens nothing, and says so when it is refused', async () => {
