@@ -6,7 +6,7 @@ use crate::chat::turn::{Blocked, Need, Turn};
 use crate::parse::question::question;
 use serde::Serialize;
 
-const TEXT_MAX: usize = 600;
+pub(crate) const TEXT_MAX: usize = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]

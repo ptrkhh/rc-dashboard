@@ -1,6 +1,7 @@
 //! When a schedule is due, and every sentence about that time. `now` is always passed in.
 
 use super::{date_time, time, zone, Day, Late, Outcome, Run, Schedule, When};
+use crate::collect::state::TEXT_MAX;
 use jiff::civil::{Date, DateTime};
 use jiff::{Timestamp, ToSpan};
 
@@ -171,9 +172,15 @@ fn outcome_text(s: &Schedule, run: &Run, now: i64) -> String {
         None if run.blocked => format!("needs you, {on}"),
         None => format!("running since {}", on.strip_prefix("today at ").unwrap_or(&on)),
         Some(Outcome::Finished) => format!("finished, {on}"),
-        Some(Outcome::Asked) => format!("needs you, {on}"),
+        Some(Outcome::Asked) if run.open => format!("needs you, {on}"),
+        // Answered, or its session is over.
+        Some(Outcome::Asked) => format!("asked you, {on}"),
         Some(Outcome::Failed) => match reason {
-            Some(why) => format!("failed, {on}: {why}"),
+            // A tool's own words can be a page long.
+            Some(why) => {
+                let line = why.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("failed, {on}: {}", line.chars().take(TEXT_MAX).collect::<String>())
+            }
             None => format!("failed, {on}"),
         },
         Some(Outcome::Skipped) => format!("skipped, {}", reason.unwrap_or(&on)),
@@ -395,7 +402,9 @@ pub(super) mod tests {
         assert_eq!(last_text(&s, None, ms(NOW)), "No runs yet");
         assert_eq!(text(&run(at_3, None)), "Last run: running since 03:00");
         assert_eq!(text(&run(at_7, Some(Outcome::Finished))), "Last run: finished, today at 07:00");
-        assert_eq!(text(&run(at_7, Some(Outcome::Asked))), "Last run: needs you, today at 07:00");
+        let asked = Run { open: true, ..run(at_7, Some(Outcome::Asked)) };
+        assert_eq!(text(&asked), "Last run: needs you, today at 07:00");
+        assert_eq!(text(&Run { open: false, ..asked }), "Last run: asked you, today at 07:00");
         assert_eq!(text(&Run { blocked: true, ..run(at_7, None) }), "Last run: needs you, today at 07:00");
         let done = Run { blocked: true, ..run(at_7, Some(Outcome::Finished)) };
         assert_eq!(text(&done), "Last run: finished, today at 07:00", "the outcome counts");
@@ -428,6 +437,14 @@ pub(super) mod tests {
         let skipped = run(Some(Outcome::Skipped), Some("the previous run was still going"));
         assert_eq!(skipped, "Skipped, Mon 4 Jan at 03:00: the previous run was still going");
         assert_eq!(run(None, None), "Running since Mon 4 Jan at 03:41");
+        assert_eq!(run(Some(Outcome::Asked), None), "Asked you, Mon 4 Jan at 03:41");
+        let waits = Run { started: ms("2027-01-03T20:41Z"), outcome: Some(Outcome::Asked), open: true, ..Run::default() };
+        assert_eq!(run_text(&s, &waits, ms("2027-01-05T00:00Z")), "Needs you, Mon 4 Jan at 03:41");
+        let page = format!("API Error: 529\n\r\n  {{\"type\":\t\"error\"}}\n{}", "é".repeat(700));
+        let line = run(Some(Outcome::Failed), Some(&page));
+        let start = "Failed, Mon 4 Jan at 03:41: API Error: 529 {\"type\": \"error\"} éé";
+        assert!(line.starts_with(start) && line.ends_with('é'), "{line}");
+        assert_eq!(line.chars().count(), "Failed, Mon 4 Jan at 03:41: ".len() + 600);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use super::routes::{launch_for_user, ApiError};
 use crate::chat::notify::{NoteKind, Sink};
-use crate::chat::{last_component, tmux_io};
+use crate::chat::{hub_for, last_component, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::sessions::now_ms;
 use crate::collect::validate::{assert_path, Refused};
@@ -59,9 +59,14 @@ pub struct SetupBody {
     pub id: Option<String>,
 }
 
-fn failed(e: io::Error) -> Refused {
+fn failed(ctx: &Ctx, id: &str, e: io::Error) -> Refused {
     match e.kind() {
         io::ErrorKind::NotFound => Refused::BadRequest("There is no such schedule.".into()),
+        // What is in the file. serde_json calls one that is cut off `UnexpectedEof`.
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
+            ctx.host.log.push(format!("schedule {id}: its schedule.json cannot be read: {e}"));
+            Refused::Failed("This schedule cannot be read.".into())
+        }
         _ => Refused::Failed(format!("Could not read or change this schedule: {e}")),
     }
 }
@@ -100,17 +105,19 @@ pub async fn get_schedules(State(ctx): State<Arc<Ctx>>) -> Response {
 }
 
 pub async fn post_switch(State(ctx): State<Arc<Ctx>>, Json(body): Json<SwitchBody>) -> Result<Response, ApiError> {
-    switch(&ctx.claude_dir, &body.id, body.on, now_ms() as i64).await.map_err(failed)?;
+    switch(&ctx.claude_dir, &body.id, body.on, now_ms() as i64).await.map_err(|e| failed(&ctx, &body.id, e))?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
 pub async fn post_run(State(ctx): State<Arc<Ctx>>, Json(body): Json<IdBody>) -> Result<Response, ApiError> {
-    let name = run_now(&ctx, &body.id).await?;
+    // In a task of its own: one that ends with the connection can leave a run written down and never launched.
+    let run = tokio::spawn(async move { run_now(&ctx, &body.id).await }).await;
+    let name = run.unwrap_or_else(|_| Err(Refused::Failed("The start broke off.".into())))?;
     Ok(Json(json!({ "name": name })).into_response())
 }
 
 pub async fn post_delete(State(ctx): State<Arc<Ctx>>, Json(body): Json<IdBody>) -> Result<Response, ApiError> {
-    delete(&ctx.claude_dir, &body.id).await.map_err(failed)?;
+    delete(&ctx.claude_dir, &body.id).await.map_err(|e| failed(&ctx, &body.id, e))?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -122,7 +129,7 @@ pub async fn post_setup(State(ctx): State<Arc<Ctx>>, Json(body): Json<SetupBody>
     }
     let launch = match &body.id {
         Some(id) => {
-            let s = load(&ctx.claude_dir, id).await.and_then(|s| s.ok_or_else(missing)).map_err(failed)?;
+            let s = load(&ctx.claude_dir, id).await.and_then(|s| s.ok_or_else(missing)).map_err(|e| failed(&ctx, id, e))?;
             Launch { dir: s.dir, model: s.model, effort: s.effort, variant: s.variant }
         }
         None => {
@@ -145,7 +152,7 @@ pub async fn post_setup(State(ctx): State<Arc<Ctx>>, Json(body): Json<SetupBody>
     Ok(Json(json!({ "name": name })).into_response())
 }
 
-/// Nobody waits for this one, so a failure is told as a note.
+/// Nobody waits for this one, so a failure is told in the chat, and as a note to who does not look at it.
 async fn send_guide(ctx: Arc<Ctx>, name: String, project: String, text: String) {
     let began = match send_first(&ctx, &name, &text).await {
         Ok((hub, sent)) => turn_began(&hub, sent).await,
@@ -155,6 +162,9 @@ async fn send_guide(ctx: Arc<Ctx>, name: String, project: String, text: String) 
         ctx.host.log.push(format!("schedule setup {name}: {why}"));
         // Not when the user ended it meanwhile: that is no error, and the note would open nothing.
         if tmux_io::pane(&ctx.runner, &name).await.is_some() {
+            if let Ok(hub) = hub_for(&ctx, &name).await {
+                hub.say("The setup did not start. End this session and try again.".into()).await;
+            }
             Sink { ctx, project }.note(&name, NoteKind::Error);
         }
     }
@@ -162,11 +172,13 @@ async fn send_guide(ctx: Arc<Ctx>, name: String, project: String, text: String) 
 
 #[cfg(test)]
 mod tests {
+    use super::{post_run, IdBody};
     use crate::auth::config::{AuthConfig, GuardKind};
     use crate::chat::claude::tests::{ctx_with_path, write_session};
     use crate::chat::notify::NoteKind;
+    use crate::chat::hub_for;
     use crate::chat::tmux_io::tests::{eventually, install_stub, tempfile_path};
-    use crate::collect::ctx::Ctx;
+    use crate::collect::ctx::{Ctx, FocusGuard};
     use crate::collect::sessions::now_ms;
     use crate::http::serve::router;
     use crate::http::serve::tests::{cfg_for, serve_router};
@@ -369,9 +381,17 @@ esac
         assert_eq!(state(), before);
 
         r.broken("ffffffff");
-        let (status, answer) = r.post("/switch", json!({"id": "ffffffff", "on": true})).await;
-        assert_eq!(status, 500, "{answer}");
-        assert_eq!(std::fs::read_to_string(r.folder("ffffffff").join("schedule.json")).unwrap(), "{");
+        let file = r.folder("ffffffff").join("schedule.json");
+        // Cut off, and no schedule at all.
+        for (text, detail) in [("{", "EOF while parsing"), ("[1]", "invalid type")] {
+            std::fs::write(&file, text).unwrap();
+            for (route, body) in [("/switch", json!({"id": "ffffffff", "on": true})), ("/setup", json!({"id": "ffffffff", "timeZone": "UTC"}))] {
+                assert_eq!(r.post(route, body).await, (500, json!({"error": "This schedule cannot be read."})), "{route} {text}");
+            }
+            let said = |l: &String| l.contains("schedule ffffffff: ") && l.contains(detail);
+            assert_eq!(r.ctx.host.log.lines().iter().filter(|l| said(l)).count(), 2, "{text}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
     }
 
     #[tokio::test]
@@ -426,6 +446,26 @@ esac
         assert_eq!(r.launches(), 1);
         let shown = r.list().await["schedules"][0].clone();
         assert_eq!((&shown["going"], &shown["runs"][0]["session"], &shown["runs"][0]["open"]), (&json!(true), &json!(name), &json!(true)));
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_page_went_away_is_launched_all_the_same() {
+        let r = rig("run-gone").await;
+        let s = r.schedule().await;
+        tick(&r.ctx, now_ms() as i64).await;
+        let written = async {
+            while !std::fs::read_to_string(r.folder(&s.id).join("state.json")).unwrap_or_default().contains("\"open\":true") {
+                tokio::task::yield_now().await;
+            }
+        };
+        // The server drops the answer it works on when the connection breaks.
+        tokio::select! {
+            biased;
+            () = written => {}
+            _ = post_run(axum::extract::State(Arc::clone(&r.ctx)), axum::Json(IdBody { id: s.id.clone() })) => panic!("it answered before the run was written down"),
+        }
+        eventually("it is launched", || r.launches() == 1).await;
+        assert_eq!(r.list().await["schedules"][0]["going"], true);
     }
 
     #[tokio::test]
@@ -488,14 +528,20 @@ esac
 
     #[tokio::test]
     async fn a_guide_that_does_not_arrive_is_told() {
-        // Never ready; it takes the guide and does nothing; ended by the user, who knows.
-        for (tag, status, gone, notes) in [("no-guide", "busy", false, 1), ("no-turn", "idle", false, 1), ("no-guide-gone", "busy", true, 0)] {
+        // Never ready; it takes the guide and does nothing; its chat cannot even be read, and the user looks at it;
+        // ended by the user, who knows.
+        for (tag, status, end, notes) in [("no-guide", "busy", "", 1), ("no-turn", "idle", "", 1), ("no-chat", "", "looks", 0), ("no-guide-gone", "busy", "gone", 0)] {
             let r = rig(tag).await;
             claude_is(&r.dir, status);
+            if status.is_empty() {
+                std::fs::remove_file(r.dir.join("sessions/4242.json")).unwrap();
+            }
             let mut noted = r.ctx.notes.subscribe();
             let (_, answer) = r.post("/setup", json!({"dir": r.dir.join("proj"), "model": "sonnet", "timeZone": "UTC"})).await;
             let name = answer["name"].as_str().unwrap();
-            if gone {
+            let mut focus = FocusGuard::new(&r.ctx, name);
+            focus.set(end == "looks");
+            if end == "gone" {
                 std::fs::write(r.dir.join("gone"), "").unwrap();
             } else {
                 eventually("its chat is opened", || r.ctx.chats.try_lock().is_ok_and(|chats| chats.contains_key(name))).await;
@@ -511,6 +557,12 @@ esac
             tokio::time::sleep(Duration::from_millis(300)).await;
             let got: Vec<_> = std::iter::from_fn(|| noted.try_recv().ok()).map(|n| (n.session, n.project, n.kind)).collect();
             assert_eq!(got, vec![(name.to_string(), "proj".to_string(), NoteKind::Error); notes], "{tag}");
+            if end != "gone" {
+                let hub = hub_for(&r.ctx, name).await.unwrap();
+                let chat = tokio::time::timeout(Duration::from_secs(10), hub.subscribe(None, None)).await.expect(tag).unwrap();
+                let said = "\"text\":\"The setup did not start. End this session and try again.\"";
+                assert_eq!(chat.backlog.iter().filter(|f| f.contains(said)).count(), 1, "{tag}: {:?}", chat.backlog);
+            }
         }
     }
 

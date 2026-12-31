@@ -174,6 +174,7 @@ enum Cmd {
     Folder { reply: oneshot::Sender<Option<String>> },
     Aside { id: String, text: String, reply: oneshot::Sender<Result<mpsc::Receiver<AsideChunk>, String>> },
     AsideCancel { id: String },
+    Say { text: String },
 }
 
 /// What is going on in a session.
@@ -303,6 +304,12 @@ impl Hub {
 
     pub async fn aside_cancel(&self, id: String) {
         let _ = self.cmds.send(Cmd::AsideCancel { id }).await;
+    }
+
+    /// Shows `text` as a line of the tool's side. It is no reply: no turn begins or ends with it.
+    // shortcut: only this hub knows it, so an agent restart or `/clear` loses it; write it down if that shows.
+    pub async fn say(&self, text: String) {
+        let _ = self.cmds.send(Cmd::Say { text }).await;
     }
 
     /// `None` until the history was read (again after a `Reset`), and once the session ended.
@@ -500,6 +507,11 @@ impl<E: Engine> Actor<E> {
                         let _ = reply.send(self.aside(&id, &text).await);
                     }
                     Some(Cmd::AsideCancel { id }) => self.engine.aside_cancel(&id).await,
+                    Some(Cmd::Say { text }) => {
+                        self.append_own(json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}}));
+                        // A tool that never got ready has no history to wait for.
+                        self.admit();
+                    }
                     // Every handle was dropped; nobody can reach this hub.
                     None => return,
                 },
@@ -618,10 +630,14 @@ impl<E: Engine> Actor<E> {
             return;
         }
         self.log_events.truncate(len);
-        self.reader = TurnReader::default();
-        self.log_events.iter().for_each(|ev| self.reader.feed(ev, None));
         let head = self.head();
         self.extra.retain(|(p, _)| *p <= head);
+        self.reader = TurnReader::default();
+        for (i, ev) in self.log_events.iter().enumerate() {
+            if !self.extra.iter().any(|(p, _)| *p == self.base + i + 1) {
+                self.reader.feed(ev, None);
+            }
+        }
         if self.todo.as_ref().is_some_and(|(p, _)| *p > head) {
             // ponytail: a checklist older than the window is not found again; keep a list per position if that shows.
             self.todo = self.log_events.iter().rposition(is_todo).map(|i| (self.base + i + 1, self.log_events[i]["items"].clone()));
@@ -642,6 +658,20 @@ impl<E: Engine> Actor<E> {
         if self.log_events.len() > WINDOW {
             self.log_events.pop_front();
             self.base += 1;
+        }
+    }
+
+    /// An event of the hub's own, which the engine never numbered and `reader` never sees.
+    fn append_own(&mut self, ev: Value) {
+        self.extra.push((self.head() + 1, ev.clone()));
+        self.append(ev);
+    }
+
+    /// Answers who waits for the history, and from now on everybody at once.
+    fn admit(&mut self) {
+        self.ready = true;
+        for (after, epoch, reply) in std::mem::take(&mut self.waiters) {
+            let _ = reply.send(self.subscription(after, epoch));
         }
     }
 
@@ -675,15 +705,12 @@ impl<E: Engine> Actor<E> {
             EngineMsg::Usage(v) => self.usage = v,
             EngineMsg::Tasks(t) => self.tasks = t,
             EngineMsg::Ready => {
-                self.ready = true;
                 self.live = true;
                 // Codex and OpenCode replay a conversation without its turn ends.
                 if self.tool != "claude" && !self.running() {
                     self.reader.feed(&json!({"type":"result","subtype":"success"}), None);
                 }
-                for (after, epoch, reply) in std::mem::take(&mut self.waiters) {
-                    let _ = reply.send(self.subscription(after, epoch));
-                }
+                self.admit();
             }
             EngineMsg::Reset => {
                 self.live = false;
@@ -1072,9 +1099,7 @@ impl<E: Engine> Actor<E> {
         let p = self.pending.remove(i);
         self.engine.clear_input(&p.text).await;
         if let Some(uuid) = &p.uuid {
-            let ev = json!({"type":"cdash","subtype":"retract","uuid":uuid});
-            self.extra.push((self.head() + 1, ev.clone()));
-            self.append(ev);
+            self.append_own(json!({"type":"cdash","subtype":"retract","uuid":uuid}));
         }
         self.broadcast(ack(&p.cid, "returned", None));
     }
@@ -2033,6 +2058,58 @@ mod tests {
         let epoch = serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["epoch"].as_str().unwrap().to_string();
         let old = hub.subscribe(Some(10), Some(epoch)).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&old.backlog[0]).unwrap()["reset"], true);
+    }
+
+    #[tokio::test]
+    async fn what_the_agent_says_itself_is_a_line_of_the_chat_and_no_reply() {
+        let (hub, tx, _ctx, mut notes) = rig_noting(true);
+        let events = |frames: Vec<Value>| -> Vec<(u64, Value)> {
+            frames.into_iter().filter(|f| f["t"] == "ev").map(|f| (f["seq"].as_u64().unwrap(), f["ev"].clone())).collect()
+        };
+        let backlog = |s: Subscription| -> Vec<Value> { s.backlog.iter().map(|f| serde_json::from_str(f).unwrap()).collect() };
+        // As the page draws a reply.
+        let line = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Not started. Try again?"}]}});
+
+        // Before any message.
+        settle(&hub, &tx).await;
+        let idle = hub.now().unwrap();
+        hub.say("Not started. Try again?".into()).await;
+        assert_eq!(events(backlog(hub.subscribe(None, None).await.unwrap())), [(1, line.clone())]);
+        assert_eq!(hub.now().unwrap(), idle, "no turn began");
+
+        // While the user's own first message is being answered.
+        play(&hub, &tx, vec![prompt("u1", "hello")]).await;
+        let mut looks = hub.subscribe(None, None).await.unwrap();
+        let epoch = serde_json::from_str::<Value>(&looks.backlog[0]).unwrap()["epoch"].as_str().unwrap().to_string();
+        let runs = hub.now().unwrap();
+        hub.say("Not started. Try again?".into()).await;
+        settle(&hub, &tx).await;
+        assert_eq!(frames(&mut looks), [json!({"t":"ev","seq":3,"ev":line})], "who looks sees it at once");
+        assert_eq!(events(backlog(hub.subscribe(Some(2), Some(epoch)).await.unwrap())), [(3, line.clone())], "who was away for a moment gets it");
+        assert_eq!(hub.now().unwrap(), runs, "neither an end nor a reply");
+        assert!(note_kinds(&mut notes).is_empty());
+
+        // The turn ends as it would have, without a question; so it does when a rewind has it read again.
+        play(&hub, &tx, vec![result("s1")]).await;
+        assert_eq!((note_kinds(&mut notes), hub.now().unwrap().turn.question), (vec!["done"], None));
+        play(&hub, &tx, vec![prompt("u2", "b"), says("k2", "ok"), result("s2"), cut(Some("s1"))]).await;
+        assert_eq!(hub.now().unwrap().turn.question, None);
+        assert_eq!(events(backlog(hub.subscribe(None, None).await.unwrap())).len(), 4);
+    }
+    #[tokio::test]
+    async fn what_the_agent_says_itself_does_not_wait_for_a_history_that_is_never_read() {
+        let (hub, tx, _) = build("cdash-a", None, Sent::Unconfirmed, None, false, u64::MAX, false);
+        let looks = tokio::spawn({ let hub = hub.clone(); async move { hub.subscribe(None, None).await.unwrap() } });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!looks.is_finished());
+        hub.say("Not started.".into()).await;
+        let mut looks = tokio::time::timeout(Duration::from_secs(10), looks).await.expect("still waits").unwrap();
+        assert!(looks.backlog[1].contains("Not started."), "{:?}", looks.backlog);
+        assert_eq!(hub.now(), None, "it takes no message yet");
+        // It does get ready after all.
+        tx.send(EngineMsg::Ready).await.unwrap();
+        play(&hub, &tx, vec![prompt("u1", "a")]).await;
+        assert!(frames(&mut looks).iter().any(|f| f["seq"] == 2 && f["ev"]["uuid"] == "u1"));
     }
 
     #[tokio::test(start_paused = true)]
