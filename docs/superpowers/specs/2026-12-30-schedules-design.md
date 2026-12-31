@@ -48,7 +48,8 @@ hears from it when a run is done, needs a decision or went wrong.
 - A run is an ordinary session: watch it, answer it, continue it, from the
   phone too.
 - A run that was skipped or failed says so, at the latest when the computer is
-  back on.
+  back on. That is just when the network or the app may not be there yet, so
+  such a notification is tried again for ten minutes.
 
 ## Non-goals
 
@@ -346,8 +347,10 @@ someone is looking at it. So a schedule keeps about one finished session open,
 not one per run. Ended runs are in Earlier and can be resumed.
 
 A failed run shows under "Needs you" as well, but asks nothing. It is ended once
-a later run finishes without failing. Otherwise an hourly job that fails all
-night leaves one session open per hour.
+a later run has ended, however that one ended, and also when its chat could
+never be read, as with a tool that waits at its login. Otherwise an hourly job
+that fails all night leaves one session open per hour. A failed run ends no
+finished one, so the last good result stays open beside the last failure.
 
 **A run the user writes in becomes a regular session.** It loses the mark and
 the clock, blocks no later run and is not closed by the schedule: the user ends
@@ -451,7 +454,7 @@ Tests that must exist:
   set, and after the executable was replaced.
 - Each way a run ends: where it shows, and its notification.
 - Which earlier runs are closed: a finished one is, one that asks is not, a
-  failed one only after a later run that did not fail.
+  failed one after any later run that ended; a failed run closes no finished one.
 - A message from the user after the scheduled turn, and one during it: when the
   run becomes a regular session, and whether the next one starts. A message the
   tool sent itself changes nothing.
