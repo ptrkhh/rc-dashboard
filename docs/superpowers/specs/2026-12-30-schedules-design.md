@@ -291,6 +291,8 @@ start on the first one?" would stay open every day.
 - **It fails:** "Stopped with an error", as today.
 
 When the tool begins another turn by itself, the end of that one counts instead.
+The end before it has sent its "Finished" by then, as in any session: holding it
+back would leave a run silent whose subagent never reports its end.
 
 In each case the session is left running. An hourly check therefore sends
 "Finished" every hour.
