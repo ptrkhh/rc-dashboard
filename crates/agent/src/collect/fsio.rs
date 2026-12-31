@@ -53,12 +53,16 @@ pub async fn write_atomic(file: &Path, contents: &str, tmp_suffix: &str) -> std:
 /// `write_atomic` for secrets: the temp file is born 0600 (a stale one is
 /// removed first, so an old mode cannot survive), then renamed over `file`.
 /// Once this returned, a power loss brings back neither the old file nor half
-/// of the new one: a schedule whose run was forgotten would start it again.
+/// of the new one, where the file system can sync: a schedule whose run was
+/// forgotten would start it again.
 pub async fn write_atomic_private(file: &Path, contents: &str) -> std::io::Result<()> {
     let tmp = write_private(file, contents, ".tmp").await?;
-    tokio::fs::File::open(&tmp).await?.sync_all().await?;
+    // Some file systems refuse to sync, such as a network share on a Mac: the file is there all the same.
+    if let Ok(new) = tokio::fs::File::open(&tmp).await {
+        let _ = new.sync_all().await;
+    }
     tokio::fs::rename(&tmp, file).await?;
-    // The new name. Some file systems cannot sync a folder, and the file is there all the same.
+    // The new name.
     if let Ok(dir) = tokio::fs::File::open(file.parent().unwrap_or(file)).await {
         let _ = dir.sync_all().await;
     }
