@@ -240,12 +240,13 @@ button, input, select, textarea { font: inherit; }
 }
 .dot.ok { background: var(--ok); }
 .dot.bad { background: var(--danger); }
-#notify-toggle[aria-checked="true"] { color: var(--accent-text); }
+#notify-toggle[aria-checked="true"], #deletes-toggle[aria-checked="true"] { color: var(--accent-text); }
 #notify-toggle:disabled { cursor: not-allowed; }
 #codec-toggle { padding: 0 8px; font-size: var(--fs-sm); } /* a word, not an icon */
 /* The ⋯ menu: .cb-menu's look, hanging off .topbar-actions' right edge
    (position: relative above), never off the page or the tabs' strip. */
 .cb-menu.more-menu { left: auto; right: 0; min-width: 220px; max-height: none; overflow: visible; }
+@media (max-height: 480px) { .cb-menu.more-menu { max-height: calc(100dvh - 70px); overflow-y: auto; } } /* a phone held sideways */
 /* A row is its button plus a name; the <label> forwards a click on the name
    to the button, so the rows need no click code. A hidden button hides its
    row — that is how app.js and servers.js keep hiding buttons they no longer
@@ -909,6 +910,10 @@ html:has(.site:not([hidden])) { overflow: hidden; }
 .chat-card-text { font-size: 17px; font-weight: 650; letter-spacing: -0.014em; line-height: 1.35; overflow-wrap: anywhere; }
 .chat-card-q { display: flex; flex-direction: column; gap: 12px; }
 .chat-card-head + .chat-card-text { margin-top: -8px; }
+.chat-card-code {
+  max-height: 14em; margin: 0; padding: 10px 14px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: var(--fs-md)/1.5 var(--font-mono); background: var(--bg); border-radius: var(--r-md);
+}
 /* Choices are a list: full width, left aligned, the detail under the label. The setup dialog has some too. */
 .chat-card-opts { display: flex; flex-direction: column; gap: 6px; }
 .chat-card-opt {

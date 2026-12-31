@@ -75,6 +75,8 @@ const ICONS = {
   lines: svg('<path d="M5 6h14M5 12h14M5 18h9"/>'),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   cloudOff: svg('<path d="M2 2l20 20"/><path d="M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2"/><path d="M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>'),
+  trash: svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>'),
+  trashOff: svg('<path d="M2 2l20 20"/><path d="M4 7h3M11 7h9"/><path d="M9 5V4h6v3"/><path d="M6 7l1 13h10l.3-3.5"/><path d="M17.6 13.5 18 7"/>'),
   starFilled: `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>`,
 };
 
@@ -508,6 +510,7 @@ function render(d) {
   for (const s of d.running) delete picks[s.sid]; // resumed with them, or elsewhere without
   listed = true;
   paintRemoteControl(d.remoteControl, d.remoteControlBlocked);
+  paintAllowDeletes(d.autoAllowDeletes);
   // An agent too old to know q answers with the usual lists: `asked`, but without `query`.
   cdashHome.update(query ? { ...d, asked: query, limit: findLimit } : d);
 
@@ -1446,6 +1449,27 @@ $('#rc-toggle').onclick = async () => {
   try {
     await api('/api/settings', { remoteControl: on });
     toast(on ? 'Remote Control on for new and resumed sessions' : 'Remote Control off. Running sessions stay registered until restarted.');
+    poll();
+  } catch (e) { toast(String(e?.message ?? e)); }
+};
+
+/* Auto-allow risky deletes: one setting on the agent too. The agent reads it at every prompt, so running sessions follow it. */
+let allowDeletes = false;
+function paintAllowDeletes(on) {
+  const btn = $('#deletes-toggle');
+  btn.hidden = typeof on !== 'boolean'; // an agent from before the switch
+  allowDeletes = on === true;
+  btn.innerHTML = allowDeletes ? ICONS.trash : ICONS.trashOff;
+  btn.setAttribute('aria-checked', String(allowDeletes));
+  btn.title = allowDeletes
+    ? 'Claude Code’s risky deletes run without asking. Click to be asked first.'
+    : 'Claude Code asks before an rm it finds risky. Click to run them without asking.';
+}
+$('#deletes-toggle').onclick = async () => {
+  const on = !allowDeletes;
+  try {
+    await api('/api/settings', { autoAllowDeletes: on });
+    toast(on ? 'Claude Code’s risky deletes now run without asking' : 'Claude Code now asks before risky deletes');
     poll();
   } catch (e) { toast(String(e?.message ?? e)); }
 };

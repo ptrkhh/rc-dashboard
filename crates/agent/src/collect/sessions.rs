@@ -98,6 +98,9 @@ pub struct SessionsResponse {
     /// Why the switch is off and cannot be turned on; see `collect::settings::blocked`.
     #[serde(rename = "remoteControlBlocked", skip_serializing_if = "Option::is_none")]
     pub remote_control_blocked: Option<&'static str>,
+    /// The other dashboard-wide switch, see `collect::settings::auto_allow_deletes`.
+    #[serde(rename = "autoAllowDeletes")]
+    pub auto_allow_deletes: bool,
 }
 
 pub(crate) fn now_ms() -> f64 {
@@ -409,6 +412,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         projects,
         remote_control,
         remote_control_blocked,
+        auto_allow_deletes: super::settings::auto_allow_deletes(&ctx.claude_dir).await,
         stats: Stats {
             cpu_pct: machine.cpu_pct,
             ram_used_kb: machine.ram_used_kb,

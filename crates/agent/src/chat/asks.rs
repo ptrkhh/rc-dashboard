@@ -44,7 +44,11 @@ pub fn check_answer(ask: &Value, a: &Answer) -> Result<(), &'static str> {
 /// How long a card outlives the last "waiting" status before it counts as settled elsewhere.
 pub const SETTLE_NET: Duration = Duration::from_secs(2);
 
-const TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+/// The tools that ask by themselves; any other tool's request asks for permission.
+pub const TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+
+/// How much of a tool's input a permission card shows, in characters.
+pub const INPUT_MAX: usize = 8000;
 
 struct Card {
     ask: Value,
@@ -53,6 +57,8 @@ struct Card {
     prompt: String,
     tx: oneshot::Sender<Value>,
     last_waiting: Instant,
+    /// A subagent asks: Claude shows no dialog while the hook is held, so its status says nothing about this card.
+    subagent: bool,
 }
 
 /// A transcript `tool_use` that has no result yet.
@@ -110,7 +116,15 @@ impl Cards {
                 ask["kind"] = "plan".into();
                 ask["plan"] = input["plan"].as_str()?.into();
             }
-            _ => return None,
+            // A question, so that an app from before permission cards can show and answer it too.
+            _ => {
+                ask["kind"] = "question".into();
+                ask["questions"] = json!([{"id": "q0", "header": match req["agent_type"].as_str() {
+                        Some(agent) => format!("Permission · {agent} agent"),
+                        None => "Permission".into(),
+                    }, "question": permission(tool, input), "code": true, "multi": false, "other": true, "secret": false,
+                    "options": [{"label": "Allow", "description": ""}, {"label": "Deny", "description": ""}]}]);
+            }
         }
         let (tx, rx) = oneshot::channel();
         self.cards.push(Card {
@@ -120,6 +134,7 @@ impl Cards {
             prompt: req["prompt_id"].as_str().unwrap_or("").into(),
             tx,
             last_waiting: now,
+            subagent: req.get("agent_id").is_some(),
         });
         Some(rx)
     }
@@ -162,12 +177,13 @@ impl Cards {
     }
 
     /// Settles cards the hook gave up on, or that nothing has been waiting for since `SETTLE_NET`.
+    // shortcut: a permission answered in Terminal while another prompt waits keeps its card (Claude ignores the late answer); match its tool use too if that shows.
     pub fn tick(&mut self, waiting: bool, now: Instant) {
         self.cards.retain(|c| !c.tx.is_closed());
         if waiting {
             self.cards.iter_mut().for_each(|c| c.last_waiting = now);
         } else {
-            self.cards.retain(|c| now.saturating_duration_since(c.last_waiting) <= SETTLE_NET);
+            self.cards.retain(|c| c.subagent || now.saturating_duration_since(c.last_waiting) <= SETTLE_NET);
         }
     }
 
@@ -222,8 +238,30 @@ pub fn decision(tool: &str, input: &Value, a: &Answer) -> Value {
             }
             json!({"behavior":"allow","updatedInput":{"questions":input["questions"],"answers":answers}})
         }
-        _ => json!({"behavior":"allow"}),
+        _ => {
+            let r = a.answers.as_ref().map_or(&Value::Null, |m| &m["q0"]);
+            let text = r["text"].as_str().unwrap_or("").trim();
+            if text.is_empty() && r["choices"] == json!(["Allow"]) {
+                return json!({"behavior":"allow"});
+            }
+            json!({"behavior":"deny","message": if text.is_empty() { "The user said no." } else { text }})
+        }
     }
+}
+
+/// A permission card's text: what wants to run on the first line, all of its input below.
+fn permission(tool: &str, input: &Value) -> String {
+    let about = input["description"].as_str().map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|d| !d.is_empty());
+    let title = about.map_or(format!("Allow {tool}?"), |d| format!("Allow {tool}: {d}?"));
+    let (mut rest, mut all) = (input.clone(), format!("{input:#}"));
+    if let (Some(command), Some(o)) = (input["command"].as_str(), rest.as_object_mut()) {
+        o.retain(|k, _| k != "command" && k != "description");
+        all = if o.is_empty() { command.into() } else { format!("{command}\n{rest:#}") };
+    }
+    let shown: String = all.chars().take(INPUT_MAX).collect();
+    let more = all.chars().count().saturating_sub(INPUT_MAX);
+    let cut = if more > 0 { format!("\n… {more} more characters are not shown") } else { String::new() };
+    format!("{title}\n{shown}{cut}")
 }
 
 fn new_id() -> String {
@@ -373,10 +411,51 @@ pub(crate) mod tests {
         assert!(rx1.await.is_err());
         assert_eq!(rx2.await.unwrap()["behavior"], "allow");
     }
+    #[tokio::test]
+    async fn any_other_tool_becomes_an_allow_or_deny_question_that_shows_the_whole_command() {
+        let now = Instant::now();
+        let ask = |tool: &str, input: Value| {
+            let mut cards = Cards::default();
+            let rx = cards.add(&json!({"prompt_id":"p","tool_name":tool,"tool_input":input}), now).unwrap();
+            (cards.list().remove(0), cards, rx)
+        };
+        let (card, mut cards, rx) = ask("Bash", json!({"command":"cd a\nrm -r b/*","description":"Clear\nthe build"}));
+        let allow = json!([{"label":"Allow","description":""},{"label":"Deny","description":""}]);
+        assert_eq!(card, json!({"id":card["id"],"kind":"question","tool":"claude","questions":[{"id":"q0","header":"Permission",
+            "question":"Allow Bash: Clear the build?\ncd a\nrm -r b/*","code":true,"multi":false,"other":true,"secret":false,"options":allow}]}));
+        let picked = |choice: &[&str], text: &str| with(json!({"q0":{"choices":choice,"text":text}}));
+        assert_eq!(check_answer(&card, &picked(&["Allow"], "")), Ok(()));
+        cards.answer(card["id"].as_str().unwrap(), &picked(&["Allow"], "")).unwrap();
+        assert_eq!(rx.await.unwrap(), json!({"behavior":"allow"}));
+
+        let remote = ask("mcp__ssh__run", json!({"command":"ls","description":"List","host":"prod"})).0;
+        assert_eq!(remote["questions"][0]["question"], "Allow mcp__ssh__run: List?\nls\n{\n  \"host\": \"prod\"\n}", "nothing it would do stays hidden");
+        let write = json!({"file_path":"/a.txt","content":"x"});
+        assert_eq!(ask("Write", write.clone()).0["questions"][0]["question"], "Allow Write?\n{\n  \"content\": \"x\",\n  \"file_path\": \"/a.txt\"\n}");
+        assert_eq!(decision("Write", &write, &picked(&["Deny"], "")), json!({"behavior":"deny","message":"The user said no."}));
+        assert_eq!(decision("Write", &write, &picked(&[], " Use b.txt ")), json!({"behavior":"deny","message":"Use b.txt"}));
+        assert_eq!(decision("Write", &write, &picked(&["Allow"], "Use b.txt"))["behavior"], "deny", "a note asks for something else");
+        assert_eq!(decision("Write", &write, &Answer::default())["behavior"], "deny", "never allowed by omission");
+
+        let long = ask("Bash", json!({"command":"é".repeat(9000)})).0;
+        assert!(long["questions"][0]["question"].as_str().unwrap().ends_with("é\n… 1000 more characters are not shown"));
+    }
+    #[tokio::test]
+    async fn a_subagent_s_card_outlives_the_status_net_but_not_its_connection() {
+        let t0 = Instant::now();
+        let mut cards = Cards::default();
+        // Claude reports "busy" while a subagent's request is held.
+        let rx = cards.add(&json!({"prompt_id":"p","agent_id":"a1","agent_type":"general-purpose","tool_name":"Bash","tool_input":{"command":"ls"}}), t0).unwrap();
+        cards.tick(false, t0 + Duration::from_secs(60));
+        assert_eq!(cards.list()[0]["questions"][0]["header"], "Permission · general-purpose agent");
+        drop(rx);
+        cards.tick(false, t0 + Duration::from_secs(61));
+        assert!(cards.list().is_empty());
+    }
     #[test]
     fn requests_that_cannot_be_cards_are_refused() {
         let mut cards = Cards::default();
-        for req in [json!({"tool_name":"Bash","tool_input":{"command":"ls"}}),
+        for req in [json!({"tool_input":{"command":"ls"}}),
                     json!({"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}),
                     json!({"tool_name":"ExitPlanMode","tool_input":{}})] {
             assert!(cards.add(&req, Instant::now()).is_none());

@@ -179,9 +179,10 @@ pub struct PinBody {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettingsBody {
-    #[serde(rename = "remoteControl")]
-    pub remote_control: bool,
+    pub remote_control: Option<bool>,
+    pub auto_allow_deletes: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -236,7 +237,16 @@ pub async fn post_settings(
     State(ctx): State<Arc<Ctx>>,
     Json(body): Json<SettingsBody>,
 ) -> Result<Response, ApiError> {
-    crate::collect::settings::set_remote_control(&ctx.claude_dir, body.remote_control).await?;
+    use crate::collect::settings::{set_auto_allow_deletes, set_remote_control};
+    if body.remote_control.is_none() && body.auto_allow_deletes.is_none() {
+        return Err(ApiError { status: StatusCode::UNPROCESSABLE_ENTITY, message: "no known setting".into() });
+    }
+    if let Some(on) = body.remote_control {
+        set_remote_control(&ctx.claude_dir, on).await?;
+    }
+    if let Some(on) = body.auto_allow_deletes {
+        set_auto_allow_deletes(&ctx.claude_dir, on).await?;
+    }
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1069,14 +1079,18 @@ mod tests {
     async fn the_remote_control_switch_is_saved_and_reported_by_the_next_poll() {
         let d = tempdir("settings");
         let b = serve(cfg_for(d.clone())).await.unwrap();
-        for body in ["{}", r#"{"remoteControl":"no"}"#] {
+        for body in ["{}", r#"{"remoteControl":"no"}"#, r#"{"autoAllowDeletes":1}"#] {
             assert_eq!(post(&b, "/api/settings", body).await, 422);
         }
         assert!(!d.join("cdash-settings.json").exists());
         assert_eq!(post(&b, "/api/settings", r#"{"remoteControl":false}"#).await, 200);
         let body = reqwest_get(&format!("http://{}/api/sessions", b.addr)).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["remoteControl"], false);
+        assert_eq!((&v["remoteControl"], &v["autoAllowDeletes"]), (&false.into(), &false.into()), "deletes ask by default");
+        assert_eq!(post(&b, "/api/settings", r#"{"autoAllowDeletes":true}"#).await, 200);
+        let body = reqwest_get(&format!("http://{}/api/sessions", b.addr)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&v["remoteControl"], &v["autoAllowDeletes"]), (&false.into(), &true.into()));
     }
 
     #[tokio::test]
