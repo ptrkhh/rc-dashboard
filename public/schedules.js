@@ -103,12 +103,14 @@
     said.append(col); e.append(said, b);
     return { e };
   }
+  // Why none starts here, if so.
+  const elsewhere = () => data.noLock ? 'The agent cannot use a file it needs, so no schedule starts. See Logs.' : data.otherAgent ? 'Another agent on this computer runs these.' : '';
   const note = (text, className) => row(`note ${text}`, () => ({ e: el('p', text, { className }) })).e;
   function paintList() {
     const all = [];
     if (!data) { if (!lost) all.push(note('Loading…', 'picker-empty wait')); }
     else {
-      if (data.otherAgent) all.push(note('Another agent on this computer runs these.', 'setup-note'));
+      if (elsewhere()) all.push(note(elsewhere(), 'setup-note'));
       for (const s of [...data.schedules].sort((a, b) => a.name.localeCompare(b.name))) {
         const r = row(`schedule ${s.id}`, () => listed(s.id));
         r.set(s);
@@ -132,8 +134,9 @@
   function paintOne(s) {
     at.s = s;
     for (const [part, text] of Object.entries({ name: s.name, text: s.instructions, when: s.when, next: s.next, late: s.late })) write($(`#schedule-${part}`), text);
-    $('#schedule-other').hidden = !data.otherAgent;
-    $('#schedule-run').hidden = data.otherAgent;
+    write($('#schedule-other'), elsewhere());
+    $('#schedule-other').hidden = !elsewhere();
+    $('#schedule-run').hidden = Boolean(elsewhere());
     buttons();
     const n = s.runs.length;
     put($('#schedule-runs'), n ? s.runs.map((r, i) => row(`run ${s.id} ${n - i} ${JSON.stringify(r)}`, () => run(r)).e) : [row(`none ${s.last}`, () => run({ text: s.last })).e]);

@@ -76,7 +76,7 @@ const schedule = (id, name, more) => ({
   id, name, on: true, dir: '/proj/morning', model: 'sonnet', instructions: `Do ${name}.`, when: 'Mon–Fri at 07:00, Jakarta time', late: 'Starts up to 3 hours late',
   next: 'Next run in 9 hours 23 minutes: tomorrow', last: 'Last run: finished, today at 07:00', going: false, runs: RUNS, ...more,
 });
-const answer = more => ({ schedules: [schedule('0a1b2c3d', 'Morning summary'), schedule('9a1b2c3d', 'Client data', { on: false, runs: [], last: 'No runs yet' })], broken: [], otherAgent: false, ...more });
+const answer = more => ({ schedules: [schedule('0a1b2c3d', 'Morning summary'), schedule('9a1b2c3d', 'Client data', { on: false, runs: [], last: 'No runs yet' })], broken: [], otherAgent: false, noLock: false, ...more });
 
 /* The page. `routes` is what the agent answers: a value, an Error, or a promise of one. */
 function page(list = answer()) {
@@ -175,6 +175,20 @@ test('while a run goes, or where another agent runs them, there is no Run now', 
   p.routes['/api/schedules'] = answer({ otherAgent: true });
   await pass(30000);
   assert.deepEqual([p.$('#schedule-run').hidden, p.$('#schedule-other').hidden], [true, false]);
+});
+
+test('an agent that cannot use its lock does not blame another one', async () => {
+  const p = page(answer({ schedules: [], noLock: true }));
+  await p.open();
+  const why = 'The agent cannot use a file it needs, so no schedule starts. See Logs.';
+  assert.deepEqual(p.$('#schedules-list').children.map(e => e.textContent), [why, 'No schedules yet.']);
+  p.routes['/api/schedules'] = answer({ noLock: true });
+  await pass(30000);
+  p.into('Morning summary');
+  assert.deepEqual([p.$('#schedule-run').hidden, p.$('#schedule-other').hidden, p.$('#schedule-other').textContent], [true, false, why]);
+  p.routes['/api/schedules'] = answer({ otherAgent: true });
+  await pass(30000);
+  assert.deepEqual([p.$('#schedule-run').hidden, p.$('#schedule-other').hidden, p.$('#schedule-other').textContent], [true, false, 'Another agent on this computer runs these.']);
 });
 
 test('Run now opens the chat of the run', async () => {

@@ -11,7 +11,7 @@ use crate::schedule::rules::going;
 use crate::schedule::runner::run_now;
 use crate::schedule::start::{send_first, turn_began};
 use crate::schedule::text::{guide, Launch};
-use crate::schedule::{delete, load, load_all, load_state, missing, switch, zone};
+use crate::schedule::{delete, load, load_all, load_state, missing, switch, zone, DEFAULT_EFFORT};
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -20,6 +20,8 @@ use serde_json::json;
 use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+
+const UNREAD: &str = "Its past runs cannot be read, so none starts. See Logs.";
 
 #[derive(Serialize)]
 struct RunRow {
@@ -77,8 +79,10 @@ pub async fn get_schedules(State(ctx): State<Arc<Ctx>>) -> Response {
     let (schedules, broken) = load_all(&ctx.claude_dir).await;
     let mut shown = Vec::new();
     for s in schedules {
-        // Runs that cannot be read must not hide the schedule. The loop says so.
-        let state = load_state(&ctx.claude_dir, &s.id).await.unwrap_or_default();
+        // Runs that cannot be read must not hide the schedule. The loop says so, and repairs what is only damaged.
+        let read = load_state(&ctx.claude_dir, &s.id).await;
+        let none_starts = read.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::InvalidData);
+        let state = read.unwrap_or_default();
         let runs: Vec<RunRow> = state
             .runs
             .iter()
@@ -94,14 +98,15 @@ pub async fn get_schedules(State(ctx): State<Arc<Ctx>>) -> Response {
             "instructions": s.instructions,
             "when": when_text(&s),
             "late": late_text(s.late),
-            "next": next_text(&s, state.handled.max(s.since), now, false),
+            "next": if none_starts { UNREAD.into() } else { next_text(&s, state.handled.max(s.since), now, false) },
             "last": last_text(&s, state.runs.last(), now),
             "going": going(&state),
             "runs": runs,
         }));
     }
-    let other_agent = !ctx.schedules.owner.load(Ordering::Relaxed);
-    Json(json!({ "schedules": shown, "broken": broken, "otherAgent": other_agent })).into_response()
+    let no_lock = ctx.schedules.no_lock.load(Ordering::Relaxed);
+    let other_agent = !no_lock && !ctx.schedules.owner.load(Ordering::Relaxed);
+    Json(json!({ "schedules": shown, "broken": broken, "otherAgent": other_agent, "noLock": no_lock })).into_response()
 }
 
 pub async fn post_switch(State(ctx): State<Arc<Ctx>>, Json(body): Json<SwitchBody>) -> Result<Response, ApiError> {
@@ -143,8 +148,7 @@ pub async fn post_setup(State(ctx): State<Arc<Ctx>>, Json(body): Json<SetupBody>
     if launch.model == "terminal" {
         return Err(Refused::BadRequest("bad model: terminal".into()).into()); // a shell has nobody to set it up with
     }
-    // Without one, a run gets "medium" too.
-    let effort = launch.effort.as_deref().unwrap_or("medium");
+    let effort = launch.effort.as_deref().unwrap_or(DEFAULT_EFFORT);
     let name = launch_for_user(&ctx, &launch.dir, &launch.model, effort, launch.variant.as_deref()).await?;
     let text = guide(&launch, &body.time_zone, body.id.as_deref());
     let project = last_component(&launch.dir).unwrap_or_default();
@@ -290,7 +294,7 @@ esac
     #[tokio::test]
     async fn the_list_says_all_the_dialog_shows() {
         let r = rig("list").await;
-        assert_eq!(r.list().await, json!({"schedules": [], "broken": [], "otherAgent": true}));
+        assert_eq!(r.list().await, json!({"schedules": [], "broken": [], "otherAgent": true, "noLock": false}));
         let s = r.schedule().await;
         r.broken("ffffffff");
         let sid = "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34";
@@ -326,6 +330,7 @@ esac
             }],
             "broken": ["ffffffff"],
             "otherAgent": true,
+            "noLock": false,
         });
         assert_eq!(r.list().await, want);
 
@@ -334,9 +339,30 @@ esac
         let shown = &mut want["schedules"][0];
         (shown["last"], shown["going"], shown["runs"]) = ("No runs yet".into(), false.into(), json!([]));
         assert_eq!(r.list().await, want);
+        // For another reason than its content, which the loop does not repair.
+        std::fs::remove_file(r.folder(&s.id).join("state.json")).unwrap();
+        std::fs::create_dir(r.folder(&s.id).join("state.json")).unwrap();
+        want["schedules"][0]["next"] = "Its past runs cannot be read, so none starts. See Logs.".into();
+        assert_eq!(r.list().await, want);
 
         tick(&r.ctx, now_ms() as i64).await;
         assert_eq!(r.list().await["otherAgent"], false, "this one runs them now");
+    }
+
+    #[tokio::test]
+    async fn a_lock_that_cannot_be_taken_is_not_another_agents() {
+        let r = rig("no-lock").await;
+        let s = r.schedule().await;
+        let lock = r.dir.join("cdash-schedules.lock");
+        std::fs::create_dir(&lock).unwrap();
+        tick(&r.ctx, now_ms() as i64).await;
+        let list = r.list().await;
+        assert_eq!((&list["noLock"], &list["otherAgent"]), (&json!(true), &json!(false)));
+        assert_eq!(r.refused("/run", json!({"id": s.id})).await, "The agent cannot use a file it needs, so no schedule starts. See Logs.");
+        std::fs::remove_dir(&lock).unwrap();
+        tick(&r.ctx, now_ms() as i64).await;
+        let list = r.list().await;
+        assert_eq!((&list["noLock"], &list["otherAgent"]), (&json!(false), &json!(false)));
     }
 
     #[tokio::test]

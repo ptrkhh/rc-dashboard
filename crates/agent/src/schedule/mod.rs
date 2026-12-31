@@ -21,6 +21,8 @@ use serde_json::{Map, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// What a run and its setup chat start with when the schedule names none.
+pub const DEFAULT_EFFORT: &str = "medium";
 const MAX_NAME: usize = 120;
 /// One chat message holds 32 KB, and the opening of a run goes in front.
 const MAX_INSTRUCTIONS: usize = 24 * 1024;

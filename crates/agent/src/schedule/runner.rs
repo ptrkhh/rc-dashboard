@@ -3,7 +3,7 @@
 use super::rules::{closable, decide, ending, going, progress, Progress, Step};
 use super::start::{send_first, turn_began, READY_WITHIN, TURN_WITHIN};
 use super::text::opening;
-use super::{folder, is_id, load_all, load_state, missing, new_id, save_state, Outcome, Run, Schedule, State};
+use super::{folder, is_id, load_all, load_state, missing, new_id, save_state, Outcome, Run, Schedule, State, DEFAULT_EFFORT};
 use crate::chat::hub;
 use crate::chat::notify::{Kept, NoteKind, Sink};
 use crate::chat::{hub_for, last_component, tmux_io};
@@ -28,6 +28,7 @@ const KEEP_RUNS: usize = 50;
 const NEVER_REACHED: &str = "The agent stopped before the job reached the session.";
 const GONE: &str = "The session was gone before the job was done.";
 const STILL_GOING: &str = "The previous run is still going.";
+const NO_LOCK: &str = "The agent cannot use a file it needs, so no schedule starts. See Logs.";
 const UNREAD: &str = "The previous run's session cannot be read yet. Try again in a moment.";
 
 /// What the rest of the agent sees of the loop.
@@ -35,6 +36,8 @@ const UNREAD: &str = "The previous run's session cannot be read yet. Try again i
 pub struct Shared {
     /// This agent runs the schedules; another one on the same folder only shows them.
     pub owner: AtomicBool,
+    /// Nor can this one tell whether another does: the lock cannot be opened or taken.
+    pub no_lock: AtomicBool,
     /// The sessions of the open runs, each with the id of its schedule.
     pub runs: Mutex<HashMap<String, String>>,
     /// The loop's own notes, for who is not there yet.
@@ -73,6 +76,8 @@ struct Job {
     starting: HashSet<String>,
     /// The other open runs, by id.
     seen: HashMap<String, Seen>,
+    /// The due time whose run could not be saved, and so did not start.
+    unsaved: Option<i64>,
 }
 
 struct Seen {
@@ -125,13 +130,18 @@ pub fn spawn(ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>) {
 /// One look at everything. Without a schedule and an open run it never calls tmux.
 pub(crate) async fn tick(ctx: &Arc<Ctx>, now: i64) {
     let mut book = ctx.schedules.book.lock().await;
+    let mut no_lock = false;
     if book.lock.is_none() {
         match try_lock(&ctx.claude_dir.join("cdash-schedules.lock")) {
             Ok(lock) => book.lock = lock.map(Arc::new),
-            Err(e) => drop(complain(ctx, format!("cannot take cdash-schedules.lock, so no schedule runs: {e}"))),
+            Err(e) => {
+                no_lock = true;
+                complain(ctx, format!("cannot take cdash-schedules.lock, so no schedule runs: {e}"));
+            }
         }
     }
     ctx.schedules.owner.store(book.lock.is_some(), Ordering::Relaxed);
+    ctx.schedules.no_lock.store(no_lock, Ordering::Relaxed);
     let Some(lock) = book.lock.clone() else {
         ctx.schedules.ended.lock().unwrap_or_else(|e| e.into_inner()).clear(); // nothing here will ask for them
         return;
@@ -164,7 +174,10 @@ pub async fn run_now(ctx: &Arc<Ctx>, id: &str) -> Result<String, Refused> {
     let refuse = |why: &str| Refused::BadRequest(why.into());
     let launched = {
         let mut book = ctx.schedules.book.lock().await;
-        let lock = book.lock.clone().ok_or_else(|| refuse("Another agent on this computer runs the schedules."))?;
+        let lock = book.lock.clone().ok_or_else(|| {
+            let no_lock = ctx.schedules.no_lock.load(Ordering::Relaxed);
+            refuse(if no_lock { NO_LOCK } else { "Another agent on this computer runs the schedules." })
+        })?;
         let now = now_ms() as i64;
         // It may have been saved a moment ago.
         let readable = book.read(ctx, now).await;
@@ -220,9 +233,13 @@ impl Book {
             match first_state(ctx, &s, now, &mut self.left).await {
                 Ok(state) => {
                     let (saved, starting, seen) = (state.clone(), HashSet::new(), HashMap::new());
-                    self.jobs.insert(s.id.clone(), Job { schedule: s, state, saved, starting, seen });
+                    self.jobs.insert(s.id.clone(), Job { schedule: s, state, saved, starting, seen, unsaved: None });
                 }
-                Err(e) => drop(complain(ctx, format!("schedule {}: its runs cannot be read, so none starts: {e}", s.id))),
+                Err(e) => {
+                    if complain(ctx, format!("schedule {}: its runs cannot be read, so none starts: {e}", s.id)) {
+                        note(ctx, &s, None, NoteKind::Error);
+                    }
+                }
             }
         }
         self.unread = readable.iter().chain(&self.broken).any(|id| !self.jobs.contains_key(id));
@@ -304,6 +321,8 @@ impl Job {
             Step::Wait => Ok(()),
             Step::Start { due } => self.start(ctx, lock, Some(due), now).await.map(drop),
             Step::Skip { due, reason, notify } => {
+                // Too late by now, but nothing was off.
+                let reason = if self.unsaved == Some(due) && !going(&self.state) { "the agent could not save the run".into() } else { reason };
                 let (outcome, reason) = (Some(Outcome::Skipped), Some(reason));
                 self.add(Run { id: new_id()?, due: Some(due), started: now, outcome, reason, ended: Some(now), ..Run::default() });
                 self.state.handled = due;
@@ -325,6 +344,7 @@ impl Job {
         // On disk before anything starts, or a crash would start it twice.
         if let Err(e) = self.save(ctx).await {
             self.state = before;
+            self.unsaved = due.or(self.unsaved);
             return Err(e);
         }
         self.starting.insert(run.id.clone());
@@ -566,7 +586,7 @@ async fn name_it(ctx: &Ctx, s: &Schedule, session: &str) -> Option<String> {
 
 /// Launches a run that was written down and sends its message.
 async fn launch(ctx: Arc<Ctx>, _lock: Arc<File>, s: Schedule, run: Run, launched: oneshot::Sender<Result<String, Refused>>) {
-    let effort = s.effort.as_deref().unwrap_or("medium");
+    let effort = s.effort.as_deref().unwrap_or(DEFAULT_EFFORT);
     let name = match launch_run(&ctx, &s.dir, &s.model, effort, s.variant.as_deref(), &run.id).await {
         Ok(name) => name,
         Err(e) => {
@@ -1539,7 +1559,9 @@ esac
         std::fs::create_dir(&file).unwrap(); // reading it fails, and it is not damaged
         r.ticks(2).await;
         assert!(file.is_dir() && !r.folder().join("state.broken.json").exists());
-        assert_eq!((r.called("new-session"), r.noted().len()), (0, 0));
+        let note = r.notes.try_recv().expect("nothing runs, so it is told");
+        assert_eq!((note.session.as_str(), note.project.as_str(), note.kind), ("schedule-0a1b2c3d", "Job 0a1b2c3d", NoteKind::Error));
+        assert_eq!((r.called("new-session"), r.noted().len()), (0, 0), "once is enough");
         std::fs::remove_dir(&file).unwrap();
         r.starts().await;
     }
@@ -1565,7 +1587,9 @@ esac
         std::fs::remove_dir(r.folder().join("state.json.tmp")).unwrap();
         r.now = r.due + 3 * MINUTE;
         r.tick().await;
-        assert_eq!((r.last().await.outcome, r.called("new-session")), (Some(Outcome::Skipped), 0), "by then it is too late");
+        let run = r.last().await;
+        assert_eq!((run.outcome, r.called("new-session")), (Some(Outcome::Skipped), 0), "by then it is too late");
+        assert_eq!(run.reason.as_deref(), Some("the agent could not save the run"), "neither was off");
     }
 
     fn once(at: i64) -> When {
