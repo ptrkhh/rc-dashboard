@@ -523,7 +523,7 @@ button, input, select, textarea { font: inherit; }
 
 /* Agent setup (Android app only) and rename */
 .setup-body { padding: 4px 22px; overflow: auto; }
-:is(#remote-body .setup-body, #servers-body .setup-body, #schedules-list, #schedule-about):focus { outline: none; }
+:is(#remote-body .setup-body, #servers-body .setup-body, #schedules-list, #schedule-about, #schedule-runs):focus { outline: none; }
 .server-head { font-size: var(--fs-md); font-weight: 400; color: var(--text-muted); margin: 0 0 4px; }
 :is(.server-row, .server-group, .setup-lede) + .server-head { margin-top: 24px; }
 .server-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; }

@@ -13,21 +13,24 @@
   let data = null;       // the last answer
   let at = {};           // the open schedule: a new object each time one is opened, with `s`, what the last answer says of it
   let rows = new Map();  // by what they show: an update that made them anew would take the focus, or a tap that has begun
-  const shown = () => $('#schedules').open, found = () => data?.schedules.find(s => s.id === at.id);
+  const shown = () => $('#schedules').open, bare = () => shown() && !$('#schedule').open && !$('#new').open, found = () => data?.schedules.find(s => s.id === at.id);
 
   /* ---------- Asking the agent ---------- */
+  const within = ms => g.AbortSignal?.timeout?.(ms);  // a request from before a sleep may never be answered
   let turn = 0, timer, lost = '';  // `lost` is why the last list did not come
   async function refresh() {
     clearTimeout(timer);
     const mine = ++turn;
-    let got = null, why = '';
-    try { got = await S.api('/api/schedules'); } catch (e) {
-      why = e.status === 404 ? 'This agent can’t run schedules yet. Update it to use them.' : e.message;
+    let got = null, why = '', old = false;
+    try { got = await S.api('/api/schedules', undefined, within(30000)); } catch (e) {
+      old = e.status === 404;
+      why = old ? 'This agent can’t run schedules yet. Update it to use them.' : e.message;
     }
     if (mine !== turn) return;  // from before a change
     // It takes back only what another list has said, not why a button could not do its work.
     for (const p of [$('#schedules-error'), $('#schedule-error')]) if (!p.textContent || p.textContent === lost) write(p, why);
     lost = why;
+    $('#schedule-new').disabled = old;
     if (got) data = got;
     paint();
     if (shown()) timer = setTimeout(() => { if (shown()) refresh(); }, 30000);
@@ -37,14 +40,16 @@
      A request can fail here and be done there, so the list is asked again after every one. */
   async function act(b, path, body, then = () => {}) {
     const mine = at, inList = $('#schedules-list').contains(b), error = $(inList ? '#schedules-error' : '#schedule-error');
-    const seen = () => inList ? shown() : $('#schedule').open && at === mine;
+    const seen = () => inList ? bare() : $('#schedule').open && at === mine;
     write(error, '');
     b.disabled = mine.busy = true;
+    buttons();
     try {
-      const got = await S.api(`/api/schedules/${path}`, body);
+      const got = await S.api(`/api/schedules/${path}`, body, within(180000));  // a launch may take the agent nearly two minutes
       if (seen()) then(got);
     } catch (e) { if (seen()) write(error, e.message); else S.toast(e.message); }
     b.disabled = mine.busy = false;
+    buttons();
     await refresh();
     if (document.activeElement === document.body && seen()) (b.disabled || !b.isConnected ? $(inList ? '#schedules-list' : '#schedule-about') : b).focus();
   }
@@ -58,7 +63,7 @@
     if (all.length === box.children.length && all.every((e, i) => e === box.children[i])) return;
     const e = document.activeElement, had = box.contains(e);
     box.replaceChildren(...all);
-    if (had) (box.contains(e) ? e : box).focus();
+    if (had) (box.contains(e) ? e : box).focus({ preventScroll: true });
   }
 
   function listed(id) {
@@ -71,8 +76,10 @@
     box.onchange = async () => {
       busy = true;
       write($('#schedules-error'), '');
-      try { await S.api('/api/schedules/switch', { id, on: box.checked }); }
-      catch (e) { box.checked = !box.checked; write($('#schedules-error'), e.message); }
+      try { await S.api('/api/schedules/switch', { id, on: box.checked }, within(30000)); } catch (e) {
+        box.checked = !box.checked;
+        if (bare()) write($('#schedules-error'), e.message); else S.toast(e.message);
+      }
       busy = false;
       return refresh();
     };
@@ -118,12 +125,14 @@
     e.append(open ? el('button', r.text, { type: 'button', className: 'pk-main', onclick: open }) : el('span', r.text, { className: 'pk-text' }));
     return { e };
   }
+  // One at a time.
+  const buttons = () => { for (const what of ['run', 'change', 'delete']) $(`#schedule-${what}`).disabled = Boolean(at.busy || what === 'run' && at.s?.going); };
   function paintOne(s) {
     at.s = s;
     for (const [part, text] of Object.entries({ name: s.name, text: s.instructions, when: s.when, next: s.next, late: s.late })) write($(`#schedule-${part}`), text);
     $('#schedule-other').hidden = !data.otherAgent;
     $('#schedule-run').hidden = data.otherAgent;
-    $('#schedule-run').disabled = s.going || Boolean(at.busy);
+    buttons();
     const n = s.runs.length;
     put($('#schedule-runs'), n ? s.runs.map((r, i) => row(`run ${s.id} ${n - i} ${JSON.stringify(r)}`, () => run(r)).e) : [row(`none ${s.last}`, () => run({ text: s.last })).e]);
   }
@@ -136,11 +145,18 @@
   const gone = () => S.toast(data.broken.includes(at.id) ? 'This schedule cannot be read.' : 'This schedule no longer exists.');
 
   /* ---------- Opening ---------- */
+  // The second tap of two on a row lands in the schedule that the first one opened: on a run, which would start, or on a button. A key's click has no `detail`.
+  // Beside the dialog and on its × there was no row, and a tap counts at once.
+  const tooSoon = e => {
+    if (!e.detail || e.timeStamp - at.since >= 600 || e.target === $('#schedule') || e.target.closest('#schedule-close')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
   function openOne(id) {
-    at = { id };
+    at = { id, since: performance.now() };
+    $('#schedule').addEventListener('click', tooSoon, true);
     const change = $('#schedule-change'), start = $('#schedule-run'), drop = $('#schedule-delete');
     write($('#schedule-error'), lost);
-    change.disabled = drop.disabled = false;
     paintOne(found());
     change.onclick = () => act(change, 'setup', { id, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, ({ name }) => setUp(name, { dir: at.s.dir }));
     start.onclick = () => act(start, 'run', { id }, ({ name }) => S.openChat(name, { dir: at.s.dir, title: at.s.name }));
@@ -168,8 +184,8 @@
 
   // The chat that sets a schedule up has just been started, and is empty until its tool is ready for the guide.
   function setUp(name, { dir }) {
-    S.openChat(name, { dir });
     S.toast('The setup starts in a moment…', null, 10000);
+    S.openChat(name, { dir });  // may have something else to say
   }
 
   const S = g.cdashSchedules = { api: null, show: null, onNew: null, openChat: null, resume: null, toast: null, open, setUp };

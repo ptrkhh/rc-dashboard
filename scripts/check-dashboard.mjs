@@ -2594,6 +2594,22 @@ async function twoTaps(ms, closes) {
   await twice(phone, launch); await quiet('the folder picker over Launch');
   const left = await phone.evaluate(([x, y]) => [document.querySelector('#picker').open, document.querySelector('#new').open, document.querySelector('#dir').value, document.elementFromPoint(x, y).id].join(), launch);
   if (left !== 'false,true,/proj/storefront,launch') went.push(`after the folder picker: ${left}`);
+  await phone.locator('#new-cancel').press('Enter');
+
+  // A schedule opens over the list, with a closed run where its row was.
+  for (const page of [wide, phone]) {
+    page.schedules = { otherAgent: false, broken: [], schedules: Array.from({ length: 9 }, (_, i) => schedule(`${i}b1b2c3d`, `Job ${i}`, { runs: SCHEDULES.schedules[0].runs.slice(3) })) };
+    await page.evaluate(() => window.cdashSchedules.open());
+    const rows = page.locator('#schedules-list .pk-main');
+    await rows.nth(4).press('Enter'); await still2(page);
+    const at = await middle(page.locator('#schedule-runs .pk-main').nth(1));
+    await page.locator('#schedule-close').press('Enter'); await still2(page);
+    if (!await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('#schedules-list .pk-main'), at)) went.push('no row of the schedules lies over that run');
+    await twice(page, at);
+    if (!await page.locator('#schedule').evaluate(d => d.open)) went.push('the schedule did not stay open');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Escape');
+    await quiet(`a row of the schedules over a run, ${page === phone ? 'phone' : 'wide'}`);
+  }
   nothing();
 }
 

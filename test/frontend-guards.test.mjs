@@ -1218,17 +1218,28 @@ test('the switch says why it cannot work here', () => {
   assert.equal(notifyBlocked(env({ tauri: true, secure: false, push: false })), '', 'the apps use their own channel');
 });
 test('a tapped notification opens its chat, its schedule, or says the session has ended', async () => {
-  const schedules = [], answers = [{ schedules: [{ id: '9a1b2c3d', runs: [] }, { id: '0a1b2c3d', runs: [{ text: 'Skipped' }, { session: 'cdash-run' }] }] }, { schedules: [] }, new Error('Not Found')];
+  const schedules = [], answers = [{ schedules: [{ id: '9a1b2c3d', runs: [] }, { id: '0a1b2c3d', runs: [{ text: 'Skipped' }, { session: 'cdash-run' }] }] }, { schedules: [] }, Object.assign(new Error('Not Found'), { status: 404 }), new Error('The agent did not answer.')];
   const c = notifyHelpers({ lastRunning: [{ name: 'cdash-a', chat: true }], cdashSchedules: { open: id => schedules.push(id) },
-    api: async path => { assert.equal(path, '/api/schedules'); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
+    pollSignal: () => 'a limit', api: async (path, body, signal) => { assert.deepEqual([path, body, signal], ['/api/schedules', undefined, 'a limit']); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
   c.noteOpen('cdash-a');
   c.noteOpen('schedule-5a1b2c3d');
-  assert.deepEqual([c.opened, schedules, answers.length], [['cdash-a'], ['5a1b2c3d'], 3], 'a skipped run has no session, only its schedule');
+  assert.deepEqual([c.opened, schedules, answers.length], [['cdash-a'], ['5a1b2c3d'], 4], 'a skipped run has no session, only its schedule');
   await c.noteOpen('cdash-run');
   assert.deepEqual([schedules, c.toasts], [['5a1b2c3d', '0a1b2c3d'], []], 'a run that was closed since');
   await c.noteOpen('cdash-gone');
   await c.noteOpen('cdash-gone');
   assert.deepEqual([c.opened, schedules.length, c.toasts], [['cdash-a'], 2, ['This session has ended.', 'This session has ended.']], 'also with an agent that has no schedules');
+  await c.noteOpen('cdash-run');
+  assert.equal(c.toasts.at(-1), 'The agent did not answer.', 'nobody knows whether it has');
+});
+test('a chat of the Schedules dialog that has to wait for typed text says so', () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('Object.assign(cdashSchedules, {'), src.indexOf("$('#schedules-open').innerHTML"));
+  const did = [], ctx = { typing: false, api() {}, poll() {}, unsaved: () => ctx.typing, toast: text => did.push(text), cdashHome: { started() {}, go: to => did.push(to.chat) }, cdashSchedules: {} };
+  runInNewContext(code, ctx);
+  ctx.cdashSchedules.openChat('cdash-a', { dir: '/proj' });
+  ctx.typing = true;
+  ctx.cdashSchedules.openChat('cdash-b');
+  assert.deepEqual(did, ['cdash-a', 'cdash-b', 'The chat opens when you close the form below.']);
 });
 test('a tap before the first session list waits for it', () => {
   const c = notifyHelpers({ listed: false, lastRunning: [{ name: 'cdash-a', chat: true }] });

@@ -1005,9 +1005,9 @@ test('the second tap of two starts nothing and opens nothing; Enter counts at on
   p.openNew('/proj/infra');
   assert.deepEqual(p.says(), [true, '/proj/infra', 'Launch', false, ''], 'it was closed before, by the user');
 });
-test('a held Enter is one Enter, in the dialog and on the plus', () => {
+test('a held Enter is one Enter, in the dialog, on the plus and in the Schedules dialogs', () => {
   const p = launcher();
-  for (const on of ['#new', '#new-fab']) assert.deepEqual([p.enter(on, false), p.enter(on, true)], [true, false], on);
+  for (const on of ['#new', '#new-fab', '#schedules', '#schedule']) assert.deepEqual([p.enter(on, false), p.enter(on, true)], [true, false], on);
 });
 test('a refused launch keeps the dialog open with what was typed, says why, and can be tried again', async () => {
   const p = launcher();

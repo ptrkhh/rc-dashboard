@@ -1382,7 +1382,11 @@ cdashServers.start(pageMode);
 Object.assign(cdashSchedules, {
   api, toast,
   onNew: () => openNew(cdashHome.where().tab, { schedule: true }),
-  openChat: (name, started) => { if (started) { cdashHome.started({ name, ...started, stay: true }); poll(); } cdashHome.go({ chat: name }); },
+  openChat: (name, started) => {
+    if (started) { cdashHome.started({ name, ...started, stay: true }); poll(); }
+    cdashHome.go({ chat: name });
+    if (unsaved()) toast('The chat opens when you close the form below.'); // with typed text in it: `go` waits for that
+  },
   resume: s => { for (const id of ['#schedule', '#schedules']) $(id).close(); cdashHome.resume(s); }, // its toast has a button, and under a dialog that is out of reach
 });
 $('#schedules-open').innerHTML = ICONS.clock;
@@ -1452,8 +1456,10 @@ function noteOpen(s) {
   if (s.startsWith('schedule-')) return cdashSchedules.open(s.slice('schedule-'.length)); // a skipped run has no session
   if (lastRunning.some(r => r.name === s && r.chat)) return cdashHome.go({ chat: s });
   // A run that was closed since is still in the list of its schedule.
-  return api('/api/schedules').then(d => d.schedules.find(x => x.runs.some(r => r.session === s))).catch(() => {})
-    .then(x => (x ? cdashSchedules.open(x.id) : toast('This session has ended.')));
+  return api('/api/schedules', undefined, pollSignal()).then(d => {
+    const of = d.schedules.find(x => x.runs.some(r => r.session === s));
+    if (of) cdashSchedules.open(of.id); else toast('This session has ended.');
+  }, e => toast(e.status ? 'This session has ended.' : e.message)); // an older agent has no schedules, and one that is out of reach says nothing
 }
 function flushOpen() {
   const s = pendingOpen;
@@ -1570,8 +1576,8 @@ newDlg.addEventListener('close', () => { if (!newDlg.open) $('#dir').value = '';
 // On a phone Launch and the plus lie in the same place, so the second tap of two on one lands on the other. Its detail is 2, except
 // perhaps on iOS: there only the time tells. Enter is meant, however fast: its click has the detail 0.
 $('#launch').addEventListener('click', e => { if (e.detail > 1 || (e.detail && e.timeStamp - form.at < 500)) e.preventDefault(); });
-// Launch closes the dialog and the plus has the focus again: a held Enter would go round and launch each time.
-for (const el of [newDlg, $('#new-fab')]) el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
+// Launch closes the dialog and the plus has the focus again: a held Enter would go round and launch each time. So would Run now, and a schedule open and close.
+for (const el of [newDlg, $('#new-fab'), $('#schedules'), $('#schedule')]) el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
 $('#launcher').addEventListener('submit', async e => {
   e.preventDefault();
   refreshModels(gen); // Enter can be faster than the pause after typing: the model chosen last, if this folder may have it

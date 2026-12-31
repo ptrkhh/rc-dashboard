@@ -6,14 +6,18 @@ import { readFileSync } from 'node:fs';
 const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
 const html = read('../public/index.html'), app = read('../public/app.js');
 
-// Just enough DOM: a tree, text, focus and buttons to press. What the script asks for by its id is there.
+// Just enough DOM: a tree, text, focus and buttons to press. What the script asks for by its id is there, in the dialog it belongs to.
+// The focus goes only where index.html lets it: `can` says whether an element of its takes it.
+const can = id => /^<(button|input)|tabindex=/.test(html.match(new RegExp(`<[^>]*\\bid="${id.slice(1)}"[^>]*>`))?.[0]);
 let active = null, nodes = {}, now = 0, timers = [];
 class El {
-  constructor(tag) { Object.assign(this, { tag, children: [], attrs: {}, on: {}, style: {}, hidden: false, disabled: false, open: false, checked: false, offsetWidth: 90, own: '' }); }
+  constructor(tag) { Object.assign(this, { tag, children: [], attrs: {}, on: {}, style: {}, hidden: false, off: false, open: false, checked: false, offsetWidth: 90, own: '' }); }
   set innerHTML(_) { throw new Error('what the agent says goes in as text'); }
   get textContent() { return this.own + this.children.map(c => (typeof c === 'string' ? c : c.textContent)).join(''); }
   set textContent(text) { this.own = String(text); this.children = []; }
   classList = { add() {}, remove() {} };
+  get disabled() { return this.off; }
+  set disabled(off) { this.off = off; if (off && active === this) active = document.body; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   addEventListener(type, f) { this.on[type] = f; }
   append(...all) { for (const c of all) { if (c instanceof El) c.parent = this; this.children.push(c); } }
@@ -21,30 +25,39 @@ class El {
   contains(e) { return e === this || Boolean(e?.parent && this.contains(e.parent)); }
   get root() { return this.parent ? this.parent.root : this; }
   get isConnected() { return this.root === document.body || Object.values(nodes).includes(this.root); }
-  focus() { if (this.isConnected && !this.disabled) { const old = active; active = this; if (old !== this) old?.onblur?.(); } }
+  get focusable() { return ['button', 'input'].includes(this.tag) || (this.tag.startsWith('#') && can(this.tag)); }
+  focus() { if (this.focusable && this.isConnected && !this.disabled && !this.hidden && this.root.open) { const old = active; active = this; if (old !== this) old?.onblur?.(); } }
   showModal() { this.open = true; this.back = active; document.querySelector(`${this.tag}-close`).focus(); }
   close() { if (!this.open) return; this.open = false; active = document.body; this.back?.focus(); this.on.close?.(); }
-  click() {
+  // As from a key or a script. A finger's or a mouse's has a `detail`, and what it is in hears of it first.
+  click(detail = 0) {
     if (this.disabled || this.hidden) return undefined;
     this.focus();
-    let go = true;
+    let go = true, stopped = false;
+    const e = { detail, timeStamp: now, target: this, preventDefault() { go = false; }, stopImmediatePropagation() { stopped = true; } };
+    this.root.on.click?.(e);
+    if (stopped) return undefined;
     this.checked = !this.checked;
-    const done = this.onclick?.({ preventDefault() { go = false; } });
+    const done = this.onclick?.(e);
     if (!go) this.checked = !this.checked;
     return go && this.attrs.role === 'switch' ? this.onchange() : done;
   }
+  closest(id) { return this.tag === id ? this : this.parent?.closest(id) ?? null; }
   get all() { return this.children.filter(c => c instanceof El).flatMap(c => [c, ...c.all]); }
 }
 Object.assign(globalThis, {
   document: {
     body: new El('body'), get activeElement() { return active; }, addEventListener() {},
-    createElement: tag => new El(tag), querySelector: s => nodes[s] ||= new El(s), getElementById: id => new El(id),
+    createElement: tag => new El(tag), querySelector: s => nodes[s] ||= Object.assign(new El(s), { parent: nodes[/^#(schedules-|schedule-new)/.test(s) ? '#schedules' : /^#schedule-/.test(s) ? '#schedule' : ''] }), getElementById: id => new El(id),
   },
   addEventListener() {},
   setTimeout: (f, ms = 0) => { const t = { f, at: now + ms }; timers.push(t); return t; },
   clearTimeout: t => { timers = timers.filter(x => x !== t); },
 });
 performance.now = () => now;
+// A request with a limit fails as api() does when that is over.
+globalThis.AbortSignal = { timeout: ms => ({ over: new Promise(done => { setTimeout(() => done(new Error('The agent did not answer.')), ms); }) }) };
+const never = new Promise(() => {});
 const settled = () => new Promise(setImmediate);
 const pass = async ms => { now += ms; for (const t of timers.filter(t => t.at <= now)) { timers = timers.filter(x => x !== t); t.f(); } await settled(); };
 
@@ -70,7 +83,7 @@ function page(list = answer()) {
   nodes = {}; timers = []; active = document.body;
   const routes = { '/api/schedules': list }, calls = [], done = [];
   Object.assign(S, {
-    api: async (path, body) => { calls.push(body === undefined ? path : [path.slice('/api/schedules/'.length), body]); const r = await routes[path]; if (r instanceof Error) throw r; return structuredClone(r); },
+    api: async (path, body, signal) => { calls.push(body === undefined ? path : [path.slice('/api/schedules/'.length), body]); const r = await Promise.race([routes[path], signal?.over ?? never]); if (r instanceof Error) throw r; return structuredClone(r); },
     show: key => { done.push(['show', key]); nodes[`#${key}`].showModal(); },
     ...Object.fromEntries(['onNew', 'openChat', 'resume', 'toast'].map(name => [name, (...args) => { done.push([name, ...args]); }])),
   });
@@ -208,7 +221,7 @@ test('Change in chat starts the setup of this schedule and opens its chat', asyn
   p.since(); p.asked();
   p.$('#schedule-change').click(); await settled();
   assert.deepEqual(p.asked()[0], ['setup', { id: '0a1b2c3d', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }]);
-  assert.deepEqual(p.since(), [['openChat', 'cdash-change', { dir: '/proj/morning' }], ['toast', 'The setup starts in a moment…', null, 10000]]);
+  assert.deepEqual(p.since(), [['toast', 'The setup starts in a moment…', null, 10000], ['openChat', 'cdash-change', { dir: '/proj/morning' }]], 'in this order: a chat that has to wait says so instead');
 });
 
 test('Delete asks for a second tap, not within 400 ms, and leads back to the list', async () => {
@@ -243,9 +256,9 @@ test('the switch turns at once, one tap at a time, and turns back when that fail
   const p = page(), at = () => p.switchOf('Morning summary');
   let give; p.routes['/api/schedules/switch'] = new Promise(done => { give = done; });
   await p.open();
-  p.asked();
+  p.asked(); await pass(10000);
   at().click();
-  await pass(30000);
+  await pass(20000);
   assert.equal(at().checked, false, 'an answer from before it does not turn it back');
   at().click();
   assert.deepEqual([at().checked, p.asked()], [false, [['switch', { id: '0a1b2c3d', on: false }], '/api/schedules']]);
@@ -255,6 +268,82 @@ test('the switch turns at once, one tap at a time, and turns back when that fail
   p.routes['/api/schedules'] = answer({ schedules: [schedule('0a1b2c3d', 'Morning summary', { on: false, next: 'Switched off, so there is no next run.' })] });
   at().click(); await settled();
   assert.deepEqual([at().checked, p.errors()[0], p.rows()[0][2]], [false, '', 'Switched off, so there is no next run.']);
+});
+
+test('the second tap of two on a row does nothing in the schedule it opens, and a key counts at once', async () => {
+  const p = page(), run = () => p.button('Finished', p.$('#schedule-runs')), resumed = ['resume', { sid: 'sid-1', displayName: 'Morning summary', dir: '/proj/morning' }];
+  await p.open();
+  for (const detail of [2, 1]) {  // iOS may count the second one as a first
+    p.button('Morning summary').click(1); p.asked(); p.since();
+    await pass(150);
+    for (const b of [run(), p.$('#schedule-change'), p.$('#schedule-run'), p.$('#schedule-delete')]) b.click(detail);
+    let closed = 0; p.one.onclick = p.$('#schedule-close').onclick = () => { closed++; };
+    p.one.click(detail); p.$('#schedule-close').click(detail);
+    assert.equal(closed, 2, 'beside it and on the × there was no row');
+    await pass(449); run().click(detail);
+    assert.deepEqual([p.asked(), p.since(), p.$('#schedule-delete').textContent], [[], [], 'Delete']);
+    run().click();
+    assert.deepEqual(p.since(), [resumed], 'Enter');
+    await pass(1); run().click(1);
+    assert.deepEqual(p.since(), [resumed], 'a tap that is meant');
+    p.one.close();
+  }
+});
+
+test('a switch that failed says so where it is seen: in the list, or over what covers it', async () => {
+  for (const [away, inList] of [[() => {}, true], [p => p.list.close(), false], [p => p.into('Client data'), false], [p => { p.$('#new').open = true; }, false]]) {
+    const p = page();
+    let give; p.routes['/api/schedules/switch'] = new Promise(done => { give = done; });
+    await p.open();
+    p.switchOf('Morning summary').click(); away(p); p.since();
+    give(new Error('No space left on device')); await settled();
+    assert.deepEqual([p.errors()[0], p.since(), p.switchOf('Morning summary').checked], inList ? ['No space left on device', [], true] : ['', [['toast', 'No space left on device']], true]);
+  }
+});
+
+test('a switch that gets no answer fails after 30 s, and shows what the agent says again', async () => {
+  const p = page();
+  p.routes['/api/schedules/switch'] = never;
+  await p.open();
+  p.switchOf('Morning summary').click();
+  await pass(29999);
+  assert.deepEqual([p.switchOf('Morning summary').checked, p.errors()[0]], [false, '']);
+  await pass(1);
+  assert.deepEqual([p.switchOf('Morning summary').checked, p.errors()[0]], [true, 'The agent did not answer.']);
+  p.routes['/api/schedules'] = answer({ schedules: [schedule('0a1b2c3d', 'Morning summary', { on: false })] });
+  await pass(30000);
+  assert.equal(p.switchOf('Morning summary').checked, false, 'it had arrived after all');
+});
+
+test('a list that gets no answer says so after 30 s and is asked for again', async () => {
+  const p = page(never);
+  S.open();
+  await pass(29999);
+  assert.deepEqual([p.$('#schedules-list').textContent, p.errors()[0]], ['Loading…', '']);
+  await pass(1);
+  assert.deepEqual([p.$('#schedules-list').textContent, p.errors()[0]], ['', 'The agent did not answer.']);
+  p.routes['/api/schedules'] = answer();
+  await pass(30000);
+  assert.deepEqual([p.rows().length, p.errors()[0]], [2, '']);
+  p.routes['/api/schedules'] = never; p.asked();
+  await pass(30000); await pass(30000); await pass(30000);
+  assert.deepEqual([p.asked().length, p.rows().length, p.errors()[0]], [2, 2, 'The agent did not answer.']);
+});
+
+test('while one button works the others wait, also when no answer comes', async () => {
+  const p = page(), off = () => ['run', 'change', 'delete'].map(id => p.$(`#schedule-${id}`).disabled);
+  p.routes['/api/schedules/setup'] = never;
+  await p.open('0a1b2c3d');
+  p.$('#schedule-change').click();
+  assert.deepEqual(off(), [true, true, true]);
+  p.one.close(); p.into('Client data');
+  assert.deepEqual(off(), [false, false, false], 'of another schedule they are free');
+  p.$('#schedule-change').click();
+  p.one.close(); p.into('Morning summary');
+  p.$('#schedule-change').click(); await pass(179999);
+  assert.deepEqual(off(), [true, true, true], 'a launch may take the agent nearly two minutes');
+  await pass(1);
+  assert.deepEqual([off(), p.errors()[1], document.activeElement], [[false, false, false], 'The agent did not answer.', p.$('#schedule-change')]);
 });
 
 test('the open dialog asks again every 30 s, and a closed one does not', async () => {
@@ -281,7 +370,10 @@ test('a failed request says why and keeps the list, and the next answer takes th
   assert.deepEqual(p.errors(), ['', '']);
   const q = page(Object.assign(new Error('Not Found'), { status: 404 }));
   await q.open();
-  assert.deepEqual([q.errors()[0], q.$('#schedules-list').textContent], ['This agent can’t run schedules yet. Update it to use them.', ''], 'and not that there are none');
+  assert.deepEqual([q.errors()[0], q.$('#schedules-list').textContent, q.$('#schedule-new').disabled], ['This agent can’t run schedules yet. Update it to use them.', '', true], 'and not that there are none');
+  q.routes['/api/schedules'] = answer();
+  await pass(30000);
+  assert.deepEqual([q.errors()[0], q.$('#schedule-new').disabled], ['', false], 'updated');
 });
 
 test('an update leaves the rows as they are, so no tap and no focus is lost', async () => {
@@ -292,6 +384,9 @@ test('an update leaves the rows as they are, so no tap and no focus is lost', as
   p.routes['/api/schedules'] = answer({ schedules: [schedule('9a1b2c3d', 'Client data', { next: 'Next run in 9 hours 22 minutes: tomorrow' }), schedule('0a1b2c3d', 'Morning summary', { runs: [{ open: false, text: 'Skipped, today at 07:00: too late' }, ...RUNS] })] });
   await pass(30000);
   assert.deepEqual([p.runs().length, document.activeElement === run, p.button('Client data') === row, p.rows()[0][2]], [6, true, true, 'Next run in 9 hours 22 minutes: tomorrow']);
+  p.routes['/api/schedules'] = answer({ schedules: [schedule('9a1b2c3d', 'Client data'), schedule('0a1b2c3d', 'Morning summary', { runs: [{ ...RUNS[4], text: 'Finished, today at 07:00' }] })] });
+  await pass(30000);
+  assert.equal(document.activeElement, p.$('#schedule-runs'), 'a run that says something else is another one, and the focus stays in the dialog');
   p.one.close(); row.focus();
   p.routes['/api/schedules'] = answer({ schedules: [schedule('9a1b2c3d', 'Zebra')] });
   await pass(30000);
