@@ -381,7 +381,7 @@ pub async fn post_kill(
     Json(body): Json<NameBody>,
 ) -> Result<Response, ApiError> {
     kill_session(&ctx, &body.name).await?;
-    crate::schedule::runner::ended_by_user(&ctx, &body.name).await;
+    crate::schedule::runner::ended_by_user(&ctx, &body.name);
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
