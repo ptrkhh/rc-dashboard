@@ -497,6 +497,7 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
     cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {}, cdashHome: { termClosed: e => e?.focus() },
     cdashSites: { isOpen: () => false },
+    renewDue: null,
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
@@ -1565,7 +1566,7 @@ function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const part = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
   const h = { renews: 0, reloads: 0, opened: [], toasts: [], action: null, asked: [], polled: [], loaded, note: new Map(), shown: false, hidden: false };
-  const timers = [], on = {};
+  const timers = [], on = {}, nodes = {};
   const box = { textContent: '', classList: { contains: () => h.shown, remove: () => { h.shown = false; } } };
   const context = {
     pageMode, live: null,
@@ -1576,7 +1577,8 @@ function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
     location: { reload: () => h.reloads++ },
     window: { open: (...args) => h.opened.push(args) },
     toast: (msg, action) => { h.toasts.push(msg); h.action = action; h.shown = true; box.textContent = action ? `${msg} ${action.label}` : msg; },
-    $: () => box,
+    $: sel => (sel === '#toast' ? box : (nodes[sel] ??= { addEventListener: (type, fn) => { nodes[sel][type] = fn; } })),
+    term: null, browserView: null,
     document: { get hidden() { return h.hidden; }, addEventListener: (type, fn) => { on[type] = fn; } },
     addEventListener: (type, fn) => { on[type] = fn; },
     setTimeout: f => timers.push(f),
@@ -1585,6 +1587,7 @@ function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
   runInNewContext([
     part('/* Through the relay, a 401', 'let listed ='),
     part("document.addEventListener('visibilitychange', () => {\n  if (!document.hidden)", '/* ---------- Agent setup'),
+    ...['term', 'browser'].map(of => src.match(new RegExp(`^\\$\\('#${of}-reconnect'\\)\\.addEventListener.*$`, 'm'))[0]),
     'this.api = api;',
   ].join(';\n'), context);
   const flush = async () => { await new Promise(setImmediate); timers.splice(0).forEach(f => f()); };
@@ -1597,6 +1600,7 @@ function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
   h.probe = () => h.ask('/api/hostinfo', false);  // as a chat whose socket was refused asks
   h.answer = async status => { h.asked.at(-1)(status); await flush(); };  // the last one sent, such as a poll's
   h.fire = async type => { on[type]?.(); await flush(); };
+  h.tap = async sel => { nodes[sel].click(); await flush(); };
   return h;
 }
 const SIGNED_OUT = "You're signed out. Reloading loses unsaved work in ";
@@ -1749,14 +1753,33 @@ test('with the last site closed while signed out, a socket’s question reloads 
   assert.equal(h.reloads, 1);
 });
 
-test('a 401 to a request sent before the last renewal is not believed', async () => {
-  const h = signInHarness();
-  const late = h.ask('/api/sessions', false);
-  await h.ask()(401);
-  await h.ask()(200);
-  h.toasts.length = 0;
-  await late(401);
-  assert.deepEqual([h.toasts, h.shown, h.reloads], [[], false, 0]);
-  await h.ask()(401);
-  assert.equal(h.toasts.at(-1), `${SIGNED_OUT}JupyterLab.`, 'one sent since is');
+test('a 401 to a request sent before the last renewal is not believed, but asked again, and that answer counts', async () => {
+  for (const [status, said] of [[200, []], [401, [`${SIGNED_OUT}JupyterLab.`]]]) {
+    const h = signInHarness();
+    const late = h.ask('/api/sessions', false);
+    await h.ask()(401);
+    await h.ask()(200);
+    h.toasts.length = 0;
+    await late(401);
+    assert.deepEqual([h.toasts, h.reloads, h.polled.length], [[], 0, 1], 'the poll asks, so it is not left halted');
+    await h.answer(status);
+    assert.deepEqual(h.toasts, said, String(status));
+  }
+});
+
+test('once said, the next 401 says it again after the page is shown, a focus or a tap on either Reconnect', async () => {
+  for (const [what, again] of [
+    ['shown', h => h.fire('visibilitychange')],
+    ['focus', h => h.fire('focus')],
+    ['the Terminal’s Reconnect', h => h.tap('#term-reconnect')],
+    ['the browser view’s Reconnect', h => h.tap('#browser-reconnect')],
+  ]) {
+    const h = signInHarness();
+    const redial = async () => { h.shown = false; h.toasts.length = 0; await h.probe()(401); return h.toasts; };
+    await h.probe()(401);
+    assert.deepEqual(await redial(), [], `${what}: a redial by itself says nothing new`);
+    await again(h);
+    assert.deepEqual(await redial(), [`${SIGNED_OUT}JupyterLab.`], what);
+    assert.deepEqual(await redial(), [], `${what}: once`);
+  }
 });

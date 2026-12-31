@@ -13,21 +13,22 @@
   const isOpen = () => shown !== null;
   const loaded = () => [...sites].map(([port, s]) => ({ port, name: s.name }));
 
-  // Whether the site answers this browser with its cookie, within `ms` if given.
-  async function ping(url, ms) {
+  // Whether the site answers this browser with its cookie. On this machine (`direct`) a browser may not
+  // know the name. Through the relay it may wait for a place, without a limit unless `within` sets one.
+  async function ping(url, direct, within) {
     try {
-      const res = await g.fetch(`${url}.cdash/ping`, { credentials: 'include', signal: ms ? g.AbortSignal?.timeout?.(ms) : undefined });
+      const res = await g.fetch(`${url}.cdash/ping`, { credentials: 'include', signal: direct ? g.AbortSignal?.timeout?.(3000) : within });
       return (await res.json()).ok === true;
     } catch { return false; }
   }
 
   // A new code, swapped for the cookie in the background so that it stays out of the history, and whether the cookie was kept.
-  async function signIn(port) {
-    const at = await api('/api/sites/open', { port });
+  async function signIn(port, within) {
+    const at = await api('/api/sites/open', { port }, within);
     let ok = false;
     if (at.url) try {
-      await g.fetch(at.enter, { mode: 'no-cors', credentials: 'include' });
-      ok = await ping(at.url, at.direct && 3000);  // a browser here may not know the name; the relay may wait for a place
+      await g.fetch(at.enter, { mode: 'no-cors', credentials: 'include', signal: within });
+      ok = await ping(at.url, at.direct, within);
     } catch {}
     return { ...at, ok };
   }
@@ -37,8 +38,8 @@
   let renewing = null;
   function renew() {
     return renewing ??= Promise.all([...sites].map(async ([port, site]) => {
-      // Never for ever: a connection that died would hold back every later renewal. Silent, and the others still get theirs.
-      try { if (!await ping(site.url, site.direct ? 3000 : 30000) && sites.get(port) === site) await signIn(port); } catch {}
+      const within = g.AbortSignal?.timeout?.(30000);  // for all of it: a connection that died would hold back every later renewal
+      try { if (!await ping(site.url, site.direct, within) && sites.get(port) === site) await signIn(port, within); } catch {}  // silent, and the others still get theirs
     })).finally(() => { renewing = null; });
   }
 

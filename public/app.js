@@ -350,19 +350,21 @@ let reloading = false;
 const RELOAD_KEY = 'cdash-reload-at';
 /* A restart of the agent ends the sites' sessions with the dashboard's own. Set while the loaded
    sites may be cut off: the next answer that succeeds renews them. Only an answer to a request sent
-   since counts, so it is a new object each time. `out`: this page saw the 401. A 401 counts likewise only
-   for a request sent since the last renewal (`renewals`). */
+   since counts, so it is a new object each time. `out`: this page saw the 401. `said`: and has said so since
+   it was last shown, focused or told to reconnect. A 401 counts likewise only for a request sent since the
+   last renewal (`renewals`). */
 let renewDue = null, renewals = 0;
 const SIGNED_OUT = "You're signed out.";
-/* `redial`: a refused socket asked. It dials again every few seconds, so with a site loaded it says
-   nothing new: the toast would lie over the site, and be read out, for as long as the user stays there. */
-function sessionLost(redial) {
+/* `unasked`: a socket asked, a refused one or the live one, not the user or the timer. Sockets ask every
+   few seconds, so with a site loaded they say nothing twice: the toast would lie over the site, and be
+   read out, for as long as the user stays there. */
+function sessionLost(unasked) {
   if (reloading) return;
   const names = cdashSites.loaded().map(s => s.name);
   if (names.length) { // a reload would throw their unsaved work away, so the user chooses
-    const said = renewDue?.out;
-    renewDue = { out: true };
-    if (redial && said) return;
+    const said = renewDue?.said;
+    renewDue = { out: true, said: true };
+    if (unasked && said) return;
     const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
     const text = `${SIGNED_OUT} Reloading loses unsaved work in ${list}.`;
     // Later: the caller's own "unauthorized" would take its place. And not anew while it shows: the tap on
@@ -384,7 +386,7 @@ function sessionLost(redial) {
 }
 
 const NO_ANSWER = 'The agent did not answer.';  // the browser's own words, and the app's, say nothing to the user
-async function api(path, body, signal) {
+async function api(path, body, signal, unasked) {
   if (pageMode === 'bundled') {
     let res;
     try {
@@ -408,7 +410,8 @@ async function api(path, body, signal) {
   const res = await fetch(path, { ...opts, signal }).catch(() => { throw new Error(NO_ANSWER); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && sent === renewals) sessionLost(path === '/api/hostinfo'); // what a refused socket asks
+    if (res.status === 401 && sent === renewals) sessionLost(unasked || path === '/api/hostinfo'); // what a refused socket asks
+    else if (res.status === 401) poll(); // sent before the last renewal, so it says nothing about now: ask again, lest the poll stays halted
     const err = new Error(data.error || res.statusText || NO_ANSWER);  // the relay's own page over HTTP/2 has neither
     err.status = res.status;
     err.data = data;
@@ -797,7 +800,7 @@ $('#term-more').onclick = () => { if (term) cdashHome.menu($('#term-more'), term
 $('#term-close').innerHTML = ICONS.x;
 $('#term-close').addEventListener('click', () => history.back()); // popstate closes it
 addEventListener('popstate', () => { if (!history.state?.term) closeTerm(); }); // not when only something on top of it has closed
-$('#term-reconnect').addEventListener('click', () => { if (term && !term.ws) termConnect(); });
+$('#term-reconnect').addEventListener('click', () => { if (renewDue) renewDue.said = false; if (term && !term.ws) termConnect(); });
 // Act on pointerdown and cancel it, so a tap neither moves focus nor closes
 // the phone keyboard; mousedown is cancelled too for browsers that still
 // focus on it.
@@ -1320,7 +1323,7 @@ $('#browser-close').addEventListener('click', () => history.back()); // popstate
 addEventListener('popstate', () => { if (!history.state?.browser) closeBrowser(); });
 $('#browser-back').addEventListener('click', () => browserSend({ nav: 'back' }, false));
 $('#browser-reload').addEventListener('click', () => browserSend({ nav: 'reload' }, false));
-$('#browser-reconnect').addEventListener('click', () => { if (browserView && !browserView.ws) browserConnect(); });
+$('#browser-reconnect').addEventListener('click', () => { if (renewDue) renewDue.said = false; if (browserView && !browserView.ws) browserConnect(); });
 $('#browser-tabs').addEventListener('click', e => {
   const v = browserView, id = e.target.closest('[data-tab]')?.dataset.tab;
   if (!v || !id || id === v.active || v.ws?.readyState !== WebSocket.OPEN) return;
@@ -1859,7 +1862,7 @@ async function tick() {
   // A request can hang for its 30 s. Not at once: after a pause an answer in time must not flash it.
   if (updated) late = setTimeout(sayGone, Math.max(1000, updated + OLD - Date.now()));
   try {
-    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
+    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal(), bk.halted); // halted: the live socket asks
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     clearTimeout(late);
     setGone(false);
@@ -1914,11 +1917,12 @@ function poll() {
 addEventListener('online', () => { poll(); live?.stop(); live?.sync(); });
 addEventListener('offline', () => poll()); // an agent on this device answers all the same
 
-// The agent says something changed. Unlike poll(), this drops no answer and ends no halt.
+// The agent says something changed. Unlike poll(), this drops no answer and ends no halt, save the one of a sign-out
+// with a site loaded: the live socket opens only for someone signed in, and that may be the only sign of it.
 async function refresh() {
   const g = gen, overtaken = new Promise(done => { overtake = done; });
   await Promise.race([ticking, overtaken]); // that answer may be older than the change
-  if (g !== gen || bk.halted) return;
+  if (g !== gen || (bk.halted && !renewDue?.out)) return;
   clearTimeout(timer);
   ticking = tick();
   return Promise.race([ticking, overtaken]);
@@ -1936,7 +1940,7 @@ document.addEventListener('visibilitychange', () => {
   live?.sync();
 });
 // A sign-in in a new window beside this one, as an installed dashboard opens it, never hides this page.
-addEventListener('focus', () => { if (renewDue?.out) poll(); });
+addEventListener('focus', () => { if (renewDue?.out) { renewDue.said = false; poll(); } });
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
    These builds carry their own UI, so — unlike the PWA, which the agent itself

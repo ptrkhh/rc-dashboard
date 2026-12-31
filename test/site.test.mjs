@@ -54,7 +54,9 @@ const prune = () => { entries.splice(0, at); at = 0; };  // Chromium keeps 50 st
 let paints = [];
 const paint = () => paints.splice(0).forEach(f => f());
 
-let calls, tabs, blocked, ping, replies;
+let calls, tabs, blocked, ping, replies, hung = () => false;
+// A request that is never answered: only its signal ends it.
+const never = signal => new Promise((_, fail) => signal?.addEventListener?.('abort', () => fail(new Error('aborted'))));
 const flush = () => new Promise(setImmediate);
 const later = () => { let give, fail; const promise = new Promise((a, b) => { give = a; fail = b; }); return { promise, give, fail }; };
 Object.assign(globalThis, {
@@ -66,6 +68,7 @@ Object.assign(globalThis, {
   AbortSignal: { timeout: ms => `after ${ms} ms` },
   fetch: async (url, opts) => {
     calls.push(['fetch', url, opts]);
+    if (hung(url)) return never(opts.signal);
     if (url.endsWith('/.cdash/ping')) {
       const ok = typeof ping === 'function' ? ping(url) : ping;
       if (ok instanceof Error) throw ok;
@@ -90,8 +93,9 @@ const address = port => ({ url: `https://pc-${port}.relay.test/`, enter: `https:
 let pageMode, platform = async () => 'linux';
 function start(mode = 'web') {
   sites.start({
-    api: async (path, body) => {
+    api: async (path, body, signal) => {
       calls.push(['api', path, body]);
+      if (hung(path)) return never(signal);
       const reply = await (replies.length ? replies.shift() : body ? address(body.port) : { scope: 'project', sites: [] });
       if (reply instanceof Error) throw reply;
       return reply;
@@ -237,7 +241,7 @@ test('the view and its step are there before anything is awaited, then sign-in, 
   assert.equal(frames().length, 0);
   await opening;
   assert.deepEqual(calls.map(c => [c[0], c[1]]), [['api', '/api/sites/open'], ['fetch', address(8888).enter], ['fetch', 'https://pc-8888.relay.test/.cdash/ping']]);
-  assert.deepEqual(of('fetch')[0][2], { mode: 'no-cors', credentials: 'include' });
+  assert.deepEqual(of('fetch')[0][2], { mode: 'no-cors', credentials: 'include', signal: undefined });
   assert.deepEqual(of('fetch')[1][2], { credentials: 'include', signal: undefined }, 'through the relay it may wait for a place');
   const [frame] = frames();
   assert.equal(frame.src, address(8888).url);
@@ -502,7 +506,7 @@ test('renew: a new code for every loaded site that no longer answers, all at onc
   await sites.renew();
   assert.deepEqual(of('fetch').map(c => c[1]).filter(url => url.includes('enter')), [address(8888).enter, address(5173).enter]);
   assert.deepEqual(of('fetch')[0].slice(1), [pings(8888), { credentials: 'include', signal: 'after 30000 ms' }], 'asked first whether it still answers, through the relay too not for ever');
-  assert.deepEqual(of('fetch').filter(c => c[1] === pings(8888))[1][2].signal, undefined, 'signing in may wait for a place');
+  assert.deepEqual(of('fetch').map(c => c[2].signal), of('fetch').map(() => 'after 30000 ms'), 'and so has all the rest of it');
   untouched(was);
 });
 
@@ -542,6 +546,30 @@ test('renew: a site closed while it was being pinged gets no new code', async ()
   answer.give(false);
   await renewing;
   assert.deepEqual(of('api'), []);
+});
+
+test('renew: all it does for one site ends within 30 s, wherever that hangs, so later renewals are not blocked', async () => {
+  await twoSites();
+  const was = globalThis.AbortSignal, first = pings(8888);
+  try {
+    for (const [where, hangs] of [
+      ['the first ping', (n => url => url === first && !n++)(0)],
+      ['open', path => path === '/api/sites/open'],
+      ['enter', url => url === address(8888).enter],
+      ['the ping in signIn', (n => url => url === first && n++ > 0)(0)],
+    ]) {
+      const limits = [];
+      globalThis.AbortSignal = { timeout: ms => { const c = new AbortController(); limits.push([ms, c]); return c.signal; } };
+      hung = hangs; ping = url => url !== first;
+      let done = false;
+      sites.renew().then(() => { done = true; });
+      await flush();
+      assert.equal(done, false, where);
+      for (const [ms, c] of limits) if (ms === 30000) c.abort();
+      await flush();
+      assert.equal(done, true, where);
+    }
+  } finally { globalThis.AbortSignal = was; hung = () => false; }
 });
 
 test('renew: on this machine its ping has 3 seconds too', async () => {
