@@ -317,6 +317,7 @@ html.touch :is(.no-ring :focus-visible, .no-ring ~ .chat .chat-bar :focus-visibl
   #search-clear { top: 0; right: 0; }
   .chat { --safe-l: 0px; --chat-pad: max(28px, calc((100% - var(--chat-measure)) / 2)); --foot-pad: var(--chat-pad); left: var(--left); top: var(--head); height: auto; }
   .chat .chat-bar { padding: 12px calc(14px + var(--safe-r)) 10px 28px; border-bottom: 0; }
+  .chat .chat-find { padding: 0 calc(14px + var(--safe-r)) 8px 28px; }
   .chat .chat-title { font-size: 18px; }
   .chat .chat-form { margin-bottom: 18px; }
   .chat .chat-cards { margin-bottom: 18px; }

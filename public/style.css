@@ -265,13 +265,13 @@ button, input, select, textarea { font: inherit; }
   width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
 }
 /* ---------- Fields ---------- */
-.cb-dir, .cb-trigger, .chat-card-other, .chat-aside-q {
+.cb-dir, .cb-trigger, .chat-card-other, .chat-aside-q, .chat-find-q {
   color: var(--text); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: var(--r-md);
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
-:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q)::placeholder { color: var(--text-faint); }
-:is(.cb-dir, .chat-card-other, .chat-aside-q):focus, .chat-form:has(textarea:focus),
+:is(.cb-dir, .chat-form textarea, .chat-card-other, .chat-aside-q, .chat-find-q)::placeholder { color: var(--text-faint); }
+:is(.cb-dir, .chat-card-other, .chat-aside-q, .chat-find-q):focus, .chat-form:has(textarea:focus),
 .cb-trigger:focus-visible, .cb-trigger[aria-expanded="true"] {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -663,14 +663,14 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 }
 
 /* These reach to the edge of the screen, also beside a notch. */
-.chat-bar, .chat-banner, .chat-todo { margin: 0 calc(-1 * var(--safe-r)) 0 calc(-1 * var(--safe-l)); }
+.chat-bar, .chat-find, .chat-banner, .chat-todo { margin: 0 calc(-1 * var(--safe-r)) 0 calc(-1 * var(--safe-l)); }
 .chat-bar {
   flex: none; display: flex; align-items: center; gap: 2px;
   padding: calc(2px + env(safe-area-inset-top)) calc(6px + var(--safe-r)) 6px calc(4px + var(--safe-l));
   background: var(--bg); border-bottom: 1px solid var(--border);
 }
-.chat-bar .icon-btn { flex: none; min-width: 44px; min-height: 44px; }
-.chat-bar .icon-btn svg { width: 20px; height: 20px; }
+:is(.chat-bar, .chat-find) .icon-btn { flex: none; min-width: 44px; min-height: 44px; }
+:is(.chat-bar, .chat-find) .icon-btn svg { width: 20px; height: 20px; }
 .chat-back { display: flex; align-items: center; }
 .chat-bar .chat-back svg { width: 22px; height: 22px; }
 .chat-back .h-count { margin: 0 6px 0 2px; }
@@ -710,7 +710,24 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 }
 /* What has no place in the bar is in its menu (chat/view.js). */
 @container chat (max-width: 560px) { #chat-running { display: none; } }
+@container chat (max-width: 340px) { #chat-search { display: none; } }
 @media (max-width: 719.98px) { #chat-changes { display: none; } }
+
+.chat-find {
+  flex: none; display: flex; align-items: center; gap: 2px;
+  padding: 6px calc(6px + var(--safe-r)) 6px calc(12px + var(--safe-l));
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.chat-find-q { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; font: inherit; font-size: 16px; }  /* under 16px iOS zooms the page */
+.chat-find-n { flex: none; padding: 0 8px; font-size: var(--fs-md); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.chat-find-n:empty { display: none; }
+@container chat (max-width: 560px) {
+  .chat-find { flex-wrap: wrap; }
+  .chat-find-n { order: 1; flex-basis: 100%; padding: 4px 0 0; }
+}
+::highlight(chat-find) { background-color: var(--accent-ring); }
+::highlight(chat-find-now) { background-color: var(--text); color: var(--bg); }
+.chat-found { outline: 2px solid var(--text); outline-offset: 4px; border-radius: var(--r-sm); }  /* a match in what is not shown, or no highlights in this browser */
 
 .chat-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;

@@ -73,8 +73,9 @@
     }, true);
     log.addEventListener('scroll', () => {
       if (!c) return;
-      c.follow = log.scrollHeight - log.scrollTop - log.clientHeight < NEAR;
-      $('#chat-jump').hidden = c.follow;
+      if (log.scrollTop !== c.held) c.held = null;
+      c.follow = atEnd(log) && c.held == null;
+      $('#chat-jump').hidden = atEnd(log);
       askPage(log);
     });
     $('#chat-jump').addEventListener('click', () => {
@@ -112,6 +113,7 @@
       toggleActions(e.target.dataset.row);
     });
     cdashMenu.wire(sendFrame, () => c?.state ?? null);
+    cdashFind.wire({ chat: () => c, send: f => post(c.ws, f), schedule });
     $('#chat-sheet-close').addEventListener('click', () => $('#chat-sheet').close());
     $('#chat-changes').addEventListener('click', () => { if (c) cdashSheets.openDiff(c); });
     $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
@@ -120,7 +122,7 @@
     $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
     // Only CSS knows what the bar has room for. The rest is in the menu.
     $('#chat-more').addEventListener('click', () => {
-      const x = c, rest = [['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
+      const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
       x?.opts.menu($('#chat-more'), rest.map(([b, run]) => ({ label: b.textContent, run: () => { if (c === x) run(x); } })));
     });
     log.addEventListener('click', e => {
@@ -222,6 +224,8 @@
       end: el('button', 'chat-end'), endAs: '',  // "End session" under the last reply, and its second step
       asked: {},  // the paragraph that asks, in which reply
       cards: '',  // the IDs of the open ones
+      find: null,  // the search, while its bar is open
+      held: null,  // where it scrolled to: a match in the last screen stays in sight while a reply comes in below
     };
     c.end.type = 'button';
     c.end.hidden = true;
@@ -276,6 +280,7 @@
     if ($('#chat-viewer').open) $('#chat-viewer').close();
     cdashAttach.renderChips(null);
     cdashMenu.reset();
+    cdashFind.close();
   }
 
   // The socket in use stays so until the new one has said `hello`.
@@ -329,6 +334,7 @@
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
       cdashChatStore.apply(x.state, f);
+      cdashFind.onFrame(x, f);
       const hadAsks = prevAsks > 0 && x.state.asks.length === 0;
       if (x.state.waiting && (!wasWaiting || hadAsks)) { x.state.waitSince = Date.now(); setTimeout(() => { if (c === x) schedule(); }, 550); } // "Answer in Terminal" waits 500 ms for a card
       schedule();
@@ -380,14 +386,23 @@
     ws.idle = setTimeout(() => drop(x, ws), [...ws.owes].some(k => /^(aside|uploaded|rewound) /.test(k)) ? 60000 : CONFIRM);
   }
 
-  // Older history is wanted at the top, or whenever the list is too short to scroll.
-  function needPage(more, paging, top, height, view) {
-    return more && !paging && (top < 40 || height <= view);
+  const atEnd = log => log.scrollHeight - log.scrollTop - log.clientHeight < NEAR;
+
+  // Older history is wanted once the latest messages are in, from two screens before the top or for a match in it.
+  function needPage(s, paging, top, view, wanted = false) {
+    return s.more && s.head >= s.due && !paging && (wanted || top < 2 * view);
   }
 
   function askPage(log) {
-    if (!needPage(c.state.more, c.paging, log.scrollTop, log.scrollHeight, log.clientHeight)) return;
-    c.paging = post(c.ws, { t: 'page', before: c.state.first });
+    const wanted = !!c.find && cdashFind.wants(c.find, c.state);
+    if (!needPage(c.state, c.paging, log.scrollTop, log.clientHeight, wanted)) return;
+    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: wanted ? 200 : 50 });
+  }
+
+  // How far the rows on the screen went, by the first of them that is still there: an older page can merge a row into one above it.
+  function moved(was, place) {
+    for (const [key, y] of was) { const now = place(key); if (now != null) return now - y; }
+    return 0;
   }
 
   // Thumbnails load over http(s) from the agent the socket reached: in the apps that is not the page's origin.
@@ -650,6 +665,8 @@
     const log = $('#chat-log');
     const height = log.scrollHeight;
     const top = log.scrollTop;
+    const edge = log.getBoundingClientRect().top, at = key => x.nodes.get(key)?.el.getBoundingClientRect();
+    const was = x.paged && !x.follow ? (x.rows || []).map(r => [r.key, at(r.key)]).filter(([, b]) => b?.bottom > edge).map(([key, b]) => [key, b.top]) : [];
     // Held messages live in the list above the composer, with their controls.
     const rows = cdashChatStore.rows(x.state).filter(r => !(r.kind === 'user' && r.status === 'held'));
     x.rows = rows;
@@ -695,11 +712,14 @@
     // Last: the held list and composer above change how tall the log is.
     if (x.paged) {
       x.paged = false;
-      log.scrollTop = top + (log.scrollHeight - height); // older rows went on top; keep the view still
+      // Older rows went on top; keep the view still. Newer ones can have come below in the same frame, so not by the height while reading.
+      log.scrollTop = x.follow ? top + (log.scrollHeight - height) : log.scrollTop + moved(was, key => at(key)?.top);
+      if (x.held != null) x.held = log.scrollTop;
     } else if (x.follow) {
       log.scrollTop = log.scrollHeight;
     }
-    $('#chat-jump').hidden = x.follow;
+    if (cdashFind.render(x)) { x.follow = false; x.held = log.scrollTop; }
+    $('#chat-jump').hidden = x.follow || atEnd(log);
     askPage(log);
   }
 
@@ -962,6 +982,7 @@
     focusNow,
     composerMode,
     needPage,
+    moved,
     resend,
     httpBase,
     open,

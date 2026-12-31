@@ -1072,7 +1072,7 @@ test('the chat socket asks the same when it closes without having opened', () =>
 test('chat scripts load before app.js and the chat markup exists', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const at = s => html.indexOf(s);
-  for (const f of ['chat/highlight.js', 'chat/md.js', 'chat/store.js', 'chat/cards.js', 'chat/menu.js', 'chat/sheets.js', 'chat/attach.js', 'chat/view.js']) {
+  for (const f of ['chat/highlight.js', 'chat/md.js', 'chat/store.js', 'chat/cards.js', 'chat/menu.js', 'chat/sheets.js', 'chat/attach.js', 'chat/find.js', 'chat/view.js']) {
     assert.ok(at(`<script src="${f}"></script>`) > 0 && at(`<script src="${f}"></script>`) < at('<script src="app.js"></script>'), f);
   }
   for (const id of ['chat', 'chat-log', 'chat-cards', 'chat-held', 'chat-form', 'chat-input', 'chat-go', 'chat-banner', 'chat-jump', 'chat-sheet', 'chat-chip', 'chat-menu', 'chat-settings', 'notify-toggle', 'chat-attach', 'chat-file', 'chat-atts', 'chat-viewer', 'chat-viewer-img', 'chat-todo', 'chat-hint', 'chat-changes', 'chat-running', 'chat-discard', 'chat-settings-apply'])
@@ -1081,6 +1081,18 @@ test('chat scripts load before app.js and the chat markup exists', () => {
   assert.ok(at('<script src="chat/attach.js"></script>') < at('<script src="chat/view.js"></script>'));
   assert.ok(/id="chat-running"[^>]*\shidden/.test(html), 'the running button starts hidden');
   assert.ok(at('id="chat-menu"') < at('id="chat-atts"') && at('id="chat-atts"') < at('id="chat-form"'), 'menu, then chips, then the form');
+});
+test('the search of a chat has its button, its bar and its names', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const tag = id => html.match(new RegExp(`<[^>]*\\bid="${id}"[^>]*>`))?.[0] ?? '', at = s => html.indexOf(s);
+  assert.match(tag('chat-search'), /^<button [^>]*class="chat-bar-btn"[^>]*aria-label="Search" title="Search"/);
+  assert.ok(at('class="chat-bar"') < at('id="chat-search"') && at('id="chat-search"') < at('id="chat-changes"'));
+  assert.match(tag('chat-find'), /role="search"[^>]*\shidden/);
+  assert.ok(at('id="chat-more"') < at('id="chat-find"') && at('id="chat-find"') < at('id="chat-log"'), 'under the bar, over the messages');
+  for (const has of ['aria-label="Search this chat"', 'enterkeyhint="search"', 'maxlength="200"']) assert.ok(tag('chat-find-q').includes(has), has);
+  assert.match(tag('chat-find-n'), /role="status"/);
+  for (const [id, name] of [['up', 'Older match'], ['down', 'Newer match'], ['x', 'Close search']]) assert.ok(tag(`chat-find-${id}`).includes(`aria-label="${name}"`), name);
+  assert.ok(!/innerHTML|insertAdjacentHTML|document\.write|eval\(/.test(readFileSync(new URL('../public/chat/find.js', import.meta.url), 'utf8')));
 });
 test('attachments never become markup', () => {
   const attach = readFileSync(new URL('../public/chat/attach.js', import.meta.url), 'utf8');
@@ -1152,15 +1164,23 @@ test('older history is asked for while the list cannot scroll, and Send again ke
   globalThis.document = undefined;
   await import('../public/chat/store.js');
   await import('../public/chat/view.js');
-  const { needPage, resend, httpBase } = globalThis.cdashChat;
+  const { needPage, moved, resend, httpBase } = globalThis.cdashChat;
   assert.equal(httpBase('wss://h.example:8443/api/chat?name=a'), 'https://h.example:8443', 'thumbnails come from the agent the socket reached');
   assert.equal(httpBase('ws://127.0.0.1:41234/api/chat?name=a'), 'http://127.0.0.1:41234');
   assert.equal(httpBase('wss://h/prefix/api/chat?name=a&after=3'), 'https://h/prefix', "a profile's path prefix stays");
-  assert.equal(needPage(true, false, 0, 500, 600), true, 'a first screen that does not scroll still pages');
-  assert.equal(needPage(true, false, 10, 3000, 600), true, 'scrolled to the top');
-  assert.equal(needPage(true, false, 900, 3000, 600), false);
-  assert.equal(needPage(false, false, 0, 500, 600), false, 'nothing older');
-  assert.equal(needPage(true, true, 0, 500, 600), false, 'one page at a time');
+  const at = (o = {}) => ({ more: true, head: 80, due: 80, ...o });
+  assert.equal(needPage(at(), false, 0, 600), true, 'a first screen that does not scroll still pages');
+  assert.equal(needPage(at(), false, 1100, 600), true, 'less than two screens from the top');
+  assert.equal(needPage(at(), false, 1300, 600), false);
+  assert.equal(needPage(at({ head: 0 }), false, 0, 600), false, 'the latest messages come before any older ones');
+  assert.equal(needPage(at({ more: false }), false, 0, 600), false, 'nothing older');
+  assert.equal(needPage(at(), true, 0, 600), false, 'one page at a time');
+  assert.equal(needPage(at(), false, 0, 0), false, 'a hidden list does not load the whole history');
+  assert.equal(needPage(at(), false, 9000, 600, true), true, 'a search goes to an older message, wherever the reader is');
+  assert.equal(needPage(at(), true, 9000, 600, true), false, 'also then one page at a time');
+  assert.equal(needPage(at({ more: false }), false, 9000, 600, true), false);
+  assert.equal(moved([['e50', 10], ['e52', 60]], k => ({ e44: 300, e52: 400 })[k]), 340, 'the first row merged into an older one: the next one says how far');
+  assert.equal(moved([], () => 5), 0);
   const s = { mine: [{ cid: 'c1', text: 'hi', status: 'unconfirmed', seq: null }] };
   assert.equal(resend(s, 'c1', () => false), false);
   assert.deepEqual(s.mine.map(m => m.cid), ['c1'], 'offline: the row and its text stay');

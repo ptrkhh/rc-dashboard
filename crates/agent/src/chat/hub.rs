@@ -24,8 +24,9 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-/// Events a fresh client gets before it has to page.
-pub const BACKLOG: usize = 200;
+/// Events a fresh client gets before it has to page: few, so the latest
+/// messages show at once over a slow link.
+pub const BACKLOG: usize = 30;
 pub const PAGE_MAX: usize = 200;
 /// Events a hub keeps in memory; older pages are re-read from the source.
 pub const WINDOW: usize = 2000;
@@ -126,6 +127,18 @@ pub trait Engine: Send + Sync + 'static {
     /// re-read from the source.
     fn history(&self, _from: u64, _to: u64) -> impl Future<Output = Result<Vec<Value>, String>> + Send {
         async { Err("not supported".to_string()) }
+    }
+    /// The numbers in `1..=to` of the engine's events that say `text`, folded.
+    /// Fails when the source holds fewer events than that: its numbers no
+    /// longer line up.
+    fn find(&self, to: u64, text: &str) -> impl Future<Output = Result<Vec<u64>, String>> + Send {
+        async move {
+            let all = self.history(1, to).await?;
+            if (all.len() as u64) < to {
+                return Err(SHORT.to_string());
+            }
+            Ok((1..).zip(&all).filter(|(_, ev)| says(ev, text)).map(|(n, _)| n).collect())
+        }
     }
     fn answer(&self, _id: &str, _a: &Answer) -> impl Future<Output = Result<(), String>> + Send {
         async { Err("not supported".to_string()) }
@@ -273,7 +286,7 @@ impl Hub {
         rx.await.ok()
     }
 
-    /// The reply for `send`, `page`, `answer`, `set`, `menu`, `rewind` and
+    /// The reply for `send`, `page`, `find`, `answer`, `set`, `menu`, `rewind` and
     /// `rewind_undo`, and for a `held` message that was removed before it left;
     /// `None` for the rest (`ws.rs` routes `aside` through [`Hub::aside`]).
     pub async fn command(&self, frame: ClientFrame) -> Option<Frame> {
@@ -365,6 +378,37 @@ pub(super) fn prompt_text(ev: &Value) -> Option<String> {
     }
 }
 
+/// What a search looks in: a prompt, or the text of a reply.
+pub(super) fn said(ev: &Value) -> Option<String> {
+    if ev["type"] != "assistant" {
+        return prompt_text(ev);
+    }
+    let texts: Vec<&str> = ev["message"]["content"].as_array()?.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+/// Text as a search compares it, so that what reads the same matches: no bold
+/// or code marks, one space for any white space, lower case. `fold` in
+/// public/chat/find.js is its twin.
+pub(super) fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().filter(|c| !matches!(c, '*' | '`')) {
+        if !c.is_whitespace() {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+pub(super) fn says(ev: &Value, folded: &str) -> bool {
+    said(ev).is_some_and(|t| fold(&t).contains(folded))
+}
+
+/// Why a source's numbers cannot be used: a transcript cut or replaced since.
+pub(super) const SHORT: &str = "the source came up short";
+
 fn is_todo(ev: &Value) -> bool {
     ev["type"] == "cdash" && ev["subtype"] == "todo"
 }
@@ -437,6 +481,7 @@ struct Actor<E> {
     hooks: bool,
     ended: bool,
     unreadable: bool,
+    /// Clients are answered: the history was read, or the hub said something itself before it was.
     ready: bool,
     /// The last turn ended on its own, so the next held message may go.
     turn_ok: bool,
@@ -446,7 +491,7 @@ struct Actor<E> {
     waiters: Vec<(Option<u64>, Option<String>, oneshot::Sender<Subscription>)>,
     last_state: String,
     notes: Option<Sink>,
-    /// Past the replayed history: only live turn ends notify.
+    /// Past the replayed history: only live events reach clients or notify.
     live: bool,
     /// The newest record event came live, not from the replayed history.
     heard: bool,
@@ -616,15 +661,15 @@ impl<E: Engine> Actor<E> {
             _ => head.saturating_sub(BACKLOG) + 1,
         };
         let mut backlog = vec![frame(json!({
-            "t":"hello","epoch":self.epoch,"tool":self.tool,"first":first,"head":head,"reset":reset
+            "t":"hello","epoch":self.epoch,"tool":self.tool,"first":first,"head":head,"reset":reset,"find":true
         }))];
         backlog.extend((first..=head).map(|seq| frame(self.ev_frame(seq))));
         backlog.push(frame(self.state()));
         backlog
     }
 
-    /// Keeps the first `len` events in memory and reloads every client as a
-    /// new one would load. Pending messages and the queue stay.
+    /// Keeps the first `len` events in memory and reloads every client.
+    /// Pending messages and the queue stay.
     fn cut_to(&mut self, len: usize) {
         if len >= self.log_events.len() {
             return;
@@ -642,6 +687,13 @@ impl<E: Engine> Actor<E> {
             // ponytail: a checklist older than the window is not found again; keep a list per position if that shows.
             self.todo = self.log_events.iter().rposition(is_todo).map(|i| (self.base + i + 1, self.log_events[i]["items"].clone()));
         }
+        if self.live {
+            self.reload();
+        }
+    }
+
+    /// Every attached client loads the conversation as a new one would.
+    fn reload(&mut self) {
         self.epoch = new_epoch();
         if self.out.receiver_count() == 0 {
             return;
@@ -654,7 +706,9 @@ impl<E: Engine> Actor<E> {
     fn append(&mut self, ev: Value) {
         self.log_events.push_back(ev);
         let seq = self.head();
-        self.broadcast(self.ev_frame(seq));
+        if self.live {
+            self.broadcast(self.ev_frame(seq));
+        }
         if self.log_events.len() > WINDOW {
             self.log_events.pop_front();
             self.base += 1;
@@ -667,7 +721,7 @@ impl<E: Engine> Actor<E> {
         self.append(ev);
     }
 
-    /// Answers who waits for the history, and from now on everybody at once.
+    /// Answers who waits for the history, and until a `Reset` everybody at once.
     fn admit(&mut self) {
         self.ready = true;
         for (after, epoch, reply) in std::mem::take(&mut self.waiters) {
@@ -705,7 +759,9 @@ impl<E: Engine> Actor<E> {
             EngineMsg::Usage(v) => self.usage = v,
             EngineMsg::Tasks(t) => self.tasks = t,
             EngineMsg::Ready => {
-                self.live = true;
+                if !std::mem::replace(&mut self.live, true) {
+                    self.reload();
+                }
                 // Codex and OpenCode replay a conversation without its turn ends.
                 if self.tool != "claude" && !self.running() {
                     self.reader.feed(&json!({"type":"result","subtype":"success"}), None);
@@ -713,7 +769,7 @@ impl<E: Engine> Actor<E> {
                 self.admit();
             }
             EngineMsg::Reset => {
-                self.live = false;
+                (self.live, self.ready) = (false, false);
                 self.failed = None;
                 self.reader = TurnReader::default();
                 self.epoch = new_epoch();
@@ -822,6 +878,7 @@ impl<E: Engine> Actor<E> {
                 None
             }
             ClientFrame::Page { before, limit } => Some(frame(self.page(before, limit).await)),
+            ClientFrame::Find { id, text, before } => Some(frame(self.find(&id, &text, before).await)),
             // The socket pump consumes focus frames itself.
             ClientFrame::Focus { .. } => None,
             ClientFrame::Answer { id, choice, text, answers } => {
@@ -1021,35 +1078,75 @@ impl<E: Engine> Actor<E> {
         }
     }
 
+    /// The engine's number for the position `p`, or for the next one of its own.
+    fn number(&self, p: usize) -> u64 {
+        (p - self.extra.iter().filter(|(q, _)| *q < p).count()) as u64
+    }
+
+    /// The position of the engine's event `n`.
+    fn position(&self, n: u64) -> usize {
+        self.extra.iter().fold(n as usize, |p, (q, _)| p + usize::from(*q <= p))
+    }
+
+    /// The positions below `before` of the prompts and replies that say `text`.
+    // shortcut: a search past the window reads the whole source again and the chat waits for it, as for an older page; keep the text in memory or move it off the actor if it shows.
+    async fn find(&self, id: &str, text: &str, before: u64) -> Value {
+        let folded = fold(text);
+        let text = folded.trim();
+        let (mut seqs, mut ok) = (Vec::new(), true);
+        if !text.is_empty() {
+            let end = (before as usize).saturating_sub(1).min(self.head());
+            let gone = end.min(self.base);
+            let to = self.number(gone + 1) - 1;
+            if to > 0 {
+                let read = tokio::time::timeout(ACK_WAIT, self.engine.find(to, text)).await;
+                match read.unwrap_or_else(|_| Err("no answer from the source".into())) {
+                    Ok(found) => seqs.extend(found.into_iter().map(|n| self.position(n))),
+                    Err(e) => {
+                        ok = false;
+                        self.log.push(format!("chat search failed {}: {e}", self.name));
+                    }
+                }
+            }
+            // The source has none of the hub's own.
+            seqs.extend(self.extra.iter().filter(|(p, ev)| *p <= gone && says(ev, text)).map(|(p, _)| *p));
+            seqs.sort_unstable();
+            let taken_back: Vec<&Value> = self.log_events.iter().filter(|ev| is_retract(ev)).map(|ev| &ev["uuid"]).collect();
+            let shown = |ev: &Value| ev["type"] != "user" || !taken_back.contains(&&ev["uuid"]);
+            seqs.extend((self.base + 1..=end).zip(&self.log_events).filter(|(_, ev)| says(ev, text) && shown(ev)).map(|(p, _)| p));
+        }
+        json!({"t":"found","id":id,"seqs":seqs,"ok":ok})
+    }
+
     // ponytail: an older page blocks this hub while the source is re-read, O(transcript) per page for Claude; move it off the actor if it shows.
     async fn page(&self, before: u64, limit: Option<usize>) -> Value {
-        let limit = limit.unwrap_or(PAGE_MAX).min(PAGE_MAX);
         let end = (before as usize).saturating_sub(1).min(self.head());
+        // Past the window each page reads the whole source again, which takes as long for a few events as for a full page.
+        let limit = if end <= self.base { PAGE_MAX } else { limit.unwrap_or(PAGE_MAX).min(PAGE_MAX) };
         let start = end.saturating_sub(limit);
         let own = |p: usize| self.extra.iter().find(|(q, _)| *q == p).map(|(_, v)| v);
-        let number = |p: usize| (p - self.extra.iter().filter(|(q, _)| *q < p).count()) as u64;
         // Positions that left memory and are the engine's: one contiguous run of its numbers.
         let gone: Vec<usize> = (start + 1..=end.min(self.base)).filter(|&p| own(p).is_none()).collect();
         let (mut source, mut ok) = (Vec::new(), true);
         if let (Some(&a), Some(&b)) = (gone.first(), gone.last()) {
-            let read = tokio::time::timeout(ACK_WAIT, self.engine.history(number(a), number(b))).await;
+            let read = tokio::time::timeout(ACK_WAIT, self.engine.history(self.number(a), self.number(b))).await;
             match read.unwrap_or_else(|_| Err("no answer from the source".into())) {
                 Ok(v) if v.len() == gone.len() => source = v,
                 // Short: a transcript cut or replaced since; its numbers no longer line up.
                 r => {
                     ok = false;
-                    let e = r.err().unwrap_or_else(|| "the source came up short".into());
+                    let e = r.err().unwrap_or_else(|| SHORT.into());
                     self.log.push(format!("chat page failed {}: {e}", self.name));
                 }
             }
         }
-        let first = gone.first().map_or(0, |&p| number(p));
+        let first = gone.first().map_or(0, |&p| self.number(p));
         let events: Vec<Value> = (start + 1..=end)
             .filter_map(|p| {
                 let ev = if p > self.base {
                     Some(&self.log_events[p - self.base - 1])
                 } else {
-                    own(p).or_else(|| source.get((number(p) - first) as usize))
+                    own(p).or_else(|| source.get((self.number(p) - first) as usize))
                 };
                 ev.map(|ev| json!({"seq":p,"ev":ev}))
             })
@@ -1178,7 +1275,7 @@ mod tests {
             json!({"commands":[{"name":"compact"}]})
         }
         async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
-            Ok((from..=to.min(self.has)).map(|k| json!({"type":"user","n":k})).collect())
+            Ok((from..=to.min(self.has)).map(|k| json!({"type":"user","n":k,"message":{"content":format!("old {k}")}})).collect())
         }
         async fn rewind(&self, uuid: &str, files: bool) -> Result<String, String> {
             self.calls.lock().unwrap().push(format!("rewind:{uuid}:{files}"));
@@ -1264,7 +1361,7 @@ mod tests {
     fn engine_status(working: bool, waiting: bool) -> EngineMsg {
         EngineMsg::Status { working, waiting, waiting_for: None }
     }
-    /// The fake re-reads history as `{"type":"user","n":k}`, up to number `has`.
+    /// The fake re-reads history as prompts `old {k}` with `"n":k`, up to number `has`.
     fn rig_history_to(has: u64) -> (Hub, tokio::sync::mpsc::Sender<EngineMsg>, Calls) {
         build("cdash-a", None, Sent::Unconfirmed, None, true, has, false)
     }
@@ -1557,21 +1654,39 @@ mod tests {
         assert!(c == ["begin:one", "end:one", "begin:two", "end:two"] || c == ["begin:two", "end:two", "begin:one", "end:one"]);
     }
     #[tokio::test]
-    async fn paging_returns_older_events_and_reset_starts_a_new_conversation() {
+    async fn paging_returns_older_events() {
         let (hub, tx, _) = rig();
         for i in 0..(BACKLOG + 50) { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
         settle(&hub, &tx).await;
-        let mut sub = hub.subscribe(None, None).await.unwrap();
+        let sub = hub.subscribe(None, None).await.unwrap();
         let hello: Value = serde_json::from_str(&sub.backlog[0]).unwrap();
         assert_eq!(hello["first"], 51);
+        assert_eq!(sub.backlog.len(), 32, "hello, the last 30 events, state: a chat opens on its latest messages");
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 51, limit: Some(30) }).await.unwrap()).unwrap();
         assert_eq!((page["events"].as_array().unwrap().len(), page["events"][0]["seq"].as_u64(), page["more"].as_bool()), (30, Some(21), Some(true)));
+    }
+    #[tokio::test]
+    async fn a_chat_whose_session_changes_conversation_loads_the_latest_messages_once_it_is_read() {
+        let (hub, tx, _) = rig();
+        let mut sub = hub.subscribe(None, None).await.unwrap();
         tx.send(EngineMsg::Reset).await.unwrap();
-        tx.send(EngineMsg::Ev(prompt("n1", "new"))).await.unwrap();
+        for i in 0..(BACKLOG + 50) { tx.send(EngineMsg::Ev(prompt(&format!("n{i}"), "x"))).await.unwrap(); }
+        tx.send(EngineMsg::Ev(cut(Some("n70")))).await.unwrap(); // a rewind in its history
+        let opening = tokio::spawn({ let hub = hub.clone(); async move { hub.subscribe(None, None).await.unwrap() } });
+        settle(&hub, &tx).await;
+        assert_eq!(frames(&mut sub).iter().map(|f| f["t"].clone()).collect::<Vec<_>>(), ["reset"], "nothing old goes by while it is read");
+        assert!(!opening.is_finished(), "a chat opened meanwhile waits for it too");
+        tx.send(EngineMsg::Ready).await.unwrap();
         settle(&hub, &tx).await;
         let f = frames(&mut sub);
-        assert_eq!(f[0]["t"], "reset");
-        assert_eq!(f[1]["seq"], 1);
+        assert_eq!((f[0]["t"].as_str(), f[0]["reset"].as_bool(), f[0]["first"].as_u64(), f[0]["head"].as_u64()), (Some("hello"), Some(true), Some(42), Some(71)));
+        assert_eq!((f.len(), f[31]["t"].as_str()), (32, Some("state")));
+        let mut opened = opening.await.unwrap();
+        assert_eq!(opened.backlog.len(), 32);
+        assert!(frames(&mut opened).is_empty(), "it gets them once");
+        tx.send(EngineMsg::Ev(answer("k1"))).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(frames(&mut sub)[0]["seq"], 72);
     }
     #[tokio::test]
     async fn an_unreadable_session_says_so_and_types_nothing() {
@@ -2054,7 +2169,7 @@ mod tests {
         for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
         settle(&hub, &tx).await;
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 101, limit: Some(50) }).await.unwrap()).unwrap();
-        assert_eq!((page["events"][0]["seq"].as_u64(), page["events"][0]["ev"]["n"].as_u64()), (Some(51), Some(51)), "re-read from the source");
+        assert_eq!((page["events"][0]["seq"].as_u64(), page["events"][0]["ev"]["n"].as_u64()), (Some(1), Some(1)), "re-read from the source, a full page for one read");
         let epoch = serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["epoch"].as_str().unwrap().to_string();
         let old = hub.subscribe(Some(10), Some(epoch)).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&old.backlog[0]).unwrap()["reset"], true);
@@ -2106,10 +2221,43 @@ mod tests {
         let mut looks = tokio::time::timeout(Duration::from_secs(10), looks).await.expect("still waits").unwrap();
         assert!(looks.backlog[1].contains("Not started."), "{:?}", looks.backlog);
         assert_eq!(hub.now(), None, "it takes no message yet");
+        // Who comes later, as by a tap on the note, is answered too.
+        let later = tokio::time::timeout(Duration::from_secs(10), hub.subscribe(None, None)).await.expect("waits for good").unwrap();
+        assert!(later.backlog[1].contains("Not started."), "{:?}", later.backlog);
         // It does get ready after all.
-        tx.send(EngineMsg::Ready).await.unwrap();
         play(&hub, &tx, vec![prompt("u1", "a")]).await;
-        assert!(frames(&mut looks).iter().any(|f| f["seq"] == 2 && f["ev"]["uuid"] == "u1"));
+        assert!(frames(&mut looks).iter().all(|f| f["t"] != "ev"), "nothing old goes by while it is read");
+        tx.send(EngineMsg::Ready).await.unwrap();
+        play(&hub, &tx, vec![prompt("u2", "b")]).await;
+        let f = frames(&mut looks);
+        assert_eq!((f[0]["t"].as_str(), f[0]["reset"].as_bool()), (Some("hello"), Some(true)));
+        assert!(f[1]["ev"].to_string().contains("Not started."), "{f:?}");
+        assert_eq!(f.iter().filter(|f| f["t"] == "ev").map(|f| f["seq"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3], "each once");
+        // Another conversation has a history to wait for again.
+        tx.send(EngineMsg::Reset).await.unwrap();
+        settle(&hub, &tx).await;
+        let opening = tokio::spawn({ let hub = hub.clone(); async move { hub.subscribe(None, None).await.unwrap() } });
+        play(&hub, &tx, vec![prompt("n1", "a")]).await;
+        assert!(!opening.is_finished());
+        tx.send(EngineMsg::Ready).await.unwrap();
+        assert_eq!(opening.await.unwrap().backlog.len(), 3, "hello, the event, state: the line went with its conversation");
+    }
+    #[tokio::test]
+    async fn what_the_agent_says_itself_is_found_once_and_at_its_place_after_it_left_memory() {
+        let (hub, tx, _) = rig_history();
+        play(&hub, &tx, vec![prompt("u1", "x")]).await;
+        hub.say("Not started, old friend.".into()).await;
+        settle(&hub, &tx).await;
+        play(&hub, &tx, vec![prompt("u2", "x")]).await;
+        assert_eq!(find(&hub, "not started", 4).await["seqs"], json!([2]), "in memory");
+        for i in 0..WINDOW { tx.send(EngineMsg::Ev(prompt(&format!("n{i}"), "x"))).await.unwrap(); } // positions 1 to 3 leave memory
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "not started", 2004).await["seqs"], json!([2]));
+        assert_eq!(find(&hub, "not started", 2).await["seqs"], json!([]), "only below `before`");
+        assert_eq!(find(&hub, "old", 4).await["seqs"], json!([1, 2, 3]), "in order, and the source's second event is at 3");
+        let page = reply(hub.command(ClientFrame::Page { before: 4, limit: None }).await);
+        let shown: Vec<(u64, Option<u64>)> = page["events"].as_array().unwrap().iter().map(|e| (e["seq"].as_u64().unwrap(), e["ev"]["n"].as_u64())).collect();
+        assert_eq!(shown, [(1, Some(1)), (2, None), (3, Some(2))]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2149,6 +2297,74 @@ mod tests {
         settle(&hub, &tx).await;
         let page: Value = serde_json::from_str(&hub.command(ClientFrame::Page { before: 101, limit: Some(50) }).await.unwrap()).unwrap();
         assert_eq!(page["more"], false, "asking again would loop on the same short page");
+    }
+
+    async fn find(hub: &Hub, text: &str, before: u64) -> Value {
+        reply(hub.command(ClientFrame::Find { id: "7".into(), text: text.into(), before }).await)
+    }
+    #[test]
+    fn folding_ignores_case_marks_and_line_breaks() {
+        assert_eq!(fold("**Relay**\n  `TimeOut`"), "relay timeout");
+    }
+    #[tokio::test]
+    async fn find_sees_prompts_and_replies_and_nothing_else() {
+        let (hub, tx, _) = rig();
+        let said = |uuid: &str, block: Value| json!({"type":"assistant","uuid":uuid,"message":{"id":uuid,"role":"assistant","content":[block]}});
+        for e in [
+            prompt("u1", "Relay timeout"),
+            said("k1", json!({"type":"tool_use","id":"t1","name":"Bash","input":{"command":"relay timeout"}})),
+            json!({"type":"user","uuid":"r1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"relay timeout"}]}}),
+            said("k2", json!({"type":"text","text":"the **relay**\ntimeout"})),
+            prompt("u2", "relay timeout"),
+        ] { tx.send(EngineMsg::Ev(e)).await.unwrap(); }
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, " relay TIMEOUT ", 5).await, json!({"t":"found","id":"7","seqs":[1,4],"ok":true}));
+        assert_eq!(find(&hub, " ` ", 5).await["seqs"], json!([]), "nothing to look for");
+        assert_eq!(serde_json::from_str::<Value>(&hub.subscribe(None, None).await.unwrap().backlog[0]).unwrap()["find"], true, "a page asks only an agent that says so");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn find_leaves_out_a_prompt_that_was_taken_back() {
+        let (hub, tx, _) = rig();
+        hub.command(send("c1", "first")).await;
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(EngineMsg::Ev(prompt("u1", "first"))).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "first", 2).await["seqs"], json!([1]));
+        hub.command(ClientFrame::Stop).await;
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(STOP_SETTLE + Duration::from_millis(300)).await; // the retract lands at position 2, past `before`
+        assert_eq!(find(&hub, "first", 2).await["seqs"], json!([]));
+    }
+    #[tokio::test]
+    async fn find_joins_the_source_and_memory() {
+        let (hub, tx, _) = rig_history();
+        for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "old 10", 2101).await["seqs"], json!([10, 100]), "1 to 100 left memory");
+        assert_eq!(find(&hub, "old 10", 100).await["seqs"], json!([10]));
+        assert_eq!(find(&hub, "x", 103).await["seqs"], json!([101, 102]));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn find_counts_the_hubs_own_events_in_a_position() {
+        let (hub, tx, _) = rig_history();
+        hub.command(send("c1", "first")).await;
+        tx.send(engine_status(true, false)).await.unwrap();
+        tx.send(EngineMsg::Ev(prompt("u1", "first"))).await.unwrap();
+        settle(&hub, &tx).await;
+        hub.command(ClientFrame::Stop).await;
+        tx.send(engine_status(false, false)).await.unwrap();
+        tokio::time::sleep(STOP_SETTLE + Duration::from_millis(300)).await; // the retract lands at position 2
+        for i in 0..=WINDOW { tx.send(EngineMsg::Ev(answer(&format!("k{i}")))).await.unwrap(); } // positions 1 to 3 leave memory
+        settle(&hub, &tx).await;
+        assert_eq!(find(&hub, "old", 4).await["seqs"], json!([1, 3]), "the source's second event is at 3");
+    }
+    #[tokio::test]
+    async fn find_says_when_the_source_came_up_short() {
+        let (hub, tx, _) = rig_history_to(60);
+        for i in 0..2100 { tx.send(EngineMsg::Ev(prompt(&format!("u{i}"), "x"))).await.unwrap(); }
+        settle(&hub, &tx).await;
+        let f = find(&hub, "x", 103).await;
+        assert_eq!((&f["seqs"], &f["ok"]), (&json!([101, 102]), &json!(false)));
     }
 
     #[tokio::test]
@@ -2205,6 +2421,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&s.backlog[0]).unwrap()["head"], 0, "snapshots are not events");
         assert_eq!(hub.folder().await.as_deref(), Some("/w"));
         tx.send(EngineMsg::Reset).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
         settle(&hub, &tx).await;
         let st = last_state(&hub.subscribe(None, None).await.unwrap());
         assert_eq!((st["usage"].clone(), st["tasks"].clone(), hub.folder().await), (Value::Null, json!([]), None));
@@ -2261,6 +2478,7 @@ mod tests {
         assert_eq!(todo_now().await, Value::Null);
         tx.send(EngineMsg::Ev(todo("t3", "third"))).await.unwrap();
         tx.send(EngineMsg::Reset).await.unwrap();
+        tx.send(EngineMsg::Ready).await.unwrap();
         settle(&hub, &tx).await;
         assert_eq!(todo_now().await, Value::Null);
     }

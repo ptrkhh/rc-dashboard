@@ -2726,10 +2726,10 @@ async function chatBar(width, height) {
   page.states[CHECKOUT] = { tasks: TASKS };
   await inChat(page, CHECKOUT); await still2(page);
   const on = await bar(page), labels = !phone && width > 1100, wide = await page.locator('#chat').evaluate(e => e.clientWidth);
-  assert.deepEqual(on.map(b => b.id), phone ? ['close', 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'changes', 'browser', 'term', 'more', 'close']);
+  assert.deepEqual(on.map(b => b.id), phone ? ['close', ...(wide > 340 ? ['search'] : []), 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'search', 'changes', 'browser', 'term', 'more', 'close']);
   for (const b of on) {
     assert.ok(b.big && b.inside, JSON.stringify(b));
-    if (['changes', 'browser', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
+    if (['search', 'changes', 'browser', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
   }
   for (const [i, b] of on.slice(1).entries()) assert.ok(b.l >= on[i].r, `${b.id} lies on ${on[i].id}`);
   assert.equal(await page.getByRole('button', { name: phone ? /^Back 3 others need you$/ : /^Close chat$/ }).evaluate(b => b.id), 'chat-close');
@@ -2742,7 +2742,7 @@ async function chatBar(width, height) {
   assert.deepEqual(await page.evaluate(sticking), []);
 
   const items = await menuOf(page);
-  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
+  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'search') ? [] : ['Search']), ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
   await page.keyboard.press('ArrowDown');
   assert.notEqual(await page.evaluate(() => document.activeElement.textContent), 'Running for 12m', 'a line that cannot be chosen');
   await page.keyboard.press('Escape');
@@ -2759,6 +2759,87 @@ async function chatBar(width, height) {
   await page.waitForTimeout(650);
   await page.mouse.click(sub.x + 20, sub.y + sub.height / 2);
   await page.locator('#chat-settings').waitFor();
+  assert.deepEqual(page.errors, []);
+}
+
+/* Ctrl+F finds what the page has loaded, and through the agent what it has not. */
+async function searchesChat(width) {
+  let chat = GUEST;
+  const page = await open(width), field = page.locator('#chat-find-q'), say = (...frames) => frames.forEach(f => page.chats[chat](f)), count = () => page.locator('#chat-find-n').innerText();
+  const lit = name => page.evaluate(name => [...(CSS.highlights.get(name) ?? [])].map(({ startContainer: a, startOffset: i, endContainer: b, endOffset: j }) => { const r = document.createRange(); r.setStart(a, i); r.setEnd(b, j); return r.toString(); }), name);
+  const mine = text => ({ type: 'user', uuid: text, message: { role: 'user', content: text } }), reply = text => ({ type: 'assistant', uuid: text, message: { id: text, role: 'assistant', content: [{ type: 'text', text }] } });
+  const hello = more => ({ t: 'hello', epoch: 'search', tool: 'claude', find: true, first: 1, head: 2, reset: false, ...more }), ev = (seq, ev) => ({ t: 'ev', seq, ev }), shut = () => page.locator('#chat-find').isHidden();
+  page.states[GUEST] = { working: false };
+  await inChat(page, GUEST);
+  say(hello({ reset: true }), ev(1, mine('copy the relay timeout')), ev(2, reply('**relay**\ntimeout, to copy:\n\n```\nnpm test\n```')));
+  await until(() => page.locator('#chat-log [data-row]').count(), 2, 'its messages');
+  await page.keyboard.press('Control+f');
+  assert.equal(await field.evaluate(e => e === document.activeElement), true, 'typing goes to the search');
+  await page.keyboard.type('Relay timeout');
+  await until(async () => JSON.stringify([await lit('chat-find-now'), await lit('chat-find')]), JSON.stringify([['relaytimeout'], ['relay timeout']]), 'over bold and a line break');
+  assert.equal(await count(), '2 of 2');
+  assert.equal(await page.locator('.chat-found').count(), 0);
+  await field.evaluate(e => { for (const key of ['Enter', 'Escape']) e.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: 229, bubbles: true, cancelable: true })); });
+  await page.waitForTimeout(100);
+  assert.deepEqual([await count(), await shut()], ['2 of 2', false], "an input method's last key, as Safari sends it");
+  await page.keyboard.press('Enter');
+  await until(count, '1 of 2', 'the older one');
+  await page.keyboard.press('Enter');
+  say(hello());
+  await page.waitForTimeout(400);
+  assert.equal(await count(), '1 of 2', 'it stops there, and a reconnect moves nobody');
+  assert.equal(page.sent.some(f => f.t === 'find'), false, 'all of it is loaded');
+  await field.fill('copy');
+  await until(async () => JSON.stringify([await lit('chat-find-now'), await lit('chat-find')]), JSON.stringify([['copy'], ['copy']]), 'not the button Copy');
+  if (width < 720) assert.ok((await field.boundingBox()).width > 150, 'the field keeps its room');
+  await page.keyboard.press('Escape');
+  assert.deepEqual([await shut(), await page.locator('#chat').isVisible(), await lit('chat-find-now')], [true, true, []]);
+
+  // 300 events that are not loaded: the agent says where, and the page loads back to there.
+  say(hello({ epoch: 'long', reset: true, first: 301, head: 301 }), ev(301, reply('The latest **relay** timeout')));
+  page.sent = [];
+  if (width > 340) await page.locator('#chat-search').click(); else { await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: 'Search' }).click(); }
+  await until(() => field.evaluate(e => e === document.activeElement), true, 'a tap leads to the field');
+  await field.fill('relay timeout');
+  await until(count, '1 of 1', 'the one that is loaded');
+  await until(() => page.sent.some(f => f.t === 'find'), true, 'the agent is asked');
+  const { id, ...asked } = page.sent.find(f => f.t === 'find');
+  assert.deepEqual(asked, { t: 'find', text: 'relay timeout', before: 301 });
+  say({ t: 'found', id, seqs: [40], ok: true });
+  await until(count, '2 of 2', 'one more');
+  const line = seq => reply(seq === 40 ? 'An old relay timeout' : `Line ${seq}. ${'More of it. '.repeat(20)}`), pages = () => page.sent.filter(f => f.t === 'page').map(f => [f.before, f.limit]);
+  await page.evaluate(() => { document.querySelector('#chat-log').style.flex = 'none'; document.querySelector('#chat-log').style.height = '300px'; });
+  await until(() => pages().length > 0, true, 'a short list pages by itself');
+  const answerPage = () => { const { before } = page.sent.filter(f => f.t === 'page').at(-1), from = Math.max(1, before - page.sent.filter(f => f.t === 'page').at(-1).limit); say({ t: 'page', events: Array.from({ length: before - from }, (_, i) => ({ seq: from + i, ev: line(from + i) })), more: from > 1 }); };
+  await page.waitForTimeout(650);  // the menu that was tapped at 320 px lay there
+  await page.locator('#chat-find-up').click();
+  await until(count, 'Loading…', 'on the way');
+  for (let n = 0; n < 6 && await count() === 'Loading…'; n++) { const had = pages().length; answerPage(); await until(async () => pages().length > had || await count() !== 'Loading…', true, 'the next page'); }
+  await until(count, '1 of 2', 'there');
+  assert.equal(pages().at(-1)[1], 200);
+  const seen = () => page.evaluate(() => { const [r] = CSS.highlights.get('chat-find-now'), x = document.createRange(); x.setStart(r.startContainer, r.startOffset); x.setEnd(r.endContainer, r.endOffset); const a = x.getBoundingClientRect(), log = document.querySelector('#chat-log').getBoundingClientRect(); return a.top >= log.top && a.bottom <= log.bottom; });
+  assert.equal(await seen(), true, 'in sight');
+  await inChat(page, CHECKOUT);
+  assert.equal(await shut(), true, 'another chat opens without it');
+
+  // The match is in the last screen, older messages come above it, and then a reply streams below.
+  const log = page.locator('#chat-log'), rows = () => page.locator('#chat-log [data-row]').count(), left = () => log.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight);
+  chat = CHECKOUT;
+  await page.keyboard.press('Control+f');
+  await field.fill('relay timeout');
+  for (const [epoch, back] of [['reads', false], ['returns', true]]) {
+    const had = pages().length;
+    say(hello({ epoch, reset: true, first: 31, head: 32 }), ev(31, line(31)), ev(32, reply('The latest **relay** timeout')));
+    await until(count, '1 of 1', epoch);
+    await until(() => pages().length > had, true, 'a short list pages');
+    const few = await rows();
+    answerPage();
+    await until(async () => await rows() > few, true, 'older ones above');
+    await page.waitForTimeout(100);
+    if (back) for (const by of [-150, 1e6]) { await log.evaluate((e, by) => { e.scrollTop += by; }, by); await page.waitForTimeout(100); }
+    for (let seq = 33; seq < 39; seq++) { say(ev(seq, reply(`Word ${seq}. ${'And more. '.repeat(40)}`))); await page.waitForTimeout(50); }
+    assert.deepEqual([await seen(), await left() < 80, await page.locator('#chat-jump').isHidden()], back ? [false, true, true] : [true, false, false], back ? 'who scrolls to the end follows again' : 'the match stays in sight');
+  }
   assert.deepEqual(page.errors, []);
 }
 
@@ -3129,6 +3210,7 @@ async function holds() {
 
 const checks = [
   ...[[320, 640], [390, 844], [720, 900], [844, 390], [1010, 700], [1280, 900]].map(([w, h]) => [`the chat's bar at ${w} × ${h} px`, () => chatBar(w, h)]),
+  ...[320, 390, 1280].map(width => [`search in a chat at ${width} px`, () => searchesChat(width)]),
   ['the chat says where its session stands', chatStatus],
   ['the question in a reply stands out', chatAsks],
   ...[390, 1280].map(width => [`End session under the last reply at ${width} px`, () => endBelow(width)]),
