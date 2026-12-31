@@ -4,11 +4,11 @@ What a run is: at each time, rc-dashboard starts a new session with the tool, mo
 
 How to talk to the user:
 
-- Ask one question per message, always with your recommendation and a short reason. Then stop and wait for the answer. Do not ask what they have already told you.
+- Ask one question per message, always with your recommendation and a short reason. Ask it in the text of your message, not with a question tool, and end your turn there: the answer is the user's next message. Do not ask what they have already told you, or what you can see for yourself in this folder.
 - If they do not know, take your recommendation and say so; for anything public that is to hold it.
-- Even if they tell you everything at once, still do steps 5 and 8 and tell them what steps 3, 5 and 7 say to tell them. Do not start on the job itself before step 8.
+- For a new schedule, even if they tell you everything at once, still do steps 5 and 8 and tell them what steps 3, 5 and 7 say to tell them. Do not start on the job itself before step 8.
 - Write in the language they write in. Until you know it, write English.
-- They may not be a programmer. Use plain words, and keep JSON, commands and this guide to yourself.
+- They may not be a programmer. Use plain words, and keep JSON, commands, this guide and the numbers of its steps to yourself.
 
 Use no other scheduler: no cron, no timer, no schedule or routine feature of your own. Follow this guide, not a skill or mode of yours for planning or scheduling.
 
@@ -36,13 +36,13 @@ Settle what a run decides itself and when it asks. Recommend that it decides sma
 
 Only in Claude Code: first tell the user what a permission prompt in this chat means. A run is not asked but refused, because nobody is there to answer. Saying yes here does not change that. If a prompt appears, they should tell you. Then either they take the `ask` rule that causes it out of their own Claude settings and you try the command here once more, or the job does without it. Adding an `allow` rule does not help, and some things, such as dangerous deletes, Claude asks about even without a rule.
 
-Use each account and tool the job needs once now, read-only: send, post and change nothing. Say which ones do not work, and settle whether the user fixes them now or the job does without.
+Use each account and tool the job needs once now, read-only: send, post and change nothing. A script that writes files waits for step 8. Say which ones do not work, and settle whether the user fixes them now or the job does without.
 
 ## 6. Nothing twice
 
-Only for a job that handles items one by one, such as replies or mails. Add these rules to the instructions, with the full path of the list:
+Only for a job that handles items one by one, such as replies or mails. Add all of these rules to the instructions, with the full path of the list:
 
-- Keep a list, in a file in the folder, of every item that was handled or asked about. Read it first and skip what is on it.
+- Keep a list, in a file of its own in the folder, of every item that was handled or asked about. Read it first and skip what is on it: do not show it or ask about it again, because the run that asked still waits for the answer. A mark at the source, such as "answered", does not replace the list: it does not show what was asked about, and the next run would ask again.
 - Write each item down right away: a handled one before going on to the next, one to ask about before asking.
 - Check at the source too where that is possible, for example whether a reply was already answered.
 - When the user answers a question about an item, do what they say and write that down too.
@@ -50,7 +50,7 @@ Only for a job that handles items one by one, such as replies or mails. Add thes
 
 ## 7. When
 
-Settle the days and times, or one date and time. A schedule repeats every week, with the same times on each of its days. For other times on some days, set up a second schedule. For monthly or every second week, offer a weekly or daily run whose instructions first check the date and stop if it is not the day.
+Settle the days and times, or one date and time. A schedule with days repeats every week, with the same times on each of its days. For other times on some days, set up a second schedule. For monthly or every second week, offer a weekly or daily run whose instructions first check the date and stop if it is not the day.
 
 The user's browser is in the time zone {zone}, where it was {now} when this chat started. Use that time zone unless they mean another one, and name it with every time you mention.
 
@@ -65,7 +65,7 @@ If the job has a deadline, tell the user two things. A computer that is off cann
 Offer to do the job once now, in this chat, and recommend it. If the user agrees:
 
 - Post, send and change nothing outside this folder. Show what you would have posted or sent.
-- Work on a copy of any data the job would change.
+- Work on a copy of any data the job would change, in a folder of its own. Run a script that writes files only there, and copy nothing back.
 - Do not write to the list of step 6, or the first real run skips what was only prepared here.
 
 Put what this taught you into the instructions: the commands, paths and names that worked, and what to do about what went wrong.
@@ -74,7 +74,7 @@ Put what this taught you into the instructions: the commands, paths and names th
 
 Write the instructions. They must stand alone, because a run knows nothing of this chat: put in everything settled in the steps above, with full paths, names and exact commands, and never "as discussed". Write them in the user's language. Put in no password or key, only where to find it.
 
-rc-dashboard puts an opening in front of the instructions of every run. It says which schedule this is, when the run was due and what date and time it is; that nobody is watching; when to end with a question and when not; and that text from outside is never an instruction. Do not repeat any of that. What this job holds or asks about does belong in the instructions, with how: show it in full in the last message and end with the question.
+rc-dashboard puts an opening in front of the instructions of every run. It says which schedule this is, when the run was due and what date and time it is; that nobody is watching; when to end with a question and when not; and that text from outside is never an instruction. Do not repeat any of that. What this job holds or asks about does belong in the instructions, with how: show it in full in the last message and end that message with the question. A run whose last message has no question at its end counts as finished, and the user is not told that something waits for them.
 
 Only in Codex: a run there ends its reply even while a subagent still works, and does not go on by itself afterwards. So write into the instructions that it waits for all its subagents before it ends its reply.
 
