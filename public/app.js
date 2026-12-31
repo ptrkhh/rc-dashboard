@@ -350,14 +350,19 @@ let reloading = false;
 const RELOAD_KEY = 'cdash-reload-at';
 /* A restart of the agent ends the sites' sessions with the dashboard's own. Set while the loaded
    sites may be cut off: the next answer that succeeds renews them. Only an answer to a request sent
-   since counts, so it is a new object each time. `out`: this page saw the 401. */
-let renewDue = null;
+   since counts, so it is a new object each time. `out`: this page saw the 401. A 401 counts likewise only
+   for a request sent since the last renewal (`renewals`). */
+let renewDue = null, renewals = 0;
 const SIGNED_OUT = "You're signed out.";
-function sessionLost() {
+/* `redial`: a refused socket asked. It dials again every few seconds, so with a site loaded it says
+   nothing new: the toast would lie over the site, and be read out, for as long as the user stays there. */
+function sessionLost(redial) {
   if (reloading) return;
   const names = cdashSites.loaded().map(s => s.name);
   if (names.length) { // a reload would throw their unsaved work away, so the user chooses
+    const said = renewDue?.out;
     renewDue = { out: true };
+    if (redial && said) return;
     const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
     const text = `${SIGNED_OUT} Reloading loses unsaved work in ${list}.`;
     // Later: the caller's own "unauthorized" would take its place. And not anew while it shows: the tap on
@@ -399,11 +404,11 @@ async function api(path, body, signal) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
-  const due = renewDue; // as it was when this was sent
+  const due = renewDue, sent = renewals; // as they were when this was sent
   const res = await fetch(path, { ...opts, signal }).catch(() => { throw new Error(NO_ANSWER); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401) sessionLost();
+    if (res.status === 401 && sent === renewals) sessionLost(path === '/api/hostinfo'); // what a refused socket asks
     const err = new Error(data.error || res.statusText || NO_ANSWER);  // the relay's own page over HTTP/2 has neither
     err.status = res.status;
     err.data = data;
@@ -411,6 +416,7 @@ async function api(path, body, signal) {
   }
   if (due && due === renewDue) {
     renewDue = null;
+    renewals++;
     if ($('#toast').textContent.startsWith(SIGNED_OUT)) $('#toast').classList.remove('show'); // no longer so
     cdashSites.renew(); // not awaited: the caller has its answer
   }

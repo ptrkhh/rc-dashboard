@@ -1086,8 +1086,8 @@ test('the Sites button starts hidden between Browser and Terminal, and on a phon
   assert.ok(at('id="chat-browser"') < at('id="chat-sites"') && at('id="chat-sites"') < at('id="chat-term"'));
   assert.match(html, /<button id="chat-sites"[^>]*\shidden/);
   assert.match(read('style.css'), /@media \(max-width: 719\.98px\) \{ #chat-changes, #chat-sites \{ display: none; \} \}/);
-  // Also beside the main screen in a small window, where all buttons would leave two letters of the title.
-  assert.match(read('style.css'), /@container chat \(max-width: 460px\) \{ #chat-changes, #chat-sites \{ display: none; \} \}/);
+  // Also beside the main screen in a small window, where all buttons would leave two letters of the title. scripts/check-dashboard.mjs measures it.
+  assert.match(read('style.css'), /@container chat \(max-width: 460px\) \{ #chat-sites \{ display: none; \} \}/);
   assert.match(read('chat/view.js'), /\['#chat-sites', x => x\.opts\.sites\(\$\('#chat-more'\)\)\]/);
 });
 
@@ -1589,11 +1589,12 @@ function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
   ].join(';\n'), context);
   const flush = async () => { await new Promise(setImmediate); timers.splice(0).forEach(f => f()); };
   // Sends a request, and gives what answers it. Its error is toasted, as most callers do.
-  h.ask = () => {
-    const done = context.api('/api/sessions').then(() => 'ok', e => { context.toast(e.message); return e.message; });
+  h.ask = (path = '/api/sessions', say = true) => {
+    const done = context.api(path).then(() => 'ok', e => { if (say) context.toast(e.message); return e.message; });
     const give = h.asked.at(-1);
     return async status => { give(status); const got = await done; await flush(); return got; };
   };
+  h.probe = () => h.ask('/api/hostinfo', false);  // as a chat whose socket was refused asks
   h.answer = async status => { h.asked.at(-1)(status); await flush(); };  // the last one sent, such as a poll's
   h.fire = async type => { on[type]?.(); await flush(); };
   return h;
@@ -1704,4 +1705,58 @@ test('while signed out a focused window asks again, and only then', async () => 
   await h.answer(200);
   await h.fire('focus');
   assert.deepEqual([h.polled.length, h.renews], [4, 1]);
+});
+
+test('while signed out a refused socket’s question says nothing more, and a poll or a tap says it again', async () => {
+  const h = signInHarness();
+  await h.probe()(401);
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`], 'whoever finds it says it');
+  h.shown = false;  // its 10 seconds are over
+  h.toasts.length = 0;
+  await h.probe()(401);
+  await h.probe()(401);
+  assert.deepEqual([h.toasts, h.shown], [[], false]);
+  await h.ask()(401);
+  assert.equal(h.toasts.at(-1), `${SIGNED_OUT}JupyterLab.`);
+});
+
+test('the socket’s question that succeeds renews the sites, and the next sign-out is said', async () => {
+  const h = signInHarness();
+  await h.probe()(401);
+  await h.probe()(401);
+  await h.probe()(200);
+  assert.equal(h.renews, 1, 'nothing else may have asked');
+  h.toasts.length = 0;
+  await h.probe()(401);
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`]);
+});
+
+test('a sign-out found while hidden is said again once the page is shown', async () => {
+  const h = signInHarness();
+  h.hidden = true; await h.fire('visibilitychange');
+  await h.probe()(401);
+  h.shown = false; h.toasts.length = 0;
+  h.hidden = false; await h.fire('visibilitychange');
+  await h.answer(401);  // its poll
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`]);
+});
+
+test('with the last site closed while signed out, a socket’s question reloads as before', async () => {
+  const h = signInHarness();
+  await h.probe()(401);
+  h.loaded = [];
+  await h.probe()(401);
+  assert.equal(h.reloads, 1);
+});
+
+test('a 401 to a request sent before the last renewal is not believed', async () => {
+  const h = signInHarness();
+  const late = h.ask('/api/sessions', false);
+  await h.ask()(401);
+  await h.ask()(200);
+  h.toasts.length = 0;
+  await late(401);
+  assert.deepEqual([h.toasts, h.shown, h.reloads], [[], false, 0]);
+  await h.ask()(401);
+  assert.equal(h.toasts.at(-1), `${SIGNED_OUT}JupyterLab.`, 'one sent since is');
 });

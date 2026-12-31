@@ -2672,10 +2672,10 @@ async function chatBar(width, height) {
   page.states[CHECKOUT] = { tasks: TASKS };
   await inChat(page, CHECKOUT); await still2(page);
   const on = await bar(page), labels = !phone && width > 1100, wide = await page.locator('#chat').evaluate(e => e.clientWidth);
-  assert.deepEqual(on.map(b => b.id), phone ? ['close', ...(wide > 340 ? ['search'] : []), 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'search', 'changes', 'browser', 'term', 'more', 'close']);
+  assert.deepEqual(on.map(b => b.id), phone ? ['close', ...(wide > 340 ? ['search'] : []), 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'search', 'changes', 'browser', ...(wide > 460 ? ['sites'] : []), 'term', 'more', 'close']);
   for (const b of on) {
     assert.ok(b.big && b.inside, JSON.stringify(b));
-    if (['search', 'changes', 'browser', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
+    if (['search', 'changes', 'browser', 'sites', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
   }
   for (const [i, b] of on.slice(1).entries()) assert.ok(b.l >= on[i].r, `${b.id} lies on ${on[i].id}`);
   assert.equal(await page.getByRole('button', { name: phone ? /^Back 3 others need you$/ : /^Close chat$/ }).evaluate(b => b.id), 'chat-close');
@@ -2688,7 +2688,7 @@ async function chatBar(width, height) {
   assert.deepEqual(await page.evaluate(sticking), []);
 
   const items = await menuOf(page);
-  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'search') ? [] : ['Search']), ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
+  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'search') ? [] : ['Search']), ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), ...(on.some(b => b.id === 'sites') ? [] : ['Sites']), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
   await page.keyboard.press('ArrowDown');
   assert.notEqual(await page.evaluate(() => document.activeElement.textContent), 'Running for 12m', 'a line that cannot be chosen');
   await page.keyboard.press('Escape');
@@ -2705,6 +2705,25 @@ async function chatBar(width, height) {
   await page.waitForTimeout(650);
   await page.mouse.click(sub.x + 20, sub.y + sub.height / 2);
   await page.locator('#chat-settings').waitFor();
+  assert.deepEqual(page.errors, []);
+}
+
+/* With every button and a long title: the widths between those of chatBar() must hold them too. */
+async function chatBarAtEveryWidth(tasks) {
+  const running = DAYS.usual.running.map(s => s.name === CHECKOUT ? { ...s, displayName: `[Claude] storefront · ${LONG}` } : s);
+  const page = await open(1280, { data: { ...DAYS.usual, running } });
+  page.states[CHECKOUT] = { tasks };
+  await inChat(page, CHECKOUT); await still2(page);
+  const bad = [];
+  for (let width = 320; width <= 1600; width += 20) {
+    await page.setViewportSize({ width, height: 700 });
+    const m = await page.evaluate(() => {
+      const box = s => document.querySelector(s).getBoundingClientRect(), bar = document.querySelector('.chat-bar');
+      return { chat: box('#chat').width, title: box('#chat-title').width, out: box('#chat-close').left < 0 || box('#chat-close').right > innerWidth, sideways: bar.scrollWidth > bar.clientWidth || document.scrollingElement.scrollWidth > innerWidth };
+    });
+    if (m.out || m.sideways || (m.chat >= 320 && m.title < 90)) bad.push(`${width}: title ${Math.round(m.title)}${m.out ? ', × outside' : ''}${m.sideways ? ', scrolls sideways' : ''}`);
+  }
+  assert.deepEqual(bad, []);
   assert.deepEqual(page.errors, []);
 }
 
@@ -3156,6 +3175,7 @@ async function holds() {
 
 const checks = [
   ...[[320, 640], [390, 844], [720, 900], [844, 390], [1010, 700], [1280, 900]].map(([w, h]) => [`the chat's bar at ${w} × ${h} px`, () => chatBar(w, h)]),
+  ...[[[], 'no'], [TASKS, '2']].map(([tasks, n]) => [`the chat's bar from 320 to 1600 px, ${n} running`, () => chatBarAtEveryWidth(tasks)]),
   ...[320, 390, 1280].map(width => [`search in a chat at ${width} px`, () => searchesChat(width)]),
   ['the chat says where its session stands', chatStatus],
   ['the question in a reply stands out', chatAsks],

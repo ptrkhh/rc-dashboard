@@ -69,7 +69,7 @@ Object.assign(globalThis, {
     if (url.endsWith('/.cdash/ping')) {
       const ok = typeof ping === 'function' ? ping(url) : ping;
       if (ok instanceof Error) throw ok;
-      return { json: async () => ({ ok }) };
+      return { json: async () => ({ ok: await ok }) };
     }
     return {};
   },
@@ -501,7 +501,8 @@ test('renew: a new code for every loaded site that no longer answers, all at onc
   calls = [];
   await sites.renew();
   assert.deepEqual(of('fetch').map(c => c[1]).filter(url => url.includes('enter')), [address(8888).enter, address(5173).enter]);
-  assert.deepEqual(of('fetch')[0].slice(1), [pings(8888), { credentials: 'include', signal: undefined }], 'asked first whether it still answers');
+  assert.deepEqual(of('fetch')[0].slice(1), [pings(8888), { credentials: 'include', signal: 'after 30000 ms' }], 'asked first whether it still answers, through the relay too not for ever');
+  assert.deepEqual(of('fetch').filter(c => c[1] === pings(8888))[1][2].signal, undefined, 'signing in may wait for a place');
   untouched(was);
 });
 
@@ -529,6 +530,18 @@ test('renew: a second call while one runs starts no other, and one after it does
   calls = [];
   await sites.renew();
   assert.equal(of('api').length, 2);
+});
+
+test('renew: a site closed while it was being pinged gets no new code', async () => {
+  await twoSites();
+  const answer = later();
+  ping = url => url === pings(8888) ? answer.promise : true;
+  const renewing = sites.renew();
+  await close(8888);
+  calls = [];
+  answer.give(false);
+  await renewing;
+  assert.deepEqual(of('api'), []);
 });
 
 test('renew: on this machine its ping has 3 seconds too', async () => {

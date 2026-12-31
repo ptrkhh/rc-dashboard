@@ -695,8 +695,8 @@ html:has(.site:not([hidden])) { overflow: hidden; }
 
 .chat-bar .chat-bar-btn { flex: none; min-height: 44px; gap: 7px; padding: 0 12px; font-size: var(--fs-lg); font-weight: 560; }
 .chat-bar .chat-bar-btn svg { width: 18px; height: 18px; }
-/* A narrow chat (a phone, or beside the main screen in a small window) keeps the icons, and the title its room. */
-@container chat (max-width: 720px) {
+/* A narrow chat (a phone, or beside the main screen in a window up to about 1280 px) keeps the icons, and the title its room. */
+@container chat (max-width: 900px) {
   .chat-bar .chat-bar-btn:not(#chat-running) { width: 44px; padding: 0; }
   .chat-bar-label { display: none; }
 }
@@ -704,7 +704,7 @@ html:has(.site:not([hidden])) { overflow: hidden; }
 @container chat (max-width: 560px) { #chat-running { display: none; } }
 @container chat (max-width: 340px) { #chat-search { display: none; } }
 @media (max-width: 719.98px) { #chat-changes, #chat-sites { display: none; } }
-@container chat (max-width: 460px) { #chat-changes, #chat-sites { display: none; } }  /* the same beside the main screen in a small window */
+@container chat (max-width: 460px) { #chat-sites { display: none; } }  /* also beside the main screen in a small window, for the title */
 .chat-bar [aria-busy] { opacity: 0.5; cursor: progress; }  /* asking for the list of sites */
 
 .chat-find {

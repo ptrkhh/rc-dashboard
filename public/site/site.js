@@ -13,11 +13,10 @@
   const isOpen = () => shown !== null;
   const loaded = () => [...sites].map(([port, s]) => ({ port, name: s.name }));
 
-  // Whether the site answers this browser with its cookie. On this machine (`direct`) a browser may not
-  // know the name. Through the relay there is no limit: it may wait for a place.
-  async function ping(url, direct) {
+  // Whether the site answers this browser with its cookie, within `ms` if given.
+  async function ping(url, ms) {
     try {
-      const res = await g.fetch(`${url}.cdash/ping`, { credentials: 'include', signal: direct ? g.AbortSignal?.timeout?.(3000) : undefined });
+      const res = await g.fetch(`${url}.cdash/ping`, { credentials: 'include', signal: ms ? g.AbortSignal?.timeout?.(ms) : undefined });
       return (await res.json()).ok === true;
     } catch { return false; }
   }
@@ -28,7 +27,7 @@
     let ok = false;
     if (at.url) try {
       await g.fetch(at.enter, { mode: 'no-cors', credentials: 'include' });
-      ok = await ping(at.url, at.direct);
+      ok = await ping(at.url, at.direct && 3000);  // a browser here may not know the name; the relay may wait for a place
     } catch {}
     return { ...at, ok };
   }
@@ -37,8 +36,9 @@
   // carries on without a reload. One that answers is not asked for: the agent would probe it, which it logs.
   let renewing = null;
   function renew() {
-    return renewing ??= Promise.all([...sites].map(async ([port, { url, direct }]) => {
-      try { if (!await ping(url, direct)) await signIn(port); } catch {}  // silent, and the others still get theirs
+    return renewing ??= Promise.all([...sites].map(async ([port, site]) => {
+      // Never for ever: a connection that died would hold back every later renewal. Silent, and the others still get theirs.
+      try { if (!await ping(site.url, site.direct ? 3000 : 30000) && sites.get(port) === site) await signIn(port); } catch {}
     })).finally(() => { renewing = null; });
   }
 
