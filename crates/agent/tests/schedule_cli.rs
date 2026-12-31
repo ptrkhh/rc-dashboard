@@ -1,7 +1,7 @@
 //! `cdash-agent schedule`, as the tool in a setup chat calls it.
 #![allow(clippy::disallowed_types)]
 
-use cdash_agent::schedule::text::{command, guide, Launch};
+use cdash_agent::schedule::text::{command, guide, remember_executable, Launch};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -106,6 +106,16 @@ fn each_problem_is_a_line_and_nothing_is_saved() {
     let fields: Vec<&str> = said.lines().map(|l| l.split(": ").next().unwrap()).collect();
     assert_eq!(fields, ["model", "timeZone", "late"], "{said}");
 
+    // A line break in a value or a key begins no line of its own.
+    let two = "/no\nway";
+    for (folder, when) in [(two, json!({"once": two})), ("no\nway", json!({"days": ["mon"], "times": [two]}))] {
+        let bad = json!({
+            "name": two, "dir": folder, "model": two, "effort": two, "instructions": "x", "timeZone": two, "when": when, "a\nkey": 1,
+        });
+        let said = err(&schedule(&dir, &["save"], &bad.to_string()));
+        assert_eq!(said.lines().count(), 7, "{said}");
+    }
+
     // Only the text, without the object around it: it is not printed back.
     let o = schedule(&dir, &["save"], &json!(WILD).to_string());
     assert_eq!((o.status.code(), out(&o), err(&o)), (Some(2), String::new(), "not one JSON object\n".into()));
@@ -130,20 +140,23 @@ fn an_unknown_id_or_argument_is_refused() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Every command of the guide, as it stands there, through `sh`: only the agent's path and folder are this test's.
+/// Every command of the guide, as it stands there, through `sh`: only the agent's path is put in, as this test is no
+/// agent. The shell has a `CLAUDE_DIR` of its own, which must not count.
 #[test]
 fn the_guides_own_commands_work() {
     let dir = scratch("guide");
     let agent = dir.join("cdash agent");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_cdash-agent"), &agent).unwrap();
     let quoted = |p: &Path| format!("'{}'", p.to_str().unwrap().replace('\'', r"'\''"));
-    let ours = format!("CLAUDE_DIR={} {} schedule", quoted(&dir), quoted(&agent));
+    remember_executable(&dir);
+    let (this, ours) = (quoted(&std::env::current_exe().unwrap()), quoted(&agent));
+    assert_eq!(command(), format!("CLAUDE_DIR={} {this} schedule", quoted(&dir)));
     let launch = Launch { dir: dir.to_str().unwrap().into(), model: "haiku".into(), effort: Some("low".into()), variant: None };
     let commands = |existing: Option<&str>| -> Vec<String> {
-        let text = guide(&launch, "Asia/Jakarta", existing).replace(&command(), &ours);
+        let text = guide(&launch, "Asia/Jakarta", existing).replace(&this, &ours);
         text.split("```\n").skip(1).step_by(2).map(str::to_owned).collect()
     };
-    let sh = |script: &str| feed(Command::new("sh").arg("-c").arg(script).env("HOME", dir.join("home")).env_remove("CLAUDE_DIR"), "");
+    let sh = |script: &str| feed(Command::new("sh").arg("-c").arg(script).env("CLAUDE_DIR", dir.join("other")), "");
 
     let new = commands(None);
     let [weekly, once] = &new[..] else { panic!("{new:?}") };

@@ -154,7 +154,7 @@ fn text(input: &mut Map<String, Value>, key: &str, needs: &str, wrong: &mut Vec<
     text
 }
 
-/// The schedule in `json`, or everything that is wrong with it, each message led by its field.
+/// The schedule in `json`, or everything that is wrong with it, each message on one line and led by its field.
 pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<String>> {
     let mut input: Map<String, Value> = serde_json::from_str(json).map_err(|e| {
         // Of a lone string serde repeats the text, and that may be the whole job.
@@ -182,9 +182,9 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
     let dir = text(&mut input, "dir", "the full path of a folder", &mut wrong);
     if let Some(dir) = &dir {
         if assert_path(dir).is_err() {
-            wrong.push(format!("dir: \"{dir}\" is not an absolute path; give the full path of a folder"));
+            wrong.push(format!("dir: {dir:?} is not an absolute path; give the full path of a folder"));
         } else if !Path::new(dir).is_dir() {
-            wrong.push(format!("dir: {dir} is not a folder on this computer"));
+            wrong.push(format!("dir: {dir:?} is not a folder on this computer"));
         }
     }
 
@@ -194,7 +194,7 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
     let catalog = matches!(tool, Tool::OpenCode(m) | Tool::Codex(Some(m)) if !m.is_empty());
     if !catalog && model.as_deref().is_some_and(|m| assert_model(m).is_err()) {
         let got = model.as_deref().unwrap_or_default();
-        wrong.push(format!("model: \"{got}\" is not {models}"));
+        wrong.push(format!("model: {got:?} is not {models}"));
     }
 
     // The catalog of a named Codex or OpenCode model decides its effort and variant when a run starts.
@@ -207,7 +207,7 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
         Some(Ok(e)) => {
             if !catalog && !fits(&e) {
                 let max = if bare { format!("; max needs {CODEX_PREFIX}<model>") } else { String::new() };
-                wrong.push(format!("effort: \"{e}\" is not one of {efforts}{max}"));
+                wrong.push(format!("effort: {e:?} is not one of {efforts}{max}"));
             }
             Some(e)
         }
@@ -232,7 +232,7 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
     let time_zone = text(&mut input, "timeZone", "an IANA time zone name such as Asia/Jakarta", &mut wrong);
     let zone = time_zone.as_deref().and_then(zone);
     if let (Some(name), None) = (&time_zone, &zone) {
-        wrong.push(format!("timeZone: \"{name}\" is not an IANA time zone name such as Asia/Jakarta"));
+        wrong.push(format!("timeZone: {name:?} is not an IANA time zone name such as Asia/Jakarta"));
     }
 
     let when = take::<When>(&mut input, "when")
@@ -255,7 +255,8 @@ pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<Strin
     input.remove("since");
     for key in input.keys() {
         wrong.push(format!(
-            "{key}: unknown key; a schedule has id, name, dir, model, effort, variant, instructions, when, timeZone, late"
+            "{}: unknown key; a schedule has id, name, dir, model, effort, variant, instructions, when, timeZone, late",
+            key.escape_debug()
         ));
     }
 
@@ -294,7 +295,7 @@ fn check_when(mut when: When, zone: Option<&TimeZone>, now: i64) -> Result<When,
     match &mut when {
         When::Once { once } => {
             let at = date_time(once)
-                .ok_or_else(|| format!("\"{once}\" is not a date and time; write YYYY-MM-DDTHH:MM"))?;
+                .ok_or_else(|| format!("{once:?} is not a date and time; write YYYY-MM-DDTHH:MM"))?;
             if let Some(zone) = zone {
                 let past = zone.to_timestamp(at).ok().zip(Timestamp::from_millisecond(now).ok());
                 if past.is_none_or(|(at, now)| at <= now) {
@@ -308,7 +309,7 @@ fn check_when(mut when: When, zone: Option<&TimeZone>, now: i64) -> Result<When,
                 return Err("needs at least one day and one time".into());
             }
             if let Some(t) = times.iter().find(|t| time(t).is_none()) {
-                return Err(format!("\"{t}\" is not a time; write HH:MM, 00:00 to 23:59"));
+                return Err(format!("{t:?} is not a time; write HH:MM, 00:00 to 23:59"));
             }
             days.sort();
             days.dedup();

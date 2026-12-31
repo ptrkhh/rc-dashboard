@@ -1,6 +1,6 @@
 //! The two messages the agent writes itself: the guide of a setup chat, and the opening of a run.
 
-use super::clock::{clock, local, time_left};
+use super::clock::{clock, local, same_day, time_left};
 use super::{zone, Run, Schedule};
 use crate::http::serve::claude_dir_from_env;
 use jiff::tz::TimeZone;
@@ -33,15 +33,13 @@ struct Agent {
 static AGENT: OnceLock<Agent> = OnceLock::new();
 
 /// Called once when the server starts: after an update, Linux adds " (deleted)" to the path of a running executable.
-/// `claude_dir` is the folder the server uses; the desktop app's does not depend on `CLAUDE_DIR`, the command's does.
+/// `claude_dir` is the folder the server uses.
 pub fn remember_executable(claude_dir: &Path) {
     AGENT.get_or_init(|| {
         let var = |name| std::env::var_os(name).map(PathBuf::from);
         let exe = std::env::current_exe().unwrap_or_else(|_| "cdash-agent".into());
         let mount = var("APPDIR").and_then(|dir| dir.canonicalize().ok());
-        // A session runs in another folder, and does not get the variable.
-        let dir = var("CLAUDE_DIR").map(|_| std::env::current_dir().unwrap_or_default().join(claude_dir));
-        Agent::new(&exe, var("APPIMAGE").as_deref(), mount.as_deref(), dir.as_deref())
+        Agent::new(&exe, var("APPIMAGE").as_deref(), mount.as_deref(), claude_dir)
     });
 }
 
@@ -69,10 +67,11 @@ fn quoted(path: &Path) -> String {
 impl Agent {
     /// An AppImage's executable sits in a mount that is gone once the app is closed, so its file is called instead. The
     /// variables alone do not say that this is one: a terminal inside another AppImage hands them on.
-    fn new(exe: &Path, appimage: Option<&Path>, mount: Option<&Path>, claude_dir: Option<&Path>) -> Agent {
+    fn new(exe: &Path, appimage: Option<&Path>, mount: Option<&Path>, claude_dir: &Path) -> Agent {
         let file = appimage.filter(|_| mount.is_some_and(|m| exe.starts_with(m))).unwrap_or(exe);
-        let dir = claude_dir.map(|d| format!("CLAUDE_DIR={} ", quoted(d))).unwrap_or_default();
-        Agent { command: format!("{dir}{} schedule", quoted(file)), in_app: exe.ends_with("cdash-tauri") }
+        // Always there: a session runs in another folder, and its shell may have a `CLAUDE_DIR` of its own.
+        let dir = std::env::current_dir().unwrap_or_default().join(claude_dir);
+        Agent { command: format!("CLAUDE_DIR={} {} schedule", quoted(&dir), quoted(file)), in_app: exe.ends_with("cdash-tauri") }
     }
 
     fn guide(&self, launch: &Launch, time_zone: &str, existing: Option<&str>) -> String {
@@ -101,8 +100,11 @@ The user wants to change a schedule that is saved already. Read it first:
 {command} show {id}
 ```
 
-Tell the user in a few plain sentences what it does and when it runs, and ask what to change. Go only through the steps \
-that the change touches and leave everything else as it is. Then show the whole schedule and wait for a yes, as in step 9.
+Tell the user in a few plain sentences what it does and when it runs, and ask what to change. If the user wants another \
+folder or model, say that this needs a new schedule, made with New schedule, and that they delete this one.
+
+Go only through the steps that the change touches and leave everything else as it is. Then show the whole schedule and \
+wait for a yes, as in step 9.
 
 To save it, do not type it anew. Run the `show` command again with its output going to a temporary file, change only what \
 was agreed in that file, and leave its `id`, `dir`, `model`, `effort` and `variant` as they are. Then run:
@@ -123,8 +125,12 @@ pub fn opening(s: &Schedule, run: &Run) -> String {
     let at = |t| local(s, t).unwrap_or_default();
     let when = match run.due {
         None => "started by hand".into(),
-        Some(due) if run.started - due < 60_000 => format!("due at {}", clock(at(due))),
-        Some(due) => format!("due at {}, {} late", clock(at(due)), time_left(run.started - due)),
+        Some(due) => {
+            let day = if same_day(s, due, run.started) { String::new() } else { at(due).strftime(" on %a %-d %b").to_string() };
+            let late = run.started - due;
+            let late = if late < 60_000 { String::new() } else { format!(", {} late", time_left(late)) };
+            format!("due at {}{day}{late}", clock(at(due)))
+        }
     };
     let (name, zone, now) = (&s.name, &s.time_zone, at(run.started).strftime(DATE_TIME));
     format!(
@@ -159,20 +165,22 @@ mod tests {
     #[test]
     fn the_command_is_quoted_for_the_shell() {
         let exe = Path::new("/opt/it's $HOME/cdash-agent");
-        let agent = Agent::new(exe, None, None, Some(Path::new("/data/my `id` dir")));
+        let agent = Agent::new(exe, None, None, Path::new("/data/my `id` dir"));
         assert_eq!(agent.command, r"CLAUDE_DIR='/data/my `id` dir' '/opt/it'\''s $HOME/cdash-agent' schedule");
         assert_eq!(words(&agent.command), ["CLAUDE_DIR=/data/my `id` dir", "/opt/it's $HOME/cdash-agent", "schedule"]);
-        assert_eq!(Agent::new(exe, None, None, None).command, r"'/opt/it'\''s $HOME/cdash-agent' schedule");
+        // One given relative to the agent's own folder is another one in a session.
+        let here = std::env::current_dir().unwrap().join("data");
+        assert_eq!(words(&Agent::new(exe, None, None, Path::new("data")).command)[0], format!("CLAUDE_DIR={}", here.display()));
     }
 
     #[test]
     fn an_appimage_is_called_by_its_file() {
         let (image, mount) = (Path::new("/home/a/RC Dashboard.AppImage"), Path::new("/tmp/.mount_RCabc"));
-        let inside = Agent::new(&mount.join("usr/bin/cdash-tauri"), Some(image), Some(mount), None);
-        assert_eq!(inside.command, "'/home/a/RC Dashboard.AppImage' schedule");
+        let inside = Agent::new(&mount.join("usr/bin/cdash-tauri"), Some(image), Some(mount), Path::new("/c"));
+        assert_eq!(inside.command, "CLAUDE_DIR='/c' '/home/a/RC Dashboard.AppImage' schedule");
         // Started from the terminal of another AppImage, such as an editor.
-        let other = Agent::new(Path::new("/usr/bin/cdash-agent"), Some(image), Some(mount), None);
-        assert_eq!(other.command, "'/usr/bin/cdash-agent' schedule");
+        let other = Agent::new(Path::new("/usr/bin/cdash-agent"), Some(image), Some(mount), Path::new("/c"));
+        assert_eq!(other.command, "CLAUDE_DIR='/c' '/usr/bin/cdash-agent' schedule");
     }
 
     #[test]
@@ -181,6 +189,7 @@ mod tests {
         assert!(new.contains(&format!("{} save <<'SCHEDULE'", command())), "{new}");
         assert!(new.contains("time zone Asia/Jakarta, where it was "));
         assert!(new.contains("not a sandbox"));
+        assert!(new.contains("Adding an `allow` rule does not help"));
         assert!(new.contains("Only in Codex: a run there ends its reply even while a subagent still works"));
         let steps: Vec<&str> = new.lines().filter_map(|l| l.strip_prefix("## ")).collect();
         assert_eq!(steps.len(), 10);
@@ -189,6 +198,7 @@ mod tests {
 
         let change = guide(&launch(), "Asia/Jakarta", Some("0123abcd"));
         assert!(change.contains(&format!("{} show 0123abcd\n", command())), "{change}");
+        assert!(change.contains("another folder or model, say that this needs a new schedule"));
         for text in [new, change] {
             assert!(!["{command}", "{launch}", "{zone}", "{now}", "{tomorrow}", "{app}", "{begin}"].iter().any(|p| text.contains(p)), "{text}");
             assert!(text.len() <= MAX_TEXT);
@@ -197,7 +207,7 @@ mod tests {
 
     #[test]
     fn the_desktop_app_has_to_stay_open() {
-        let app = Agent::new(Path::new("/Applications/RC Dashboard.app/Contents/MacOS/cdash-tauri"), None, None, None);
+        let app = Agent::new(Path::new("/Applications/RC Dashboard.app/Contents/MacOS/cdash-tauri"), None, None, Path::new("/c"));
         assert!(app.guide(&launch(), "Asia/Jakarta", None).contains("the desktop app has to stay open"));
     }
 
@@ -243,6 +253,9 @@ mod tests {
 
         let punctual = opening(&s, &run(Some("2026-12-30T20:00Z"), "2026-12-30T20:00:59Z"));
         assert!(punctual.contains("due at 03:00. ") && !punctual.contains("late"), "{punctual}");
+        let over_midnight = opening(&s, &run(Some("2026-12-31T16:50Z"), "2026-12-31T17:10Z"));
+        assert!(over_midnight.contains("due at 23:50 on Thu 31 Dec, 20 minutes late. "), "{over_midnight}");
+        assert!(over_midnight.contains("it is now Fri 1 Jan 2027, 00:10."), "{over_midnight}");
         let by_hand = opening(&s, &run(None, "2026-12-30T20:20Z"));
         assert!(by_hand.contains("\"Client data\", started by hand. ") && !by_hand.contains("due"), "{by_hand}");
     }
