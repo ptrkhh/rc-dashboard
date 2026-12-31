@@ -2,7 +2,7 @@
 //! pass a message on.
 
 use super::claude::{self, Tail, TICK};
-use super::hub::{Agents, Attachment, Engine, EngineMsg, Hub, Mail, Sent};
+use super::hub::{same, Agents, Attachment, Engine, EngineMsg, Hub, Mail, Sent};
 use super::native::{self, NativeEngine, ACK_WAIT};
 use super::tap::Tap;
 use crate::collect::ctx::Ctx;
@@ -333,8 +333,8 @@ impl SubEngine {
 
     /// An event as the page gets it. What the main session passed on unchanged is the user's.
     fn shown(&self, mut ev: Value) -> Value {
-        let passed = || self.main.agents().passed.get(&self.id).is_some_and(|texts| texts.iter().any(|t| ev["message"]["content"] == t.as_str()));
-        if ev["src"] == "main" && passed() {
+        let passed = |shown: &str| self.main.agents().passed.get(&self.id).is_some_and(|texts| texts.iter().any(|t| same(t, shown)));
+        if ev["src"] == "main" && ev["message"]["content"].as_str().is_some_and(passed) {
             ev["src"] = json!("passed");
         }
         claude::stash_images(ev, &self.name, &self.ctx.host.log)
@@ -1317,6 +1317,34 @@ mod tests {
         append(&record, &(message("m3", "coordinator", T[3], "same") + &message("m4", "human", T[3], "same")));
         until("one was read", &hub, |s| mail(s) == [["c4", "sent"]]).await;
         assert_eq!(shown(&hub).await, ["c1", "c2", "c3"], "a page finds its own message");
+    }
+    /// A message, and how Claude 2.1.354 has it in every record.
+    const TAB: [&str; 2] = ["pass this:\n\treturn nil\n  two  blanks \nend", "pass this:\n    return nil\n  two  blanks \nend"];
+    #[tokio::test(start_paused = true)]
+    async fn a_typed_message_with_a_tab_is_found_again() {
+        let r = rig("tab-typed").await;
+        let record = r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
+        let hub = r.open("a1").await;
+        let [sent, recorded] = TAB.map(|text| text.trim_start_matches("pass "));
+        send(&hub, "c1", sent).await;
+        append(&record, &message("m1", "human", T[1], recorded));
+        until("it was read", &hub, |s| mail(s).is_empty()).await;
+        assert_eq!(shown(&hub).await, ["c1"]);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_message_with_a_tab_that_was_passed_on_is_found_again() {
+        let r = rig("tab-passed").await;
+        let record = r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        send(&hub, "c1", TAB[0]).await;
+        r.tell(read_and_told(TAB[1])).await;
+        r.tell([EngineMsg::Ev(json!({"type":"result","subtype":"success"}))]).await;
+        until("the main session has passed it on", &hub, |s| mail(s) == [["c1", "passed"]]).await;
+        // Its model left out a blank that nobody sees.
+        append(&record, &message("m1", "coordinator", T[2], TAB[1].replace("blanks \n", "blanks\n")));
+        until("and it was read", &hub, |s| mail(s).is_empty()).await;
+        assert_eq!(shown(&hub).await, ["c1"]);
     }
     #[tokio::test(start_paused = true)]
     async fn a_message_refused_at_once_is_kept_for_who_left_the_chat() {

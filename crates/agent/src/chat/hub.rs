@@ -526,10 +526,12 @@ where
 }
 
 /// Whether an event that says `shown` shows the message `sent`. Claude's are read through `clean`, the others' come as
-/// they were typed. One that never matched would be taken for undelivered.
-fn same(sent: &str, shown: &str) -> bool {
+/// they were typed. Claude records a tab as four spaces, so any white space counts as the same. One that never matched
+/// would be taken for undelivered. `same` in public/chat/store.js is its twin.
+pub(super) fn same(sent: &str, shown: &str) -> bool {
+    let equal = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
     let sent = clean(sent).0;
-    sent == shown || sent == clean(shown).0
+    equal(&sent, shown) || equal(&sent, &clean(shown).0)
 }
 
 /// A message handed to the engine and not yet answered.
@@ -1072,7 +1074,7 @@ impl<E: Engine> Actor<E> {
             self.todo = Some((self.head() + 1, ev["items"].clone()));
         }
         if let Some(text) = prompt_text(&ev) {
-            if let Some(p) = self.pending.iter_mut().find(|p| p.uuid.is_none() && p.text == text) {
+            if let Some(p) = self.pending.iter_mut().find(|p| p.uuid.is_none() && same(&p.text, &text)) {
                 if !p.cid.is_empty() {
                     ev["cid"] = json!(p.cid);
                 }
@@ -1116,7 +1118,7 @@ impl<E: Engine> Actor<E> {
             // In the tool's own queue now: out of our hands, so it must not
             // time out or block the next held message.
             let text = ev["text"].as_str().unwrap_or_default();
-            if let Some(p) = self.pending.iter_mut().find(|p| p.uuid.is_none() && !p.exempt && p.text == text) {
+            if let Some(p) = self.pending.iter_mut().find(|p| p.uuid.is_none() && !p.exempt && same(&p.text, text)) {
                 p.exempt = true;
                 if !p.cid.is_empty() {
                     ev["cid"] = json!(p.cid);
@@ -2094,6 +2096,23 @@ mod tests {
         settle(&hub, &tx).await;
         let f = frames(&mut sub);
         assert!(f.iter().any(|x| x["ev"]["subtype"] == "queued" && x["ev"]["cid"] == "c1"));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_message_with_a_tab_is_mine_though_claude_records_spaces() {
+        let (hub, tx, _) = rig();
+        let mut sub = hub.subscribe(None, None).await.unwrap();
+        let (sent, recorded) = ("fix:\n\treturn nil", "fix:\n    return nil");
+        hub.command(send("c1", sent)).await;
+        tx.send(EngineMsg::Ev(prompt("u1", recorded))).await.unwrap();
+        settle(&hub, &tx).await;
+        hub.command(send("c2", sent)).await;
+        tx.send(EngineMsg::Ev(json!({"type":"cdash","subtype":"queued","text":recorded}))).await.unwrap();
+        settle(&hub, &tx).await;
+        tokio::time::sleep(CONFIRM_AFTER * 2).await;
+        let f = frames(&mut sub);
+        let cids: Vec<&Value> = f.iter().filter(|x| x["t"] == "ev").map(|x| &x["ev"]["cid"]).collect();
+        assert_eq!(cids, ["c1", "c2"]);
+        assert!(!f.iter().any(|x| x["t"] == "ack"), "never called unconfirmed");
     }
     #[tokio::test(start_paused = true)]
     async fn a_failed_stop_is_told_to_the_page() {

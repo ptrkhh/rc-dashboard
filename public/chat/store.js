@@ -29,6 +29,8 @@
     const c = ev.message?.content;
     return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('') : '';
   };
+  // Whether a prompt shows a message of mine. Claude records a tab as four spaces, so any white space counts as the same, as in the agent's `same` in chat/hub.rs.
+  const same = (a, b) => a.trim().split(/\s+/).join(' ') === b.trim().split(/\s+/).join(' ');
   // What a search looks in, as the agent's `said` in chat/hub.rs: a prompt, or the text of a reply.
   const said = ev => isPrompt(ev) ? promptText(ev) : ev.type === 'assistant' ? (ev.message?.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
   // Who else writes to a subagent, by the `src` of the event.
@@ -55,7 +57,7 @@
       const text = promptText(ev);
       const m = ev.cid ? s.mine.find(x => x.cid === ev.cid)
         : FROM[ev.src] ? null
-        : s.mine.find(x => x.seq == null && !x.listed && x.text === text);  // the ack may have been lost across a reconnect
+        : s.mine.find(x => x.seq == null && !x.listed && same(x.text, text));  // the ack may have been lost across a reconnect
       if (m) { m.seq = seq; m.status = 'sent'; }
     }
     // Claude queued my message: the queued row stands in for my own until it is taken.

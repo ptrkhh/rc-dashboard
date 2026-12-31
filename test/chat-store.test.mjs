@@ -26,6 +26,12 @@ test('tool calls pair with results, group by kind, and show a running state', ()
   assert.equal(S.toolLabel('Edit', { file_path: '/p/README.md' }, true), 'Edited README.md');
   assert.equal(S.toolLabel('mcp__beeper__search', {}, true), 'mcp__beeper__search');
 });
+test('my message with a tab is found again without its client id, though Claude records spaces', () => {
+  let s = feed([hello()]);
+  S.addMine(s, 'c1', 'fix:\n\treturn nil');
+  s = S.apply(s, ev(1, prompt('u1', 'fix:\n    return nil')));
+  assert.deepEqual(S.rows(s).map(r => r.status), ['sent']);
+});
 test('my message goes sending, sent by its client id, and is not doubled', () => {
   let s = feed([hello()]);
   S.addMine(s, 'c1', 'do it');
