@@ -1443,7 +1443,7 @@ pub(crate) mod tests {
     async fn act(e: &ClaudeEngine, what: &str) -> Result<(), String> {
         match what {
             "stop" => e.stop().await,
-            "send" => e.send("hello", false, "c1", &[]).await.map(drop),
+            "send" => e.send("hello", false, "c1", &[]).await.map(drop).map_err(|e| e.why),
             "set" => e.set("plan", &json!(false)).await,
             "rewind" => {
                 let p = Listed { uuid: "u1".into(), text: "hi".into(), raw: "hi".into(), pasted: false, images: false, after_compact: false };
