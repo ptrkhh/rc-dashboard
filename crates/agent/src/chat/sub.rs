@@ -3,10 +3,10 @@
 
 use super::claude::{self, Tail, TICK};
 use super::hub::{Agents, Attachment, Engine, EngineMsg, Hub, Mail, Sent};
-use super::native::ACK_WAIT;
+use super::native::{self, NativeEngine, ACK_WAIT};
 use super::tap::Tap;
 use crate::collect::ctx::Ctx;
-use crate::collect::validate::Refused;
+use crate::collect::validate::{assert_valid_sid, Refused};
 use crate::parse::transcript::timestamp_ms;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -96,20 +96,20 @@ const NAMES_EVERY: Duration = Duration::from_secs(1);
 /// Subagents start subagents no deeper than this. The limit also ends a circle of parents.
 const DEEPEST: usize = 5;
 
-/// The running hub of a session's subagent, started on first use. Its files are found by what is in the session's own
+/// The running hub of a session's subagent, started on first use. Claude's files are found by what is in the session's own
 /// folder, so an id that is not of this session leads nowhere.
 pub async fn hub_for(ctx: &Arc<Ctx>, name: &str, id: &str) -> Result<Hub, Refused> {
     let no_agent = || Refused::BadRequest(NO_AGENT.into());
     let main = super::hub_for(ctx, name).await?;
-    let Some(live) = main.claude.clone() else {
-        return Err(Refused::BadRequest("this session's subagents cannot be opened".into()));
-    };
     // Its record says who runs and which messages are the user's; one without a conversation never has any.
     match tokio::time::timeout(ACK_WAIT, main.ready()).await {
         Ok(true) => {}
         Ok(false) => return Err(no_agent()),
-        Err(_) => return Err(Refused::BadRequest("the session is still being read; try again in a moment".into())),
+        Err(_) => return Err(Refused::BadRequest(STILL_READING.into())),
     }
+    let Some(live) = main.claude.clone() else {
+        return feed_hub(ctx, name, id, main).await;
+    };
     let transcript = claude::lock(&live).transcript.clone().ok_or_else(no_agent)?;
     let metas = metas(&folder(&transcript)).await;
     let find = |id: &str| metas.iter().find(|m| m.id == id);
@@ -138,6 +138,140 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str, id: &str) -> Result<Hub, Refuse
     Ok(hub)
 }
 
+/// `hub_for` where a supervisor reads the conversations: it has a feed for each subagent, and knows whose they are.
+async fn feed_hub(ctx: &Arc<Ctx>, name: &str, id: &str, main: Hub) -> Result<Hub, Refused> {
+    let no_agent = || Refused::BadRequest(NO_AGENT.into());
+    let Some((tool, sock)) = main.native.clone().filter(|_| main.agents().can) else {
+        return Err(Refused::BadRequest("restart this session to open its subagents".into()));
+    };
+    // The id of a Codex subagent is that of its thread.
+    if tool == "codex" && assert_valid_sid(id).is_err() {
+        return Err(no_agent());
+    }
+    let key = (name.to_string(), id.to_string());
+    let open = |subs: &HashMap<(String, String), Hub>| subs.get(&key).filter(|h| !h.is_closed()).cloned();
+    if let Some(hub) = open(&*ctx.subchats.lock().await) {
+        return Ok(hub);
+    }
+    let (log, label) = (Arc::clone(&ctx.host.log), format!("{name}/{id}"));
+    let (feed, mut events) = native::start(sock, Arc::clone(&log), label.clone(), Some(id.to_string()));
+    let first = match tokio::time::timeout(ACK_WAIT, events.recv()).await {
+        Ok(None | Some(EngineMsg::Ended)) => return Err(no_agent()),
+        Ok(Some(first)) => first,
+        Err(_) => return Err(Refused::BadRequest(STILL_READING.into())),
+    };
+    let mut subs = ctx.subchats.lock().await;
+    // Somebody else can have opened it meanwhile.
+    if let Some(hub) = open(&subs) {
+        return Ok(hub);
+    }
+    let (tx, rx) = mpsc::channel(256);
+    let engine = FeedEngine { main: main.clone(), id: id.to_string(), feed, events: tx.downgrade() };
+    let mut hub = Hub::spawn(tool, engine, rx, log, label);
+    hub.sub = true;
+    tokio::spawn(follow_feed(Arc::clone(ctx), key.clone(), main, first, events, hub.handles(), tx));
+    subs.insert(key, hub.clone());
+    Ok(hub)
+}
+
+/// The side of a subagent whose supervisor has a feed for it: read there, and written to through the session.
+struct FeedEngine {
+    main: Hub,
+    id: String,
+    feed: NativeEngine,
+    /// As `SubEngine`'s.
+    events: mpsc::WeakSender<EngineMsg>,
+}
+
+impl Engine for FeedEngine {
+    async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+        send(&self.main, &self.id, text, cid, &self.events).await
+    }
+
+    async fn stop(&self) -> Result<(), String> {
+        Err("not supported".into())
+    }
+
+    async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
+        self.feed.history(from, to).await
+    }
+}
+
+/// Hands on what the subagent `key` says in `feed`, `first` before all, until that ends or nobody has looked for a while.
+/// Whether it runs, and whom the session waits for, is the session's to say.
+async fn follow_feed(ctx: Arc<Ctx>, key: (String, String), main: Hub, first: EngineMsg, mut feed: mpsc::Receiver<EngineMsg>, handles: impl Fn() -> usize, tx: mpsc::Sender<EngineMsg>) {
+    let (mut next, mut title, mut last) = (Some(first), Value::Null, None);
+    let mut held = Instant::now();
+    loop {
+        if let Some(EngineMsg::Sub(sub)) = &mut next {
+            title = sub["title"].take();
+        }
+        let agents = main.agents();
+        let running = agents.running.iter().any(|a| a["id"] == key.1.as_str());
+        let now = json!({"title":title,"running":running,"to":"main","asking":agents.asking});
+        if last.as_ref() != Some(&now) {
+            last = Some(now.clone());
+            for m in [EngineMsg::Agents(true), EngineMsg::Sub(now)] {
+                if tx.send(m).await.is_err() {
+                    return;
+                }
+            }
+        }
+        match next {
+            Some(EngineMsg::Ended) => return,
+            Some(m @ (EngineMsg::Ev(_) | EngineMsg::Delta { .. } | EngineMsg::Tasks(_) | EngineMsg::Reset | EngineMsg::Ready | EngineMsg::Unreadable)) => {
+                if tx.send(m).await.is_err() {
+                    return;
+                }
+            }
+            // Its questions are cards in the session's chat.
+            _ => {}
+        }
+        if main.is_closed() || unwatched(&ctx, &key, &handles, &mut held).await {
+            return;
+        }
+        next = tokio::select! {
+            m = feed.recv() => Some(m.unwrap_or(EngineMsg::Ended)),
+            _ = tokio::time::sleep(TICK) => None,
+        };
+    }
+}
+
+/// Whether nobody has looked at a subagent for a while: then its hub is out of the list, and ends. The list has one handle.
+/// Any other is a socket's, a hub's that needs this one's record, or its own while a message is under way or a refused
+/// one was not seen.
+async fn unwatched(ctx: &Ctx, key: &(String, String), handles: &impl Fn() -> usize, held: &mut Instant) -> bool {
+    if handles() > 1 {
+        *held = Instant::now();
+    } else if held.elapsed() >= UNWATCHED {
+        let mut subs = ctx.subchats.lock().await;
+        // Under the lock nobody gets one that is about to close.
+        if handles() <= 1 {
+            subs.remove(key);
+            return true;
+        }
+    }
+    false
+}
+
+/// Gives a message to the subagent `id` through its session's hub. Once the session has it, nothing here sends it a second
+/// time. What becomes of one that has to be passed on comes in `events`.
+async fn send(main: &Hub, id: &str, text: &str, cid: &str, events: &mpsc::WeakSender<EngineMsg>) -> Result<Sent, String> {
+    match main.to_agent(id, text).await? {
+        Mail::Typed => Ok(Sent::Unconfirmed),
+        Mail::Passing(outcome) => {
+            let (events, cid) = (events.clone(), cid.to_string());
+            tokio::spawn(async move {
+                let result = outcome.await.unwrap_or_else(|_| Err("session ended".into()));
+                if let Some(events) = events.upgrade() {
+                    let _ = events.send(EngineMsg::Mail { cid, result }).await;
+                }
+            });
+            Ok(Sent::Passing)
+        }
+    }
+}
+
 /// Where a subagent's record is: in the folder beside the main session's.
 #[derive(Clone)]
 struct Source {
@@ -162,21 +296,8 @@ struct SubEngine {
 }
 
 impl Engine for SubEngine {
-    /// Once the session has it, nothing here sends it a second time.
     async fn send(&self, text: &str, _steer: bool, cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
-        match self.main.to_agent(&self.id, text).await? {
-            Mail::Typed => Ok(Sent::Unconfirmed),
-            Mail::Passing(outcome) => {
-                let (events, cid) = (self.events.clone(), cid.to_string());
-                tokio::spawn(async move {
-                    let result = outcome.await.unwrap_or_else(|_| Err("session ended".into()));
-                    if let Some(events) = events.upgrade() {
-                        let _ = events.send(EngineMsg::Mail { cid, result }).await;
-                    }
-                });
-                Ok(Sent::Passing)
-            }
-        }
+        send(&self.main, &self.id, text, cid, &self.events).await
     }
 
     /// Esc would stop whoever is on Claude's screen.
@@ -225,6 +346,7 @@ impl SubEngine {
         if !self.over.ready().await {
             return;
         }
+        let key = (self.name.clone(), self.id.clone());
         let dir = folder(&self.source.transcript);
         let (mut tail, mut tap) = (Tail::new(self.record()), Tap::sub(self.source.fork));
         let (mut linked, mut last) = (HashMap::new(), None);
@@ -240,17 +362,8 @@ impl SubEngine {
             if self.main.is_closed() || claude::lock(&live).transcript.as_ref() != Some(&self.source.transcript) {
                 return;
             }
-            // `ctx.subchats` has one handle. Any other is a socket's, a hub's that needs this one's record, or its own
-            // while a message is under way or a refused one was not seen.
-            if handles() > 1 {
-                held = Instant::now();
-            } else if held.elapsed() >= UNWATCHED {
-                let mut subs = self.ctx.subchats.lock().await;
-                // Under the lock nobody gets one that is about to close.
-                if handles() <= 1 {
-                    subs.remove(&(self.name.clone(), self.id.clone()));
-                    return;
-                }
+            if unwatched(&self.ctx, &key, &handles, &mut held).await {
+                return;
             }
             let lines = match tail.poll().await {
                 Ok(lines) => lines,
@@ -317,6 +430,7 @@ impl SubEngine {
     }
 }
 
+const STILL_READING: &str = "the session is still being read; try again in a moment";
 pub(super) const NO_AGENT: &str = "no such agent in this session";
 pub(super) const NOT_PASSED: &str = "The main session did not pass it on";
 pub(super) const UNREAD: &str = "The agent stopped before reading it";
@@ -353,6 +467,7 @@ mod tests {
     use crate::chat::rewind::DRAFT;
     use crate::chat::tmux_io::tests::tempfile_path;
     use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[test]
     fn a_message_to_pass_on_reads_as_agreed_and_is_found_again() {
@@ -482,11 +597,7 @@ mod tests {
             hub_for(&self.ctx, &self.name, id).await.unwrap()
         }
         async fn refusal(&self, id: &str) -> String {
-            match hub_for(&self.ctx, &self.name, id).await {
-                Err(Refused::BadRequest(m)) => m,
-                Err(e) => panic!("{e:?}"),
-                Ok(_) => panic!("{id} was opened"),
-            }
+            refusal(&self.ctx, &self.name, id).await
         }
         async fn opened(&self) -> usize {
             self.ctx.subchats.lock().await.len()
@@ -511,6 +622,13 @@ mod tests {
     }
     fn ended(id: &str, ts: &str) -> EngineMsg {
         EngineMsg::Ev(json!({"type":"cdash","subtype":"agent","state":"ended","agent":id,"ts":ts}))
+    }
+    async fn refusal(ctx: &Arc<Ctx>, name: &str, id: &str) -> String {
+        match hub_for(ctx, name, id).await {
+            Err(Refused::BadRequest(m)) => m,
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("{id} was opened"),
+        }
     }
     async fn frames(hub: &Hub) -> Vec<Value> {
         hub.subscribe(None, None).await.unwrap().backlog.iter().map(|f| serde_json::from_str(f).unwrap()).collect()
@@ -553,10 +671,210 @@ mod tests {
         // The same id in a conversation that has none.
         r.talks("sid-3");
         assert_eq!(r.refusal("a1").await, "no such agent in this session");
+    }
 
-        // Codex and OpenCode.
-        r.ctx.chats.lock().await.get_mut(&r.name).unwrap().claude = None;
-        assert_eq!(r.refusal("a1").await, "this session's subagents cannot be opened");
+    const KID: &str = "01a2c7bb-2db0-7c20-a054-9707f1c41059";
+    /// A Codex session whose supervisor the test plays, on a real socket.
+    struct Bridge {
+        ctx: Arc<Ctx>,
+        name: String,
+        main: Hub,
+        /// What a new client is told, by the `agent` in its first line; the session's own under "". Others are hung up on.
+        feeds: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+        /// All lines from clients, with whose feed they went to.
+        heard: Arc<Mutex<Vec<(String, Value)>>>,
+        clients: tokio::sync::watch::Sender<Vec<(String, mpsc::UnboundedSender<Value>)>>,
+    }
+    async fn bridge(tag: &str, feeds: Value) -> Bridge {
+        let (ctx, _) = fixture_with(&format!("bridge-{tag}"), "");
+        let (name, dir) = (format!("cdash-bridge-{tag}"), tempfile_path(&format!("bridge-{tag}")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("chat.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let feeds: Arc<Mutex<HashMap<String, Vec<Value>>>> = Arc::new(Mutex::new(serde_json::from_value(feeds).unwrap()));
+        let heard: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let clients = tokio::sync::watch::Sender::new(Vec::new());
+        let (f, h, c) = (Arc::clone(&feeds), Arc::clone(&heard), clients.clone());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (feeds, heard, clients) = (Arc::clone(&f), Arc::clone(&h), c.clone());
+                tokio::spawn(async move {
+                    let (r, mut w) = stream.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    let first: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    let whose = first["agent"].as_str().unwrap_or_default().to_string();
+                    heard.lock().unwrap().push((whose.clone(), first));
+                    let Some(told) = feeds.lock().unwrap().get(&whose).cloned() else { return };
+                    let (tx, mut rx) = mpsc::unbounded_channel();
+                    told.into_iter().for_each(|v| tx.send(v).unwrap());
+                    clients.send_modify(|c| c.push((whose.clone(), tx)));
+                    loop {
+                        tokio::select! {
+                            v = rx.recv() => {
+                                let Some(v) = v else { break };
+                                w.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+                            }
+                            line = lines.next_line() => {
+                                let Ok(Some(line)) = line else { break };
+                                let v: Value = serde_json::from_str(&line).unwrap();
+                                let answer = match v["t"].as_str() {
+                                    Some("req") => json!({"t":"res","rid":v["rid"],"ok":true,"data":{"name":"Scout"}}),
+                                    _ => json!({"t":"ack","cid":v["cid"],"ok":true}),
+                                };
+                                heard.lock().unwrap().push((whose.clone(), v));
+                                w.write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+                            }
+                        }
+                    }
+                    drop(rx);
+                    clients.send_modify(|c| c.retain(|(_, tx)| !tx.is_closed()));
+                });
+            }
+        });
+        let (engine, rx) = super::super::native::start(sock.clone(), Arc::clone(&ctx.host.log), name.clone(), None);
+        let mut main = Hub::spawn("codex", engine, rx, Arc::clone(&ctx.host.log), name.clone());
+        main.native = Some(("codex", sock));
+        ctx.chats.lock().await.insert(name.clone(), main.clone());
+        Bridge { ctx, name, main, feeds, heard, clients }
+    }
+    impl Bridge {
+        /// Tells all who read this feed.
+        fn says(&self, whose: &str, lines: impl IntoIterator<Item = Value>) {
+            for v in lines {
+                self.clients.borrow().iter().filter(|(w, _)| w == whose).for_each(|(_, tx)| tx.send(v.clone()).unwrap());
+            }
+        }
+        /// The clients that read this feed are `n`.
+        async fn readers(&self, whose: &str, n: usize) {
+            self.clients.subscribe().wait_for(|c| c.iter().filter(|(w, _)| w == whose).count() == n).await.unwrap();
+        }
+        /// What was asked and sent so far.
+        fn heard(&self) -> Vec<(String, Value)> {
+            self.heard.lock().unwrap().iter().filter(|(_, v)| v["t"].is_string()).cloned().collect()
+        }
+        async fn open(&self, id: &str) -> Hub {
+            hub_for(&self.ctx, &self.name, id).await.unwrap()
+        }
+        async fn refusal(&self, id: &str) -> String {
+            refusal(&self.ctx, &self.name, id).await
+        }
+    }
+    fn prompt(uuid: &str, src: Option<&str>, text: &str) -> Value {
+        json!({"type":"user","uuid":uuid,"src":src,"message":{"role":"user","content":[{"type":"text","text":text}]}})
+    }
+    fn ev(seq: usize, ev: Value) -> Value {
+        json!({"t":"ev","seq":seq,"ev":ev})
+    }
+    fn kid_ev(state: &str) -> Value {
+        json!({"type":"cdash","subtype":"agent","state":state,"agent":KID,"ts":T[1]})
+    }
+    fn kid_runs(runs: bool) -> Value {
+        json!({"t":"tasks","tasks":if runs { vec![json!({"id":KID,"kind":"agent","title":"sleep sequence","started":T[0]})] } else { vec![] }})
+    }
+    /// The session's own feed while it works and its subagent runs, and that of the subagent.
+    fn feeds() -> Value {
+        let ready = json!({"t":"ready"});
+        json!({
+            "": [{"t":"hello","epoch":"e1","head":0,"agents":true}, {"t":"state","working":true,"waiting":false}, kid_runs(true), ready],
+            KID: [{"t":"hello","epoch":"k1","head":1,"agent":KID,"title":"sleep sequence"}, ev(1, json!({"type":"assistant","uuid":"a","message":{"content":[{"type":"text","text":"One."}]}})), {"t":"state","working":false,"waiting":false}, {"t":"tasks","tasks":[]}, ready],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_bridge_without_agents_leaves_them_closed() {
+        let b = bridge("old", json!({"": [{"t":"hello","epoch":"e1","head":0}, {"t":"ready"}]})).await;
+        assert!(b.main.ready().await);
+        assert_eq!(state(&b.main).await["agents"], false);
+        assert_eq!(b.refusal(KID).await, "restart this session to open its subagents");
+        assert_eq!(b.heard.lock().unwrap().len(), 1, "it would take whoever asks for a client of the session's own");
+    }
+    #[tokio::test]
+    async fn a_feed_that_is_not_the_agents_is_dropped() {
+        let mut f = feeds();
+        f[KID] = json!([{"t":"hello","epoch":"e1","head":1}, ev(1, prompt("u", None, "for the session")), {"t":"ready"}]);
+        let b = bridge("stranger", f).await;
+        let hub = b.open(KID).await;
+        let got = frames(&hub).await;
+        assert_eq!(got.iter().map(|f| f["t"].as_str().unwrap()).collect::<Vec<_>>(), ["hello", "state"]);
+        assert_eq!(got[1]["unreadable"], true);
+        assert_eq!(send(&hub, "c1", "hi").await["error"], "cannot read this session; use Terminal");
+        assert_eq!(b.heard(), []);
+        b.readers(KID, 0).await;
+    }
+    #[tokio::test]
+    async fn codex_messages_go_through_the_main_session() {
+        let b = bridge("messages", feeds()).await;
+        let hub = b.open(KID).await;
+        let sub = |running: bool, asking: bool| json!({"title":"sleep sequence","running":running,"to":"main","asking":asking,"mail":[]});
+        assert_eq!(state(&hub).await["sub"], sub(true, false), "never typed to directly, also while it runs");
+        assert_eq!(reply(&hub, ClientFrame::Stop).await["error"], "not supported");
+        // Claude's chat leaves the mark of a picture out, Codex's shows what was typed.
+        let texts = ["why is [Image #1] so dark?", "two", "three"];
+        let asks = |text: &str| pass_on(KID, Some("Scout"), text);
+        assert_eq!(send(&hub, "c1", texts[0]).await["status"], "sent");
+        assert_eq!(mail(&state(&hub).await), [["c1", "passing"]]);
+        b.says("", [ev(1, prompt("u1", Some("steer"), &asks(texts[0]))), ev(2, kid_ev("told"))]);
+        until("it was passed on", &hub, |s| mail(s) == [["c1", "passed"]]).await;
+        b.says(KID, [ev(2, prompt("u1", Some("passed"), texts[0]))]);
+        until("its feed shows it", &hub, |s| mail(s).is_empty()).await;
+        let shown = frames(&hub).await[2]["ev"].take();
+        assert_eq!((&shown["cid"], &shown["src"]), (&json!("c1"), &json!("passed")));
+        // The turn ends without it.
+        send(&hub, "c2", texts[1]).await;
+        b.says("", [ev(3, prompt("u2", Some("steer"), &asks(texts[1]))), ev(4, json!({"type":"result","subtype":"success"})), json!({"t":"state","working":false,"waiting":false}), kid_runs(false)]);
+        let s = until("the turn has ended", &hub, |s| mail(s) == [["c2", "refused"]] && s["working"] == false).await;
+        assert_eq!((&s["sub"]["mail"][0]["error"], &s["sub"]["running"]), (&json!(NOT_PASSED), &json!(false)));
+        hub.command(ClientFrame::Forget { cid: "c2".into() }).await;
+        // Finished, and the session is idle.
+        send(&hub, "c3", texts[2]).await;
+        b.says("", [json!({"t":"state","working":true,"waiting":true}), ev(5, prompt("u3", None, &asks(texts[2]))), ev(6, kid_ev("told"))]);
+        b.says(KID, [ev(3, prompt("u3", Some("passed"), texts[2]))]);
+        until("told, and the session asks", &hub, |s| s["sub"] == sub(false, true)).await;
+        assert_eq!(send(&hub, "c4", "four").await["error"], "answer in Terminal first");
+
+        let heard = b.heard();
+        assert!(heard.iter().all(|(whose, _)| whose.is_empty()), "nothing goes over its own feed: {heard:?}");
+        let got: Vec<Value> = heard.into_iter().map(|(_, v)| if v["t"] == "req" { json!([v["op"], v["id"], v["text"]]) } else { json!([v["t"], v["steer"], v["text"]]) }).collect();
+        let want = |text: &str, steer: bool| [json!(["agent_send", KID, text]), json!(["send", steer, asks(text)])];
+        assert_eq!(got, [want(texts[0], true), want(texts[1], true), want(texts[2], false)].concat());
+    }
+    #[tokio::test]
+    async fn a_codex_subagents_chat_follows_its_feed_while_somebody_looks() {
+        let b = bridge("follows", feeds()).await;
+        for id in ["a1", "", "../../../../../../../../../etc/passwd", "zzzzzzzz-2db0-7c20-a054-9707f1c41059"] {
+            assert_eq!(b.refusal(id).await, NO_AGENT);
+        }
+        assert!(b.heard.lock().unwrap().iter().all(|(whose, _)| whose.is_empty()), "no thread's id has that form");
+        assert_eq!(b.refusal(&KID.replace("01a2", "02b3")).await, NO_AGENT, "the supervisor does not know it");
+        let (hub, same) = tokio::join!(b.open(KID), b.open(KID));
+        let mut live = hub.subscribe(None, None).await.unwrap().live;
+        let got = frames(&hub).await;
+        assert_eq!((&got[0]["tool"], &got[1]["ev"]["message"]["content"][0]["text"], &got[2]["agents"]), (&json!("codex"), &json!("One."), &json!(true)));
+        assert_eq!(got[0]["epoch"], frames(&same).await[0]["epoch"], "one hub for all who look");
+        b.readers(KID, 1).await;
+        b.says(KID, [json!({"t":"delta","id":"m","text":"Tw"}), json!({"t":"asks","asks":[{"id":"q"}]}), json!({"t":"tasks","tasks":[{"id":"n","kind":"agent","title":"count"}]})]);
+        let s = until("its own subagent runs", &hub, |s| s["tasks"][0]["id"] == "n").await;
+        assert_eq!((&s["asks"], &s["working"]), (&json!([]), &json!(true)), "questions belong to the session");
+        assert_eq!(serde_json::from_str::<Value>(&live.recv().await.unwrap()).unwrap()["t"], "delta");
+        let found = reply(&hub, ClientFrame::Find { id: "f".into(), text: "one".into(), before: 2 }).await;
+        assert_eq!(found["seqs"], json!([1]));
+
+        // Nobody looks: after a minute the supervisor need not keep its feed either.
+        tokio::time::pause();
+        drop((hub, same));
+        tokio::time::sleep(Duration::from_secs(55)).await;
+        assert_eq!(b.ctx.subchats.lock().await.len(), 1);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(b.ctx.subchats.lock().await.len(), 0);
+        tokio::time::resume();
+        b.readers(KID, 0).await;
+        // The next supervisor does not know it.
+        let hub = b.open(KID).await;
+        let mut live = hub.subscribe(None, None).await.unwrap().live;
+        b.feeds.lock().unwrap().remove(KID);
+        b.clients.send_modify(Vec::clear);
+        tokio::time::timeout(Duration::from_secs(30), async { while live.recv().await.is_ok() {} }).await.unwrap();
+        assert!(hub.is_closed());
     }
     #[tokio::test(start_paused = true)]
     async fn a_session_that_is_still_being_read_says_so() {

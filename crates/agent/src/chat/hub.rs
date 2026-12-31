@@ -262,6 +262,8 @@ pub struct Hub {
     pub(super) agents: watch::Receiver<Arc<Agents>>,
     /// A Claude session's hook cards and settings, for the hook listener, and its record, for its subagents' hubs.
     pub(crate) claude: Option<super::claude::LiveRef>,
+    /// The tool and the supervisor's socket of any other session, for its subagents' hubs.
+    pub(super) native: Option<(&'static str, PathBuf)>,
     /// A subagent's: it takes no files.
     pub(crate) sub: bool,
 }
@@ -338,7 +340,7 @@ impl Hub {
             kept_open: None,
         };
         tokio::spawn(actor.run(events, rx));
-        Hub { cmds, now, agents, claude: None, sub: false }
+        Hub { cmds, now, agents, claude: None, native: None, sub: false }
     }
 
     /// `None` once the hub has stopped.
@@ -515,6 +517,13 @@ where
         _ => return None,
     };
     (keep < len).then_some(keep)
+}
+
+/// Whether an event that says `shown` shows the message `sent`. Claude's are read through `clean`, the others' come as
+/// they were typed. One that never matched would be taken for undelivered.
+fn same(sent: &str, shown: &str) -> bool {
+    let sent = clean(sent).0;
+    sent == shown || sent == clean(shown).0
 }
 
 /// A message handed to the engine and not yet answered.
@@ -1050,13 +1059,12 @@ impl<E: Engine> Actor<E> {
                 }
                 p.uuid = Some(ev["uuid"].as_str().unwrap_or_default().to_string());
             }
-            // `clean`, as the record's text is: one that never matched would be taken for undelivered.
-            if let Some(p) = self.passing.iter_mut().find(|p| !p.seen && clean(&p.prompt).0 == text) {
+            if let Some(p) = self.passing.iter_mut().find(|p| !p.seen && same(&p.prompt, &text)) {
                 p.seen = true;
             }
             // A refused one only if no other waits for this event. Then it was read after all, and Send again would
             // deliver it twice.
-            let oldest = |refused: bool| self.mail.iter().position(|m| m.refused() == refused && m.shown_by(&ev) && clean(&m.text).0 == text);
+            let oldest = |refused: bool| self.mail.iter().position(|m| m.refused() == refused && m.shown_by(&ev) && same(&m.text, &text));
             if let Some(i) = oldest(false).or_else(|| oldest(true)) {
                 ev["cid"] = json!(self.mail.remove(i).cid);
             }
