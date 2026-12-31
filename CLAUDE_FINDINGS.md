@@ -499,9 +499,9 @@ in `--settings` and this hook, both beside `"tui":"fullscreen"`:
 - tmux 3.3a: `show-options -qv` prints nothing and exits 0 also for a pane that is not there, so the command asks
   `display-message` for `#{pane_id}|#{@cdash_schedule}`: for such a pane the id comes back empty.
 - A tmux client hands its stdout to the server: with a frozen server, `$(tmux …)` stays open after the client is
-  killed, until the server resumes. So the command reads the answer through a file (refused after 5 s).
-- Since 2026-12-31 a delete that Claude finds risky goes ahead in a run. The request under an "ask" rule has no
-  `permission_suggestions`, the one for a risky delete has `[]`, after `permission_mode`. In a marked
+  killed, until the server resumes. So the command reads the answer through a file (and answers after 5 s).
+- Since 2026-12-31 what Claude's check for risky deletes stops goes ahead in a run. A request under an "ask" rule
+  has no `permission_suggestions`; one of that check ends in `"permission_suggestions":[]}`. In a marked
   session `rm -rf a/logs/*/*` ran, in the main conversation and in a subagent, and `touch` was refused. After
   `set-option -u` the same kind of delete showed the prompt (haiku).
 

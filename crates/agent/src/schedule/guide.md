@@ -34,7 +34,7 @@ Settle what a run decides itself and when it asks. Recommend that it decides sma
 
 ## 5. Accounts and tools
 
-Only in Claude Code: first tell the user what a permission prompt in this chat means. A run is never asked, because nobody is there to answer: a delete that Claude finds risky goes ahead, and everything else is refused. Saying yes here does not change that. If a prompt appears, they should tell you. Unless it was about such a delete, either they take the `ask` rule that causes it out of their own Claude settings and you try the command here once more, or the job does without it. Adding an `allow` rule does not help, and a few things Claude asks about even without a rule.
+Only in Claude Code: first tell the user what a permission prompt in this chat means. A run is never asked, because nobody is there to answer: a delete that Claude finds risky goes ahead, as does a command in which it cannot rule one out, and everything else is refused. Saying yes here does not change that. If a prompt appears, they should tell you. Unless it was about such a delete or command, either they take the `ask` rule that causes it out of their own Claude settings and you try the command here once more, or the job does without it. Adding an `allow` rule does not help, and a few things Claude asks about even without a rule.
 
 Use each account and tool the job needs once now, read-only: send, post and change nothing. A script that writes files waits for step 8. Say which ones do not work, and settle whether the user fixes them now or the job does without.
 

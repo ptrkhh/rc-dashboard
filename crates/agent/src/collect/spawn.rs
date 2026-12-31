@@ -137,15 +137,14 @@ pub async fn poll_rc_link(
     ));
 }
 
-/// A scheduled run's `PermissionRequest` entries. Nobody can answer, so what would ask is refused, except a delete
-/// that Claude finds risky although the session bypasses permissions: that goes ahead. Commands, so they hold
-/// without the agent. The question and plan tools must still reach the user. The settings outlive the run, so they
-/// say nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
-// Only the risky delete carries `permission_suggestions`; a request under an "always ask" rule does not (seen on
-// 2.1.354, not documented). The matcher names the tool, because another tool's input can hold any key. In a shell
-// tool's input every value is text, so its quotes are escaped and cannot pass for a key.
+/// A scheduled run's `PermissionRequest` entries. Nobody can answer, so what would ask is refused, except what
+/// Claude's own check for risky deletes stops although the session bypasses permissions: that goes ahead. Commands,
+/// so they hold without the agent. The question and plan tools must still reach the user. The settings outlive the
+/// run, so they say nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
+// A request of that check ends in empty `permission_suggestions`; one under an "always ask" rule has none (seen on
+// 2.1.354, not documented). Only the very end counts, so nothing inside a tool's input can pass for it.
 fn run_asks() -> [String; 2] {
-    const RISKY: &str = r#"*'"permission_mode":"bypassPermissions"'*'"permission_suggestions":['*"#;
+    const RISKY: &str = r#"*'"permission_mode":"bypassPermissions"'*',"permission_suggestions":[]}'"#;
     const ALLOW: &str = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'"#;
     const REFUSE: &str = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end."}}}'"#;
     // `show-options -q` and `display-message` both exit 0 for a pane that is not there, so the pane id must come back.
@@ -354,7 +353,7 @@ pub async fn launch_session(
 }
 
 /// `launch_session` for a scheduled run: the session is marked with the id of the run in the same tmux
-/// call, and a Claude one refuses what would ask for permission.
+/// call, and a Claude one answers by itself what would ask for permission.
 pub async fn launch_run(
     ctx: &Arc<Ctx>,
     dir: &str,
@@ -1438,12 +1437,17 @@ mod tests {
         let risky = r#"{"session_id":"s","cwd":"/p","permission_mode":"bypassPermissions","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf \"$(echo a)\"/*"},"permission_suggestions":[]}"#;
         let rule = risky.replace(r#","permission_suggestions":[]"#, "");
         assert_eq!(decision(shell, "%7|0123abcd", risky), "allow");
+        assert_eq!(decision(shell, "", risky), "allow", "without an answer from tmux it counts as a run");
         assert_eq!(decision(shell, "%7|0123abcd", &rule), "deny", "an always ask rule stays the user's");
         assert_eq!(decision(shell, "%7|0123abcd", &risky.replace("bypassPermissions", "plan")), "deny");
         // The command's own text cannot pass for Claude's fields.
         let forged = rule.replace("rm -rf", r#"echo '\"permission_suggestions\":[]'; rm -rf"#);
         serde_json::from_str::<serde_json::Value>(&forged).unwrap();
         assert_eq!(decision(shell, "%7|0123abcd", &forged), "deny");
+        let nested = rule.replace(r#""tool_input":{"#, r#""tool_input":{"ws":{"url":"u","permission_suggestions":[]},"#);
+        assert_eq!(decision(shell, "%7|0123abcd", &nested), "deny");
+        let offered = risky.replace("[]", r#"[{"type":"addRules"}]"#);
+        assert_eq!(decision(shell, "%7|0123abcd", &offered), "deny", "that check offers no rule");
         // Another tool's input can hold any key, so nothing in it counts.
         assert_eq!(decision(others, "%7|0123abcd", risky), "deny");
         // The user has taken over: Claude asks them.

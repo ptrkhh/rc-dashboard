@@ -304,16 +304,16 @@ In each case the session is left running. An hourly check therefore sends
 
 | | Permission prompts |
 |---|---|
-| Claude Code | skipped already (`--dangerously-skip-permissions`), except what the user's own "ask" rules name and what Claude always asks about. A delete that Claude finds risky goes ahead; the rest is refused and the run is told |
+| Claude Code | skipped already (`--dangerously-skip-permissions`), except what the user's own "ask" rules name and what Claude always asks about. What its check for risky deletes stops goes ahead; the rest is refused and the run is told |
 | Codex | none already (`approvalPolicy: never`, full access) |
 | OpenCode | approved already (`--auto`); what its settings deny stays denied |
 
 Refusing, not approving, what the user asked to be asked about is **(my
 call)**: it never hangs and never overrides a rule of theirs. That a risky delete
-goes ahead is **the user's decision** (2026-12-31), as in every other session once
-`feat/permission-prompts` is in. A mistaken one then goes ahead too. Two things look
-the same to the command, so they go ahead as well: a risky delete that an "ask"
-rule also names, and a shell read stopped by the user's
+goes ahead is **the user's decision** (2026-12-31). A mistaken one then goes ahead
+too. Three things look the same to the command, so they go ahead as well: a command
+that Claude cannot read well enough to rule out such a delete, a risky delete that
+an "ask" rule also names, and a shell read stopped by the user's
 `blockReadsOutsideWorkingDirectories`.
 
 For Claude the answer is a fixed command in the run's `--settings`, not
@@ -326,7 +326,7 @@ was refused and the turn went on to its end.
 The settings stay for the life of the session, also after the user took it over.
 So the command first asks tmux whether the session still carries the run's mark.
 Once that is gone, the prompt reaches the user as in any session. When tmux does
-not answer, it refuses.
+not answer, the session counts as a run.
 
 The mark is there only while the run works alone. It goes as soon as the run
 waits for the user, on a card or with a question at its end, when it has ended
