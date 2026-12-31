@@ -1,10 +1,12 @@
 //! Sessions that start by themselves. See
 //! `docs/superpowers/specs/2026-12-30-schedules-design.md`.
 
+pub mod cli;
 pub mod clock;
 pub mod rules;
 pub mod runner;
 pub mod start;
+pub mod text;
 
 use crate::collect::codex::assert_default_effort;
 use crate::collect::fsio::write_atomic_private;
@@ -154,8 +156,11 @@ fn text(input: &mut Map<String, Value>, key: &str, needs: &str, wrong: &mut Vec<
 
 /// The schedule in `json`, or everything that is wrong with it, each message led by its field.
 pub fn check(claude_dir: &Path, json: &str, now: i64) -> Result<Draft, Vec<String>> {
-    let mut input: Map<String, Value> =
-        serde_json::from_str(json).map_err(|e| vec![format!("not one JSON object: {e}")])?;
+    let mut input: Map<String, Value> = serde_json::from_str(json).map_err(|e| {
+        // Of a lone string serde repeats the text, and that may be the whole job.
+        let why = if e.is_data() { String::new() } else { format!(": {e}") };
+        vec![format!("not one JSON object{why}")]
+    })?;
     let mut wrong = Vec::new();
 
     let id = match take::<String>(&mut input, "id") {

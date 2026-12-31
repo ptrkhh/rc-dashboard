@@ -47,7 +47,7 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGCHLD, libc::SIG_DFL);
     }
-    if cdash_agent::collect::codex_proxy::run_if_requested() { return; }
+    if cdash_agent::collect::codex_proxy::run_if_requested() || cdash_agent::schedule::cli::run_if_requested() { return; }
     run_agent();
 }
 
@@ -83,7 +83,7 @@ async fn run_agent() {
         }
         // Without this, `cdash-agent --version` binds a port and parks forever.
         Some(other) => {
-            eprintln!("unknown argument: {other}\nusage: cdash-agent [set-password | link <code>]");
+            eprintln!("unknown argument: {other}\nusage: cdash-agent [set-password | link <code> | schedule save | schedule show <id>]");
             std::process::exit(2);
         }
     }

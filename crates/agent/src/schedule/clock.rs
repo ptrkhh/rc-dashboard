@@ -71,7 +71,7 @@ fn zone_words(name: &str) -> String {
 }
 
 /// The two largest units, whole minutes only.
-fn time_left(ms: i64) -> String {
+pub(super) fn time_left(ms: i64) -> String {
     let m = ms / 60_000;
     let units = if m >= 24 * 60 {
         [(m / (24 * 60), "day"), (m / 60 % 24, "hour")]

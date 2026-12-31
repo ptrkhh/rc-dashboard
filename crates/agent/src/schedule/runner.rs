@@ -2,6 +2,7 @@
 
 use super::rules::{closable, decide, ending, going, progress, Progress, Step};
 use super::start::{send_first, turn_began, READY_WITHIN, TURN_WITHIN};
+use super::text::opening;
 use super::{folder, load_all, load_state, missing, new_id, save_state, Outcome, Run, Schedule, State};
 use crate::chat::hub;
 use crate::chat::notify::{NoteKind, Sink};
@@ -563,11 +564,6 @@ async fn change(ctx: &Arc<Ctx>, s: &Schedule, run: &str, f: impl FnOnce(&mut Run
         complain(ctx, format!("schedule {}: {e}", s.id)); // the loop tries again
     }
     publish(ctx, &book);
-}
-
-/// The first message.
-fn opening(s: &Schedule, _run: &Run) -> String {
-    s.instructions.clone()
 }
 
 /// Tells the session list which sessions are runs.
