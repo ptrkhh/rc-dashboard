@@ -653,6 +653,10 @@ impl<E: Engine> Actor<E> {
             changed
         });
         if let (true, Some(s)) = (changed, &self.notes) {
+            // Not when the chat ends: that its run failed stays true.
+            if !self.ended && self.reader.open() && self.blocked().is_none() {
+                s.ctx.schedules.kept.forget(&self.name);
+            }
             s.ctx.changed();
         }
     }

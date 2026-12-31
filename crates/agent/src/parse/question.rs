@@ -60,6 +60,8 @@ fn asked(line: &str) -> Option<String> {
             '“' => closed(rest, '“'.len_utf8(), "”", &mut unclosed),
             '«' => closed(rest, '«'.len_utf8(), "»", &mut unclosed),
             '「' => closed(rest, '「'.len_utf8(), "」", &mut unclosed),
+            '『' => closed(rest, '『'.len_utf8(), "』", &mut unclosed),
+            '《' => closed(rest, '《'.len_utf8(), "》", &mut unclosed),
             // Stopping at the next bracket of either kind keeps a run of `[` linear.
             '[' => rest[1..].find(['[', ']']).map(|k| k + 1).filter(|&k| rest[k..].starts_with("](")).and_then(|k| closed(rest, k + 2, ")", &mut unclosed)),
             // Punctuation at the end of a URL belongs to the sentence.
@@ -75,8 +77,8 @@ fn asked(line: &str) -> Option<String> {
         text.push(c);
         i += c.len_utf8();
         let next = line[i..].chars().next();
-        // No space follows a sentence in Chinese or Japanese.
-        if c == '？' || matches!(c, '?' | '؟') && next.is_none_or(|n| n.is_whitespace() || "*_)".contains(n)) {
+        // No space follows a sentence in Chinese or Japanese. A ’ ends a quotation there; in English it is an apostrophe too.
+        if c == '？' && next != Some('’') || matches!(c, '?' | '؟') && next.is_none_or(|n| n.is_whitespace() || "*_)".contains(n)) {
             found = Some((start..text.len(), i));
         }
         // Bold marks are stripped, so what follows them is what follows the full stop.
@@ -189,6 +191,10 @@ mod tests {
             ("**マージしますか？**", Some("マージしますか？")),
             ("انتهيت. هل أدمجه الآن؟", Some("هل أدمجه الآن؟")),
             ("ボタンは「削除しますか？」と表示します。", None),
+            ("ボタンは『削除しますか？』と表示します。", None),
+            ("我把按钮文字改成了《确定删除吗？》。", None),
+            ("按钮现在显示‘确定删除吗？’。", None),
+            ("I kept the ‘90s look. Shall I merge it? I don’t have to.", Some("Shall I merge it?")),
             ("完成しました。", None),
         ] {
             assert_eq!(question(reply).as_deref(), want, "{reply}");

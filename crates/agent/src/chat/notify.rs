@@ -102,6 +102,11 @@ impl Kept {
         self.recent().iter().any(|k| k.note == *note)
     }
 
+    /// The session goes on or was ended by the user, so what was said of it is out of date.
+    pub fn forget(&self, session: &str) {
+        self.recent().retain(|k| k.note.session != session);
+    }
+
     /// For a stream that opens: what is kept, and every note from now on. Also what an earlier stream got: that one may be
     /// from before the computer slept, with nobody there any more. A device that has the note replaces it.
     pub fn listen(&self, notes: &broadcast::Sender<Note>) -> (Vec<Note>, broadcast::Receiver<Note>) {

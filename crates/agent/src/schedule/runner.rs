@@ -196,6 +196,7 @@ pub async fn run_now(ctx: &Arc<Ctx>, id: &str) -> Result<String, Refused> {
 // shortcut: ended through a second agent on this folder it still counts as one, leave it a note in the schedule's folder if that shows.
 pub async fn ended_by_user(ctx: &Arc<Ctx>, session: &str) {
     ctx.schedules.ended.lock().unwrap_or_else(|e| e.into_inner()).insert(session.into());
+    ctx.schedules.kept.forget(session);
     if let Ok(mut book) = ctx.schedules.book.try_lock() {
         book.write_ended(ctx).await;
         publish(ctx, &book);
@@ -2338,5 +2339,103 @@ esac
         r.ends(&second, says("Done.")).await;
         r.ticks(3).await;
         assert!(r.alive(&name), "something still runs in it");
+    }
+
+    #[tokio::test]
+    async fn a_question_that_was_answered_is_not_announced_again() {
+        let mut r = rig("answered-note");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        r.ticks(2).await;
+        r.ends(&name, says("Merge it?")).await;
+        r.ticks(3).await;
+        assert_eq!((r.last().await.outcome, r.noted()), (Some(Outcome::Asked), vec![(name.clone(), "ask")]));
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // The user opens the chat, answers, and goes; Claude works on it.
+        r.ctx.open_session(&name);
+        r.writes(&name, &[typed("Yes.")]);
+        r.status(&name, "busy");
+        r.sees(&name, "the answer", |n| n.busy && n.turn.question.is_some()).await;
+        r.ticks(3).await;
+        assert!(!r.last().await.open, "it is the user's session by now");
+        // A phone comes back from another network.
+        let (waiting, _) = r.ctx.schedules.kept.listen(&r.ctx.notes);
+        assert_eq!(waiting.iter().map(|n| (n.session.as_str(), n.kind.as_str())).collect::<Vec<_>>(), []);
+    }
+
+    #[tokio::test]
+    async fn a_session_the_user_ended_is_not_announced_again() {
+        let mut r = rig("ended-note");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        r.ticks(2).await;
+        r.ends(&name, says("Merge it?")).await;
+        r.ticks(3).await;
+        kill_session(&r.ctx, &name).await.unwrap();
+        ended_by_user(&r.ctx, &name).await;
+        r.ticks(2).await;
+        let (waiting, _) = r.ctx.schedules.kept.listen(&r.ctx.notes);
+        assert_eq!(waiting.iter().map(|n| (n.session.as_str(), n.kind.as_str())).collect::<Vec<_>>(), []);
+    }
+
+    #[tokio::test]
+    async fn a_subagent_that_works_again_by_itself_holds_up_the_next_run() {
+        let mut r = rig("wakes-again");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        r.writes(&name, &waits_on_its_server());
+        r.status(&name, "shell");
+        r.sees(&name, "the subagent works", |n| !n.busy && n.subagent).await;
+        let text = "<task-notification>\n<task-id>a1b2</task-id>\n<status>completed</status>\n<summary>Agent \"Check the page\" is waiting on its own background work</summary>\n<result>The build runs.</result>\n</task-notification>";
+        let first = r.ctx.chats.try_lock().unwrap().get(&name).unwrap().now().unwrap().turn.ended;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        r.writes(&name, &[json!({"type":"user","promptSource":"system","message":{"role":"user","content":text}}), says("The build still runs."), end()]);
+        r.sees(&name, "it waits", |n| !n.busy && n.background && n.turn.ended > first).await;
+        r.ticks(3).await;
+        // The build is over: Claude Code wakes the subagent, which only its own transcript shows, and it edits files for minutes.
+        let (_, v) = r.session_file(&name);
+        let dir = r.dir.join("projects").join(project_dir_name(v["cwd"].as_str().unwrap())).join(v["sessionId"].as_str().unwrap()).join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-a1b2.jsonl"), says("Now I fix what the build found.").to_string() + "\n").unwrap();
+        r.sees(&name, "the subagent works again", |n| n.subagent).await;
+        r.at_due(1);
+        r.ticks(2).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let last = r.last().await;
+        assert_eq!((last.outcome, last.open), (Some(Outcome::Skipped), false), "a second run works beside the subagent: {last:?}");
+        // It is quiet again, and says nothing: what it left running holds up nothing. Nor does a time from a clock that was ahead.
+        let log = std::fs::File::options().append(true).open(dir.join("agent-a1b2.jsonl")).unwrap();
+        let now = std::time::SystemTime::now();
+        for (wrote, works) in [(now + Duration::from_secs(3600), false), (now, true), (now - Duration::from_secs(61), false)] {
+            log.set_modified(wrote).unwrap();
+            r.sees(&name, "it waits again", |n| n.subagent == works).await;
+        }
+        r.ticks(3).await;
+        r.at_due(2);
+        assert_ne!(r.starts().await, name);
+    }
+
+    #[tokio::test]
+    async fn a_failure_stays_kept_when_the_chat_ends_after_it() {
+        let mut r = rig("failed-then-ended");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        r.ticks(2).await;
+        let tx = r.plays(&name).await;
+        let at = now_ms() as i64;
+        for m in [EngineMsg::Ready, working(true), ev(typed("Fetch the data."), at), ev(says("On it."), at + 5)] {
+            tx.send(m).await.unwrap();
+        }
+        r.sees(&name, "it works", |n| n.busy && n.turn.prompted.is_some()).await;
+        r.tick().await;
+        r.noted();
+        // The session is gone; its Claude takes a while to shut down, so the chat has not noticed yet.
+        std::fs::remove_file(r.dir.join("tmux").join(&name)).unwrap();
+        r.ticks(3).await;
+        assert_eq!(r.noted(), [(name.clone(), "error")]);
+        tx.send(EngineMsg::Ended).await.unwrap();
+        eventually("the chat ends", || r.ctx.chats.try_lock().is_ok_and(|c| c.get(&name).is_none_or(|h| h.now().is_none()))).await;
+        let (waiting, _) = r.ctx.schedules.kept.listen(&r.ctx.notes);
+        assert_eq!(waiting.iter().map(|n| (n.session.as_str(), n.kind.as_str())).collect::<Vec<_>>(), [(name.as_str(), "error")]);
     }
 }

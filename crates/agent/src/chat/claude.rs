@@ -27,6 +27,9 @@ const TICK: Duration = Duration::from_millis(150);
 /// How often an idle session nobody watches has its status file read and its
 /// transcript's length checked.
 const SLOW_TICK: Duration = Duration::from_secs(1);
+/// How long a subagent that waits on its own work writes nothing before it counts as waiting, and not as working again.
+/// shortcut: one that runs a single command for longer passes for waiting; read its last record if a run starts beside one.
+const AGENT_QUIET: Duration = Duration::from_secs(60);
 /// How often `has-session` checks the pane is still there.
 const ALIVE_EVERY: Duration = Duration::from_secs(2);
 /// The same while its process lives: each check starts a `tmux`, for every open hub.
@@ -777,7 +780,13 @@ async fn run(
                         return;
                     }
                 }
-                let tasks = c.tap.tasks();
+                let mut tasks = c.tap.tasks();
+                // The end of its own background work wakes a subagent that waits. Only its own transcript shows that.
+                for t in tasks.iter_mut().filter(|t| t["waits"] == true) {
+                    let log = c.tail.path.with_extension("").join(format!("subagents/agent-{}.jsonl", t["id"].as_str().unwrap_or_default()));
+                    let quiet = tokio::fs::metadata(log).await.and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+                    t["waits"] = json!(quiet.is_none_or(|quiet| quiet > AGENT_QUIET));
+                }
                 // An empty list is never sent first: the hub starts with none.
                 let first_empty = last_tasks.is_none() && tasks.is_empty();
                 if last_tasks.as_ref() != Some(&tasks) {
