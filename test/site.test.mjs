@@ -90,7 +90,7 @@ await import('../public/site/site.js');
 const sites = globalThis.cdashSites;
 
 const address = port => ({ url: `https://pc-${port}.relay.test/`, enter: `https://pc-${port}.relay.test/.cdash/enter?code=c`, direct: null });
-let pageMode, platform = async () => 'linux';
+let platform = async () => 'linux', transition = update => update();
 function start(mode = 'web') {
   sites.start({
     api: async (path, body, signal) => {
@@ -104,9 +104,8 @@ function start(mode = 'web') {
     popup: { open: (anchor, items) => calls.push(['popup', anchor, items]) },
     askPort: typed => calls.push(['askPort', typed]),
     openExternal: url => calls.push(['external', url]),
-    pageMode: mode, platform, transition: update => update(),
+    pageMode: mode, platform, transition: update => transition(update),
   });
-  pageMode = mode;
 }
 const of = kind => calls.filter(c => c[0] === kind);
 const toasts = () => of('toast').map(c => c[1]);
@@ -170,6 +169,21 @@ test('the menu: what is still loaded comes first with Close, also when it no lon
   assert.ok(!rows[1].also);
   const again = await shownMenu({ scope: 'project', sites: [{ port: 8888, name: 'JupyterLab' }] });
   assert.deepEqual(again.map(r => r.label), ['JupyterLab  8888', 'Other port…'], 'once, not twice');
+});
+
+test('the menu: a port that another project’s site has now says that one’s name, and so do its title and Close', async () => {
+  await sites.open(5173, 'Shop');
+  sites.leave();
+  const [frame] = frames();
+  const rows = await shownMenu({ scope: 'project', sites: [{ port: 5173, name: 'Blog' }] });
+  assert.deepEqual(rows.map(r => [r.label, r.also?.label]), [['Blog  5173', 'Close'], ['Other port…', undefined]]);
+  assert.deepEqual(sites.loaded(), [{ port: 5173, name: 'Shop' }], 'the page is still the other one');
+  rows[0].run();
+  await flush();
+  assert.deepEqual([ids['site-title'].textContent, frame.title, sites.loaded()], ['Blog · 5173', 'Blog', [{ port: 5173, name: 'Blog' }]]);
+  assert.deepEqual([frames(), frame.replaced], [[frame], []], 'it may hold unsaved work, so only ⟳ loads the new one');
+  sites.leave();
+  assert.equal((await shownMenu())[0].label, 'Blog  5173', 'also where the list does not have it');
 });
 
 test('the menu says so with no sites, and on a device that lists every site', async () => {
@@ -315,6 +329,18 @@ test('a site that cannot be framed here opens in its own tab, and one with no ot
   assert.deepEqual([toasts(), sites.isOpen()], [["That port can't be opened here."], false]);
 });
 
+test('a site opened again before the last picture of the view was taken stays', async () => {
+  await sites.open(8888, 'JupyterLab');
+  let last;
+  transition = update => { last = update; };
+  try {
+    sites.leave();
+    await sites.open(8888, 'JupyterLab');
+    last();
+    assert.deepEqual([sites.isOpen(), ids.site.hidden], [true, false]);
+  } finally { transition = update => update(); }
+});
+
 test('two opens of one port at once give one frame and one step', async () => {
   await Promise.all([sites.open(8888, 'JupyterLab'), sites.open(8888, 'JupyterLab')]);
   assert.deepEqual([frames().length, at, entries.length], [1, 1, 2]);
@@ -400,6 +426,19 @@ test('⟳ signs in again and loads the first page in the same frame', async () =
   replies.push(new Error('The agent did not answer.'));
   await ids['site-reload'].onclick();
   assert.deepEqual([toasts(), frame.replaced.length, sites.isOpen()], [['The site could not be opened.', 'The agent did not answer.'], 1, true]);
+});
+
+test('⟳ and then ×: the answer that comes later changes nothing', async () => {
+  for (const answer of [address(8888), new Error('down')]) {
+    await sites.open(8888, 'JupyterLab');
+    const way = later();
+    replies.push(way.promise);
+    const reloading = ids['site-reload'].onclick();
+    sites.leave();
+    way.give(answer);
+    await reloading;
+    assert.deepEqual([frames()[0].replaced, toasts()], [[], []]);
+  }
 });
 
 test('⟳ while it still says Opening… starts over', async () => {

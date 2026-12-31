@@ -798,7 +798,7 @@ function closeTerm() {
 
 $('#term-more').onclick = () => { if (term) cdashHome.menu($('#term-more'), term.name); };
 $('#term-close').innerHTML = ICONS.x;
-$('#term-close').addEventListener('click', () => history.back()); // popstate closes it
+$('#term-close').addEventListener('click', () => cdashHome.back()); // popstate closes it
 addEventListener('popstate', () => { if (!history.state?.term) closeTerm(); }); // not when only something on top of it has closed
 $('#term-reconnect').addEventListener('click', () => { if (renewDue) renewDue.said = false; if (term && !term.ws) termConnect(); });
 // Act on pointerdown and cancel it, so a tap neither moves focus nor closes
@@ -1319,7 +1319,7 @@ $('#browser-input').addEventListener('keydown', e => {
 $('#browser-close').innerHTML = ICONS.x;
 $('#browser-back').innerHTML = ICONS.back;
 $('#browser-reload').innerHTML = ICONS.refresh;
-$('#browser-close').addEventListener('click', () => history.back()); // popstate closes it
+$('#browser-close').addEventListener('click', () => cdashHome.back()); // popstate closes it
 addEventListener('popstate', () => { if (!history.state?.browser) closeBrowser(); });
 $('#browser-back').addEventListener('click', () => browserSend({ nav: 'back' }, false));
 $('#browser-reload').addEventListener('click', () => browserSend({ nav: 'reload' }, false));
@@ -1523,11 +1523,12 @@ window.cdashOpenChat = noteOpen;
   if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
 
-/* The Sites button shows where a site's own address can be reached. Only the agent can tell that this came through the relay.
-   shortcut: asked once, so a failed answer hides the button until the next load; ask with the polls if that is seen. */
+/* The Sites button shows where a site's own address can be reached. Only the agent can tell that this came through the relay:
+   after a start offline it is asked until it answers. A 401 is an answer: api() has said so, and signing in loads the page anew. */
 const showSites = viaRelay => { $('#chat-sites').hidden = !cdashSites.here({ pageMode, hostname: location.hostname, viaRelay }); };
+const askSites = () => api('/api/remote').then(r => showSites(r.via_relay)).catch(e => { if (e.status !== 401) setTimeout(askSites, 30000); });
 showSites(false);
-if ($('#chat-sites').hidden) api('/api/remote').then(r => showSites(r.via_relay)).catch(() => {});
+if ($('#chat-sites').hidden) askSites();
 
 /* The view of a site (site/site.js). */
 for (const [id, icon] of [['back', ICONS.back], ['reload', ICONS.refresh], ['out', ICONS.out], ['close', ICONS.x]]) $(`#site-${id}`).innerHTML = icon;
@@ -2205,8 +2206,9 @@ let agentChecked = false;
 /// Once per launch, after the first good poll. Anything that stops the check
 /// from finishing is "can't tell", which is not "out of date" — stay quiet.
 /// A dialog held back by a chat comes with the first good poll after it.
+/// The app's own page only: a computer's page is served by the agent it would ask about.
 async function checkAgent() {
-  if (agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
+  if (pageMode !== 'bundled' || agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
   agentChecked = true;
   try {
     if (!SHELL[await hostPlatform()]) return await checkTools(); // the agent runs in process here
@@ -2222,7 +2224,7 @@ async function checkAgent() {
 /// The desktop apps on Linux and macOS: says so when nothing could be launched here.
 /// Once closed with ✕ it stays away: some people only open other computers in this app.
 async function checkTools() {
-  if (pageMode !== 'bundled' || store.get('cdash-tools-dismissed')) return;
+  if (store.get('cdash-tools-dismissed')) return;
   const { missing } = await api('/api/hostinfo');
   const has = cmd => !missing.includes(cmd);
   if (has('tmux') && (has('claude') || (has('node') && (has('codex') || has('opencode'))))) return;

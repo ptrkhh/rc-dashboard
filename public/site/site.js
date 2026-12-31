@@ -49,12 +49,15 @@
       g.history.pushState({ ...g.history.state, site: port }, '');  // Back closes the view, after the site's own pages
     }
     shown = { port, name };
-    const kept = sites.get(port)?.frame;
+    const kept = sites.get(port);
     for (const [p, s] of sites) s.frame.hidden = p !== port;
     title.textContent = `${name} · ${port}`;
     status.textContent = sites.has(port) ? '' : 'Opening…';
     view.hidden = false;
-    if (kept) nudge(kept);
+    if (kept) {
+      kept.name = kept.frame.title = name;
+      nudge(kept.frame);
+    }
     $('site-close').focus({ preventScroll: true });
     return shown;
   }
@@ -168,7 +171,8 @@
     if (!still()) return;
     const item = ({ port, name }) => ({ label: `${name}  ${port}`, run: () => open(port, name) });
     const rows = [
-      ...loaded().map(s => ({ ...item(s), also: { label: 'Close', run: () => shut(s.port) } })),
+      // The found name wins: another project's site may have the port by now. The loaded page stays, for its unsaved work.
+      ...loaded().map(s => ({ ...item(found.sites.find(f => f.port === s.port) ?? s), also: { label: 'Close', run: () => shut(s.port) } })),
       ...found.sites.filter(s => !sites.has(s.port)).map(item),
     ];
     const device = found.scope === 'device';

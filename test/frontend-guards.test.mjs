@@ -1080,6 +1080,18 @@ test('Terminal and Browser do not open over a site', async () => {
   assert.deepEqual([h.api.termOpen(), h.api.isOpen(), h.sockets.length, h.history.pushes], [false, false, 0, 0]);
 });
 
+test('× of the Terminal and of the browser view steps past the pages that a loaded site added', async () => {
+  for (const [open, close] of [['openTerm', '#term-close'], ['openBrowser', '#browser-close']]) {
+    let steps = 0;
+    const h = overlayHarness({ cdashHome: { termClosed() {}, back: () => { steps++; } } });
+    h.history.back = () => assert.fail('it would only turn the site’s own page');
+    h.api[open]('cdash-a', 'JOBS');
+    await h.flush();
+    h.$(close).dispatch('click');
+    assert.equal(steps, 1, close);
+  }
+});
+
 test('the Sites button starts hidden between Browser and Terminal, and on a phone it is in the ⋯ menu', () => {
   const read = f => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
   const html = read('index.html'), at = s => html.indexOf(s);
@@ -1103,20 +1115,78 @@ test('a closed site is display: none: under `visibility: hidden` its script can 
   assert.doesNotMatch(css, /(#site|\.site-frames iframe)\[hidden\]/);  // left to `[hidden] { display: none !important; }`
 });
 
-test('the Sites button shows where sites can be opened, after asking once whether this is the relay', async () => {
+test('the Sites button shows where sites can be opened, after asking whether this is the relay', async () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const code = app.slice(app.indexOf('/* The Sites button'), app.indexOf('/* The view of a site'));
-  const run = async (pageMode, hostname, remote) => {
-    const button = { hidden: true }, asked = [];
+  const run = async (pageMode, hostname, ...answers) => {
+    const button = { hidden: true }, asked = [], waits = [];
     const cdashSites = { here: ({ pageMode, hostname, viaRelay }) => pageMode === 'bundled' || hostname === 'localhost' || Boolean(viaRelay) };
-    runInNewContext(code, { pageMode, location: { hostname }, cdashSites, $: () => button, api: async path => { asked.push(path); if (remote instanceof Error) throw remote; return remote; } });
+    runInNewContext(code, { pageMode, location: { hostname }, cdashSites, $: () => button, setTimeout: (fn, ms) => waits.push([fn, ms]), api: async path => { asked.push(path); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
     await new Promise(setImmediate);
+    for (let i = 0; i < waits.length && i < 5; i++) { assert.equal(waits[i][1], 30000); waits[i][0](); await new Promise(setImmediate); }
     return [button.hidden, asked];
   };
   assert.deepEqual(await run('web', 'localhost', {}), [false, []]);
   assert.deepEqual(await run('web', 'pc.relay.test', { via_relay: true }), [false, ['/api/remote']]);
   assert.deepEqual(await run('web', 'box.lan', { via_relay: false }), [true, ['/api/remote']]);
-  assert.deepEqual(await run('web', 'box.lan', new Error('no such route')), [true, ['/api/remote']]);
+  const down = () => Object.assign(new Error('This computer isn’t connected'), { status: 503 }), ask = '/api/remote';
+  assert.deepEqual(await run('web', 'pc.relay.test', new Error('The agent did not answer.'), down(), { via_relay: true }), [false, [ask, ask, ask]], 'after a start offline, until there is an answer');
+  assert.deepEqual(await run('web', 'box.lan', down(), { via_relay: false }), [true, [ask, ask]]);
+  assert.deepEqual(await run('web', 'pc.relay.test', Object.assign(new Error('unauthorized'), { status: 401 })), [true, [ask]], 'signed out: api() has said so, once');
+});
+
+const line = start => { const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), i = app.indexOf(start); assert.ok(i > 0, start); return app.slice(i, app.indexOf('\n', i)); };
+test('the Sites menu comes only where it is still wanted', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  let still, popup, dialog;
+  const context = {
+    chatOpenName: null, term: null, browserView: null, pageMode: 'web', navigator: {}, wsUrl: 0, toast: 0, showSheet: 0, store: 0, api: 0, paintBars() {},
+    cdashChat: { open: opts => opts.sites('button') }, cdashSites: { menu: (name, button, f) => { still = f; } },
+    $: () => popup, document: { querySelector: () => dialog },
+  };
+  runInNewContext(app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat(')), context);
+  const reset = () => { popup = { hidden: true }; dialog = null; Object.assign(context, { term: null, browserView: null }); context.openChat('cdash-a'); };
+  for (const [what, change] of [['another chat', () => { context.chatOpenName = 'cdash-b'; }], ['the Terminal', () => { context.term = {}; }], ['the browser view', () => { context.browserView = {}; }],
+    ['a menu', () => { popup.hidden = false; }], ['a dialog', () => { dialog = {}; }]]) {
+    reset();
+    assert.equal(still(), true);
+    change();
+    assert.equal(still(), false, what);
+  }
+});
+
+test('a site that is open keeps its step in the history', () => {
+  let open = true;
+  const context = { term: null, browserView: null, moreMenu: { hidden: true }, dialogs: {}, $: () => ({ hidden: true }), cdashSites: { isOpen: () => open } };
+  runInNewContext(`${line('const over =')} this.over = over;`, context);
+  assert.equal(context.over('site'), true);
+  open = false;
+  assert.ok(!context.over('site'));
+});
+
+test('a tap beside the port dialog closes it, and one that began inside does not', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), els = {};
+  const $ = id => els[id] ??= { on: {}, closed: 0, addEventListener(type, f) { this.on[type] = f; }, close() { this.closed++; } };
+  runInNewContext(`${app.slice(app.indexOf('function closeBeside('), app.indexOf('/* Dialogs with a step'))}\n${line("for (const id of ['#logs-dialog'")}`, { $ });
+  const dlg = els['#site-port'];
+  for (const [down, closed] of [[{}, 0], [dlg, 1]]) {
+    dlg.on.pointerdown({ target: down });
+    dlg.on.click({ target: dlg, detail: 1 });
+    assert.equal(dlg.closed, closed);
+  }
+});
+
+test('only the app’s own page looks for an older agent: a computer’s page may now ask for the platform too', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  for (const [pageMode, wants] of [['remote', []], ['web', []], ['bundled', ['host_platform', 'agent_build', '/api/hostinfo']]]) {
+    const asked = [];
+    const context = { pageMode, host: null, chatOpenName: null, SHELL: { android: 'Termux' }, $: () => ({}), store: { get: () => null },
+      invoke: async cmd => { asked.push(cmd); return cmd === 'host_platform' ? 'android' : 'b'; }, api: async path => { asked.push(path); return { build: 'b' }; } };
+    runInNewContext(`${app.slice(app.indexOf('async function hostPlatform('), app.indexOf('/// The shell the agent lives in'))}
+      ${app.slice(app.indexOf('async function agentBuilds('), app.indexOf('/// Wherever the page learns the builds'))} this.checkAgent = checkAgent;`, context);
+    await context.checkAgent();
+    assert.deepEqual(asked, wants, pageMode);
+  }
 });
 
 test('chat scripts load before app.js and the chat markup exists', () => {
