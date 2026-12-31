@@ -666,7 +666,7 @@ fn ms(d: Duration) -> i64 {
 mod tests {
     use super::*;
     use crate::chat::claude::tests::ctx_with_path;
-    use crate::chat::hub::{Attachment, Engine, EngineMsg, Hub, Sent};
+    use crate::chat::hub::{Attachment, Engine, EngineMsg, Hub, NotSent, Sent};
     use crate::chat::notify::Note;
     use crate::chat::tmux_io::tests::{eventually, install_stub, tempfile_path};
     use crate::collect::ctx::FocusGuard;
@@ -983,7 +983,7 @@ esac
 
     struct Played;
     impl Engine for Played {
-        async fn send(&self, _: &str, _: bool, _: &str, _: &[Attachment]) -> Result<Sent, String> {
+        async fn send(&self, _: &str, _: bool, _: &str, _: &[Attachment]) -> Result<Sent, NotSent> {
             Ok(Sent::Unconfirmed)
         }
         async fn stop(&self) -> Result<(), String> {

@@ -2,7 +2,7 @@
 //! The supervisor (`chat-feed.mjs`) numbers events and replays from a
 //! position, so this side only remembers the last position and epoch it saw.
 
-use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, Sent, NO_ANSWER};
+use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, NotSent, Sent, NO_ANSWER};
 use crate::host::log::LogBuffer;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -38,7 +38,7 @@ struct SendFrame<'a> {
     files: &'a [Attachment],
 }
 
-type Acks = Mutex<HashMap<String, oneshot::Sender<Result<Sent, String>>>>;
+type Acks = Mutex<HashMap<String, oneshot::Sender<Result<Sent, NotSent>>>>;
 
 type Reqs = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
 
@@ -90,13 +90,13 @@ impl NativeEngine {
 }
 
 impl Engine for NativeEngine {
-    async fn send(&self, text: &str, steer: bool, cid: &str, files: &[Attachment]) -> Result<Sent, String> {
+    async fn send(&self, text: &str, steer: bool, cid: &str, files: &[Attachment]) -> Result<Sent, NotSent> {
         let (tx, rx) = oneshot::channel();
         self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).insert(cid.to_string(), tx);
         let line = serde_json::to_string(&SendFrame { t: "send", cid, text, steer, files }).map_err(|e| e.to_string())?;
         if let Err(e) = self.write(line).await {
             self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
-            return Err(e);
+            return Err(e.into());
         }
         match tokio::time::timeout(ACK_WAIT, rx).await {
             // The supervisor's own API confirmed it: the hub need not wait for the record.
@@ -287,12 +287,12 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
                         let error = v["error"].as_str().unwrap_or("not sent");
                         let result = if v["ok"] == true {
                             Ok(if v["done"] == true { Sent::Done } else { Sent::Confirmed })
-                        } else if v["unknown"] == true {
-                            // The tool may have the text, so its reason does not stand for a refusal; kept here.
-                            log.push(format!("chat send unanswered {name}: {error}"));
-                            Err(NO_ANSWER.into())
                         } else {
-                            Err(error.to_string())
+                            let unknown = v["unknown"] == true;
+                            if unknown {
+                                log.push(format!("chat send unanswered {name}: {error}"));
+                            }
+                            Err(NotSent { why: error.into(), unknown })
                         };
                         let _ = w.send(result);
                     }
@@ -401,7 +401,7 @@ mod tests {
         sup.read_line().await;
         sup.write_line(r#"{"t":"ack","cid":"c2","ok":false,"error":"no turn"}"#).await;
         let (failed, engine) = failing.await.unwrap();
-        assert_eq!(failed, Err("no turn".to_string()));
+        assert_eq!(failed, Err("no turn".into()));
         engine.stop().await.unwrap();
         assert_eq!(sup.read_line().await, r#"{"t":"stop"}"#);
     }

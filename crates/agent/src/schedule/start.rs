@@ -1,6 +1,6 @@
 //! The first message of a session nobody watches.
 
-use crate::chat::hub::{ClientFrame, HeldOp, Hub, NO_ANSWER};
+use crate::chat::hub::{ClientFrame, HeldOp, Hub};
 use crate::chat::{hub_for, picker, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::sessions::now_ms;
@@ -49,7 +49,7 @@ async fn send(hub: &Hub, text: &str) -> Result<i64, String> {
             }
         }
         // Counted as sent, or the job could run twice; `turn_began` decides.
-        _ if ack["error"] == NO_ANSWER => Ok(sent),
+        _ if ack["unknown"] == true => Ok(sent),
         _ => Err(format!("The session refused the message: {}", ack["error"].as_str().unwrap_or("session ended"))),
     }
 }
@@ -257,7 +257,14 @@ mod tests {
         lines.next_line().await.unwrap().unwrap();
         let ack = b"{\"t\":\"ack\",\"cid\":\"first\",\"ok\":false,\"error\":\"OpenCode API returned HTTP 500\",\"unknown\":true}\n";
         w.write_all(ack).await.unwrap();
-        assert_eq!(sent.await.unwrap().err(), None);
+        let (hub, _) = sent.await.unwrap().unwrap();
+
+        // In a browser the user reads the reason of the tool.
+        let typed = tokio::spawn(async move { hub.command(ClientFrame::Send { cid: "c1".into(), text: "go on".into(), files: Vec::new() }).await });
+        lines.next_line().await.unwrap().unwrap();
+        w.write_all(&String::from_utf8_lossy(ack).replace("first", "c1").into_bytes()).await.unwrap();
+        let ack: Value = serde_json::from_str(&typed.await.unwrap().unwrap()).unwrap();
+        assert_eq!((ack["status"].as_str(), ack["error"].as_str()), (Some("refused"), Some("OpenCode API returned HTTP 500")));
     }
 
     #[tokio::test]

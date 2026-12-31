@@ -2,7 +2,7 @@
 //! file, and types through tmux.
 
 use super::asks::Cards;
-use super::hub::{place_cut, says, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, Sent, SHORT, WINDOW};
+use super::hub::{place_cut, says, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, NotSent, Sent, SHORT, WINDOW};
 use super::media;
 use super::picker;
 use super::rewind::{self, Tui};
@@ -209,7 +209,7 @@ struct Shared {
 }
 
 impl Engine for ClaudeEngine {
-    async fn send(&self, text: &str, _steer: bool, _cid: &str, files: &[Attachment]) -> Result<Sent, String> {
+    async fn send(&self, text: &str, _steer: bool, _cid: &str, files: &[Attachment]) -> Result<Sent, NotSent> {
         // ponytail: attachments on a command are ignored; refuse them if owners hit it.
         match picker::route(text) {
             // A paste cannot be confirmed by the TUI; the transcript confirms it.
@@ -225,7 +225,8 @@ impl Engine for ClaudeEngine {
                 let (images, others): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.kind == Kind::Image);
                 let body = media::with_attached(text, &others.iter().map(|f| f.path.as_path()).collect::<Vec<_>>());
                 if images.is_empty() {
-                    return tmux_io::paste(runner, name, &body).await.map(|()| Sent::Unconfirmed);
+                    tmux_io::paste(runner, name, &body).await?;
+                    return Ok(Sent::Unconfirmed);
                 }
                 let paths = |n: usize| images[..n].iter().map(|i| i.path.to_string_lossy()).collect::<Vec<_>>().join("\n");
                 // Each path alone becomes a chip; text on the same line would stay text.
@@ -245,11 +246,15 @@ impl Engine for ClaudeEngine {
                 if sent.is_err() {
                     self.leave(paths(images.len()) + &text).await;
                 }
-                sent.map(|()| Sent::Unconfirmed)
+                sent?;
+                Ok(Sent::Unconfirmed)
             }
             // The engine ran it itself: no prompt will ever show it.
-            picker::Route::Set(what, v) => self.set(what, &v).await.map(|()| Sent::Done),
-            picker::Route::Refuse(why) => Err(why),
+            picker::Route::Set(what, v) => {
+                self.set(what, &v).await?;
+                Ok(Sent::Done)
+            }
+            picker::Route::Refuse(why) => Err(why.into()),
         }
     }
 
@@ -1284,7 +1289,7 @@ pub(crate) mod tests {
         write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"idle"}"#);
         chip_stub(&dir, None);
         let engine = engine(&ctx, Duration::from_millis(300));
-        assert_eq!(engine.send("x", false, "c1", &[att("/u/up/a.png", Kind::Image)]).await, Err("image did not attach".to_string()));
+        assert_eq!(engine.send("x", false, "c1", &[att("/u/up/a.png", Kind::Image)]).await, Err("image did not attach".into()));
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         assert!(args.lines().last().unwrap().starts_with("send-keys -t =cdash-a: C-u") && !args.contains("Enter"));
         assert_eq!(*engine.shared.leftover.lock().unwrap(), None, "cleared");
@@ -1296,7 +1301,7 @@ pub(crate) mod tests {
         chip_stub(&dir, Some("❯ [Image #1]"));
         let engine = engine(&ctx, Duration::from_millis(300));
         let files = [att("/u/up/a.png", Kind::Image), att("/u/up/b.png", Kind::Image)];
-        assert_eq!(engine.send("x", false, "c1", &files).await, Err("image did not attach".to_string()));
+        assert_eq!(engine.send("x", false, "c1", &files).await, Err("image did not attach".into()));
         assert_eq!(std::fs::read_to_string(dir.join("pastes")).unwrap(), "/u/up/a.png\n--\n", "the second image is not pasted");
         assert!(!std::fs::read_to_string(dir.join("tmux-args")).unwrap().contains("send-keys"), "no key into the dialog");
         assert_eq!(engine.shared.leftover.lock().unwrap().as_deref(), Some("/u/up/a.png"), "the next send clears it");
