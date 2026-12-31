@@ -9,7 +9,7 @@ use crate::collect::validate::{assert_path, Refused};
 use crate::schedule::clock::{last_text, late_text, next_text, run_text, when_text};
 use crate::schedule::rules::going;
 use crate::schedule::runner::run_now;
-use crate::schedule::start::{send_first, turn_began};
+use crate::schedule::start::{has_begun, send_first, turn_began};
 use crate::schedule::text::{guide, Launch};
 use crate::schedule::{delete, load, load_all, load_state, missing, switch, zone, DEFAULT_EFFORT};
 use axum::extract::State;
@@ -148,24 +148,31 @@ pub async fn post_setup(State(ctx): State<Arc<Ctx>>, Json(body): Json<SetupBody>
     if launch.model == "terminal" {
         return Err(Refused::BadRequest("bad model: terminal".into()).into()); // a shell has nobody to set it up with
     }
-    let effort = launch.effort.as_deref().unwrap_or(DEFAULT_EFFORT);
-    let name = launch_for_user(&ctx, &launch.dir, &launch.model, effort, launch.variant.as_deref()).await?;
-    let text = guide(&launch, &body.time_zone, body.id.as_deref());
-    let project = last_component(&launch.dir).unwrap_or_default();
-    tokio::spawn(send_guide(ctx, name.clone(), project, text));
+    // In a task of its own, as in `post_run`: a connection that breaks would leave a session without its guide.
+    let setup = tokio::spawn(async move {
+        let effort = launch.effort.as_deref().unwrap_or(DEFAULT_EFFORT);
+        let name = launch_for_user(&ctx, &launch.dir, &launch.model, effort, launch.variant.as_deref()).await?;
+        let text = guide(&launch, &body.time_zone, body.id.as_deref());
+        let project = last_component(&launch.dir).unwrap_or_default();
+        tokio::spawn(send_guide(ctx, name.clone(), project, text));
+        Ok(name)
+    });
+    let name = setup.await.unwrap_or_else(|_| Err(Refused::Failed("The start broke off.".into())))?;
     Ok(Json(json!({ "name": name })).into_response())
 }
 
 /// Nobody waits for this one, so a failure is told in the chat, and as a note to who does not look at it.
 async fn send_guide(ctx: Arc<Ctx>, name: String, project: String, text: String) {
-    let began = match send_first(&ctx, &name, &text).await {
-        Ok((hub, sent)) => turn_began(&hub, sent).await,
-        Err(e) => Err(e),
+    let (began, guided) = match send_first(&ctx, &name, &text).await {
+        Ok((hub, sent)) => (turn_began(&hub, sent).await, Some((hub, sent))),
+        Err(e) => (Err(e), None),
     };
     if let Err(why) = began {
         ctx.host.log.push(format!("schedule setup {name}: {why}"));
         // Not when the user ended it meanwhile: that is no error, and the note would open nothing.
-        if tmux_io::pane(&ctx.runner, &name).await.is_some() {
+        let there = tmux_io::pane(&ctx.runner, &name).await.is_some();
+        // Nor when the turn began after all.
+        if there && !guided.is_some_and(|(hub, sent)| has_begun(&hub, sent)) {
             if let Ok(hub) = hub_for(&ctx, &name).await {
                 hub.say("The setup did not start. End this session and try again.".into()).await;
             }
@@ -176,7 +183,7 @@ async fn send_guide(ctx: Arc<Ctx>, name: String, project: String, text: String) 
 
 #[cfg(test)]
 mod tests {
-    use super::{post_run, IdBody};
+    use super::{post_run, post_setup, IdBody, SetupBody};
     use crate::auth::config::{AuthConfig, GuardKind};
     use crate::chat::claude::tests::{ctx_with_path, write_session};
     use crate::chat::notify::NoteKind;
@@ -204,7 +211,8 @@ cd 'DIR' || exit 1
 printf '%s\n' "$*" >> tmux-args
 case "$1" in
 list-sessions) exit 1 ;;
-display-message) [ -e gone ] && exit 1; echo '4242||' ;;
+new-session) if [ -e slow ]; then sleep 0.5; fi ;;
+display-message) [ -e gone ] && exit 1; while [ -e hold ]; do sleep 0.05; done; echo '4242||' ;;
 load-buffer) cat "$4" >> pastes ;;
 esac
 "#;
@@ -528,6 +536,45 @@ esac
         assert!(!r.read("tmux-args").contains("@cdash_schedule") && r.ctx.schedules.runs.lock().unwrap().is_empty());
         assert!(!r.dir.join("cdash-schedules").exists());
         eventually("its folder is a recent one", || r.read("cdash-places.json").contains("proj")).await;
+    }
+
+    #[tokio::test]
+    async fn a_setup_whose_page_went_away_gets_its_guide_all_the_same() {
+        let r = rig("setup-gone").await;
+        std::fs::write(r.dir.join("slow"), "").unwrap();
+        let body: SetupBody = serde_json::from_value(json!({"dir": r.dir.join("proj"), "model": "sonnet", "timeZone": "UTC"})).unwrap();
+        // The server drops the answer it works on when the connection breaks.
+        tokio::select! {
+            biased;
+            () = eventually("it is being launched", || r.launches() == 1) => {}
+            _ = post_setup(axum::extract::State(Arc::clone(&r.ctx)), axum::Json(body)) => panic!("it answered before the session was there"),
+        }
+        eventually("the guide is sent", || std::fs::read_to_string(r.dir.join("tmux-args")).unwrap().contains(": Enter")).await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_begins_at_the_last_moment_is_no_failed_setup() {
+        let r = rig("late-turn").await;
+        let mut noted = r.ctx.notes.subscribe();
+        let (_, answer) = r.post("/setup", json!({"dir": r.dir.join("proj"), "model": "sonnet", "timeZone": "UTC"})).await;
+        let name = answer["name"].as_str().unwrap();
+        eventually("the guide is sent", || r.ctx.host.log.lines().iter().any(|l| l.contains(&format!("chat send {name}")))).await;
+        let hub = hub_for(&r.ctx, name).await.unwrap();
+        std::fs::write(r.dir.join("hold"), "").unwrap(); // tmux takes its time to say that the session is there
+        tokio::time::pause();
+        for _ in 0..61 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(20))).await.unwrap(); // or tmux runs out of time
+        }
+        tokio::time::resume();
+        assert_eq!(hub.now().map(|n| n.busy), Some(false));
+        claude_is(&r.dir, "busy");
+        eventually("a turn runs", || hub.now().is_some_and(|n| n.busy)).await;
+        std::fs::remove_file(r.dir.join("hold")).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(noted.try_recv().is_err());
+        let chat = hub.subscribe(None, None).await.unwrap().backlog;
+        assert!(!chat.iter().any(|f| f.contains("did not start")), "{chat:?}");
     }
 
     #[tokio::test]

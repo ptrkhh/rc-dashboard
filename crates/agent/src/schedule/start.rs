@@ -26,11 +26,16 @@ pub async fn send_first(ctx: &Arc<Ctx>, name: &str, text: &str) -> Result<(Hub, 
 /// Waits until a turn begins, for a message sent at `sent`.
 pub async fn turn_began(hub: &Hub, sent: i64) -> Result<(), String> {
     let began = async {
-        while !hub.now().is_some_and(|n| n.busy || n.turn.started.is_some_and(|t| t >= sent as f64)) {
+        while !has_begun(hub, sent) {
             sleep(POLL).await;
         }
     };
     timeout(TURN_WITHIN, began).await.map_err(|_| "No turn began after the message was sent.".into())
+}
+
+/// Whether one did, or runs, by now.
+pub fn has_begun(hub: &Hub, sent: i64) -> bool {
+    hub.now().is_some_and(|n| n.busy || n.turn.started.is_some_and(|t| t >= sent as f64))
 }
 
 /// When the message was sent, in epoch ms.
