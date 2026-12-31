@@ -47,7 +47,8 @@ The same chat screen, with the same messages, tool lines, live updates and older
 - **When it has finished,** a line above the field says "This agent has finished. The main session will pass your message
   on." (Not for OpenCode, which takes it directly.)
 - **When the main session has gone on to another conversation,** as after `/clear`, the chat says "This agent's chat has
-  ended." If it cannot be opened again, the main chat opens and says "This agent can no longer be opened."
+  ended." If it cannot be opened again, the page says "This agent could not be opened." and goes to the main chat,
+  unless something you wrote to it is still there.
 
 ### How a message gets there
 

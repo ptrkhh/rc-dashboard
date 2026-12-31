@@ -504,7 +504,7 @@ test('a refused socket is dialled again, as in a session’s chat', async t => {
   await p.lose();
   assert.deepEqual([p.$('#chat-banner').textContent, p.$('#chat-foot').hidden, p.socket === first], ['Reconnecting…', true, false]);
 });
-test('a subagent that can no longer be opened gives way to the main chat; without a network it stays', async t => {
+test('a subagent that cannot be opened gives way to the main chat; without a network it stays', async t => {
   let answer = async () => ({});
   const p = await subPage(t, { api: () => answer() }, subState()), hello = { t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' };
   const refuse = async times => { while (times--) { p.socket.onclose({ code: 1006 }); await new Promise(setImmediate); t.mock.timers.tick(10000); await new Promise(setImmediate); p.draw(); } };
@@ -524,12 +524,18 @@ test('a subagent that can no longer be opened gives way to the main chat; withou
   await refuse(2);
   nothing('opened in between');
   await refuse(1);
-  assert.deepEqual([p.went, p.toasts], [['main'], ['This agent can no longer be opened.']]);
+  assert.deepEqual([p.went, p.toasts], [['main'], ['This agent could not be opened.']]);
 
   Object.assign(p.opts, { agent: null });
   await p.open({ t: 'state' });
   await refuse(5);
   assert.deepEqual([p.went.length, p.toasts.length], [1, 1], 'the main chat dials on');
+});
+for (const [what, wrote] of [['a draft', p => p.type('half a thought')], ['a message without an answer', p => p.write('not confirmed')]]) test(`${what} for a subagent that cannot be opened stays on the screen`, async t => {
+  const p = await subPage(t, { api: async () => ({}) }, subState());
+  wrote(p);
+  for (let times = 4; times--;) { p.socket.onclose({ code: 1006 }); await new Promise(setImmediate); t.mock.timers.tick(10000); await new Promise(setImmediate); }
+  assert.deepEqual([p.went, p.toasts], [[], ['This agent could not be opened.']]);
 });
 test('an older page that was asked for before a rewind is dropped, and asked for anew', async t => {
   const says = (seq, text) => ({ seq, ev: { type: 'assistant', message: { id: 'm' + seq, content: [{ type: 'text', text }] } } }), ev = (...e) => ({ t: 'ev', ...says(...e) });

@@ -399,8 +399,8 @@
       // the network is there and the agent refuses. A subagent it refuses three times in a row, as after `/clear`, is gone.
       if (!opened) x.opts.api?.('/api/hostinfo')?.then(() => {
         if (c !== x || x.turn !== turn || !x.opts.agent || ++x.refused !== 3) return;
-        x.opts.toast?.('This agent can no longer be opened.');
-        x.opts.openMain();
+        x.opts.toast?.('This agent could not be opened.');
+        if (!$('#chat-input').value.trim() && !x.state.mine.length) x.opts.openMain();  // what the user wrote stays in sight
       }, () => { x.refused = 0; });
       retry(x);
     };
