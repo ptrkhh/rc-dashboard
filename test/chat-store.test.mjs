@@ -425,3 +425,99 @@ test('a line is drawn anew when it shows something else, and only then', () => {
   S.apply(unnamed, { ...AGENTS, waits: [{ id: 'a1', call: 't1', title: 'Alpha loop', started: at(0) }] });
   assert.notEqual(S.rows(unnamed)[0].sig, before, 'it can be opened now');
 });
+
+/* ---------- A subagent's own chat ---------- */
+const sub = (more, mail = []) => ({ ...AGENTS, working: more?.running ?? true, sub: { title: 'Alpha loop', running: true, to: 'agent', asking: false, ...more, mail } });
+const letter = (cid, text, status, error) => ({ cid, text, status, ...(error && { error }) });
+const own = s => S.rows(s).filter(r => r.kind === 'user').map(r => [r.text, r.cid ? r.status : 'shown', ...(r.error ? [r.error] : [])]);
+
+test('what others tell a subagent is a box with its sender, what the user wrote is a bubble', () => {
+  const s = feed([hello(), ev(1, prompt('u1', 'Count to 9.', { src: 'task' })), ev(2, prompt('u2', 'Faster.', { src: 'main' })), ev(3, prompt('u3', 'Mine is done.', { src: 'agent' })), ev(4, prompt('u4', 'Say 5 twice.', { src: 'steer' })), ev(5, prompt('u5', 'And 6.', { src: 'passed' })), sub()]);
+  assert.deepEqual(S.rows(s).map(r => [r.kind, r.head, r.text]), [
+    ['box', 'Task from the main session', 'Count to 9.'], ['box', 'From the main session', 'Faster.'], ['box', 'From another agent', 'Mine is done.'],
+    ['user', undefined, 'Say 5 twice.'], ['user', undefined, 'And 6.'],
+  ]);
+  const rest = S.apply(s, sub({ running: false }));
+  assert.ok(S.rows(rest).every(r => !S.canRewind(rest, r)), 'and none can be rewound');
+});
+test('a finished subagent’s last call without a result does not spin', () => {
+  const s = feed([hello(), ev(1, use('k1', 't1', 'Bash', { command: 'sleep 9' })), sub()]), last = () => { const r = S.rows(s)[0]; return [r.label, r.running]; };
+  assert.deepEqual(last(), ['Running `sleep 9`', true]);
+  S.apply(s, sub({ running: false }));
+  assert.deepEqual(last(), ['Ran `sleep 9`', false]);
+});
+test('`mail` says what became of a message, until an event shows it', () => {
+  const s = feed([hello(), sub()]);
+  S.addMine(s, 'c1', 'go on');
+  assert.deepEqual(own(s), [['go on', 'sending']]);
+  S.apply(s, sub({}, []));
+  assert.deepEqual(own(s), [['go on', 'sending']], 'a state from before it got there');
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  S.apply(s, sub({}, []));
+  assert.deepEqual(own(s), [['go on', 'sent']], 'the same after the answer');
+  S.apply(s, sub({}, [letter('c1', 'go on', 'sent')]));
+  S.apply(s, ev(1, prompt('u1', 'go on', { src: 'steer', cid: 'c1' })));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['go on', 'shown']]);
+});
+test('the answer "sent" to one that is passed on does not say that the agent has it', () => {
+  const s = feed([hello(), sub({ to: 'main' })]);
+  S.addMine(s, 'c1', 'go on');
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  assert.deepEqual(own(s), [['go on', 'passing']]);
+  S.apply(s, sub({ to: 'main' }, [letter('c1', 'go on', 'passed')]));
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  assert.deepEqual(own(s), [['go on', 'passed']], 'an answer that comes late, by the socket before, says less than `mail`');
+});
+test('messages the page does not know of are added from `mail`, once and in order', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'sent'), letter('c2', 'two', 'refused', 'The agent stopped before reading it')])]);
+  const both = [['one', 'sent'], ['two', 'refused', 'The agent stopped before reading it']];
+  assert.deepEqual(own(s), both);
+  S.apply(s, hello({ reset: false }));
+  S.apply(s, sub({}, [letter('c1', 'one', 'sent'), letter('c2', 'two', 'refused', 'The agent stopped before reading it')]));
+  assert.deepEqual(own(s), both);
+  const rows = S.rows(s);
+  S.apply(s, sub({}, [letter('c1', 'one', 'sent'), letter('c2', 'two', 'refused', 'The agent stopped before reading it')]));
+  assert.equal(S.rows(s), rows, 'the same again draws nothing');
+});
+test('one that was dealt with on another device goes; one refused at once was never in `mail` and stays', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'refused', 'no')])]);
+  S.addMine(s, 'c2', 'two');
+  S.apply(s, { t: 'ack', cid: 'c2', status: 'refused', error: 'answer in Terminal first' });
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['two', 'refused', 'answer in Terminal first']]);
+});
+test('one that was dropped here does not come back with a state that was on its way', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'refused', 'no')])]);
+  S.dropMine(s, 'c1');
+  S.apply(s, sub({}, [letter('c1', 'one', 'refused', 'no')]));
+  assert.deepEqual(own(s), [], 'or a second tap on Send again would send it twice');
+  S.apply(s, sub({}, [letter('c1', 'one', 'sent')]));
+  assert.deepEqual(own(s), [['one', 'sent']], 'one that was not confirmed and has got there after all: it is not to be written again');
+});
+test('a new connection casts doubt only on what the agent never answered', () => {
+  const s = feed([hello(), sub()]);
+  for (const [cid, text] of [['c1', 'one'], ['c2', 'two'], ['c3', 'three']]) S.addMine(s, cid, text);
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  S.doubt(s);
+  S.apply(s, sub({}, [letter('c2', 'two', 'passing')]));
+  S.giveUp(s);
+  assert.deepEqual(own(s), [['one', 'sent'], ['two', 'passing'], ['three', 'unconfirmed']]);
+  S.apply(s, sub({}, [letter('c2', 'two', 'passing'), letter('c3', 'three', 'sent')]));
+  assert.deepEqual(own(s).at(-1), ['three', 'sent'], 'it had got there after all');
+});
+test('an agent that was restarted has lost its `mail`, not the messages: they wait on until their text shows', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'sent')])]);
+  S.apply(s, hello({ epoch: 'e2' }));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['one', 'sent']]);
+  S.apply(s, ev(1, prompt('u1', 'one', { src: 'main' })));
+  assert.deepEqual(own(s), [['one', 'sent']], 'the main session said the same');
+  S.apply(s, ev(2, prompt('u2', 'one', { src: 'steer' })));
+  assert.deepEqual(own(s), [['one', 'shown']]);
+});
+test('an older message with the same words does not stand for one that waits', () => {
+  const s = feed([hello({ first: 5, head: 0 }), sub({}, [letter('c1', 'go on', 'sent')])]);
+  S.apply(s, { t: 'page', events: [{ seq: 2, ev: prompt('u0', 'go on', { src: 'steer' }) }], more: false });
+  assert.deepEqual(own(s), [['go on', 'shown'], ['go on', 'sent']]);
+});

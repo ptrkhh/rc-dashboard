@@ -15,13 +15,23 @@
   let wired = false;
 
   /* What the composer offers: 'send' while idle, 'stop' while a turn runs or
-     a message is still on its way, 'off' when typing would go nowhere useful. */
+     a message is still on its way, 'off' when typing would go nowhere useful.
+     A subagent is never stopped from here. */
   function composerMode(state, hasPending) {
+    const { sub } = state;
     if (state.waiting || state.ended || state.unreadable) return 'off';
+    if (sub) return !sub.asking && ['agent', 'main'].includes(sub.to) ? 'send' : 'off';
     return state.working || hasPending ? 'stop' : 'send';
   }
   // Stop while a turn runs and nothing would go out: an empty box, and no chip but failed ones.
   const stopOffered = (mode, text, u) => mode === 'stop' && !text && u.items.every(i => i.error);
+  // What stands above the field of a subagent's chat.
+  function subLine({ sub, ended, unreadable }) {
+    if (!sub || ended || unreadable) return '';
+    if (sub.asking) return 'The main session needs your answer first.';
+    if (sub.to === 'no') return 'The main session is waiting for this agent. You can write to it once it has finished.';
+    return sub.to === 'main' && !sub.running ? 'This agent has finished. The main session will pass your message on.' : '';
+  }
   const pending = s => s.mine.some(m => m.seq == null && (m.status === 'sending' || m.status === 'sent'));
 
   const busy = s => s.working || s.waiting || s.asks.length > 0 || pending(s);
@@ -35,6 +45,7 @@
     const past = comma => !ago ? '' : ago === 'now' ? ' just now' : comma + ' ' + ago + ' ago';
     const say = (text, kind = '') => ({ text, kind });
     if (s.ended) return say('Ended');
+    if (s.sub) return !s.heard ? say('') : s.sub.running ? say('Working', 'work') : say('Finished');
     if (s.asks.length) return say('Needs your answer', 'you');
     if (inTerminal(s, now)) return say('Waiting in Terminal', 'you');
     if (s.working) return say(state === 'working' && ago && ago !== 'now' ? 'Working, ' + ago : 'Working', 'work');
@@ -114,14 +125,16 @@
       e.preventDefault();
       toggleActions(e.target.dataset.row);
     });
-    cdashMenu.wire(sendFrame, () => c?.state ?? null);
-    cdashFind.wire({ chat: () => c, send: f => post(c.ws, f), schedule });
+    const main = () => c?.opts.agent ? null : c;  // a subagent takes no commands, and nothing is searched in its chat
+    cdashMenu.wire(sendFrame, () => main()?.state ?? null);
+    cdashFind.wire({ chat: main, send: f => post(c.ws, f), schedule });
     $('#chat-sheet-close').addEventListener('click', () => $('#chat-sheet').close());
     $('#chat-changes').addEventListener('click', () => { if (c) cdashSheets.openDiff(c); });
     $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
     $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c, $('#chat-running')); });
     $('#chat-browser').addEventListener('click', () => c?.opts.openBrowser());
     $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
+    $('#chat-sub-main').addEventListener('click', () => c?.opts.openMain());
     // Only CSS knows what the bar has room for. The rest is in the menu.
     $('#chat-more').addEventListener('click', () => {
       const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', x => cdashSheets.openRunning(x, $('#chat-more'))], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
@@ -133,8 +146,10 @@
       const cid = b.dataset.edit ?? b.dataset.again ?? b.dataset.dismiss;
       const m = c.state.mine.find(x => x.cid === cid);
       if (!m) return;
-      if (b.dataset.again !== undefined) resend(c.state, cid, submitText);
-      else {
+      // No other device shall offer it any more. Offline it stays; once the session has ended nobody offers it.
+      const forget = () => !c.opts.agent || c.done || sendFrame({ t: 'forget', cid });
+      if (b.dataset.again !== undefined) { if (resend(c.state, cid, submitText)) forget(); }
+      else if (forget()) {
         cdashChatStore.dropMine(c.state, cid);
         if (b.dataset.edit !== undefined) { toBox(m.text); c.uploads.restore(m.files); }
       }
@@ -154,7 +169,7 @@
       if (!c) return;
       const text = input.value.trim();
       // A side question: answered in its sheet, never sent to the session.
-      const q = cdashSheets.btw(text);
+      const q = c.opts.agent ? null : cdashSheets.btw(text);
       if (q !== null) {
         input.value = '';
         saveDraft();
@@ -207,11 +222,12 @@
     });
   }
 
+  // With `agent` it is the chat of that subagent, which the agent has to confirm. `left` is the subagent whose chat was just closed.
   function open(opts) {
     if (c) close();
     wireOnce();
     c = {
-      opts, state: cdashChatStore.initial(), nodes: new Map(), raf: 0,
+      opts, state: Object.assign(cdashChatStore.initial(), opts.agent && { sub: {} }), left: opts.left, nodes: new Map(), raf: 0,
       ws: null, next: null,  // the socket in use, and the one that is dialled beside it
       sockets: new Set(),    // these two, and those that are out of use and owe an answer
       turn: null,            // the last dial: only that one counts
@@ -233,11 +249,16 @@
     c.end.hidden = true;
     c.end.setAttribute('aria-live', 'off');  // it is no message
     came.clear();
+    if (opts.agent || opts.left) came.set($('#chat'), performance.now());  // it took the place of another chat
     cdashCards.open(opts.name);
+    $('#chat').classList.toggle('sub', !!opts.agent);
+    $('#chat-close').title = opts.agent ? 'Back' : 'Close chat';
     $('#chat-title').textContent = opts.name;
+    $('#chat-title').title = '';
     $('#chat-project').textContent = '';
     delete $('.chat-heading').dataset.copy;
-    $('#chat-foot').hidden = false;
+    $('#chat-foot').hidden = !!opts.agent;
+    $('#chat-others').hidden = $('#chat-browser').hidden = true;
     $('#chat-more').hidden = $('#chat-running').hidden = true;  // closes the menu of the session before
     $('#chat-log').textContent = '';
     $('#chat-jump').hidden = true;
@@ -293,6 +314,7 @@
     x.next = null;
     if (next) drop(x, next);
     const q = '/api/chat?name=' + encodeURIComponent(x.opts.name)
+      + (x.opts.agent ? '&agent=' + encodeURIComponent(x.opts.agent) : '')
       + (s.epoch ? '&after=' + s.head + '&epoch=' + encodeURIComponent(s.epoch) : '');
     let url;
     try { url = await x.opts.wsUrl(q); }
@@ -328,6 +350,11 @@
       if (ws !== x.ws) {
         if (!mine) return;  // the one in use says it too
         settle(x, ws);
+      }
+      if (x.opts.agent && f.t === 'state') {
+        // An agent from before this ignores which chat was asked for, and answers with the session's.
+        if (!f.sub) { x.opts.openMain(); return; }
+        ws.sub = true;
       }
       if (f.t === 'uploaded') { x.uploads.onFrame(f); return; }
       if (f.t === 'rewound') { rewound(f); return; }
@@ -431,8 +458,9 @@
     if (!c) return false;
     // A side question is cancelled where it was asked.
     const cancels = f.t === 'aside_cancel', asked = cancels && [...c.sockets].find(ws => ws.owes.delete(owed('aside', f))), ws = asked || c.ws;
-    // While the chat says that it has no connection, a socket that looks open can be dead.
-    if (c.link && !cancels || !post(ws, f)) { c.opts.toast?.('Offline'); return false; }
+    // While the chat says that it has no connection, a socket that looks open can be dead. And one that has not said yet
+    // that it is the subagent's could lead to the session itself.
+    if (c.link && !cancels || c.opts.agent && !ws?.sub || !post(ws, f)) { c.opts.toast?.('Offline'); return false; }
     settle(c, ws);
     return true;
   }
@@ -456,7 +484,7 @@
   }
 
   // ponytail: keyed by tmux name and never expire; a later session reusing the name finds the old draft. Expire by age if that shows.
-  const draftKey = () => 'cdash-draft:' + c.opts.name;
+  const draftKey = () => 'cdash-draft:' + c.opts.name + (c.opts.agent ? '/' + c.opts.agent : '');
   // Attachments are not kept: only the text.
   function saveDraft() {
     const v = $('#chat-input').value;
@@ -530,6 +558,21 @@
   }
 
   const STATUS = { sending: 'Sending…', queued: 'Waiting for Claude', held: 'Held', unconfirmed: 'Not confirmed', returned: 'Not sent', refused: 'Not sent' };
+  // Of a message to a subagent. There is no time limit: it is read between two steps, and sent again it could arrive twice.
+  const MAIL = { sent: 'Waiting for the agent to read it', passing: 'Asking the main session to pass it on…', passed: 'Passed on by the main session' };
+  function status(r) {
+    if (!c.opts.agent) return r.status === 'sent' ? '' : STATUS[r.status] + (r.error ? ': ' + r.error : '');
+    if (!r.cid) return '';  // it has been read
+    if (r.error) return r.error[0].toUpperCase() + r.error.slice(1);
+    return r.status === 'sending' && c.state.sub.to === 'main' ? MAIL.passing : MAIL[r.status] ?? STATUS[r.status];
+  }
+  // What can be done about it. Nothing is ever resent on its own: the owner decides.
+  function choices({ cid, status }) {
+    const lost = ['unconfirmed', 'returned', 'refused'].includes(status);
+    if (!cid || !lost && status !== 'passed') return [];
+    // To a subagent an unconfirmed one may still arrive.
+    return [lost && ['edit', 'Edit'], status === (c.opts.agent ? 'refused' : 'unconfirmed') && ['again', 'Send again'], ['dismiss', 'Dismiss']].filter(Boolean);
+  }
 
   function build(r) {
     if (r.kind === 'text') {
@@ -565,27 +608,23 @@
       const n = el('div', 'chat-user chat-' + r.status);
       if (r.files?.length) n.append(files(r.files));
       if (r.text || !r.files?.length) n.append(el('div', 'chat-bubble', r.text));
-      if (r.status !== 'sent') {
-        const meta = el('div', 'chat-meta', STATUS[r.status] + (r.error ? ': ' + r.error : ''));
-        if (r.cid && ['unconfirmed', 'returned', 'refused'].includes(r.status)) {
-          // Nothing is ever resent on its own: the owner decides.
-          const edit = el('button', '', 'Edit');
-          edit.type = 'button';
-          edit.dataset.edit = r.cid;
-          meta.append(edit);
-          if (r.status === 'unconfirmed') {
-            const again = el('button', '', 'Send again');
-            again.type = 'button';
-            again.dataset.again = r.cid;
-            meta.append(again);
-          }
-          const dismiss = el('button', '', 'Dismiss');
-          dismiss.type = 'button';
-          dismiss.dataset.dismiss = r.cid;
-          meta.append(dismiss);
+      const text = status(r);
+      if (text) {
+        const meta = el('div', 'chat-meta', text);
+        for (const [act, label] of choices(r)) {
+          const b = el('button', '', label);
+          b.type = 'button';
+          b.dataset[act] = r.cid;
+          meta.append(b);
         }
         n.append(meta);
       }
+      return n;
+    }
+    if (r.kind === 'box') {
+      const n = el('div', 'chat-box'), body = el('div', 'chat-text');
+      body.innerHTML = cdashMd.render(r.text);
+      n.append(el('div', 'chat-box-head', r.head), codeCopy(body));
       return n;
     }
     if (r.kind === 'tools' || r.kind === 'agent') {
@@ -724,7 +763,7 @@
     hint.textContent = x.hint;
     hint.hidden = !x.hint;
     const back = renderCards();
-    cdashMenu.render(x.state);
+    cdashMenu.render(x.opts.agent ? null : x.state);
     renderHeld();
     renderComposer();
     if (back) $('#chat-input').focus({ preventScroll: true });
@@ -737,9 +776,22 @@
     } else if (x.follow) {
       log.scrollTop = log.scrollHeight;
     }
-    if (cdashFind.render(x)) { x.follow = false; x.held = log.scrollTop; }
+    if (cdashFind.render(x) || toLeft(x, log)) { x.follow = false; x.held = log.scrollTop; }
     $('#chat-jump').hidden = x.follow || atEnd(log);
     askPage(log);
+  }
+
+  // Back from a subagent, once the latest messages are in: to its line, unless the user has gone on or the session needs an
+  // answer, which stands at the end. Says whether the log has to stay where it is now.
+  function toLeft(x, log) {
+    if (!x.left || !x.state.heard) return false;
+    const r = x.rows.find(r => r.kind === 'agent' && r.agent === x.left), at = document.activeElement;
+    x.left = null;
+    if (!r || x.state.asks.length || x.state.waiting || at && at !== document.body && at !== $('#chat-close')) return false;
+    const line = x.nodes.get(r.key).el;
+    line.scrollIntoView({ block: 'nearest' });
+    line.focus({ preventScroll: true });
+    return !atEnd(log);
   }
 
   function toggleActions(key) {
@@ -749,7 +801,7 @@
 
   function decorate(r, acted) {
     const n = build(r);
-    if (!['user', 'text', 'thinking'].includes(r.kind)) return n;
+    if (!['user', 'box', 'text', 'thinking'].includes(r.kind)) return n;
     n.dataset.row = r.key;
     n.tabIndex = 0;
     if (acted) n.append(actions(r));
@@ -808,11 +860,16 @@
     const go = $('#chat-go');
     const mode = composerMode(s, pending(s));
     const u = c.uploads;
-    const stop = stopOffered(mode, input.value.trim(), u);
-    input.disabled = $('#chat-attach').disabled = mode === 'off';
+    const stop = stopOffered(mode, input.value.trim(), u), line = subLine(s);
+    write('#chat-sub-text', line);
+    $('#chat-sub').hidden = !line;
+    show($('#chat-sub-main'), !!s.sub?.asking);
+    input.disabled = mode === 'off';
+    $('#chat-attach').disabled = mode === 'off' || !!s.sub;  // which keeps out a file that is pasted or dropped, too
     go.disabled = mode === 'off' || (!stop && u.pending());
     input.placeholder = s.ended ? 'Session ended'
       : s.unreadable ? 'Use Terminal for this session'
+      : s.sub ? 'Message this agent…'
       : s.waiting ? 'Waiting for your answer'  // until the card is there
       : s.working ? 'Queue a message…'
       : c.row?.need === 'reply' && !pending(s) ? 'Reply…' : 'Message…';
@@ -836,7 +893,8 @@
   // From app.js, on opening and after every update: the session in the last list or null, its project's name, and how many other sessions wait.
   function row(r, { project = '', others = 0 } = {}) {
     if (!c) return;
-    Object.assign(c, { row: r, project, others });
+    // Of a subagent's session only the title counts: what it waits for and can do belongs to its own chat.
+    Object.assign(c, c.opts.agent ? { project: r?.title ?? '' } : { row: r, project, others });
     schedule();
   }
 
@@ -850,6 +908,10 @@
 
   function renderBar() {
     const { row: r, others } = c, count = $('#chat-others');
+    if (c.opts.agent) {
+      write('#chat-title', c.state.sub.title || 'Agent');
+      write('#chat-project', c.project && 'in ' + c.project);
+    }
     if (r) {
       write('#chat-title', r.title);
       write('#chat-project', c.project);
@@ -896,7 +958,7 @@
     write('#chat-wait-text', (s.waiting_for === 'permission prompt' ? 'It wants your permission. ' : '') + 'Answer in Terminal to continue.' + (s.hooks ? '' : ' Restart the session to answer from chat.'));
     show($('#chat-wait'), term);
     const away = foot.hidden;
-    show(foot, !c.cards && !term);
+    show(foot, !c.cards && !term && (!s.sub || s.heard));  // no field before the agent has said whose chat this is
     // The focus goes from the field to the card, and back when the caller has switched the field on. Not with a finger: that brings up the keyboard.
     const at = document.activeElement, lost = !at || at === document.body || !at.getClientRects().length;
     if (!lost || document.documentElement.classList.contains('touch')) return false;
@@ -1011,6 +1073,6 @@
     statusText,
     asking,
     // Whether the agent will not list this session under Earlier: a conversation of Claude's needs three replies for that.
-    tooShort: name => !!c && c.opts.name === name && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant').length < 3,
+    tooShort: name => !!c && c.opts.name === name && !c.opts.agent && c.state.tool === 'claude' && !c.state.more && [...c.state.events.values()].filter(ev => ev.type === 'assistant').length < 3,
   };
 })(typeof globalThis === 'undefined' ? this : globalThis);

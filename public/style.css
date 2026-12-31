@@ -699,6 +699,14 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 @container chat (max-width: 560px) { #chat-running { display: none; } }
 @container chat (max-width: 340px) { #chat-search { display: none; } }
 @media (max-width: 719.98px) { #chat-changes { display: none; } }
+/* A subagent's chat: ← at any width, and nothing that belongs to its session. It has no menu, so the number stays in the bar. */
+.chat.sub :is(#chat-search, #chat-changes, #chat-term, #chat-attach, .chat-x) { display: none; }
+.chat.sub .chat-back { display: flex; }
+.chat.sub #chat-close { order: 0; }
+.chat.sub #chat-running:not([hidden]) { display: inline-flex; }
+.chat.sub .chat-where { flex-wrap: nowrap; }
+.chat.sub .chat-project { max-width: none; }
+.chat.sub .chat-state { flex: none; }
 
 .chat-find {
   flex: none; display: flex; align-items: center; gap: 2px;
@@ -734,6 +742,9 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-log > .chat-user:not(:first-child) { margin-top: 12px; }
 .chat-log > .chat-user + .chat-user { margin-top: 0; }
 
+/* What another than the user told a subagent. */
+.chat-box { padding: 12px 16px; background: var(--surface); border-radius: var(--r-lg); }
+.chat-box-head { margin-bottom: 2px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); }
 .chat-user { align-self: flex-end; max-width: min(82%, 36rem); display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .chat-bubble {
   padding: 10px 16px; border-radius: var(--r-lg);
@@ -742,7 +753,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 }
 .chat-user.chat-sending .chat-bubble, .chat-user.chat-queued .chat-bubble { opacity: 0.65; }
 .chat-user:is(.chat-refused, .chat-returned, .chat-unconfirmed) .chat-bubble { background: transparent; box-shadow: inset 0 0 0 1px var(--danger); }
-.chat-meta { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
+.chat-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
 .chat-user:is(.chat-refused, .chat-returned, .chat-unconfirmed) .chat-meta { color: var(--danger); }
 
 .chat-text { line-height: 1.6; overflow-wrap: anywhere; }
@@ -811,6 +822,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-tool-dot { flex: none; width: 5px; height: 5px; margin-inline: 4.5px; border-radius: 50%; background: var(--text-faint); }
 .chat-tool.failed .chat-tool-dot { background: var(--danger); }
 .chat-tool.running { color: var(--text); }
+.chat-tool[data-agent] { scroll-margin: 8px; }  /* room for its focus ring, back from its chat */
 .chat-tool-time:empty { display: none; }
 /* A line that opens its subagent is as high as a finger. */
 .chat-tool[data-agent] { min-height: 44px; }
@@ -861,6 +873,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-todo-mark { flex: none; width: 1em; text-align: center; color: var(--accent-text); }
 
 .chat-hint { padding: 6px var(--chat-pad) 0; font-size: var(--fs-sm); color: var(--text-muted); }
+.chat-over { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px var(--chat-pad) 0; font-size: var(--fs-md); color: var(--text-muted); }
 
 .chat-rewind-text { margin: 0; }
 .chat-rewind-files { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
@@ -1010,7 +1023,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 }
 .chat-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file-size { flex: none; color: var(--text-muted); }
-.chat.chat-drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.chat.chat-drop:not(.sub) { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .chat-viewer {
   width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0;
   background: #000; border: 0; cursor: zoom-out;

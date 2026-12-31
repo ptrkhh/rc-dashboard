@@ -1,6 +1,7 @@
 // What the chat's bar and its last reply say, from the feed and the session's row in the list.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 for (const file of ['home/sessions.js', 'chat/store.js', 'chat/view.js']) await import(`../public/${file}`);
 const { statusText, asking } = globalThis.cdashChat, S = globalThis.cdashChatStore;
@@ -49,9 +50,10 @@ test('the question is the last paragraph that holds it, whatever marks and space
 });
 
 /* ---------- The open chat ----------
-   As much of a page as it needs: an element that is asked for by its ID or class is there. */
-function fakePage(t, { agents = true, openAgent, narrow = false } = {}) {
-  const nodes = {}, frames = [], menus = {};
+   As much of a page as it needs: an element that is asked for by its ID or class is there. With `opts` for the chat, as
+   app.js gives them; `kept` is what the browser remembers. */
+function fakePage(t, { agents = true, openAgent, narrow = false, kept = {}, ...opts } = {}) {
+  const nodes = {}, frames = [], menus = {}, keys = [], sent = [], toasts = [];
   let active = null, socket = null, loaded = false;
   class El {
     constructor(tag) { Object.assign(this, { tag, kids: [], attrs: {}, dataset: {}, on: {}, parent: null, hidden: false, className: '', value: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetWidth: 0, offsetHeight: 0, style: { setProperty() {} } }); }
@@ -83,6 +85,11 @@ function fakePage(t, { agents = true, openAgent, narrow = false } = {}) {
     addEventListener(type, f) { (this.on[type] ||= []).push(f); }
     click() { this.onclick?.(); for (let e = this; e; e = e.parent) for (const f of e.on.click || []) f({ target: this, detail: 0, preventDefault() {}, stopPropagation() {} }); }
     focus() { active = this; }
+    contains(k) { for (; k; k = k.parent) if (k === this) return true; return false; }
+    scrollIntoView() { this.seen = (this.seen ?? 0) + 1; }
+    // As a browser: with what was added first, and `more` for the event.
+    fire(type, more) { const e = { target: this, preventDefault() { e.prevented = true; }, stopPropagation() {}, stopImmediatePropagation() { e.over = true; }, ...more }; for (const f of this.on[type] || []) if (!e.over) f(e); return e; }
+    requestSubmit() { this.fire('submit'); }
     close() { this.open = false; }
   }
   const $ = selector => nodes[selector] ||= new El('div');
@@ -91,14 +98,13 @@ function fakePage(t, { agents = true, openAgent, narrow = false } = {}) {
   $('#chat-running').setAttribute('aria-haspopup', 'menu');
   const documentElement = new El('html'), steps = [{}];
   const globals = {
-    document: { querySelector: $, getElementById: id => $('#' + id), createElement: tag => new El(tag), addEventListener() {}, get activeElement() { return active; }, body: new El('body'), documentElement, hidden: false, hasFocus: () => true },
+    document: { querySelector: $, getElementById: id => $('#' + id), createElement: tag => new El(tag), addEventListener(type, f) { if (type === 'keydown') keys.push(f); }, get activeElement() { return active; }, body: new El('body'), documentElement, hidden: false, hasFocus: () => true },
     addEventListener() {}, innerHeight: 800, requestAnimationFrame: f => frames.push(f), cancelAnimationFrame() {},
     ResizeObserver: class { observe() {} }, MutationObserver: class { constructor(f) { menus.look = f; } observe() {} disconnect() {} },
     history: { get state() { return steps.at(-1); }, pushState(s) { steps.push(s); } },
-    WebSocket: class { static OPEN = 1; readyState = 1; constructor(url) { socket = this; this.url = url; } send() {} close() {} },
+    WebSocket: class { static OPEN = 1; readyState = 1; constructor(url) { socket = this; this.url = url; } send(d) { sent.push(JSON.parse(d)); } close() { this.readyState = 3; } },
+    matchMedia: () => ({ matches: true }), getSelection: () => ({ isCollapsed: true, toString: () => '' }),
     cdashHome: { ...globalThis.cdashHome, tidy() {} },
-    cdashMenu: { wire() {}, reset() {}, render() {}, lost() {} }, cdashFind: { wire() {}, open() {}, close() {}, onFrame() {}, render: () => false, wants: () => false },
-    cdashAttach: { wire() {}, renderChips() {}, Uploads: class { items = []; ready() { return []; } pending() { return false; } clear() {} } },
   };
   const were = Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -110,16 +116,27 @@ function fakePage(t, { agents = true, openAgent, narrow = false } = {}) {
     // Loaded anew for each page: the menu looks for its elements as it loads, and the view adds its listeners once.
     async open(...frames) {
       const again = `?${Math.random()}`;
-      if (!loaded) for (const file of ['chat/cards.js', 'chat/sheets.js', 'home/popup.js', 'chat/view.js']) await import(`../public/${file}${again}`);
+      if (!loaded) for (const file of ['chat/md.js', 'chat/cards.js', 'chat/sheets.js', 'chat/menu.js', 'chat/find.js', 'chat/attach.js', 'home/popup.js', 'chat/view.js']) await import(`../public/${file}${again}`);
       loaded = true;
       globalThis.cdashChat.open({
-        name: 'cdash-a', wsUrl: async path => `ws://agent${path}`, store: { get() {}, set() {}, remove() {} }, api: async () => ({}), showSheet: () => { $('#chat-sheet').open = true; },
+        name: 'cdash-a', wsUrl: async path => `ws://agent${path}`, api: async () => ({}), toast: text => toasts.push(text), ...opts,
+        store: { get: k => kept[k], set: (k, v) => { kept[k] = v; }, remove: k => delete kept[k] }, showSheet: () => { $('#chat-sheet').open = true; },
         menu: (button, more) => globalThis.cdashPopup.open(button, [{ note: 'Running for 12m' }, ...more, { label: 'End session' }]), ...(openAgent && { openAgent }),
       });
       menus.look?.();  // before the next frame is drawn, as in a browser
       await new Promise(setImmediate);
       this.says({ t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' }, ...frames);
     },
+    get socket() { return socket; }, sent, toasts, opts,
+    // The messages that went out, and what the page says about its own: the text, the line below it and its buttons.
+    messages: () => sent.filter(f => f.t === 'send'),
+    mine: () => $('#chat-log').kids.filter(k => k.classList.contains('chat-user')).map(k => { const [, meta] = k.kids; return [k.kids[0].textContent, ...(meta ? [meta.kids[0], ...meta.kids.slice(1).map(b => b.textContent)] : [])]; }),
+    press: (label, i = 0) => $('#chat-log').querySelectorAll('*').filter(k => k.tag === 'button' && k.textContent === label)[i].click(),
+    type: text => { $('#chat-input').value = text; $('#chat-input').fire('input'); },
+    write(text) { this.type(text); $('#chat-form').requestSubmit(); draw(); },
+    key: (key, more) => { const e = { key, prevented: false, preventDefault() { e.prevented = true; }, stopPropagation() {}, ...more }; for (const f of keys) f(e); return e; },
+    // The connection goes, and the page dials again.
+    async lose() { socket.readyState = 3; socket.onclose({ code: 1006 }); draw(); t.mock.timers.tick(1000); await new Promise(setImmediate); },
     says: (...frames) => { for (const f of frames) socket.onmessage({ data: JSON.stringify(f.t === 'state' ? { agents, waits: [], tasks: [], held: [], ...f } : f) }); draw(); },
     // The lines of the log, each with its parts.
     lines: () => $('#chat-log').kids.filter(k => k.classList.contains('chat-tool')),
@@ -224,4 +241,297 @@ test('backticks in a subagent’s title are no code', async t => {
   await p.open(called(1, 't1', 'Fix `npm test`', 5), { t: 'state', working: true });
   p.lines()[0].click();
   assert.deepEqual(title.kids, ['Agent: Fix `npm test`']);
+});
+
+/* ---------- A subagent's chat ---------- */
+const subState = ({ mail = [], ...sub } = {}, more) => ({ t: 'state', working: sub.running ?? true, sub: { title: 'Review auth code', running: true, to: 'agent', asking: false, mail, ...sub }, ...more });
+const wrote = (seq, src, text, more) => ({ t: 'ev', seq, ev: { type: 'user', uuid: 'u' + seq, src, ts: ago(60 - seq), message: { role: 'user', content: text }, ...more } });
+const letter = (cid, text, status, error) => ({ cid, text, status, ...(error && { error }) });
+// A page with the chat of a1 open, told what `frames` say, and what the last list has of its session.
+async function subPage(t, opts = {}, ...frames) {
+  const went = [], p = Object.assign(fakePage(t, { agent: 'a1', openMain: () => went.push('main'), openAgent: id => went.push(id), ...opts }), { went });
+  await p.open(...frames);
+  globalThis.cdashChat.row({ name: 'cdash-a', sid: 's1', title: 'Fix login', state: 'needs', need: 'reply', needText: 'Go on?', browser: true }, { project: 'storefront', others: 2 });
+  p.draw();
+  return p;
+}
+const visible = (p, ...ids) => ids.filter(id => p.$(id).getClientRects().length);
+const WAIT = 'Waiting for the agent to read it', PASS = 'Asking the main session to pass it on…';
+
+test('the socket asks for the subagent', async t => {
+  const p = await subPage(t, {}, subState());
+  assert.equal(p.socket.url, 'ws://agent/api/chat?name=cdash-a&agent=a1');
+  await p.lose();
+  assert.equal(p.socket.url, 'ws://agent/api/chat?name=cdash-a&agent=a1&after=0&epoch=e');
+});
+test('its bar has ←, the title and "in Fix login · Working", and none of Search, Changes, Browser, Terminal, ⋯', async t => {
+  const p = await subPage(t), bar = () => ['#chat-title', '#chat-project', '#chat-state'].map(id => p.$(id).textContent);
+  assert.deepEqual([bar(), p.$('#chat').classList.contains('sub')], [['Agent', 'in Fix login', ''], true], 'before the agent has said anything');
+  p.says(subState());
+  assert.deepEqual([bar(), p.$('#chat-state').className], [['Review auth code', 'in Fix login', 'Working'], 'chat-state work'], 'nothing of what the session itself waits for');
+  p.says(subState({ running: false }));
+  assert.equal(p.$('#chat-state').textContent, 'Finished');
+  assert.deepEqual(visible(p, '#chat-browser', '#chat-more', '#chat-chip', '#chat-others'), []);
+  assert.equal(p.$('.chat-heading').dataset.copy, undefined, 'and no session ID under it');
+  assert.equal(p.key('f', { ctrlKey: true }).prevented, false, 'the browser’s own search is left alone');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8'), [, hidden] = /\.chat\.sub :is\(([^)]*)\) \{ display: none; \}/.exec(css);
+  assert.deepEqual(hidden.split(', '), ['#chat-search', '#chat-changes', '#chat-term', '#chat-attach', '.chat-x'], 'the rest goes by a class');
+  await p.open({ t: 'state' });
+  assert.equal(p.$('#chat').classList.contains('sub'), true, 'each chat says what it is');
+});
+test('a session’s chat after one of a subagent has everything again', async t => {
+  const p = await subPage(t, {}, subState());
+  p.opts.agent = null;
+  await p.open({ t: 'state', settings: { model: 'claude-opus-5-5' } });
+  globalThis.cdashChat.row({ title: 'Fix login', sid: 's1', browser: true }, { project: 'storefront', others: 2 }); p.draw();
+  assert.deepEqual([p.$('#chat').classList.contains('sub'), p.$('#chat-title').textContent, p.$('#chat-project').textContent, p.$('#chat-attach').disabled], [false, 'Fix login', 'storefront', false]);
+  assert.deepEqual(visible(p, '#chat-browser', '#chat-more', '#chat-chip', '#chat-others', '#chat-sub'), ['#chat-browser', '#chat-more', '#chat-chip', '#chat-others']);
+});
+test('task and messages from others are boxes: "Task from the main session", "From the main session", "From another agent"', async t => {
+  const p = await subPage(t, {}, wrote(1, 'task', 'Review **it**.'), wrote(2, 'main', 'Faster.'), wrote(3, 'agent', 'Mine is done.'), subState());
+  const boxes = p.$('#chat-log').kids.filter(k => k.classList.contains('chat-box'));
+  assert.deepEqual(boxes.map(b => b.kids.map(k => k.textContent)), [['Task from the main session', '<p>Review <strong>it</strong>.</p>'], ['From the main session', '<p>Faster.</p>'], ['From another agent', '<p>Mine is done.</p>']]);
+  boxes[0].click(); p.draw();
+  assert.match(p.$('#chat-log').kids[0].textContent, /Copy$/, 'one can be copied');
+});
+test('a typed and a passed-on message are bubbles', async t => {
+  const p = await subPage(t, {}, wrote(1, 'steer', 'Look at /api too.'), wrote(2, 'passed', 'And at /login.'), subState());
+  assert.deepEqual(p.mine(), [['Look at /api too.'], ['And at /login.']]);
+});
+test('the field says "Message this agent…", without paperclip, command menu and Stop; "/clear" goes out as text', async t => {
+  const p = await subPage(t, {}, subState()), input = p.$('#chat-input'), go = p.$('#chat-go');
+  assert.deepEqual([input.placeholder, input.disabled, go.textContent, go.disabled, p.$('#chat-attach').disabled], ['Message this agent…', false, 'Send', false, true]);
+  p.type('/cl'); p.draw();
+  assert.equal(p.$('#chat-menu').hidden, true);
+  input.fire('keydown', { key: 'Enter' });
+  p.write('/clear'); p.write('/btw why?'); p.write('  ');
+  assert.deepEqual(p.messages().map(f => [f.text, f.files]), [['/cl', []], ['/clear', []], ['/btw why?', []]]);
+  assert.deepEqual([[...new Set(p.sent.map(f => f.t))], Boolean(p.$('#chat-sheet').open)], [['focus', 'send'], false], 'no Stop, no command, no side question');
+});
+test('a file that is pasted or dropped does nothing', async t => {
+  const p = await subPage(t, {}, subState()), file = { name: 'a.png', size: 3, type: 'image/png', slice: () => ({ arrayBuffer: async () => new ArrayBuffer(3) }) };
+  p.$('#chat-input').fire('paste', { clipboardData: { files: [file] } });
+  assert.equal(p.$('#chat').fire('drop', { dataTransfer: { types: ['Files'], files: [file] } }).prevented, true, 'nor does the browser open it');
+  await new Promise(setImmediate); p.draw();
+  assert.deepEqual([p.sent.map(f => f.t), p.$('#chat-atts').kids.length], [['focus'], 0]);
+});
+test('its draft is its own', async t => {
+  const kept = { 'cdash-draft:cdash-a': 'for the session' }, p = await subPage(t, { kept }, subState());
+  assert.equal(p.$('#chat-input').value, '');
+  p.type('half a word');
+  assert.deepEqual(kept, { 'cdash-draft:cdash-a': 'for the session', 'cdash-draft:cdash-a/a1': 'half a word' });
+  await p.open(subState());
+  assert.equal(p.$('#chat-input').value, 'half a word');
+  p.write('half a word more');
+  assert.deepEqual(kept, { 'cdash-draft:cdash-a': 'for the session' });
+});
+test('the line above the field', async t => {
+  const p = await subPage(t, {}, subState()), WAITS = 'The main session is waiting for this agent. You can write to it once it has finished.', ASKS = 'The main session needs your answer first.';
+  p.type('typed before');
+  for (const [what, sub, line, off, button, more] of [
+    ['running', {}, null, false],
+    ['running, by way of the main session', { to: 'main' }, null, false],
+    ['finished', { running: false, to: 'main' }, 'This agent has finished. The main session will pass your message on.', false],
+    ['finished, and takes it directly', { running: false }, null, false],
+    ['the session waits for it', { to: 'no' }, WAITS, true],
+    ['the session asks the user', { asking: true }, ASKS, true, true],
+    ['both', { to: 'no', asking: true }, ASKS, true, true],
+    ['the session has ended', { running: false, to: 'no' }, null, true, false, { ended: true }],
+    ['the record cannot be read', { to: 'agent' }, null, true, false, { unreadable: true }],
+  ]) {
+    p.says(subState(sub, more));
+    assert.deepEqual([p.$('#chat-sub').hidden ? null : p.$('#chat-sub-text').textContent, p.$('#chat-input').disabled, p.$('#chat-go').disabled, visible(p, '#chat-sub-main').length > 0], [line, off, off, !!button], what);
+    assert.equal(p.$('#chat-input').value, 'typed before', `${what}: the text stays`);
+  }
+  p.says(subState({ asking: true }));
+  p.$('#chat-form').requestSubmit();
+  assert.deepEqual([p.messages(), p.went], [[], []]);
+  p.$('#chat-sub-main').click();
+  assert.deepEqual(p.went, ['main']);
+});
+test('an ended one says what an ended session says', async t => {
+  const p = await subPage(t, {}, subState({ running: false, to: 'no' }, { ended: true }));
+  assert.deepEqual([p.$('#chat-banner').textContent, p.$('#chat-state').textContent, p.$('#chat-input').placeholder], ['This session has ended.', 'Ended', 'Session ended']);
+});
+test('statuses', async t => {
+  const p = await subPage(t, {}, subState()), last = () => p.mine().at(-1);
+  p.write('directly');
+  const [{ cid }] = p.messages(), one = (status, error) => ({ mail: [letter(cid, 'directly', status, error)] });
+  assert.deepEqual(last(), ['directly', 'Sending…']);
+  p.says({ t: 'ack', cid, status: 'sent' });
+  assert.deepEqual(last(), ['directly', WAIT]);
+  p.says(subState(one('sent')));
+  assert.deepEqual(last(), ['directly', WAIT]);
+  p.says(subState(one('refused', 'The agent stopped before reading it')));
+  assert.deepEqual(last(), ['directly', 'The agent stopped before reading it', 'Edit', 'Send again', 'Dismiss']);
+  p.says(wrote(1, 'steer', 'directly', { cid }), subState());
+  assert.deepEqual(p.mine(), [['directly']], 'read after all, and then nothing more');
+
+  p.says(subState({ to: 'main' }));
+  p.write('by way of main');
+  const second = p.messages()[1].cid;
+  assert.deepEqual(last(), ['by way of main', PASS]);
+  p.says({ t: 'ack', cid: second, status: 'sent' });
+  assert.deepEqual(last(), ['by way of main', PASS]);
+  p.says(subState({ to: 'main', mail: [letter(second, 'by way of main', 'passing')] }));
+  assert.deepEqual(last(), ['by way of main', PASS]);
+  p.says(subState({ to: 'main', mail: [letter(second, 'by way of main', 'passed')] }));
+  assert.deepEqual(last(), ['by way of main', 'Passed on by the main session', 'Dismiss'], 'it stays when the main session has put it in other words');
+  p.press('Dismiss'); p.draw();
+  assert.deepEqual([p.mine(), p.sent.at(-1)], [[['directly']], { t: 'forget', cid: second }]);
+
+  p.write('refused at once');
+  p.says({ t: 'ack', cid: p.messages()[2].cid, status: 'refused', error: 'answer in Terminal first' });
+  assert.deepEqual(last(), ['refused at once', 'Answer in Terminal first', 'Edit', 'Send again', 'Dismiss'], 'the same as one refused later');
+});
+test('no Send again and no "Not confirmed" while it waits, however long', async t => {
+  const p = await subPage(t, {}, subState());
+  p.write('one'); p.write('two'); p.write('three');
+  const [one, two, three] = p.messages().map(f => f.cid), mail = [letter(one, 'one', 'sent'), letter(two, 'two', 'passing'), letter(three, 'three', 'passed')], waits = [['one', WAIT], ['two', PASS], ['three', 'Passed on by the main session', 'Dismiss']];
+  p.says(...[one, two, three].map(cid => ({ t: 'ack', cid, status: 'sent' })), subState({ mail }));
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(3600000); p.draw();
+    assert.deepEqual(p.mine(), waits);
+    await p.lose();
+    p.says({ t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' }, subState({ mail }));
+    t.mock.timers.tick(20000); p.draw();
+    assert.deepEqual(p.mine(), waits, 'also over a new connection');
+  }
+  assert.equal(p.messages().length, 3, 'and nothing goes out by itself');
+});
+test('one that the agent never answered is not confirmed after a new connection, and only the user’s own words send it again', async t => {
+  const p = await subPage(t, {}, subState());
+  p.write('lost');
+  await p.lose();
+  p.says({ t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' }, subState());
+  assert.deepEqual(p.mine(), [['lost', 'Sending…']]);
+  t.mock.timers.tick(10000); p.draw();
+  assert.deepEqual(p.mine(), [['lost', 'Not confirmed', 'Edit', 'Dismiss']], 'it may still arrive: no Send again');
+  p.says(subState({ mail: [letter(p.messages()[0].cid, 'lost', 'sent')] }));
+  assert.deepEqual(p.mine(), [['lost', WAIT]]);
+});
+test('back online a waiting message is there once, with the status in `mail`', async t => {
+  const p = await subPage(t, {}, subState()), again = { t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' };
+  p.write('look');
+  const [{ cid }] = p.messages(), mail = [letter(cid, 'look', 'passing')];
+  await p.lose();  // before the answer came
+  p.says(again, subState({ mail }));
+  assert.deepEqual(p.mine(), [['look', PASS]]);
+  await p.open(subState({ mail }));
+  assert.deepEqual(p.mine(), [['look', PASS]], 'left and opened again');
+  await p.lose();
+  p.says({ ...again, head: 1 }, wrote(1, 'passed', 'look', { cid }), subState());
+  assert.deepEqual(p.mine(), [['look']], 'read meanwhile');
+  await p.open(subState({ mail: [letter('c9', 'failed while nobody looked', 'refused', 'The main session did not pass it on')] }));
+  assert.deepEqual(p.mine(), [['failed while nobody looked', 'The main session did not pass it on', 'Edit', 'Send again', 'Dismiss']]);
+});
+test('Edit, Send again and Dismiss take a refused message off every device', async t => {
+  const refused = subState({ mail: [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'refused', 'no'), letter('c3', 'three', 'refused', 'no')] }), p = await subPage(t, {}, refused);
+  p.press('Edit'); p.draw();
+  assert.deepEqual([p.$('#chat-input').value, p.sent.at(-1), p.mine().length], ['one', { t: 'forget', cid: 'c1' }, 2]);
+  p.press('Send again'); p.draw();
+  const [{ cid, text }] = p.messages();
+  assert.deepEqual([text, cid === 'c2', p.sent.slice(-2).map(f => f.t), p.sent.at(-1).cid], ['two', false, ['send', 'forget'], 'c2']);
+  p.says(refused);  // it was on its way when they were tapped
+  assert.deepEqual(p.mine(), [['three', 'No', 'Edit', 'Send again', 'Dismiss'], ['two', 'Sending…']]);
+  p.press('Dismiss'); p.draw();
+  assert.deepEqual([p.sent.at(-1), p.mine().length], [{ t: 'forget', cid: 'c3' }, 1]);
+  p.says(subState({ mail: [letter('c4', 'four', 'refused', 'no')] }));
+  assert.equal(p.mine().length, 2);
+  p.says(subState());
+  assert.deepEqual(p.mine().map(([text]) => text), ['two'], 'dealt with on another device');
+});
+test('offline a refused message keeps its buttons; once the session has ended its text can still be had', async t => {
+  const refused = subState({ mail: [letter('c1', 'one', 'refused', 'session ended')] }, { ended: true }), p = await subPage(t, {}, subState({ mail: refused.sub.mail }));
+  p.socket.readyState = 3; p.socket.onclose({ code: 1006 }); p.draw();
+  for (const label of ['Edit', 'Send again', 'Dismiss']) { p.press(label); p.draw(); }
+  assert.deepEqual([p.mine().length, p.$('#chat-input').value, p.toasts], [1, '', ['Offline', 'Offline', 'Offline']]);
+  t.mock.timers.tick(1000); await new Promise(setImmediate);
+  p.says({ t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' }, refused);
+  p.socket.onclose({ code: 4000 }); p.draw();
+  p.press('Edit'); p.draw();
+  assert.deepEqual([p.mine(), p.$('#chat-input').value], [[], 'one']);
+});
+test('an agent that knows nothing of subagents answers with the main chat: the page goes there, with no field for a moment', async t => {
+  const p = await subPage(t, { kept: { 'cdash-draft:cdash-a/a1': 'for the subagent' } }), foot = p.$('#chat-foot'), hidden = [foot.hidden];
+  p.says(wrote(1, 'typed', 'hi')); hidden.push(foot.hidden);
+  p.write('x');
+  p.says({ t: 'state', working: true }); hidden.push(foot.hidden);
+  p.write('x');
+  assert.deepEqual([hidden, p.went, p.messages()], [[true, true, true], ['main'], []]);
+});
+test('after a new connection nothing goes out before it has said whose chat it is', async t => {
+  const p = await subPage(t, {}, subState());
+  await p.lose();
+  p.says({ t: 'hello', epoch: 'e2', first: 1, head: 0, tool: 'claude' });
+  p.write('to the subagent');
+  assert.deepEqual([p.messages(), p.toasts, p.$('#chat-input').value], [[], ['Offline'], 'to the subagent']);
+  p.says({ t: 'state', working: true });
+  assert.deepEqual([p.went, p.messages()], [['main'], []], 'the agent was replaced by an older one');
+  p.says(subState());
+  p.$('#chat-form').requestSubmit();
+  assert.deepEqual(p.messages().map(f => f.text), ['to the subagent']);
+});
+test('a refused socket is dialled again, as in a session’s chat', async t => {
+  const p = await subPage(t), first = p.socket;
+  await p.lose();
+  assert.deepEqual([p.$('#chat-banner').textContent, p.$('#chat-foot').hidden, p.socket === first], ['Reconnecting…', true, false]);
+});
+test('a finished subagent’s last call without a result does not spin on the page', async t => {
+  const p = await subPage(t, {}, { t: 'ev', seq: 1, ev: { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'sleep 9' } }] } } }, subState());
+  assert.deepEqual(p.lines().map(l => [l.kids[0].className, l.textContent]), [['chat-spinner', 'Running sleep 9']]);
+  p.says(subState({ running: false }));
+  assert.deepEqual(p.lines().map(l => [l.kids[0].className, l.textContent]), [['chat-tool-dot', 'Ran sleep 9']]);
+});
+test('no row can be rewound, and there is no End session under the last reply', async t => {
+  const p = await subPage(t, {}, wrote(1, 'passed', 'hi'), { ...reply, seq: 2 }, subState({ running: false }));
+  p.$('#chat-log').kids[0].click(); p.draw();
+  assert.match(p.$('#chat-log').kids[0].textContent, /Copy$/);
+  assert.deepEqual([p.$('#chat-log').lastChild.className, p.$('#chat-log').lastChild.hidden], ['chat-end', true]);
+});
+test('a subagent’s own subagents open from its lines and from the number in its bar', async t => {
+  const p = await subPage(t, {}, called(1, 't1', 'Nested', 5), told(2, 'started', 'b2', 5, { call: 't1', title: 'Nested' }), subState({}, { tasks: [{ id: 'b2', kind: 'agent', title: 'Nested', started: ago(5) }] }));
+  p.lines()[0].click();
+  p.$('#chat-running').click();
+  assert.equal(p.$('#chat-running').textContent, '1 running');
+  p.choose('Nested');
+  assert.deepEqual(p.went, ['b2', 'b2']);
+});
+test('the second tap of two presses nothing in the chat that took the place of the other', async t => {
+  let now = 5000;
+  t.mock.method(performance, 'now', () => now);
+  const tap = p => p.$('#chat').fire('click', { detail: 1, target: p.$('#chat-close') }).prevented === true;
+  const p = fakePage(t, { left: 'a1' });
+  p.$('#chat').append(p.$('#chat-close'));
+  await p.open({ t: 'state' });
+  now += 300;
+  assert.equal(tap(p), true, '← in a subagent’s chat: only one step');
+  now += 400;
+  assert.equal(tap(p), false);
+  Object.assign(p.opts, { left: null, agent: 'a1' });
+  await p.open(subState());
+  assert.equal(tap(p), true, 'on the line: not into another of the subagent’s own');
+  Object.assign(p.opts, { agent: null });
+  await p.open({ t: 'state' });
+  assert.equal(tap(p), false, 'from the list: home/home.js sees to that');
+});
+test('back in the chat it was opened from, its line is in sight and has the focus', async t => {
+  const beta = p => p.lines()[1], back = (p, ...frames) => p.open(...TWO, { t: 'state', working: true, tasks: RUNS, ...frames[0] });
+  const p = fakePage(t, { openAgent() {}, left: 'a2' }), close = p.$('#chat-close');
+  close.focus();
+  await back(p);
+  assert.ok(p.focused() === beta(p) && beta(p).seen === 1);
+  close.focus();
+  p.says({ t: 'state', working: true, tasks: [] });
+  assert.deepEqual([p.focused() === close, beta(p).seen], [true, 1], 'once');
+  p.$('#chat-input').focus();
+  await back(p);
+  assert.deepEqual([p.focused() === p.$('#chat-input'), beta(p).seen], [true, undefined], 'not when the user has gone on');
+  close.focus();
+  await back(p, { asks: [{ id: 'q1', kind: 'question', questions: [] }] });
+  assert.deepEqual([p.focused() === beta(p), beta(p).seen], [false, undefined], 'nor when the session needs an answer: that stands at the end');
+  close.focus();
+  p.opts.left = 'gone';
+  await back(p);
+  assert.equal(p.focused(), close, 'a line that is not loaded');
 });

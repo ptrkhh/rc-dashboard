@@ -196,7 +196,7 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
     where: () => ({ ...home.where() }), // of this realm, so deepEqual accepts it
   };
 }
-const ALL = { tab: null, chat: null }, at = (project, chat = null) => ({ tab: project && `/proj/${project}`, chat });
+const ALL = { tab: null, chat: null, agent: null }, at = (project, chat = null, agent = null) => ({ tab: project && `/proj/${project}`, chat, agent });
 const usual = () => listOf([run('checkout'), run('guest'), run('limits', 'api-gateway')]);
 // The answer to a search for `asked`, as app.js hands it on.
 const found = (asked, running, more) => listOf(running, { query: asked, asked, limit: 20, ...more });
@@ -278,7 +278,7 @@ test('a chat is one step, another beside it takes its place, and Back closes it'
   await p.back();
   assert.deepEqual([p.where(), p.depth(), app.contains('open')], [ALL, 0, false]);
   assert.equal(p.find('aria-current="true"'), null);
-  assert.deepEqual(p.calls, [['openChat', 'checkout'], ['openChat', 'limits'], ['closeChat']]);
+  assert.deepEqual(p.calls, [['openChat', 'checkout', null, null], ['openChat', 'limits', null, null], ['closeChat']]);
 });
 test('the window stays divided until the chat has slid out', async () => {
   const p = open();
@@ -331,7 +331,7 @@ test('Terminal, settings and pictures lie on top: their own steps change nothing
   p.tab('storefront'); p.tap('data-chat="checkout"');
   p.history.pushState({ ...p.history.state, term: 'checkout' }, '');
   await p.back();
-  assert.deepEqual([p.where(), p.calls], [at('storefront', 'checkout'), [['openChat', 'checkout']]]);
+  assert.deepEqual([p.where(), p.calls], [at('storefront', 'checkout'), [['openChat', 'checkout', null, null]]]);
 });
 
 test('a chat opened from a notification waits for the Terminal, browser, settings or picture on top to go', async () => {
@@ -445,7 +445,7 @@ test('what is opened as a menu closes comes once, and one step goes', async () =
   p.tap('data-chat="checkout"');  // the tap beside the menu lands on a row
   p.home.tidy();
   await p.settled();
-  assert.deepEqual([p.where(), p.depth(), p.calls], [at('storefront', 'checkout'), 2, [['openChat', 'checkout']]]);
+  assert.deepEqual([p.where(), p.depth(), p.calls], [at('storefront', 'checkout'), 2, [['openChat', 'checkout', null, null]]]);
 });
 test('a session that ends under a menu closes its chat when the menu has gone', async () => {
   const p = open();
@@ -485,6 +485,125 @@ test('a reload starts on All with no old steps under it, whatever was open', asy
   p.home.go({ chat: 'limits' });
   await p.settled();
   assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1], 'a notification that comes before the way back is done');
+});
+
+/* ---------- Subagents ----------
+   The IDs of those that are open stand in `agent`, the outermost first. */
+const opens = p => p.calls.filter(([what]) => what === 'openChat').map(([, ...args]) => args);
+test('a subagent is one step on top of its chat, a nested one another; Back and ← undo one at a time', async () => {
+  for (const undo of ['Back', '←']) {
+    const p = open(), back = async () => { if (undo === 'Back') return p.back(); p.$('#chat-close').click(); await p.settled(); };
+    p.home.update(usual());
+    p.tab('storefront'); p.tap('data-chat="checkout"');
+    p.home.go({ agent: 'a1' });
+    assert.deepEqual([p.where(), p.depth()], [at('storefront', 'checkout', 'a1'), 3]);
+    p.home.go({ agent: 'a1/b2' });
+    assert.deepEqual([p.where(), p.depth()], [at('storefront', 'checkout', 'a1/b2'), 4]);
+    for (const [where, depth] of [[at('storefront', 'checkout', 'a1'), 3], [at('storefront', 'checkout'), 2], [at('storefront'), 1]]) {
+      await back();
+      assert.deepEqual([p.where(), p.depth(), p.history.state.agent], [where, depth, where.agent], undo);
+    }
+    assert.deepEqual(opens(p), [['checkout', null, null], ['checkout', 'a1', null], ['checkout', 'b2', null], ['checkout', 'a1', 'b2'], ['checkout', null, 'a1']], `${undo}: each shows once, and says which one was left`);
+    assert.deepEqual(p.calls.at(-1), ['closeChat']);
+  }
+});
+test('the main chat can be opened from any depth, and knows which of its own subagents was left', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"'); p.home.go({ agent: 'a1' }); p.home.go({ agent: 'a1/b2' });
+  p.home.go({ agent: null });
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth(), opens(p).at(-1)], [at(null, 'checkout'), 1, ['checkout', null, 'a1']]);
+});
+test('closing the chat or opening another takes the subagents’ steps along', async () => {
+  const ways = {
+    'another chat': [p => p.tap('data-chat="limits"'), at(null, 'limits'), 1],
+    'a notification of this session, whose question stands in its own chat': [p => p.home.go({ chat: 'checkout' }), at(null, 'checkout'), 1],
+    'the end of the session': [p => p.home.update(listOf([run('limits', 'api-gateway')])), ALL, 0],
+    'another chat, tapped as a menu closes that had opened a subagent': [p => {
+      p.history.pushState({ ...p.history.state, menu: true }, '');
+      p.home.go({ agent: 'a1/b2/c3' });
+      p.home.go({ chat: 'limits' });
+    }, at(null, 'limits'), 1],
+  };
+  for (const [what, [way, end, depth]] of Object.entries(ways)) {
+    const p = open();
+    p.home.update(usual());
+    p.tap('data-chat="checkout"'); p.home.go({ agent: 'a1' }); p.home.go({ agent: 'a1/b2' });
+    way(p);
+    await p.settled();
+    assert.deepEqual([p.where(), p.depth(), { ...p.history.state }], [end, depth, { ...end, find: false }], what);
+    if (!depth) continue;
+    assert.deepEqual(opens(p).at(-1), [end.chat, null, end.chat === 'checkout' ? 'a1' : null], what);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${what}, then Back`);
+  }
+});
+test('a tab changed beside a subagent stays, and leaves no dead step', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"'); p.home.go({ agent: 'a1' }); p.tab('api-gateway');
+  p.$('#chat-close').click();
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at('api-gateway', 'checkout'), 2]);
+  await p.back();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'checkout'), 1]);
+});
+test('a reload with a subagent open shows it again, and Back leads to its chat', async () => {
+  const step = (...a) => ({ ...at(...a), find: false }), all = { ...ALL, find: false }, chat = step(null, 'checkout'), sub = step(null, 'checkout', 'a1'), nested = step(null, 'checkout', 'a1/b2');
+  for (const dead of [[], [{ ...nested, menu: true }], [{ ...nested, settings: true }, { ...nested, settings: true, viewer: true }]]) {
+    const p = open({ entries: [all, chat, sub, nested, ...dead] });
+    await p.settled();
+    assert.deepEqual([p.where(), p.depth(), p.calls, p.$('.app').classList.contains('open')], [at(null, 'checkout', 'a1/b2'), 3, [['openChat', 'checkout', 'b2', null]], true], 'before there is a list');
+    p.home.update(usual());
+    for (const where of [at(null, 'checkout', 'a1'), at(null, 'checkout'), ALL]) { await p.back(); assert.deepEqual(p.where(), where); }
+    assert.equal(p.depth(), 0);
+  }
+  const p = open({ entries: [all, step('storefront', 'gone'), step('storefront', 'gone', 'a1')] });
+  p.home.update(usual());
+  await p.settled();
+  assert.deepEqual([p.where(), p.calls.at(-1)], [at('storefront'), ['toast', 'This session has ended.']], 'it ended meanwhile');
+});
+test('a second tap on the same line while it opens adds no step', async () => {
+  for (const menu of [false, true]) {
+    const p = open();
+    p.home.update(usual());
+    p.tap('data-chat="checkout"');
+    if (menu) p.history.pushState({ ...p.history.state, menu: true }, '');  // "2 running": the list gives way first
+    p.home.go({ agent: 'a1' }); p.home.go({ agent: 'a1' });
+    await p.settled();
+    p.home.go({ agent: 'a1' });
+    assert.deepEqual([p.where(), p.depth(), opens(p).length], [at(null, 'checkout', 'a1'), 2, 2]);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [at(null, 'checkout'), 1]);
+  }
+});
+test('the focus goes to ← when the line it was on went with its chat, and stays where it is otherwise', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.doc.activeElement = p.doc.body;
+  p.home.go({ agent: 'a1' });
+  assert.equal(p.doc.activeElement, p.$('#chat-close'));
+  const field = p.$('#chat-input');
+  field.parentElement = p.$('#chat');
+  field.focus();
+  await p.back();
+  assert.equal(p.doc.activeElement, p.$('#chat-close'), 'the field is another chat’s now');
+  p.find('data-chat="limits"').focus();
+  p.home.go({ agent: 'a1' });
+  assert.equal(p.doc.activeElement.dataset.key, 'session:limits');
+});
+test('that the session needs the user is read out while one of its subagents is open', async () => {
+  const p = open(), needs = run('checkout', 'storefront', { state: 'needs', need: 'question', needText: 'Which one?' });
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.home.update(listOf([needs]));
+  assert.equal(p.heard(), '', 'its chat says it');
+  p.home.update(usual());
+  p.home.go({ agent: 'a1' });
+  p.home.update(listOf([needs]));
+  assert.equal(p.heard(), 'storefront needs you: Which one?');
 });
 
 test('focus that went with what closed goes to the row of the chat, or to the open tab', async () => {
@@ -829,7 +948,7 @@ test('the tab moves to the folder the agent reports, when a link was typed', asy
   const p = open();
   p.home.update(usual());
   link(p);
-  assert.deepEqual(p.where(), { tab: '/link', chat: null });
+  assert.deepEqual(p.where(), { ...ALL, tab: '/link' });
   p.home.update(real());
   assert.deepEqual([p.where(), p.depth(), keysOf(p), tabsOf(p).length], [at('mobile-app'), 1, ['new'], 3]);
   await p.back();
@@ -1221,7 +1340,7 @@ test('a tap or click that began before an update opens the row it began on', () 
     p.pass(50); // the click may come a little later
     assert.ok(row.isConnected);
     row.click();
-    assert.deepEqual(p.calls, [['openChat', 's-storefront']]);
+    assert.deepEqual(p.calls, [['openChat', 's-storefront', null, null]]);
   }
 });
 test('a session or project that is gone in the waiting update still answers the tap', () => {
@@ -1239,7 +1358,7 @@ test('a chat whose session ended closes once nothing moves, also one tapped afte
   finger(row, 'touchstart');
   p.home.update(listOf([run('guest')]));
   finger(row, 'touchend'); row.click();
-  assert.deepEqual([p.where(), p.calls], [at(null, 'checkout'), [['openChat', 'checkout']]]);
+  assert.deepEqual([p.where(), p.calls], [at(null, 'checkout'), [['openChat', 'checkout', null, null]]]);
   p.pass(1000);
   await p.settled();
   assert.deepEqual([p.where(), p.depth(), p.calls.slice(1)], [ALL, 0, [['closeChat'], ['toast', 'This session has ended.']]]);
@@ -1725,7 +1844,7 @@ test('Resume: the row leaves at once, the session starts in its project, and the
   const [, text, action] = p.calls.findLast(([what]) => what === 'toast');
   assert.deepEqual([text, action.label], ['Title s1 is running', 'Open']);
   action.run();
-  assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again']]);
+  assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again', null, null]]);
   assert.equal(p.doc.activeElement, p.$('#chat-input'), 'the toast has gone, and the chat has the focus');
 });
 test('for a second after a row has left, a finger or the mouse resumes nothing, and the keyboard does', async () => {

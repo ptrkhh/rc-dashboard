@@ -2,8 +2,9 @@
    rules are sessions.js. It does not know the window's width: that is for home.css alone. */
 (function (g) {
   const S = g.cdashSessions, H = g.cdashHtml, $ = s => document.querySelector(s);
-  // The open tab (a folder, or null for All), the session whose chat is open, and whether the search field is.
-  const here = { tab: null, chat: null, find: false };
+  // The open tab (a folder, or null for All), the session whose chat is open, which of its subagents is (the IDs from the
+  // outermost to that one, with a / between), and whether the search field is.
+  const here = { tab: null, chat: null, find: false, agent: null };
   let deps, usual = null, found = null;     // the last answers, each { data, at, model }: the list, and a search's, which is `full` when more may match
   let onScreen = null;                      // the one that is painted: a newer one may wait
   let running = new Set();
@@ -166,7 +167,7 @@
     waited = new Map(needs.map(r => [key(r), r]));
     // Asked anew between two lists: another text or a later time. The agent can date one question twice, a moment apart.
     const anew = (r, old) => !old || old.needText !== r.needText || r.since - old.since > 5000;
-    const fresh = was ? needs.filter(r => anew(r, was.get(key(r))) && (r.name !== here.chat || covered())) : [];
+    const fresh = was ? needs.filter(r => anew(r, was.get(key(r))) && (r.name !== here.chat || here.agent || covered())) : [];
     if (!fresh.length) return;
     const text = fresh.map(r => `${live.find(p => p.dir === (r.dir || '')).name} needs you: ${S.needLine(r.needText || r.title)}`).join('; ');
     $('#say').textContent = '';
@@ -362,8 +363,11 @@
   }
 
   /* ---------- What is open, and the history ----------
-     Each open part (a project, a chat, the search field) has one entry, so Back closes the last one opened. */
-  const steps = at => (at?.tab != null) + (at?.chat != null) + Boolean(at?.find);
+     Each open part (a project, a chat, a subagent in it, the search field) has one entry, so Back closes the last one opened. */
+  const agents = agent => agent?.split('/') ?? [];
+  // What ← changes: a subagent gives way to the one it was opened from or to the session's chat, and that to the list.
+  const less = () => here.agent ? { agent: agents(here.agent).slice(0, -1).join('/') || null } : { chat: null };
+  const steps = at => (at?.tab != null) + (at?.chat != null) + Boolean(at?.find) + agents(at?.agent).length;
   // The Terminal, the browser, a picture and some dialogs lie on top, each with an entry of its own.
   const covered = () => Object.keys(history.state || {}).some(k => !(k in here));
   // The last of these steps is of something that has closed, and leads nowhere.
@@ -376,13 +380,13 @@
     if (covered() && !dead()) return;
     const by = steps(here) - steps(history.state) - covered();
     if (by < 0) { travelling = true; return history.go(by); }
-    if (by > 1) history.pushState({ ...here, chat: null }, '');  // a project and a chat at once
+    if (by > 1) history.pushState({ ...here, ...less() }, '');  // a project and a chat at once
     history[by ? 'pushState' : 'replaceState']({ ...here }, '');
   }
 
-  // Changes only the parts it is given, and those that were held.
+  // Changes only the parts it is given, and those that were held. A chat opens without a subagent.
   function go(to) {
-    to = { ...held, ...to };
+    to = { ...held, ...('chat' in to && { agent: null }), ...to };
     held = null;
     if (covered() || deps.unsaved()) {
       held = to;
@@ -396,12 +400,15 @@
     show(was);
   }
 
+  // The entry of the history the page is on.
+  const noted = () => { const { tab = null, chat = null, find = false, agent = null } = history.state || {}; return { tab, chat, find, agent }; };
+
   function arrived() {
     const back = travelling;
     travelling = false;
     if (back && !held) { settle(); endChat(); return follow(); }
-    const was = { ...here }, { tab = null, chat = null, find = false } = history.state || {};
-    Object.assign(here, { tab, chat, find });
+    const was = { ...here };
+    Object.assign(here, noted());
     show(was);
     if (held) go({});
     else if (dead()) settle();  // Forward opens nothing again
@@ -450,9 +457,11 @@
     else if (was.find && !here.find && here.tab === was.tab) refocus($('#find-open'));
     else if (turned && lost()) refocus(openTab());
     load();
-    if (here.chat === was.chat) return;
+    const same = here.chat === was.chat, now = agents(here.agent), then = same ? agents(was.agent) : [];
+    if (same && here.agent === was.agent) return;
     if (!here.chat) return deps.closeChat();
-    deps.openChat(here.chat);
+    deps.openChat(here.chat, now.at(-1) ?? null, then[now.length] ?? null);
+    if (same) { if (lost() || $('#chat').contains(document.activeElement)) refocus($('#chat-close')); return; }
     list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
     if (before && !was.chat) before.left = inSight(list);
     shield();
@@ -478,7 +487,7 @@
 
   // Not under what lies on top: closing that comes back here.
   function endChat() {
-    if (!listed.has(here.chat) || running.has(here.chat) || ending.has(here.chat) || covered() || deps.unsaved()) return;
+    if (!usual || !listed.has(here.chat) || running.has(here.chat) || ending.has(here.chat) || covered() || deps.unsaved()) return;
     go({ chat: null });
     deps.toast('This session has ended.');
   }
@@ -801,7 +810,11 @@
     deps = d;
     addEventListener('resize', shield);
     addEventListener('popstate', arrived);  // here, behind those of app.js: what lay on top has closed then, and holds nothing back
-    settle();  // after a reload the history is still where it was: back to the first step
+    // After a reload the history is still where it was: back to the first step, unless a subagent was open.
+    const at = noted(), was = { ...here };
+    if (at.agent) { Object.assign(here, at); listed.add(at.chat); }  // the first list may say that it has ended
+    settle();
+    if (at.agent) show(was);
     $('#home').addEventListener('click', tapped);
     $('#home').addEventListener('keydown', e => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
     $('#tabs').addEventListener('pointerdown', e => { touched = e.timeStamp; });
@@ -822,7 +835,7 @@
     addEventListener('keyup', () => released('key'), { capture: true });  // any: a modifier pressed since gives Space another name
     addEventListener('keydown', () => $('.app').classList.remove('no-ring'), { capture: true });
     for (const type of ['blur', 'visibilitychange']) addEventListener(type, letGo);
-    $('#chat-close').addEventListener('click', () => go({ chat: null }));
+    $('#chat-close').addEventListener('click', () => go(less()));
     $('#rename').addEventListener('close', renameClosed);
     $('#new-fab').addEventListener('click', e => { if (e.detail > 1) return; $('#new-fab').focus(); deps.openNew(here.tab); });  // Safari gives a clicked button no focus, and the dialog returns it
     $('#find-open').addEventListener('click', () => go({ find: !here.find }));
@@ -832,5 +845,5 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, termClosed, about, end: endSession, menu: runningMenu };
+  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat, agent: here.agent }), chatClosed, termClosed, about, end: endSession, menu: runningMenu };
 })(typeof globalThis === 'undefined' ? this : globalThis);
