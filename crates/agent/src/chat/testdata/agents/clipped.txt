@@ -1,0 +1,208 @@
+=== subagent 45x3
+● Working on it.
+● Working on it.
+
+=== subagent 45x4
+● Working on it.
+● Working on it.
+
+──────────────────────────────── Clip probe ─
+=== subagent 45x5
+● Working on it.
+● Working on it.
+● Working on it.
+
+──────────────────────────────── Clip probe ─
+=== subagent 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+──────────────────────────────── Clip probe ─
+❯ Message @general-purpose…
+=== subagent with a draft 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+──────────────────────────────── Clip probe ─
+❯ half a thought
+=== subagent with a draft 45x13
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+──────────────────────────────── Clip probe ─
+❯ half a thought
+─────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · esc to stop
+
+=== subagent with a long draft 45x5
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── ↑ 7 more ─────────────────── Clip probe ─
+=== subagent with a long draft 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── ↑ 7 more ─────────────────── Clip probe ─
+  line 8
+=== subagent with a long draft 45x13
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── ↑ 7 more ─────────────────── Clip probe ─
+  line 8
+  line 9
+  line 10
+─────────────────────────────────────────────
+=== subagent with a long draft 80x24
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── ↑ 3 more ────────────────────────────────────────────────────── Clip probe ─
+  line 4
+  line 5
+  line 6
+  line 7
+  line 8
+  line 9
+  line 10
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to stop
+
+=== subagent with a long name 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+ Beta loop with quite a long descriptive n… ─
+❯ Message @general-purpose…
+=== subagent with a long name 45x13
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+ Beta loop with quite a long descriptive n… ─
+❯ Message @general-purpose…
+─────────────────────────────────────────────
+  ↑/↓ to select
+
+=== subagent with a long name and draft 45x13
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── ↑ 7 more  Beta loop with quite a long … ─
+  line 8
+  line 9
+
+─────────────────────────────────────────────
+=== main 45x4
+● Working on it.
+● Working on it.
+
+─────────────────────────────────────────────
+=== main 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─────────────────────────────────────────────
+❯ 
+=== main 45x13
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─────────────────────────────────────────────
+❯ 
+─────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · ↓ to manage
+
+=== main, renamed 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─────────────────────────────── my own name ─
+❯ 
+=== main with a long draft 80x24
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── ↑ 3 more ───────────────────────────────────────────────────── my own name ─
+  line 4
+  line 5
+  line 6
+  line 7
+  line 8
+  line 9
+  line 10
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
+
+=== subagent with an earlier prompt 45x13
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+
+─── History 1/1 ─────────────────────────────
+❯ Run the bash command: sleep 290
+  (foreground, timeout 300000). Then reply
+  DONE.
+─────────────────────────────────────────────

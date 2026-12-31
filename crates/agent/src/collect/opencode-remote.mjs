@@ -823,6 +823,17 @@ async function supervise(statePath, name, remote) {
       async showForm() {}
       async syncForms() {}
       async syncPermissions() {}
+      // Stopped, it leaves what it has not read in its inbox, to be read with whatever comes next. Taken back, it can be sent again.
+      async nativeEvent(event) {
+        await super.nativeEvent(event);
+        const { sessionID, inboxID } = event.data || {}, ours = id => Object.values(letters).find(l => l.id === id);
+        if (sessionID !== this.state.sid) return;
+        if (event.type === 'session.execution.interrupted') {
+          for (const { id } of await list(`${this.path}/inbox`)) if (ours(id)) await client.request(`${this.path}/inbox/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }
+        // Only this says that it was not read: the request is answered alike for one that was.
+        if (event.type === 'session.inbox.cancelled' && ours(inboxID)) await this.remote.event({ type: 'cdash', subtype: 'unread', text: ours(inboxID).text });
+      }
     }
     // The feeds of the subagents somebody looks at. One is read when its first client comes, and dropped with the last one.
     const kids = new Map();

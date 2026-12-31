@@ -435,6 +435,8 @@ test('a line is drawn anew when it shows something else, and only then', () => {
   assert.equal(new Set(sigs).size, 3, sigs.join('  '));
   const unnamed = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), AGENTS]), before = S.rows(unnamed)[0].sig;
   S.apply(unnamed, { ...AGENTS, waits: [{ id: 'a1', call: 't1', title: 'Alpha loop', started: at(0) }] });
+  const stopped = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, done('r1', 't1', 'no')), { ...AGENTS, waits: [{ id: 'a1', call: 't1', stopped: true }] }]);
+  assert.deepEqual(S.rows(stopped).filter(r => r.kind === 'agent').map(r => [r.agent, r.running]), [['a1', false]], 'it opens, and does not run');
   assert.notEqual(S.rows(unnamed)[0].sig, before, 'it can be opened now');
 });
 
@@ -521,11 +523,23 @@ test('a new connection casts doubt only on what the agent never answered', () =>
   assert.deepEqual(own(s).at(-1), ['three', 'sent'], 'it had got there after all');
 });
 test('`mail` decides in a new epoch too: what it lists no more was read or dealt with while the page slept', () => {
-  const s = feed([hello(), sub({}, [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'sent'), letter('c3', 'three', 'sent')])]);
-  S.apply(s, hello({ epoch: 'e2', first: 40, head: 40 }));
+  const s = feed([hello({ epoch: 'agent--1hub1' }), sub({}, [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'sent'), letter('c3', 'three', 'sent')])]);
+  S.apply(s, hello({ epoch: 'agent--1hub2', first: 40, head: 40 }));
   S.apply(s, ev(40, prompt('u40', 'something later', { src: 'steer' })));
   S.apply(s, sub({}, [letter('c3', 'three', 'sent')]));
   assert.deepEqual(own(s), [['something later', 'shown'], ['three', 'sent']]);
+});
+test('an agent that restarted knows of no message: refused ones stay, and the others are not confirmed until their text shows', () => {
+  const s = feed([hello({ epoch: 'agent--1hub1' }), sub({}, [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'passing'), letter('c3', 'three', 'sent')])]);
+  S.apply(s, hello({ epoch: 'agent--2hub1' }));
+  S.apply(s, ev(1, prompt('u1', 'three', { src: 'steer' })));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['three', 'shown'], ['one', 'refused', 'no'], ['two', 'unconfirmed']]);
+  // Sent again on another device before that, it is in the history and is not offered a second time.
+  S.apply(s, hello({ epoch: 'agent--3hub1' }));
+  S.apply(s, ev(1, prompt('u2', 'one', { src: 'steer' })));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['one', 'shown'], ['two', 'unconfirmed']]);
 });
 test('one that the agent never answered is not confirmed in a new epoch either, until its text shows', () => {
   const s = feed([hello(), sub()]);

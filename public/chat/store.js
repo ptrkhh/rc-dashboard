@@ -21,7 +21,7 @@
     usage: null, tasks: [], stateTodo: null,  // from the state frame; stateTodo is the hub's checklist
     sub: null,           // in a subagent's chat {title, running, to, asking, mail}, null in a session's
     nested: false,       // it is a subagent of a subagent
-    agents: false, waits: [], runs: 'false',  // whether subagents can be opened, those the session waits for, and what their lines were drawn from
+    agents: false, waits: [], runs: 'false',  // whether subagents can be opened, those the session waits for or had to stop, and what their lines were drawn from
   });
 
   const isPrompt = ev => ev.type === 'user' && !(Array.isArray(ev.message?.content) && ev.message.content.some(b => b?.type === 'tool_result'));
@@ -48,6 +48,17 @@
     // Messages the new conversation never showed stay, so their text is not lost.
     s.mine = s.mine.filter(m => m.seq == null);
     s.forgetHeld = true;
+  }
+
+  // The hubs of one agent have epochs that begin alike (`BOOT` in `hub.rs`).
+  const restarted = (s, epoch) => !!s.epoch && s.epoch.slice(0, 8) !== epoch.slice(0, 8);
+
+  // What had become of my messages to a subagent went with the agent: refused is refused, of the others nobody knows.
+  function forgotten(s) {
+    for (const m of s.mine) {
+      if (m.listed && m.status !== 'refused') Object.assign(m, { status: 'unconfirmed', error: undefined });
+      m.listed = false;
+    }
   }
 
   function store(s, seq, ev) {
@@ -87,6 +98,7 @@
     switch (f?.t) {
       case 'hello':
         if (f.reset || f.epoch !== s.epoch) { clearConversation(s); s.first = f.first; }
+        if (restarted(s, f.epoch)) forgotten(s);
         s.epoch = f.epoch;
         s.tool = f.tool;
         s.find = !!f.find;
@@ -339,7 +351,7 @@
       const [c] = r.calls;
       r.label = r.title ? 'Agent: ' + r.title : 'Agent';
       if (lines.get(c.id) === r) r.agent ??= s.waits.find(w => w.call === c.id)?.id ?? null;  // a later call can have the same ID
-      const now = r.agent && [...s.waits, ...s.tasks.filter(t => t.kind === 'agent')].find(t => t.id === r.agent);
+      const now = r.agent && [...s.waits.filter(w => !w.stopped), ...s.tasks.filter(t => t.kind === 'agent')].find(t => t.id === r.agent);
       r.running = !!now || !c.done && !r.ended && c.at > lastResult && (s.working || s.waiting);
       if (r.running) Object.assign(r, { started: now?.started ?? r.started ?? r.ts ?? null, ended: null });
     }

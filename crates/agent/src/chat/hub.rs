@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -62,7 +62,7 @@ pub enum EngineMsg {
     Usage(Value),
     /// The background shells and subagents running now, replacing the last list.
     Tasks(Vec<Value>),
-    /// The subagents the session waits for now, replacing the last list.
+    /// The subagents the session waits for now, and those of stopped calls, replacing the last list.
     Waits(Vec<Value>),
     /// Whether this session's subagents can be opened.
     Agents(bool),
@@ -253,6 +253,8 @@ pub struct Agents {
     pub running: Vec<Value>,
     /// Those the session waits for.
     pub waits: Vec<Value>,
+    /// Those it no longer waits for though their calls never named them: only this says whose line it is.
+    pub stopped: Vec<Value>,
     /// Id to the time of its last end.
     pub ended: HashMap<String, String>,
     /// Id to the messages the session was asked to pass on, oldest first.
@@ -302,7 +304,7 @@ impl Hub {
             log,
             name,
             out,
-            epoch: new_epoch(),
+            epoch: hub_epoch(),
             log_events: VecDeque::new(),
             base: 0,
             extra: Vec::new(),
@@ -418,6 +420,15 @@ impl Hub {
         self.cmds.is_closed()
     }
 }
+
+/// One for a hub. Its first `BOOT` characters are the same as long as this agent runs, so a page can tell when a hub's
+/// memory of its messages is gone with the agent.
+fn hub_epoch() -> String {
+    static AGENT: LazyLock<String> = LazyLock::new(|| new_epoch()[..BOOT].to_string());
+    format!("{}{}", *AGENT, new_epoch())
+}
+/// As `restarted` in `store.js` compares.
+const BOOT: usize = 8;
 
 pub(crate) fn new_epoch() -> String {
     let mut b = [0u8; 8];
@@ -751,11 +762,12 @@ impl<E: Engine> Actor<E> {
             })
             .collect();
         let agents = self.agents.borrow();
+        let waits: Vec<&Value> = agents.waits.iter().chain(&agents.stopped).collect();
         let mut sub = self.sub.clone();
         if sub.is_object() {
             sub["mail"] = json!(self.mail);
         }
-        json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"agents":agents.can,"waits":agents.waits,"sub":sub,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
+        json!({"t":"state","working":self.working,"waiting":self.waiting,"waiting_for":self.waiting_for,"asks":self.asks,"settings":self.settings,"usage":self.usage,"tasks":self.tasks,"agents":agents.can,"waits":waits,"sub":sub,"todo":self.todo.as_ref().map(|(_, v)| v),"hooks":self.hooks,"ended":self.ended,"unreadable":self.unreadable,"held":held})
     }
 
     fn publish_state(&mut self) {
@@ -861,7 +873,7 @@ impl<E: Engine> Actor<E> {
 
     /// Every attached client loads the conversation as a new one would.
     fn reload(&mut self) {
-        self.epoch = new_epoch();
+        self.epoch = hub_epoch();
         if self.out.receiver_count() == 0 {
             return;
         }
@@ -912,7 +924,7 @@ impl<E: Engine> Actor<E> {
                 self.know(|a| a.running = t.iter().filter(|t| t["kind"] == "agent").cloned().collect());
                 self.tasks = t;
             }
-            EngineMsg::Waits(w) => self.know(|a| a.waits = w),
+            EngineMsg::Waits(w) => self.know(|a| (a.stopped, a.waits) = w.into_iter().partition(|w| w["stopped"] == true)),
             EngineMsg::Agents(can) => self.know(|a| a.can = can),
             EngineMsg::Sub(v) => {
                 let ran = std::mem::replace(&mut self.working, v["running"] == true);
@@ -943,7 +955,7 @@ impl<E: Engine> Actor<E> {
                 self.live = false;
                 self.failed = None;
                 self.reader = TurnReader::default();
-                self.epoch = new_epoch();
+                self.epoch = hub_epoch();
                 self.log_events.clear();
                 self.base = 0;
                 self.extra.clear();
@@ -1111,6 +1123,11 @@ impl<E: Engine> Actor<E> {
                     Some("error_during_execution") => self.note(NoteKind::Error),
                     _ => {}
                 }
+            }
+        } else if ev["type"] == "cdash" && ev["subtype"] == "unread" {
+            let text = ev["text"].as_str().unwrap_or_default();
+            if let Some(m) = self.mail.iter_mut().find(|m| m.status == "sent" && same(&m.text, text)) {
+                m.refuse(UNREAD);
             }
         } else if ev["type"] == "cdash" && ev["subtype"] == "queued" {
             // In the tool's own queue now: out of our hands, so it must not
@@ -1517,7 +1534,7 @@ impl<E: Engine> Actor<E> {
         if let Some(until) = self.given_up() {
             // Its turn ended without a word of that in the record, as after an API error, or it never arrived.
             self.settle_passing(|p| p.at <= until, Err(NOT_PASSED));
-            // OpenCode keeps what it took until the subagent reads it, also one that has stopped.
+            // OpenCode keeps what it took until the subagent reads it; its bridge says `unread` when it has taken one back.
             if self.tool != "opencode" {
                 self.mail.iter_mut().filter(|m| m.status == "sent" && m.at <= until).for_each(|m| m.refuse(UNREAD));
             }
@@ -2763,11 +2780,12 @@ mod tests {
         let wait = json!({"id":"a1","call":"toolu_a","title":"Alpha loop","started":"2026-12-30T10:00:00Z"});
         let task = |id: &str, kind: &str| json!({"id":id,"kind":kind,"title":"x","started":null});
         tx.send(EngineMsg::Agents(true)).await.unwrap();
-        tx.send(EngineMsg::Waits(vec![wait.clone()])).await.unwrap();
+        let stopped = json!({"id":"a0","call":"toolu_0","stopped":true});
+        tx.send(EngineMsg::Waits(vec![wait.clone(), stopped.clone()])).await.unwrap();
         tx.send(EngineMsg::Tasks(vec![task("b1", "shell"), task("a2", "agent")])).await.unwrap();
         settle(&hub, &tx).await;
         let st = state().await;
-        assert_eq!((&st["agents"], &st["waits"], st["tasks"].as_array().unwrap().len()), (&json!(true), &json!([wait]), 2));
+        assert_eq!((&st["agents"], &st["waits"], st["tasks"].as_array().unwrap().len()), (&json!(true), &json!([wait, stopped]), 2));
         let a = hub.agents();
         assert_eq!((a.can, a.asking, &a.running, &a.waits), (true, false, &vec![task("a2", "agent")], &vec![wait]));
         tx.send(EngineMsg::Status { working: false, waiting: true, waiting_for: Some("dialog open".into()) }).await.unwrap();
@@ -2779,7 +2797,9 @@ mod tests {
         tx.send(EngineMsg::Ended).await.unwrap();
         settle(&hub, &tx).await;
         let a = hub.agents();
-        assert_eq!((a.running.len(), a.waits.len(), &state().await["waits"]), (0, 0, &json!([])), "an ended session runs nothing");
+        assert_eq!((a.running.len(), a.waits.len(), &state().await["waits"]), (0, 0, &json!([stopped])), "an ended session runs nothing");
+        let (this, other) = (hub_epoch(), hub_epoch());
+        assert!(this[..BOOT] == other[..BOOT] && this != other, "one agent, two hubs");
     }
     #[tokio::test]
     async fn agents_collects_ends_and_passed_messages() {

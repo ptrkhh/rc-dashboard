@@ -28,7 +28,7 @@ Only inside the chat. The main screen stays as it is: one session here had 136 s
 - **Finished subagents** are opened from their line in the chat. They are not in the dropdown.
 - **Subagents the main session waits for** also open from their line. As today, they are not in the list or the number:
   here those are short web lookups. The main session cannot pass anything on until they are done, so while they run they
-  can be read but not written to, and the line above the field says so.
+  can be read but not written to, and the line above the field says so. One that you stopped still opens from its line.
 
 ### A subagent's chat
 
@@ -41,9 +41,11 @@ The same chat screen, with the same messages, tool lines, live updates and older
 - **The message field** says "Message this agent…". It has no paperclip and no command menu. Its draft is kept per
   subagent.
 - **While the main session waits for your answer** to a question or a permission, nothing can be typed. The line above the
-  field says so, with a button to the main chat, and the message stays in the field.
+  field says so, with a button to the main chat, and the message stays in the field. A question in its text, or an error it
+  stopped with, shows there too, but you can go on typing.
 - **← goes back to the chat it was opened from,** which for a subagent of a subagent is another subagent. The phone's own
-  Back does the same.
+  Back does the same. That chat is as you left it: at the line you opened, with a half-written answer on a card, refused
+  messages and unsent files.
 - **When it has finished,** a line above the field says "This agent has finished. The main session will pass your message
   on." (Not for OpenCode, which takes it directly.)
 - **When the main session has gone on to another conversation,** as after `/clear`, the chat says "This agent's chat has
@@ -71,6 +73,8 @@ The same chat screen, with the same messages, tool lines, live updates and older
   - Not delivered: it says why and offers Edit and Send again, as a refused message in the main chat does. That is also what
     happens when the agent is stopped before reading it. It is not passed on by itself then: it could arrive twice. A
     message that comes in during its last reply is still read: the agent goes on with it.
+  - The dashboard's agent keeps this in memory only. When it restarts, a page that is open keeps the refused messages and
+    says "Not confirmed" at the others until they show up in the chat.
 - **The main session is not told of direct messages.** It may notice them in the subagent's report. Telling it each time
   would cost quota.
 
@@ -120,7 +124,8 @@ Step 1 starts when #128, #129 and #131 are merged: they change the same files (`
 - A subagent is addressed by its session's name and its own ID. The ID comes from the browser: check its form, and that it
   belongs to that session, before it gets near a file path or a request.
 - Reuse the hub, the chat screen and the menu (`home/popup.js`). No second way to draw a conversation.
-- A subagent is read only while someone looks at it. Its transcript has a median of 1.6 MB here, and the largest has 79 MB.
+- A subagent is read only while someone looks at it, a message to it is under way, or a refused one was not seen, for a
+  day at most: the refused message would go with its chat. Its transcript has a median of 1.6 MB here, and the largest has 79 MB.
 - With an agent too old for this, the lines and the running list behave as today.
 - `public/home/*.js` also draws the landing page's demo.
 
@@ -176,6 +181,10 @@ cursor and `●` the one on screen:
 - **Without that Up** the cursor stays in the list (`❯ ● main`). Esc then only leaves the list, so Stop does nothing, and
   `input_text` in `chat/tmux_io.rs`, which takes the last `❯` line, reads `● main` as unsent text, so the main chat refuses
   every message.
+- **A small pane, or a long text in the box, hides the list.** The box and all below it get half the pane and are cut from
+  the end: first the list, then the box's lower border, then its text. Going by the list alone, a subagent on screen then
+  looks like the main session. Its name on the upper border tells, unless an earlier prompt is in the box ("History 1/1").
+  If a subagent may be on screen, press nothing. With room for a list and none there, it is the main session.
 - **A row does not say which subagent it is.** Its text changes while the subagent works, and in a narrow pane (45 columns;
   a phone's Terminal leaves the pane that size) it has none. Go by its place in the list, and if the border shows another
   one, try the next row.
@@ -238,6 +247,9 @@ Esc without looking, which with a subagent on the screen stops that subagent, an
 - 2.6.6 always runs a subagent in the background. In 2.2.6 the main session waits for it unless `background` is set, and
   the stored tool call names the child session only at the end. Until then the event `session.tool.progress` names it. If
   that was missed, the line is linked by title, and only when exactly one child fits.
+- What a stopped subagent has not read stays in its inbox and goes out with the next message. So it is taken back when the
+  subagent is stopped, and only the event `session.inbox.cancelled` says that it was not read: `DELETE` answers 204 also for
+  a message that was.
 
 ## Approaches
 

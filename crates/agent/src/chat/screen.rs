@@ -140,6 +140,31 @@ pub fn fits(border: &str, title: &str) -> Fit {
     }
 }
 
+/// What the input box's upper border `line` says: whether text is hidden above it (`↑ 3 more`), and a name. A long name
+/// leaves no `─` before it.
+pub(super) fn on_border(line: &str) -> Option<(bool, &str)> {
+    let text = line.trim_end().strip_suffix('─')?.trim_matches(['─', ' ']);
+    Some(match text.strip_prefix("↑ ").and_then(|t| t.split_once(" more")) {
+        Some((_, name)) => (true, name.trim_matches(['─', ' '])),
+        None => (false, text),
+    })
+}
+
+/// Whether one of the subagents called `titles` may be on a screen without a list. Claude gives the box and what is below
+/// it half the pane, and cuts it from the end: the list goes first, then the box's lower border, then its text. The upper
+/// border stays, with a subagent's name; an earlier prompt in the box hides that.
+fn may_hide_subagent(screen: &str, titles: &[String]) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let named = lines.iter().enumerate().rev().find_map(|(i, l)| on_border(l).filter(|(_, name)| !name.is_empty()).map(|(_, name)| (i, name)));
+    match named {
+        // Nothing is cut: a list would be there.
+        Some((top, _)) if lines.len() - top + 1 < lines.len() / 2 => false,
+        Some((_, name)) => !titles.is_empty() && name.starts_with("History ") || titles.iter().any(|t| fits(name, t) != Fit::No),
+        // Three lines have no room even for the border.
+        None => !titles.is_empty() && lines.len() <= 3,
+    }
+}
+
 /// The first line of what is in the box: typed text, or what Claude shows while it is empty.
 fn in_box(screen: &str) -> Option<&str> {
     let lines: Vec<&str> = screen.lines().collect();
@@ -223,7 +248,8 @@ async fn back(tui: &impl Tui, mut seen: bool) -> Result<(), String> {
         let Some(l) = list(&screen) else {
             // A dialog that opened meanwhile hides the list, and maybe a subagent behind it. Only a box that is not a subagent's is home.
             let mains = in_box(&screen).is_some() && subagent.is_none_or(|name: Option<String>| name.is_some() && border(&screen) != name);
-            return if at_home(&screen) && (!seen || mains) { Ok(()) } else { Err(NOT_HOME.into()) };
+            let home = at_home(&screen) && (!seen || mains) && !may_hide_subagent(&screen, &tui.subagents().await);
+            return if home { Ok(()) } else { Err(NOT_HOME.into()) };
         };
         if at_home(&screen) {
             return Ok(());
@@ -333,6 +359,8 @@ pub(super) mod tests {
     const NARROW_OPEN: &str = include_str!("testdata/agents/narrow-open.txt");
     const NESTED: &str = include_str!("testdata/agents/nested.txt");
     const STOPPED: &str = include_str!("testdata/agents/stopped.txt");
+    /// Real screens of small panes and long drafts, each after a line `=== who size`.
+    const CLIPPED: &str = include_str!("testdata/agents/clipped.txt");
 
     #[test]
     fn the_list_is_read_by_place_also_scrolled_and_narrow() {
@@ -422,6 +450,22 @@ pub(super) mod tests {
         }
     }
     #[test]
+    fn a_pane_that_cuts_off_the_list_still_tells_whose_box_it_is() {
+        let titles = ["Clip probe", "Beta loop with quite a long descriptive name for a pane"].map(String::from);
+        let screens: Vec<_> = CLIPPED.split("=== ").skip(1).map(|s| s.split_once('\n').unwrap()).collect();
+        assert_eq!(screens.len(), 19);
+        for (who, s) in screens {
+            assert!(list(s).is_none(), "{who}");
+            assert_eq!(at_home(s) && !may_hide_subagent(s, &titles), who.starts_with("main"), "{who}:\n{s}");
+            assert!(!may_hide_subagent(s, &[]), "no subagents, so as ever: {who}");
+        }
+        // With room for a list there would be one, so it is the main session's, whatever its box says.
+        for border in ["─── History 7/7 ─────", "──────── Clip probe ─"] {
+            let s = format!("{}{border}\n❯ go on\n─────────────────────\n  ⏵⏵ auto mode on\n\n", "● Done.\n".repeat(19));
+            assert!(!may_hide_subagent(&s, &titles), "{s}");
+        }
+    }
+    #[test]
     fn a_status_line_or_a_kind_of_agent_called_main_is_not_the_main_session() {
         let status = QUEUED.replace("\n\n  ◯ main", "\n  ● main\n\n  ◯ main");
         assert_eq!(list(&status), list(QUEUED));
@@ -508,8 +552,10 @@ pub(super) mod tests {
         types: Option<&'static str>,
         /// The screen shows everything this much later.
         delay: Duration,
-        /// The pane shows no more than its last lines, so many.
+        /// The pane has so many lines, and cuts off what the lower half has no room for.
         height: Option<usize>,
+        /// Whoever was ever started: a finished one's name stays on file.
+        titles: Vec<String>,
         /// So long after so many keys, this row leaves the list; one on screen stays until it is not.
         leaves: Option<(usize, Duration, usize)>,
         /// After so many keys this covers the list.
@@ -525,7 +571,8 @@ pub(super) mod tests {
     impl FakeClaude {
         fn new(titles: &[&str]) -> Self {
             let names = std::iter::once(&"").chain(titles).map(|t| t.to_string()).collect();
-            Self { m: Mutex::new(Model { now: View { names, ..View::default() }, ..Model::default() }), ..Self::default() }
+            let titles = titles.iter().map(|t| t.to_string()).collect();
+            Self { titles, m: Mutex::new(Model { now: View { names, ..View::default() }, ..Model::default() }), ..Self::default() }
         }
         /// Starts with `shown` on screen, the cursor on `cursor` and `text` in the box.
         fn at(self, shown: usize, cursor: Option<usize>, text: &str) -> Self {
@@ -560,15 +607,19 @@ pub(super) mod tests {
                 Some(n) if name.chars().count() > n => format!("{}…", name.chars().take(n).collect::<String>()),
                 _ => name.clone(),
             };
-            let border = if name.is_empty() { "─".repeat(60) } else { format!("{} {name} ─", "─".repeat(20)) };
+            // Claude shows at least three lines of what is typed, and says how many are above them.
+            let above = self.height.map_or(0, |h| v.text.lines().count().saturating_sub((h / 2).saturating_sub(5).max(3)));
+            let left = if above > 0 { format!("─── ↑ {above} more ") } else { String::new() };
+            let border = if name.is_empty() { format!("{left}{}", "─".repeat(60)) } else { format!("{left}{} {name} ─", "─".repeat(20)) };
             let text = match (v.text.as_str(), v.shown) {
                 ("", 0) => String::new(),
                 ("", _) if styled => "\x1b[2mMessage @general-purpose…\x1b[0m".into(),
                 ("", _) => "Message @general-purpose…".into(),
-                (t, _) => t.replace('\n', "\n  "),
+                (t, _) => t.lines().skip(above).collect::<Vec<_>>().join("\n  "),
             };
+            let sign = if above > 0 { "  " } else { "❯\u{a0}" };
             let foot = if v.cursor.is_some() { "↑/↓ to select" } else { "⏵⏵ bypass permissions on (shift+tab to cycle)" };
-            let mut out = format!("● Working on it.\n\n{border}\n❯\u{a0}{text}\n{}\n  {foot}\n\n", "─".repeat(60));
+            let mut out = format!("● Working on it.\n\n{border}\n{sign}{text}\n{}\n  {foot}\n\n", "─".repeat(60));
             if v.names.len() == 1 || v.over == Some(Over::NoList) {
                 return out;
             }
@@ -591,8 +642,10 @@ pub(super) mod tests {
             let m = self.model();
             let v = m.past.iter().find(|(end, _)| *end + self.delay > Instant::now()).map_or(&m.now, |(_, v)| v);
             let all = self.draw(v, styled);
-            let lines: Vec<&str> = all.lines().collect();
-            lines[lines.len() - self.height.unwrap_or(usize::MAX).min(lines.len())..].join("\n")
+            let Some(h) = self.height else { return all };
+            // Below the conversation's one line come a blank one, the box and the list.
+            let low: Vec<&str> = all.lines().skip(1).take(h / 2).collect();
+            "● Working on it.\n".repeat(h - low.len()) + &low.join("\n") + "\n"
         }
         /// The main session is on screen with the cursor in the box, whatever is drawn yet.
         fn is_home(&self) -> bool {
@@ -707,6 +760,9 @@ pub(super) mod tests {
         }
         async fn input(&self) -> Option<String> {
             input_text(&self.drawn(true))
+        }
+        async fn subagents(&self) -> Vec<String> {
+            self.titles.clone()
         }
         async fn clear(&self, _text: &str) {
             self.model().change(Instant::now()).text.clear();
@@ -833,11 +889,29 @@ pub(super) mod tests {
             assert_eq!(home(&c).await, r, "{shown} {text}");
             assert_eq!(c.keys(), ["Up 3"]);
         }
-        // Nine lines show the list, but not whose box it is; once the list has gone there is room for that.
-        let c = FakeClaude { covers: Some((1, Over::NoList)), height: Some(9), ..FakeClaude::new(&SEVEN) }.at(7, Some(7), "half a thought");
-        assert_eq!((list(&c.drawn(false)).map(|l| l.shown), border(&c.drawn(false))), (Some(Some(7)), None));
-        assert_eq!(home(&c).await, Err(NOT_HOME.into()));
-        assert_eq!(border(&c.drawn(false)).as_deref(), Some("Golf"));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn in_a_pane_without_room_for_the_list_only_the_main_session_is_home() {
+        let long = (1..=10).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        for (height, text) in [(7, ""), (13, "half a thought"), (13, &long), (24, &long)] {
+            for (shown, r) in [(7, Err(NOT_HOME.to_string())), (0, Ok(()))] {
+                let c = FakeClaude { height: Some(height), ..FakeClaude::new(&SEVEN) }.at(shown, None, text);
+                assert!(list(&c.drawn(false)).is_none(), "{height}:\n{}", c.drawn(false));
+                assert_eq!(home(&c).await, r, "{height} {shown} {text}");
+                assert!(c.keys().is_empty(), "{:?}", c.keys());
+                // A draft that is longer than the box is one too.
+                if shown == 0 && !text.is_empty() {
+                    assert_eq!(type_to(&c, 7, "Golf", false, "hello").await, Err(DRAFT.into()), "{height} {text}");
+                }
+            }
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_message_that_leaves_the_list_no_room_is_taken_out_again() {
+        let long = (1..=10).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let c = FakeClaude { height: Some(24), ..FakeClaude::new(&["Alpha"]) };
+        assert_eq!(type_to(&c, 1, "Alpha", false, &long).await, Ok(false), "the main session passes it on");
+        assert!(c.got().is_empty() && c.text().is_empty() && c.is_home(), "{:?}", c.keys());
     }
     #[tokio::test(start_paused = true)]
     async fn home_presses_nothing_on_a_screen_it_cannot_read() {

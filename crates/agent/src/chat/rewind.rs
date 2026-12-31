@@ -33,6 +33,10 @@ pub trait Tui: Sync {
     }
     /// What is typed on the input box's first line; `None` when no box shows.
     fn input(&self) -> impl Future<Output = Option<String>> + Send;
+    /// What the session's subagents are called, finished ones too.
+    fn subagents(&self) -> impl Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
+    }
     /// Empty the input box Claude put the rewound prompt back into.
     fn clear(&self, text: &str) -> impl Future<Output = ()> + Send;
     /// The box should hold `text` but does not show it yet: clear it before the next send.

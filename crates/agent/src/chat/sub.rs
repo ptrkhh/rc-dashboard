@@ -60,17 +60,24 @@ fn is_ours(ts: &Value, since: f64) -> bool {
     timestamp_ms(ts).is_none_or(|at| at >= since)
 }
 
-/// The subagents that `Agent` calls without a result wait for, of those made since `since` (epoch ms). `linked` keeps whom each call started, as far as the metadata was read.
+/// The subagents that `Agent` calls without a result wait for, of those made since `since` (epoch ms), and with `stopped`
+/// those whose calls ended without naming them. `linked` keeps whom each call started, as far as the metadata was read.
 pub(super) async fn waits(tap: &Tap, since: f64, dir: &Path, linked: &mut HashMap<String, String>) -> Vec<Value> {
     let mut open = tap.open_agents();
     open.retain(|(.., at)| is_ours(&json!(at), since));
     // The record names the subagent only with its result.
     // shortcut: reads all metadata files each tick until the call has its own (a few ms for 136); remember the ones seen if sessions get thousands.
-    if open.iter().any(|(call, ..)| !linked.contains_key(call)) {
+    let stopped = tap.stopped_agents();
+    if open.iter().map(|(call, ..)| call).chain(stopped).any(|call| !linked.contains_key(call)) {
         *linked = metas(dir).await.into_iter().filter_map(|m| Some((m.call?, m.id))).collect();
+        // A call that failed started nobody, and never will.
+        for call in stopped {
+            linked.entry(call.clone()).or_default();
+        }
     }
+    let over = stopped.iter().filter_map(|call| Some(json!({"id":linked.get(call).filter(|id| !id.is_empty())?,"call":call,"stopped":true})));
     let waits = open.into_iter().filter_map(|(call, title, started)| Some(json!({"id":linked.get(&call)?,"call":call,"title":title,"started":started})));
-    waits.collect()
+    waits.chain(over).collect()
 }
 
 /// The row of a running subagent on Claude's screen as far as the record tells: its place among those that this Claude,
@@ -398,7 +405,8 @@ impl SubEngine {
             let listed = |a: &Agents| row(&a.running, started, &self.id).is_some();
             let running = known.iter().any(|a| listed(a) || has(&a.waits)) || (ended.is_some() && read > Some(since));
             // Once it is over, its record says nothing more of what it had started. A shell of one that failed can run on for minutes; it is not shown.
-            let (waits, tasks) = if running { (waits(&tap, since, &dir, &mut linked).await, tap.tasks()) } else { Default::default() };
+            let (since, tasks) = if running { (since, tap.tasks()) } else { (f64::INFINITY, Vec::new()) };
+            let waits = waits(&tap, since, &dir, &mut linked).await;
             if running && names_at.is_none_or(|at| at.elapsed() >= NAMES_EVERY) {
                 own_name = direct(&metas(&dir).await, &self.id).is_some();
                 names_at = Some(Instant::now());
@@ -922,6 +930,12 @@ mod tests {
         assert_eq!(mail(&state(&hub).await), [["c2", "sent"], ["y2", "sent"]], "OpenCode has the one that is left");
         b.says(OC, [ev(8, prompt("u2", Some("steer"), "two"))]);
         until("read", &hub, |s| mail(s) == [["y2", "sent"]]).await;
+        answers(json!({"ok":true,"data":{"typed":true}}));
+        send(&hub, "z1", "too late").await;
+        b.says(OC, [ev(9, json!({"type":"cdash","subtype":"unread","text":"too late"}))]);
+        let st = until("taken out of its inbox", &hub, |s| mail(s) == [["y2", "sent"], ["z1", "refused"]]).await;
+        assert_eq!(st["sub"]["mail"][1]["error"], UNREAD);
+        assert!(hub.command(ClientFrame::Forget { cid: "z1".into() }).await.is_none());
         // As a refused one, it waits a day to be seen, and not for as long as the session lives.
         drop(hub);
         tokio::time::pause();
@@ -933,7 +947,7 @@ mod tests {
         assert_eq!(b.ctx.subchats.lock().await.len(), 0);
 
         let asked: Vec<(String, Value)> = b.heard().into_iter().map(|(whose, v)| (whose, json!([v["op"], v["id"], v["text"]]))).collect();
-        assert_eq!(asked, ["one", "two", "three", "lost 0", "lost 1", "lost 2", "again", "again", "again", "never came", "nor did this"].map(|text| (String::new(), json!(["agent_send", OC, text]))), "each once, and nothing to the session itself");
+        assert_eq!(asked, ["one", "two", "three", "lost 0", "lost 1", "lost 2", "again", "again", "again", "never came", "nor did this", "too late"].map(|text| (String::new(), json!(["agent_send", OC, text]))), "each once, and nothing to the session itself");
     }
     #[tokio::test]
     async fn a_codex_subagents_chat_follows_its_feed_while_somebody_looks() {
@@ -1144,6 +1158,9 @@ mod tests {
         append(&parents, &message("m", "human", T[3], "Go on."));
         runs(&parent, true).await;
         assert_eq!(state(&parent).await["waits"], json!([]), "that call was left open when it was stopped");
+        append(&parents, &format!("{}\n", json!({"type":"user","uuid":"r","timestamp":T[3],"toolUseResult":"User rejected tool use","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_n","is_error":true,"content":"no"}]}})));
+        until("its line still opens it", &parent, |s| s["waits"] == json!([{"id":"a2","call":"toolu_n","stopped":true}])).await;
+        assert_eq!(state(&hub).await["sub"]["running"], false);
     }
     #[tokio::test(start_paused = true)]
     async fn a_stopped_subagent_has_nothing_running() {

@@ -25,12 +25,15 @@
   }
   // Stop while a turn runs and nothing would go out: an empty box, and no chip but failed ones.
   const stopOffered = (mode, text, u) => mode === 'stop' && !text && u.items.every(i => i.error);
-  // What stands above the field of a subagent's chat.
-  function subLine({ sub, ended, unreadable }) {
-    if (!sub || ended || unreadable) return '';
-    if (sub.asking) return 'The main session needs your answer first.';
-    if (sub.to === 'no') return 'The main session is waiting for this agent. You can write to it once it has finished.';
-    return sub.to === 'main' && !sub.running ? 'This agent has finished. The main session will pass your message on.' : '';
+  // What the main session's last reply left open. Nothing else says so here, and a message that it passes on starts a new turn.
+  const OPEN = { reply: 'The main session asked you something.', error: 'The main session stopped with an error.' };
+  // What stands above the field of a subagent's chat, and whether the way to the main chat stands beside it.
+  function subLine({ sub, ended, unreadable }, need) {
+    if (!sub || ended || unreadable) return ['', false];
+    if (sub.asking) return ['The main session needs your answer first.', true];
+    if (sub.to === 'no') return ['The main session is waiting for this agent. You can write to it once it has finished.', false];
+    const finished = sub.to === 'main' && !sub.running && 'This agent has finished. The main session will pass your message on.';
+    return [[OPEN[need], finished].filter(Boolean).join(' '), !!OPEN[need]];
   }
   const pending = s => s.mine.some(m => m.seq == null && (m.status === 'sending' || m.status === 'sent'));
 
@@ -224,13 +227,21 @@
     });
   }
 
+  // The chats that the open one was opened from, by the keys of their drafts. ← goes on there as after a lost connection:
+  // with what was loaded, and with the messages that nobody has answered yet.
+  let under = new Map();
+
   // With `agent` it is the chat of that subagent, which the agent has to confirm; `nested` when another subagent started it.
   // `left` is the subagent whose chat was just closed.
   function open(opts) {
+    const same = c?.opts.name === opts.name, below = same ? under : new Map(), kept = opts.left && below.get(draftKey(opts));
+    if (same && !opts.left) below.set(draftKey(), { state: c.state, files: c.uploads.ready() });
     if (c) close();
+    under = below;
+    kept?.state.streams.clear();  // what came of them meanwhile is missing
     wireOnce();
     c = {
-      opts, state: Object.assign(cdashChatStore.initial(), opts.agent && { sub: {}, nested: opts.nested }), left: opts.left, nodes: new Map(), raf: 0,
+      opts, state: kept?.state ?? Object.assign(cdashChatStore.initial(), opts.agent && { sub: {}, nested: opts.nested }), left: opts.left, nodes: new Map(), raf: 0,
       ws: null, next: null,  // the socket in use, and the one that is dialled beside it
       sockets: new Set(),    // these two, and those that are out of use and owe an answer
       turn: null,            // the last dial: only that one counts
@@ -283,6 +294,7 @@
       buffered: () => x.carrier?.bufferedAmount ?? 0,
       onChange: () => { if (c === x) schedule(); },
     });
+    if (kept) x.uploads.restore(kept.files);
     x.unwatch = watchFocus(on => { for (const ws of x.sockets) post(ws, { t: 'focus', on }); });
     schedule();
     connect();
@@ -292,6 +304,7 @@
     if (!c) return;
     const x = c;
     c = null;
+    under = new Map();
     clearTimeout(x.retryTimer);
     clearInterval(x.clock);
     x.unwatch?.();
@@ -498,7 +511,7 @@
   }
 
   // ponytail: keyed by tmux name and never expire; a later session reusing the name finds the old draft. Expire by age if that shows.
-  const draftKey = () => 'cdash-draft:' + c.opts.name + (c.opts.agent ? '/' + c.opts.agent : '');
+  const draftKey = ({ name, agent } = c.opts) => 'cdash-draft:' + name + (agent ? '/' + agent : '');
   // Attachments are not kept: only the text.
   function saveDraft() {
     const v = $('#chat-input').value;
@@ -874,10 +887,10 @@
     const go = $('#chat-go');
     const mode = composerMode(s, pending(s));
     const u = c.uploads;
-    const stop = stopOffered(mode, input.value.trim(), u), line = subLine(s);
+    const stop = stopOffered(mode, input.value.trim(), u), [line, main] = subLine(s, c.need);
     write('#chat-sub-text', line);
     $('#chat-sub').hidden = !line;
-    show($('#chat-sub-main'), !!s.sub?.asking);
+    show($('#chat-sub-main'), main);
     input.disabled = mode === 'off';
     $('#chat-attach').disabled = mode === 'off' || !!s.sub;  // which keeps out a file that is pasted or dropped, too
     go.disabled = mode === 'off' || (!stop && u.pending());
@@ -907,8 +920,8 @@
   // From app.js, on opening and after every update: the session in the last list or null, its project's name, and how many other sessions wait.
   function row(r, { project = '', others = 0 } = {}) {
     if (!c) return;
-    // Of a subagent's session only the title counts: what it waits for and can do belongs to its own chat.
-    Object.assign(c, c.opts.agent ? { project: r?.title ?? '' } : { row: r, project, others });
+    // Of a subagent's session only the title and what it waits for count: what it can do belongs to its own chat.
+    Object.assign(c, c.opts.agent ? { project: r?.title ?? '', need: r?.need } : { row: r, project, others });
     schedule();
   }
 

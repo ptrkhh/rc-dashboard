@@ -209,11 +209,12 @@ else {
  const send=(res,data)=>res.end(JSON.stringify(data));
  const server=http.createServer(async(req,res)=>{let raw='';for await(const c of req)raw+=c;const body=raw?JSON.parse(raw):null;const path=req.url.split('?')[0];log({kind:'api',method:req.method,path,body});
  if(path==='/api/event'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('data: {"type":"server.connected","data":{}}\\n\\n');streams.add(res);req.on('close',()=>streams.delete(res));return;}
- // What a test says of single sessions: { info, rows, active, prompt, broken }, with prompt 'drop', 'hang', 'other' or a status for a message it does not take, or a list with one for each try, and broken true or 'hang' for info it does not give.
+ // What a test says of single sessions: { info, rows, active, inbox, prompt, broken }, with prompt 'drop', 'hang', 'other' or a status for a message it does not take, or a list with one for each try, and broken true or 'hang' for info it does not give.
  const sessions=JSON.parse(fs.readFileSync(process.env.CDASH_TEST_SESSIONS,'utf8')),[,,,sid,what,mid]=path.split('/'),one=Object.hasOwn(sessions,sid)?sessions[sid]:{};
  if(path==='/api/session/active')return send(res,{data:process.env.CDASH_TEST_ACTIVE?{ses_child:{type:'running'}}:Object.fromEntries(Object.entries(sessions).filter(([,s])=>s.active).map(([id])=>[id,{type:'running'}]))});
  if(one.broken&&!what){if(one.broken==='hang')return;res.writeHead(500);return res.end();}
  if(one.info&&!what)return send(res,{data:{id:sid,...one.info}});
+ if(what==='inbox'){if(req.method==='DELETE'){res.writeHead(204);return res.end();}return send(res,{data:one.inbox??[]});}
  if(one.rows&&what==='message')return send(res,mid?{data:one.rows.find(r=>r.id===mid)}:{data:one.rows,cursor:{}});
  if(one.prompt&&what==='prompt'){
   const n=tries.get(body.id)??0;tries.set(body.id,n+1);
@@ -272,6 +273,7 @@ else {
     dir, wait, output: () => output,
     native: () => { try { return JSON.parse(readFileSync(join(dir, 'pane.native'), 'utf8')); } catch { return undefined; } },
     posted: suffix => rows().filter(r => r.kind === 'api' && r.method === 'POST' && r.path.endsWith(suffix)).at(-1)?.body,
+    api: () => rows().filter(r => r.kind === 'api'),
     prompts: () => rows().filter(r => r.kind === 'api' && r.method === 'POST' && r.path.endsWith('/prompt')).map(r => ({ path: r.path, ...r.body })),
     asked: path => rows().filter(r => r.kind === 'api' && r.path === path).length,
     sessions: async v => { await writeFile(join(dir, 'sessions.tmp'), JSON.stringify(v)); await rename(join(dir, 'sessions.tmp'), join(dir, 'sessions.json')); },
@@ -906,6 +908,21 @@ test('a message goes to the child session, running or finished', { timeout: 3000
     assert.deepEqual([tries.length, new Set(tries.map(p => p.id)).size], [times, 1], prompt);
   }
   assert.ok(!evs(c).some(e => JSON.stringify(e).includes('once')), 'the session hears nothing of it');
+});
+
+test('a stopped subagent’s unread messages are taken back, and only what OpenCode cancelled is unread', { timeout: 30000 }, async t => {
+  const f = await native(t, { [KID]: kid({ active: true }) }), c = await f.open(), k = await f.open(KID);
+  for (const [rid, text] of ['read in time', 'too late'].entries()) { c.write({ t: 'req', rid, op: 'agent_send', id: KID, text }); await res(c, rid); }
+  const ids = f.prompts().map(p => p.id), item = id => ({ id, sessionID: KID, type: 'user' });
+  await f.sessions({ [KID]: kid({ inbox: ['msg_theirs', ...ids].map(item) }) });
+  await f.event('execution.interrupted', KID);
+  const taken = () => f.api().filter(r => r.method === 'DELETE').map(r => r.path);
+  await until(() => taken().length === 2);
+  assert.deepEqual(taken(), ids.map(id => `/api/session/${KID}/inbox/${id}`), 'what others sent stays');
+  // Each request is answered with yes, also for one that the subagent had read by then.
+  for (const id of ['msg_theirs', ids[1]]) await f.event('inbox.cancelled', KID, { inboxID: id });
+  await until(() => evs(k).some(e => e.subtype === 'unread'));
+  assert.deepEqual(evs(k).filter(e => e.subtype === 'unread').map(e => e.text), ['too late']);
 });
 
 test('nothing goes to a subagent once the hub has given up', { timeout: 30000 }, async t => {

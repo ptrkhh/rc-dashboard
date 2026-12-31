@@ -133,7 +133,8 @@
 
   function render(box, state, send) {
     const asks = state.asks || [];
-    if (state.heard) for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
+    // A subagent's chat has none of its session's cards, and does not say that they are answered.
+    if (state.heard && !state.sub) for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
     for (const [id, d] of drawn) if (!asks.some(a => a.id === id)) { d.node.remove(); drawn.delete(id); }
     // Only a card that changed is drawn anew: another one may be typed in.
     asks.forEach((a, i) => {

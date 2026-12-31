@@ -11,7 +11,7 @@ use super::sub;
 use super::tap::{is_cut, Listed, Tap};
 use super::tmux_io;
 use crate::collect::ctx::Ctx;
-use crate::collect::lookup::{conversation_file, session_file_for};
+use crate::collect::lookup::{conversation_file, session_file_for, SessionFile};
 use crate::host::log::LogBuffer;
 use crate::parse::paths::project_dir_name;
 use serde_json::{json, Value};
@@ -569,10 +569,17 @@ impl Tui for TmuxTui<'_> {
     async fn input(&self) -> Option<String> {
         tmux_io::input_text(&tmux_io::capture_styled(&self.ctx.runner, self.name).await.ok()?)
     }
-    /// Cleared now when the box takes keys, else before the next send.
+    async fn subagents(&self) -> Vec<String> {
+        let Some(SessionFile { session_id: Some(sid), cwd: Some(cwd), .. }) = session_file_for(&self.ctx.claude_dir, self.pid).await else { return Vec::new() };
+        let Some((transcript, _)) = conversation_file(self.ctx, &sid, &[&cwd]).await else { return Vec::new() };
+        sub::metas(&sub::folder(&transcript)).await.into_iter().map(|m| m.description).collect()
+    }
+    /// Cleared now when the box takes keys, else before the next send. Whoever is on screen: a long text can hide the
+    /// list that leads home.
     async fn clear(&self, text: &str) {
-        self.leave(text);
-        let _ = picker::clear_leftover(self.ctx, self.name, self.pid, self.leftover).await;
+        if !picker::input_open(self.ctx, self.pid).await || tmux_io::clear_input(&self.ctx.runner, self.name, text).await.is_err() {
+            self.leave(text);
+        }
     }
     fn leave(&self, text: &str) {
         *self.leftover.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
@@ -851,12 +858,8 @@ async fn run(
                     }
                 }
                 // An idle session waits for nobody: a call left open is from a Claude that was killed.
-                let waits = if idle_since.is_none() {
-                    let started = lock(live).started.unwrap_or(0.0);
-                    sub::waits(&c.tap, started, &sub::folder(&c.tail.path), &mut c.linked).await
-                } else {
-                    Vec::new()
-                };
+                let since = if idle_since.is_none() { lock(live).started.unwrap_or(0.0) } else { f64::INFINITY };
+                let waits = sub::waits(&c.tap, since, &sub::folder(&c.tail.path), &mut c.linked).await;
                 if c.waits != waits {
                     c.waits.clone_from(&waits);
                     if tx.send(EngineMsg::Waits(waits)).await.is_err() {

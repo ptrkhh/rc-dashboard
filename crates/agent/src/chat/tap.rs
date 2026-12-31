@@ -106,6 +106,8 @@ pub struct Tap {
     prompts: HashMap<String, Listed>,
     /// Tool calls whose results tell us something, oldest first.
     calls: Vec<Call>,
+    /// The `Agent` calls that ended without saying whom they had started, as after a Stop.
+    stopped: Vec<String>,
     todo: Vec<Item>,
     tasks: Vec<Value>,
     /// The subagents, for those that are started again or go on unlisted.
@@ -188,6 +190,18 @@ impl Tap {
     pub fn open_agents(&self) -> Vec<(String, String, Option<String>)> {
         let open = self.calls.iter().filter(|c| c.name == "Agent");
         open.map(|c| (c.id.clone(), clip(c.input["description"].as_str().unwrap_or(""), 80), c.at.clone())).collect()
+    }
+
+    /// The `Agent` calls that ended without naming a subagent, oldest first.
+    pub fn stopped_agents(&self) -> &[String] {
+        &self.stopped
+    }
+
+    fn stopped(&mut self, call: String) {
+        if self.stopped.len() >= MAX_CALLS {
+            self.stopped.remove(0);
+        }
+        self.stopped.push(call);
     }
 
     /// A subagent that was not listed yet gives its event; `call` is the `Agent` call that started it.
@@ -317,7 +331,7 @@ impl Tap {
                 }
             }
             "Agent" => {
-                let Some(id) = id_of(&res["agentId"]) else { return };
+                let Some(id) = id_of(&res["agentId"]) else { return self.stopped(call) };
                 let title = input["description"].as_str().unwrap_or("");
                 if self.known.len() >= MAX_AGENTS {
                     self.known.remove(0);
@@ -492,7 +506,8 @@ impl Tap {
             match ev["type"].as_str() {
                 Some("result") => {
                     self.open = false;
-                    self.calls.retain(|c| c.name != "Agent"); // stopped before their results
+                    let open: Vec<Call> = self.calls.extract_if(.., |c| c.name == "Agent").collect();
+                    open.into_iter().for_each(|c| self.stopped(c.id)); // before their results
                 }
                 Some("user") if ev["message"]["content"].is_string() => self.open = true,
                 _ => {}
@@ -1265,6 +1280,9 @@ mod tests {
         assert_eq!(open(&tap), [format!("toolu_b Beta {}", T[0])]);
         tap.feed(r#"{"type":"user","uuid":"i","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#);
         assert!(open(&tap).is_empty(), "stopped before its result");
+        tap.feed(&call("toolu_c", "Agent", T[1], json!({"description":"Gamma"})));
+        tap.feed(&returned("toolu_c", T[2], json!("User rejected tool use")));
+        assert_eq!(tap.stopped_agents(), ["toolu_b", "toolu_c"], "their results never say whom they started");
         tap.feed(&returned("toolu_x", T[2], json!({"backgroundTaskId":"b1"})));
         assert_eq!(tap.tasks().len(), 1, "a command's result still counts");
     }
