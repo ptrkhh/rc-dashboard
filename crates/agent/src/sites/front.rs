@@ -99,8 +99,8 @@ async fn answer(front: &Front, site: &Site, mut req: Request) -> Response {
     let target = req.uri().path_and_query().cloned().map_or_else(|| Uri::from_static("/"), Uri::from);
     *req.uri_mut() = target;
     forward(site, live, front.recheck, req).await.unwrap_or_else(|Unanswered| {
-        let text = format!("Nothing is running on port {}. Start it, then reload.", site.port);
-        page(StatusCode::SERVICE_UNAVAILABLE, site, &text, "")
+        let text = format!("No website answers on port {}. Start it, then reload.", site.port);
+        page(StatusCode::SERVICE_UNAVAILABLE, site, &text, "<p>If it only speaks https, it can't be opened here.")
     })
 }
 

@@ -3,9 +3,12 @@
 
 use crate::sites::{address::Site, sessions::Live};
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     http::{
-        header::{CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, COOKIE, HOST, LOCATION, ORIGIN, REFERER, SET_COOKIE, UPGRADE},
+        header::{
+            ACCEPT_ENCODING, CACHE_CONTROL, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, COOKIE, HOST,
+            LOCATION, ORIGIN, REFERER, SET_COOKIE, UPGRADE,
+        },
         HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Version,
     },
 };
@@ -16,6 +19,11 @@ use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 use tokio::net::TcpStream;
+
+/// Goes in front of a site's service worker, so that it runs first. An offline-ready site's worker
+/// answers every page load from its own store, `/.cdash/enter` too, and the code would never arrive.
+const WORKER_GUARD: &str =
+    "addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/.cdash/'))e.stopImmediatePropagation()});";
 
 /// Nothing accepts on the port, it broke off before an answer, or the sign-in ended while one was awaited.
 #[derive(Debug)]
@@ -198,6 +206,10 @@ pub async fn forward(site: &Site, live: Live, recheck: Duration, mut req: Reques
     let visitor = upgrade.then(|| hyper::upgrade::on(&mut req));
     strip_hop_by_hop(req.headers_mut(), upgrade);
     to_site(req.headers_mut(), site);
+    let worker = req.headers().get("service-worker").is_some_and(|v| v == "script");
+    if worker {
+        req.headers_mut().insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    }
 
     // The connection ends with the sign-in too, or an upload would go on reaching the site.
     let mut resp = tokio::select! {
@@ -236,11 +248,16 @@ pub async fn forward(site: &Site, live: Live, recheck: Duration, mut req: Reques
         return Ok(resp.map(|_| Body::empty()));
     }
 
+    let guard = worker && resp.status().is_success() && !resp.headers().contains_key(CONTENT_ENCODING);
+    if guard {
+        resp.headers_mut().remove(CONTENT_LENGTH);
+    }
+    let first = stream::iter(guard.then(|| Ok(Bytes::from_static(WORKER_GUARD.as_bytes()))));
     let still = Live::clone(&live);
     // `take_until` ends a body as if it were whole: an error says it was cut.
     let cut = stream::once(async move { (!still()).then(|| Err(axum::Error::new("the sign-in ended"))) })
         .filter_map(std::future::ready);
-    Ok(resp.map(|body| Body::from_stream(body.into_data_stream().take_until(ended(live, recheck)).chain(cut))))
+    Ok(resp.map(|body| Body::from_stream(first.chain(body.into_data_stream().take_until(ended(live, recheck))).chain(cut))))
 }
 
 #[cfg(test)]
@@ -248,7 +265,6 @@ mod tests {
     use super::*;
     use crate::sites::address::{on_this_machine, through_relay};
     use axum::{
-        body::Bytes,
         extract::ws::{WebSocket, WebSocketUpgrade},
         http::{HeaderName, HeaderValue, StatusCode},
         response::IntoResponse,
@@ -496,6 +512,27 @@ mod tests {
         assert_eq!(resp.headers()["content-encoding"], "gzip");
         assert_eq!(resp.headers()["content-length"], "12");
         assert_eq!(read(resp).await, GZIP);
+    }
+
+    #[tokio::test]
+    async fn a_sites_service_worker_leaves_our_own_paths_alone() {
+        const SCRIPT: &str = "self.onfetch = () => {};";
+        let app = Router::new().fallback(|h: HeaderMap, uri: axum::http::Uri| async move {
+            let packed = uri.path() == "/zipped" || h["accept-encoding"] != "identity";
+            (if packed { headers(&[("content-encoding", "gzip")]) } else { HeaderMap::new() }, SCRIPT)
+        });
+        let port = serve(app).await;
+        let script = |path: &'static str, worker: bool| async move {
+            let req = Request::builder().uri(path).header("accept-encoding", "gzip");
+            let req = if worker { req.header("service-worker", "script") } else { req };
+            let resp = forward(&at(port), signed_in(), Duration::from_secs(1), req.body(Body::empty()).unwrap()).await.unwrap();
+            let length = resp.headers().get("content-length").map(|v| v.to_str().unwrap().to_string());
+            (length, String::from_utf8(read(resp).await.to_vec()).unwrap())
+        };
+        assert_eq!(script("/sw.js", true).await, (None, format!("{WORKER_GUARD}{SCRIPT}")));
+        let as_sent = (Some(SCRIPT.len().to_string()), SCRIPT.to_string());
+        assert_eq!(script("/sw.js", false).await, as_sent, "only what the browser asks for as a worker");
+        assert_eq!(script("/zipped", true).await, as_sent, "nothing goes in front of packed bytes");
     }
 
     #[tokio::test]

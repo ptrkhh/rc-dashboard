@@ -519,7 +519,7 @@ async fn nothing_listening_is_a_503() {
     assert_framed_by_the_dashboard_only(&r);
     assert_not_cacheable(&r, "503");
     let body = r.text().await.unwrap();
-    assert!(body.contains(&format!("Nothing is running on port {port}. Start it, then reload.")), "{body}");
+    assert!(body.contains(&format!("No website answers on port {port}. Start it, then reload.")), "{body}");
 }
 
 #[tokio::test]
