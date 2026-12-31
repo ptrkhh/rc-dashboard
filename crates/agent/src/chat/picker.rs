@@ -340,6 +340,7 @@ pub async fn type_setting(ctx: &Arc<Ctx>, name: &str, pid: i32, cmd: &str, value
 mod tests {
     use super::*;
     use crate::chat::claude::tests::{ctx_with_path, write_session};
+    use crate::chat::screen::tests::with_status;
     use crate::chat::tmux_io::tests::{install_stub, tempfile_path};
 
     #[test]
@@ -462,6 +463,12 @@ mod tests {
         assert_eq!(footer_mode(include_str!("testdata/agents/narrow.txt")), bypass);
         assert_eq!(footer_mode(include_str!("testdata/agents/queued.txt")), bypass);
         assert_eq!(footer_mode(include_str!("testdata/agents/list-on-main.txt")), None, "the cursor in the list hides it");
+        // Also with a git branch in the user's own status line.
+        for status in ["  ● main", "  ● main ↑2"] {
+            for s in ["─────\n❯ \n─────\n  ⏵⏵ bypass permissions on\n", include_str!("testdata/agents/main.txt"), include_str!("testdata/agents/queued.txt")] {
+                assert_eq!(footer_mode(&with_status(s, status)), bypass, "{status}: {s}");
+            }
+        }
     }
 
     /// `<dir>/tmux-args` lines that press a key.

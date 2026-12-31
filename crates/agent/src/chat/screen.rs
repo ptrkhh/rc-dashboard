@@ -67,6 +67,11 @@ fn more(line: &str, arrow: &str) -> Option<usize> {
     line.rsplit_once(arrow)?.1.trim().strip_suffix(" more")?.parse().ok()
 }
 
+/// A line that can be part of the list: a row, `↓ 2 more` or a blank one.
+fn in_list(line: &str) -> bool {
+    line.trim().is_empty() || row(line).is_some() || more(line, "↓").is_some()
+}
+
 /// The list and the line it starts on. The box can be cut off in a short pane:
 /// its lower border is enough. The last `main` counts, a status line above the
 /// list can read the same, and it stands alone, unlike a kind of agent called that.
@@ -87,10 +92,11 @@ pub fn list(screen: &str) -> Option<List> {
     find(&screen.lines().collect::<Vec<_>>()).map(|(_, l)| l)
 }
 
-/// The screen's lines without the list, which is always the last thing on it.
+/// The screen's lines without the list, which is always the last thing on it: a
+/// `● main` with the mode line below it is a status line.
 pub fn above_list(screen: &str) -> Vec<&str> {
     let mut lines: Vec<&str> = screen.lines().collect();
-    if let Some((start, _)) = find(&lines) {
+    if let Some((start, _)) = find(&lines).filter(|&(start, _)| lines[start..].iter().all(|l| in_list(l))) {
         lines.truncate(start);
     }
     lines
@@ -140,20 +146,17 @@ fn empty_for_subagent(screen: &str) -> bool {
 /// counts as home, as without subagents: Esc then closes what the user sees, also
 /// with a subagent behind it. The end of a list without its box is not home: the
 /// pane is too short to say who is on screen. Below the box's lower border such a
-/// line is the user's own status line, unless it is about `main`: then it can be a
-/// list that is not understood.
+/// line is the user's own status line, unless the screen ends with a `main` that
+/// has rows below it: that is a list with something new in it.
 pub fn at_home(screen: &str) -> bool {
     match list(screen) {
         Some(l) => l.cursor.is_none() && l.shown == Some(0),
         None => {
             let lines: Vec<&str> = screen.lines().collect();
-            let last = lines.iter().rfind(|l| !l.trim().is_empty()).copied().unwrap_or_default();
             let main = |l: &&str| row(l).is_some_and(|(.., name)| name.starts_with("main"));
-            !empty_for_subagent(screen)
-                && match lower_border(&lines) {
-                    Some(low) => !lines[low..].iter().any(main),
-                    None => row(last).is_none() && more(last, "↓").is_none(),
-                }
+            // From the bottom up.
+            let mut end = lines.iter().rev().filter(|l| !l.trim().is_empty()).take_while(|l| in_list(l));
+            !empty_for_subagent(screen) && if lower_border(&lines).is_some() { !end.skip(1).any(main) } else { end.next().is_none() }
         }
     }
 }
@@ -406,6 +409,30 @@ pub(super) mod tests {
         let kind = STOPPED.replace("  ● main", "  ◯ main").replace("  ◯ general-purpose  Alpha loop", "  ● main  Alpha loop");
         assert_eq!(list(&kind).map(|l| (l.shown, l.rows)), Some((Some(1), 3)));
         assert!(!at_home(&kind));
+    }
+
+    /// `screen` with the user's own status line right below the box, where Claude shows it.
+    pub(in crate::chat) fn with_status(screen: &str, status: &str) -> String {
+        let mut lines: Vec<&str> = screen.lines().collect();
+        lines.insert(lower_border(&lines).unwrap() + 1, status);
+        lines.join("\n")
+    }
+    #[test]
+    fn a_status_line_with_a_branch_called_main_is_not_the_list() {
+        for status in ["  ● main ↑2", "  ◯ main ↑2", "  ● main"] {
+            for alone in ["─────\n❯ \n─────\n  ⏵⏵ auto mode on\n", "─────\n❯ \n─────\n"] {
+                assert!(at_home(&with_status(alone, status)), "no subagents: {status}");
+            }
+            for s in [MAIN, HOME, NARROW, NESTED, STOPPED] {
+                assert!(at_home(&with_status(s, status)), "{status}: {s}");
+            }
+            for s in [LIST_ON_MAIN, LIST_SCROLLED, BACK_IN_LIST, OPEN, QUEUED, NARROW_OPEN] {
+                assert!(!at_home(&with_status(s, status)), "{status}: {s}");
+            }
+            for s in [MAIN, HOME, NARROW, NESTED, STOPPED, LIST_ON_MAIN, LIST_SCROLLED, BACK_IN_LIST, OPEN, QUEUED, NARROW_OPEN] {
+                assert_eq!(list(&with_status(s, status)), list(s), "{status}: {s}");
+            }
+        }
     }
 
     /// What covers the list, and maybe the box.
