@@ -32,6 +32,11 @@ test('each state has a mark with its name', () => {
     assert.equal(says(el(all(build([run('a', { state })])), 'data-chat="a"')), `[${name}] a 1h`);
   assert.equal(says(el(all(build([run('t', { provider: 'terminal', displayName: 'Terminal', chat: false })])), 'data-term="t"')), '[Terminal] Terminal 1h');
 });
+test('a run of a schedule has a clock, as a row and as a card, and another session has none', () => {
+  const m = build([run('a', { schedule: '0a1b2c3d' }), run('p', { schedule: '0a1b2c3d', pinned: true }), ask('q', 4, { schedule: '0a1b2c3d' }), run('b')]), html = all(m);
+  assert.deepEqual(['a', 'p', 'b'].map(name => says(el(html, `data-chat="${name}"`))), ['[Seen] a [Scheduled] 1h', '[Seen] p [Pinned] [Scheduled] 1h', '[Seen] b 1h']);
+  assert.equal(says(el(html, 'data-chat="q"')), '[Needs you] storefront [Scheduled] 4m Merge q?');
+});
 test('who needs the user stands on All once, and its tab has a dot', () => {
   const m = build([ask('a', 4), run('b', { state: 'working' }), run('c', { dir: '/w/api-gateway' })]), html = all(m);
   assert.equal(count(html, 'data-chat="a"'), 1);

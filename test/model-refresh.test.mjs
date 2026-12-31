@@ -31,7 +31,7 @@ function launcher(dir = '') {
   }
   const model = dropdown(), effort = dropdown(), directory = { value: dir }, pending = [], notices = [];
   const document = { ...node(), querySelectorAll: () => [model.menu, effort.menu].filter(menu => !menu.hidden) };
-  const context = { gen: 1, document, moreMenu: null, closeMore() {}, cap: s => s[0].toUpperCase() + s.slice(1),
+  const context = { gen: 1, form: {}, document, moreMenu: null, closeMore() {}, cap: s => s[0].toUpperCase() + s.slice(1),
     esc: s => s, effortLabel: String, $: selector => ({ '#model': model, '#effort': effort, '#dir': directory })[selector],
     api: path => new Promise((resolve, reject) => pending.push({ path, resolve, reject })), toast: text => notices.push(text) };
   const definitions = source.slice(source.indexOf('const MODELS ='), source.indexOf('const picks ='));
@@ -203,4 +203,16 @@ test('a list of models that cannot be read is told of once, and again only after
   assert.deepEqual([await at('/b', catalog), await at('/c'), await at('/d')], [1, 2, 2]);
   assert.deepEqual([await at('/b', catalog), await at('/e', {})], [2, 3], 'something that is no list');
   assert.deepEqual([...new Set(ui.notices)], ['Could not load the list of models.']);
+});
+
+test('New schedule offers no Terminal, and New session has it again as the last choice', () => {
+  const ui = launcher();
+  ui.context.refresh(1);
+  ui.pick(ui.model, 'terminal');
+  ui.context.form = { schedule: true };
+  ui.context.refresh(1);
+  assert.deepEqual([ui.values().includes('terminal'), ui.context.models.value, ui.effort.hidden], [false, 'sonnet', false]);
+  ui.context.form = {};
+  ui.context.refresh(1);
+  assert.equal(ui.context.models.value, 'terminal');
 });

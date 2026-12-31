@@ -631,12 +631,12 @@
   }
 
   const GIVE_UP = 180000;  // the agent's own time limits for a Resume add up to less than two minutes
-  function resume(s) {
+  function resume(s, payload = deps.resumePayload(s)) {
     const title = S.title(s), pinned = earlier.pinned.includes(s);
     deps.toast(`Starting ${title}…`, null, GIVE_UP);
     leave(s.sid, async () => {
       const late = new Promise((_, no) => setTimeout(() => no(new Error('The agent did not answer.')), GIVE_UP));
-      const { name } = await Promise.race([deps.api('/api/resume', deps.resumePayload(s)), late]);
+      const { name } = await Promise.race([deps.api('/api/resume', payload), late]);
       setTimeout(() => { if (gone.delete(s.sid)) { went = performance.now(); land(); } }, 30000);  // it may have ended before a list had it
       started({ name, dir: s.dir || '', title, pinned, stay: true });
       deps.toast(`${title} is running`, { label: 'Open', run: () => {
@@ -832,5 +832,6 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, termClosed, about, end: endSession, menu: runningMenu };
+  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat }), chatClosed, termClosed, about, end: endSession, menu: runningMenu,
+    resume: s => resume(s, { sid: s.sid }) };  // one that Earlier may not have loaded: the agent knows its model
 })(typeof globalThis === 'undefined' ? this : globalThis);

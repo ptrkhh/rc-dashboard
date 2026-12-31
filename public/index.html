@@ -67,6 +67,7 @@
         <label class="more-row"><button id="remote-toggle" class="icon-btn" type="button" aria-label="Remote access" title="Remote access"></button>Remote access</label>
         <label class="more-row"><button id="notify-toggle" class="icon-btn" type="button" role="switch" aria-checked="false" aria-label="Notifications on this device"></button>Notifications</label>
         <label class="more-row"><button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme"></button>Theme</label>
+        <label class="more-row"><button id="schedules-open" class="icon-btn" type="button" aria-label="Schedules"></button>Schedules</label>
         <label class="more-row"><button id="logs-open" class="icon-btn" type="button" aria-label="Logs"></button>Logs</label>
       </div>
     </div>
@@ -117,6 +118,46 @@
       <button id="logs-close" class="icon-btn" type="button" aria-label="Close"></button>
     </div>
     <pre id="logs" tabindex="0"></pre>
+  </div>
+</dialog>
+
+<dialog id="schedules" class="dialog" aria-labelledby="schedules-title">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 id="schedules-title" class="dialog-title">Schedules</h2>
+      <button id="schedules-close" class="icon-btn" type="button" aria-label="Close"></button>
+    </div>
+    <div id="schedules-list" class="picker-list" tabindex="-1"></div>
+    <div class="dialog-foot">
+      <p id="schedules-error" class="dialog-error" role="alert"></p>
+      <button id="schedule-new" class="btn btn-primary" type="button">New schedule</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="schedule" class="dialog" aria-labelledby="schedule-name">
+  <div class="dialog-body">
+    <div class="dialog-head">
+      <h2 id="schedule-name" class="dialog-title"></h2>
+      <button id="schedule-close" class="icon-btn" type="button" aria-label="Close"></button>
+    </div>
+    <div id="schedule-about" class="setup-body" tabindex="-1">
+      <p id="schedule-when"></p>
+      <p id="schedule-next" class="pk-line"></p>
+      <p id="schedule-late" class="pk-line"></p>
+      <p id="schedule-other" class="pk-line" hidden>Another agent on this computer runs these.</p>
+      <h3 class="server-head">Instructions</h3>
+      <pre id="schedule-text" class="setup-script" tabindex="0" role="region" aria-label="Instructions"></pre>
+      <h3 class="server-head">Last runs</h3>
+      <ul id="schedule-runs"></ul>
+    </div>
+    <div class="dialog-foot">
+      <p id="schedule-error" class="dialog-error" role="alert"></p>
+      <!-- Read out when its second tap is asked for: a dialog mutes the place where the page says that. -->
+      <button id="schedule-delete" class="btn btn-danger" type="button" aria-live="polite">Delete</button>
+      <button id="schedule-change" class="btn" type="button">Change in chat</button>
+      <button id="schedule-run" class="btn btn-primary" type="button">Run now</button>
+    </div>
   </div>
 </dialog>
 
@@ -377,6 +418,7 @@
 <script src="home/home.js"></script>
 <script src="remote.js"></script>
 <script src="servers.js"></script>
+<script src="schedules.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
