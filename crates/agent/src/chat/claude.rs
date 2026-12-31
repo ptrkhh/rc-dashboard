@@ -540,7 +540,7 @@ pub(super) async fn page(path: PathBuf, tap: Tap, from: u64, to: u64) -> Result<
 }
 
 /// `Engine::find` in the record at `path`. Without `page`, which would hold every image of it at once.
-pub(super) async fn find(path: PathBuf, tap: Tap, to: u64, text: &str) -> Result<Vec<u64>, String> {
+async fn find(path: PathBuf, tap: Tap, to: u64, text: &str) -> Result<Vec<u64>, String> {
     let all = replay(path, tap, |n, ev| json!({"uuid":ev["uuid"],"hit":n as u64 <= to && says(&ev, text)})).await?;
     if (all.len() as u64) < to {
         return Err(SHORT.to_string());

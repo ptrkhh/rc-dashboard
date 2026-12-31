@@ -352,9 +352,13 @@ test('the line above the field', async t => {
   p.$('#chat-sub-main').click();
   assert.deepEqual(p.went, ['main']);
 });
-test('an ended one says what an ended session says', async t => {
+test('an ended one does not say that the session has ended: after /clear that goes on', async t => {
   const p = await subPage(t, {}, subState({ running: false, to: 'no' }, { ended: true }));
-  assert.deepEqual([p.$('#chat-banner').textContent, p.$('#chat-state').textContent, p.$('#chat-input').placeholder], ['This session has ended.', 'Ended', 'Session ended']);
+  const says = () => [p.$('#chat-banner').textContent, p.$('#chat-state').textContent, p.$('#chat-input').placeholder];
+  assert.deepEqual(says(), ['This agent’s chat has ended.', 'Ended', 'Chat ended']);
+  Object.assign(p.opts, { agent: null });
+  await p.open({ t: 'state', ended: true });
+  assert.deepEqual(says(), ['This session has ended.', 'Ended', 'Session ended']);
 });
 test('statuses', async t => {
   const p = await subPage(t, {}, subState()), last = () => p.mine().at(-1);
@@ -499,6 +503,44 @@ test('a refused socket is dialled again, as in a session’s chat', async t => {
   const p = await subPage(t), first = p.socket;
   await p.lose();
   assert.deepEqual([p.$('#chat-banner').textContent, p.$('#chat-foot').hidden, p.socket === first], ['Reconnecting…', true, false]);
+});
+test('a subagent that can no longer be opened gives way to the main chat; without a network it stays', async t => {
+  let answer = async () => ({});
+  const p = await subPage(t, { api: () => answer() }, subState()), hello = { t: 'hello', epoch: 'e', first: 1, head: 0, tool: 'claude' };
+  const refuse = async times => { while (times--) { p.socket.onclose({ code: 1006 }); await new Promise(setImmediate); t.mock.timers.tick(10000); await new Promise(setImmediate); p.draw(); } };
+  const nothing = why => assert.deepEqual([p.went, p.toasts, p.$('#chat-banner').textContent], [[], [], 'Reconnecting…'], why);
+  answer = async () => { throw new Error('no answer'); };
+  await refuse(5);
+  nothing('nobody is there');
+  const late = [];
+  answer = () => new Promise(done => late.push(done));
+  await refuse(5);
+  for (const done of late) done({});
+  await new Promise(setImmediate); p.draw();
+  nothing('the network is back, and all it held up comes at once');
+  answer = async () => ({});
+  await refuse(2);
+  p.says(hello, subState());
+  await refuse(2);
+  nothing('opened in between');
+  await refuse(1);
+  assert.deepEqual([p.went, p.toasts], [['main'], ['This agent can no longer be opened.']]);
+
+  Object.assign(p.opts, { agent: null });
+  await p.open({ t: 'state' });
+  await refuse(5);
+  assert.deepEqual([p.went.length, p.toasts.length], [1, 1], 'the main chat dials on');
+});
+test('an older page that was asked for before a rewind is dropped, and asked for anew', async t => {
+  const says = (seq, text) => ({ seq, ev: { type: 'assistant', message: { id: 'm' + seq, content: [{ type: 'text', text }] } } }), ev = (...e) => ({ t: 'ev', ...says(...e) });
+  const p = fakePage(t), log = p.$('#chat-log'), shown = () => log.kids.filter(k => k.classList.contains('chat-text')).map(k => k.textContent.replace(/<[^>]*>|\n/g, ''));
+  log.clientHeight = 100;
+  await p.open({ t: 'hello', epoch: 'e1', first: 40, head: 40, tool: 'claude', reset: true }, ev(40, 'cut'), { t: 'state' });
+  p.says({ t: 'hello', epoch: 'e2', first: 30, head: 30, tool: 'claude', reset: true }, ev(30, 'latest'), { t: 'state' });
+  p.says({ t: 'page', events: [says(39, 'cut too')], more: true });
+  assert.deepEqual([shown(), p.sent.filter(f => f.t === 'page').map(f => f.before)], [['latest'], [40, 30]]);
+  p.says({ t: 'page', events: [says(29, 'older')], more: false });
+  assert.deepEqual(shown(), ['older', 'latest']);
 });
 test('a finished subagent’s last call without a result does not spin on the page', async t => {
   const p = await subPage(t, {}, { t: 'ev', seq: 1, ev: { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'sleep 9' } }] } } }, subState());

@@ -149,8 +149,11 @@ async fn feed_hub(ctx: &Arc<Ctx>, name: &str, id: &str, main: Hub) -> Result<Hub
         return Err(no_agent());
     }
     let key = (name.to_string(), id.to_string());
-    let open = |subs: &HashMap<(String, String), Hub>| subs.get(&key).filter(|h| !h.is_closed()).cloned();
-    if let Some(hub) = open(&*ctx.subchats.lock().await) {
+    let open = |subs: &mut HashMap<(String, String), Hub>| {
+        subs.retain(|_, h| !h.is_closed());
+        subs.get(&key).cloned()
+    };
+    if let Some(hub) = open(&mut *ctx.subchats.lock().await) {
         return Ok(hub);
     }
     let (log, label) = (Arc::clone(&ctx.host.log), format!("{name}/{id}"));
@@ -162,7 +165,7 @@ async fn feed_hub(ctx: &Arc<Ctx>, name: &str, id: &str, main: Hub) -> Result<Hub
     };
     let mut subs = ctx.subchats.lock().await;
     // Somebody else can have opened it meanwhile.
-    if let Some(hub) = open(&subs) {
+    if let Some(hub) = open(&mut subs) {
         return Ok(hub);
     }
     let (tx, rx) = mpsc::channel(256);
@@ -310,10 +313,6 @@ impl Engine for SubEngine {
     async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
         let page = claude::page(self.record(), Tap::sub(self.source.fork), from, to).await?;
         Ok(page.into_iter().map(|ev| self.shown(ev)).collect())
-    }
-
-    async fn find(&self, to: u64, text: &str) -> Result<Vec<u64>, String> {
-        claude::find(self.record(), Tap::sub(self.source.fork), to, text).await
     }
 }
 
@@ -973,6 +972,8 @@ mod tests {
         b.clients.send_modify(Vec::clear);
         tokio::time::timeout(Duration::from_secs(30), async { while live.recv().await.is_ok() {} }).await.unwrap();
         assert!(hub.is_closed());
+        assert_eq!(b.refusal(KID).await, NO_AGENT);
+        assert_eq!(b.ctx.subchats.lock().await.len(), 0, "a closed one is not kept");
     }
     #[tokio::test(start_paused = true)]
     async fn a_session_that_is_still_being_read_says_so() {

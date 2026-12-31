@@ -247,8 +247,6 @@ pub struct Now {
 pub struct Agents {
     /// They can be opened.
     pub can: bool,
-    /// The session has ended.
-    pub over: bool,
     /// The session waits for its user.
     pub asking: bool,
     /// Those in the running list.
@@ -1560,7 +1558,6 @@ impl<E: Engine> Actor<E> {
         self.asks.clear();
         self.tasks.clear();
         self.know(|a| {
-            a.over = true;
             a.running.clear();
             a.waits.clear();
         });
@@ -2772,7 +2769,7 @@ mod tests {
         let st = state().await;
         assert_eq!((&st["agents"], &st["waits"], st["tasks"].as_array().unwrap().len()), (&json!(true), &json!([wait]), 2));
         let a = hub.agents();
-        assert_eq!((a.can, a.over, a.asking, &a.running, &a.waits), (true, false, false, &vec![task("a2", "agent")], &vec![wait]));
+        assert_eq!((a.can, a.asking, &a.running, &a.waits), (true, false, &vec![task("a2", "agent")], &vec![wait]));
         tx.send(EngineMsg::Status { working: false, waiting: true, waiting_for: Some("dialog open".into()) }).await.unwrap();
         settle(&hub, &tx).await;
         assert!(!hub.agents().asking, "a menu the user opened asks nothing");
@@ -2782,7 +2779,7 @@ mod tests {
         tx.send(EngineMsg::Ended).await.unwrap();
         settle(&hub, &tx).await;
         let a = hub.agents();
-        assert_eq!((a.over, a.running.len(), a.waits.len(), &state().await["waits"]), (true, 0, 0, &json!([])), "an ended session runs nothing");
+        assert_eq!((a.running.len(), a.waits.len(), &state().await["waits"]), (0, 0, &json!([])), "an ended session runs nothing");
     }
     #[tokio::test]
     async fn agents_collects_ends_and_passed_messages() {

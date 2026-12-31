@@ -732,7 +732,6 @@ pub(super) fn clean(text: &str) -> (String, Vec<Value>) {
     (t.trim().to_string(), files)
 }
 
-
 /// Rule 5: one event per `text`, `tool_use` or readable `thinking` block. An API error's is marked
 /// `failed`, for `TurnReader`; chat pages do not read it.
 fn assistant(r: &Rec) -> Vec<Value> {

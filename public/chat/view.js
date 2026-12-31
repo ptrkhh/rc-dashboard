@@ -236,7 +236,7 @@
       turn: null,            // the last dial: only that one counts
       carrier: null,         // the socket that the file on its way goes by
       hid: Date.now(), checking: false,  // when the page was hidden, and whether the chat is asked if it is still there
-      attempt: 0, retryTimer: 0, done: false, follow: true, paging: false, paged: false,
+      attempt: 0, refused: 0, retryTimer: 0, done: false, follow: true, paging: false, paged: false,
       link: 'Connecting…', clock: 0,
       now: Date.now(),  // stands still while the connection is gone or in doubt, and with it every time that counts
       acted: null, opened: new Set(), todoOpen: false, todoSig: null, hint: '',  // row with its action line, open Thinking rows
@@ -342,7 +342,7 @@
           Object.assign(x, { ws, next: null, paging: false });
           settle(x, old);
         }
-        if (!x.next) { clearTimeout(x.retryTimer); Object.assign(x, { attempt: 0, link: '', checking: false }); }
+        if (!x.next) { clearTimeout(x.retryTimer); Object.assign(x, { attempt: 0, refused: 0, link: '', checking: false }); }
         x.base = httpBase(url);
         post(ws, { t: 'focus', on: focusNow() });
         cdashChatStore.doubt(x.state);
@@ -363,7 +363,12 @@
       if (f.t === 'rewound') { rewound(f); return; }
       if (f.t === 'stop') { x.opts.toast?.(f.error); return; }  // comes only when Stop failed
       if (f.t === 'aside') { cdashSheets.onFrame(x, f); return; }
-      if (f.t === 'page') { x.paging = false; x.paged = true; }
+      if (f.t === 'page') {
+        const asked = x.paging;
+        x.paging = false;
+        if (asked !== x.state.epoch) { schedule(); return; }  // its rows are of the conversation before a cut
+        x.paged = true;
+      }
       const wasWaiting = x.state.waiting;
       const prevAsks = x.state.asks.length;
       cdashChatStore.apply(x.state, f);
@@ -390,7 +395,13 @@
       if (used) Object.assign(x, { ws: next, paging: false });
       if (used && next) { away(x); return; }  // a new one is on its way
       if (e.code === 4002) { connect(); return; } // fell behind: catch up from the last position now
-      if (!opened) x.opts.api?.('/api/hostinfo')?.catch(() => {}); // a refused upgrade says only 1006: ask over fetch, which 401s into a reload
+      // A refused upgrade says only 1006: ask over fetch, which 401s into a reload. An answer before the next dial means that
+      // the network is there and the agent refuses. A subagent it refuses three times in a row, as after `/clear`, is gone.
+      if (!opened) x.opts.api?.('/api/hostinfo')?.then(() => {
+        if (c !== x || x.turn !== turn || !x.opts.agent || ++x.refused !== 3) return;
+        x.opts.toast?.('This agent can no longer be opened.');
+        x.opts.openMain();
+      }, () => { x.refused = 0; });
       retry(x);
     };
   }
@@ -429,7 +440,7 @@
   function askPage(log) {
     const wanted = !!c.find && cdashFind.wants(c.find, c.state);
     if (!needPage(c.state, c.paging, log.scrollTop, log.clientHeight, wanted)) return;
-    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: wanted ? 200 : 50 });
+    c.paging = post(c.ws, { t: 'page', before: c.state.first, limit: wanted ? 200 : 50 }) && c.state.epoch;
   }
 
   // How far the rows on the screen went, by the first of them that is still there: an older page can merge a row into one above it.
@@ -494,7 +505,7 @@
     if (v.trim()) c.opts.store.set(draftKey(), v); else c.opts.store.remove(draftKey());
   }
 
-  // The answer to a rewind or an undo. It comes before the cut's reload, which leaves the box alone.
+  // The answer to a rewind or an undo. The cut's reload comes before it, and leaves the box alone.
   function rewound(f) {
     const sheet = $('#chat-sheet');
     const by = c.rewinding;
@@ -870,7 +881,7 @@
     input.disabled = mode === 'off';
     $('#chat-attach').disabled = mode === 'off' || !!s.sub;  // which keeps out a file that is pasted or dropped, too
     go.disabled = mode === 'off' || (!stop && u.pending());
-    input.placeholder = s.ended ? 'Session ended'
+    input.placeholder = s.ended ? (s.sub ? 'Chat ended' : 'Session ended')
       : s.unreadable ? 'Use Terminal for this session'
       : s.sub ? 'Message this agent…'
       : s.waiting ? 'Waiting for your answer'  // until the card is there
@@ -974,7 +985,7 @@
     const s = c.state;
     $('#chat').classList.toggle('away', Boolean(c.link));
     const [text, term] = c.link ? [c.link, false]
-      : s.ended ? ['This session has ended.', false]
+      : s.ended ? [s.sub ? 'This agent’s chat has ended.' : 'This session has ended.', false]
       : s.unreadable ? ['Chat can’t read this session.', true]
       : ['', false];
     const sig = text + term;

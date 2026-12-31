@@ -915,7 +915,7 @@ test('nothing goes to a subagent once the hub has given up', { timeout: 30000 },
   for (const [rid, id] of ids.entries()) c.write({ t: 'req', rid, op: 'agent_send', id, text: 'hi' });
   const [hung, other_, mute] = await Promise.all(ids.map((_, rid) => res(c, rid)));
   assert.deepEqual([hung.data, other_.data], [{ unsure: true }, { unsure: true }], 'before the 10 seconds are over, else they say `timed out`');
-  assert.deepEqual([mute.ok, mute.error === 'timed out'], [false, false], 'refused: nothing has gone out, so it can be sent again');
+  assert.deepEqual([mute.ok, mute.error], [false, 'OpenCode did not answer. Nothing was sent.'], 'refused, so it can be sent again');
   const tries = id => f.prompts().filter(p => p.path.includes(id)).map(p => p.id);
   assert.deepEqual(ids.map(id => tries(id).length), [2, 1, 0], 'a second try only where no answer came');
   assert.equal(new Set(tries(KID)).size, 1);

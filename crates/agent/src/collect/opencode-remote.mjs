@@ -543,7 +543,8 @@ async function supervise(statePath, name, remote) {
       agent_send: async ({ id, text }) => {
         // The hub waits 10 seconds and then says that nobody knows. Nothing may go out after that: by then the user may have typed it again.
         const signal = AbortSignal.timeout(8000);
-        if (!await childOf(id, signal)) throw new Error('no such agent in this session');
+        const kid = await childOf(id, signal).catch(error => { throw signal.aborted ? new Error('OpenCode did not answer. Nothing was sent.') : error; });
+        if (!kid) throw new Error('no such agent in this session');
         const quick = Object.create(client, { request: { value: (path, options) => client.request(path, { ...options, signal, timeout: 4000 }) } });
         const key = randomBytes(8).toString('hex'), send = () => submitPrompt(quick, { sid: id, remote_inputs: letters }, key, text, async () => {});
         const refused = { 404: 'This agent no longer exists.', 409: 'This agent is closed and takes no more messages.' };
