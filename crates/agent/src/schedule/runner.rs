@@ -2275,4 +2275,21 @@ esac
         a.tick().await;
         assert_eq!(kept(&a), 0);
     }
+
+    #[tokio::test]
+    async fn a_run_that_fails_while_nobody_can_be_told_is_told_later() {
+        let mut r = rig("kept");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        r.ticks(2).await;
+        r.writes(&name, &[overloaded(), end()]);
+        r.status(&name, "idle");
+        r.sees(&name, "it failed", |n| !n.busy && n.turn.error.is_some()).await;
+        r.ticks(3).await;
+        assert_eq!(r.last().await.outcome, Some(Outcome::Failed));
+        assert_eq!(r.noted(), [(name.clone(), "error")]);
+        // The app opens its stream a moment later; a push that found no network asks the same list.
+        let (waiting, _) = r.ctx.schedules.kept.listen(&r.ctx.notes);
+        assert_eq!(waiting.iter().map(|n| (n.session.as_str(), n.kind.as_str())).collect::<Vec<_>>(), [(name.as_str(), "error")]);
+    }
 }

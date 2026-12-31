@@ -52,8 +52,10 @@ pub struct Sink {
 }
 
 impl Sink {
+    /// A run that failed or asks is kept too, as nobody watched it.
     pub fn note(&self, session: &str, kind: NoteKind) {
-        self.tell(session, kind, false);
+        let run = self.ctx.schedules.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session);
+        self.tell(session, kind, run && kind != NoteKind::Done);
     }
 
     /// `note` for the schedule loop, which speaks up as soon as the computer is back on: the network or the app may come a
@@ -75,7 +77,7 @@ impl Sink {
         // A device shows one note for each session, so an older one must not come after this.
         kept.retain(|k| k.note.session != session);
         if keep {
-            kept.push(KeptNote { note: note.clone(), since: Instant::now(), taken: false });
+            kept.push(KeptNote { note: note.clone(), since: Instant::now() });
         }
         let _ = self.ctx.notes.send(note);
     }
@@ -84,8 +86,6 @@ impl Sink {
 struct KeptNote {
     note: Note,
     since: Instant,
-    /// A notify stream got it.
-    taken: bool,
 }
 
 #[derive(Default)]
@@ -102,15 +102,11 @@ impl Kept {
         self.recent().iter().any(|k| k.note == *note)
     }
 
-    pub fn taken(&self, note: &Note) {
-        self.recent().iter_mut().filter(|k| k.note == *note).for_each(|k| k.taken = true);
-    }
-
-    /// For a stream that opens: what none has taken yet, and every note from now on.
+    /// For a stream that opens: what is kept, and every note from now on. Also what an earlier stream got: that one may be
+    /// from before the computer slept, with nobody there any more. A device that has the note replaces it.
     pub fn listen(&self, notes: &broadcast::Sender<Note>) -> (Vec<Note>, broadcast::Receiver<Note>) {
-        let mut kept = self.recent();
-        let waiting = kept.iter_mut().filter_map(|k| (!std::mem::replace(&mut k.taken, true)).then(|| k.note.clone())).collect();
-        (waiting, notes.subscribe())
+        let kept = self.recent();
+        (kept.iter().map(|k| k.note.clone()).collect(), notes.subscribe())
     }
 }
 
@@ -468,7 +464,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_stream_that_opens_within_ten_minutes_gets_the_loops_notes_that_none_has_taken() {
+    async fn every_stream_that_opens_within_ten_minutes_gets_the_loops_notes() {
         use crate::http::serve::tests::{cfg_for, serve_router};
         let (ctx, dir) = fixture_with("sse-late", ""); // no notifier runs here, so tmux is never asked
         let addr = serve_router(crate::http::serve::router(Arc::clone(&ctx), Arc::clone(&cfg_for(dir).auth), None, None)).await;
@@ -480,14 +476,14 @@ pub(crate) mod tests {
         let mut first = open().await;
         assert_eq!(heard(&mut first).await, one("schedule-0a1b2c3d", "missed"));
         let mut second = open().await;
-        assert_eq!(heard(&mut second).await, []);
+        assert_eq!(heard(&mut second).await, one("schedule-0a1b2c3d", "missed"), "the first may be from before the computer slept, with nobody there");
         sink.note_and_keep("cdash-b", NoteKind::Error);
         assert_eq!((heard(&mut first).await, heard(&mut second).await), (one("cdash-b", "error"), one("cdash-b", "error")), "who is there hears it once");
-        assert_eq!(heard(&mut open().await).await, [], "one of them took it");
 
         for (minutes, want) in [(9, one("schedule-0a1b2c3d", "missed")), (11, vec![])] {
             drop((first, second));
             eventually("they are gone", || { let _ = ctx.notes.send(Note { session: "x".into(), project: "x".into(), kind: NoteKind::Done, at: 0 }); ctx.notes.receiver_count() == 0 }).await;
+            sink.note("cdash-b", NoteKind::Done); // in place of its error
             sink.note_and_keep("schedule-0a1b2c3d", NoteKind::Missed);
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(minutes * 60)).await;

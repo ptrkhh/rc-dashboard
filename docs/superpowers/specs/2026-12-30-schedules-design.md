@@ -49,7 +49,8 @@ hears from it when a run is done, needs a decision or went wrong.
   phone too.
 - A run that was skipped or failed says so, at the latest when the computer is
   back on. That is just when the network or the app may not be there yet, so
-  such a notification is tried again for ten minutes.
+  such a notification is tried again for ten minutes. An app that connects again in
+  that time can show it a second time.
 
 ## Non-goals
 

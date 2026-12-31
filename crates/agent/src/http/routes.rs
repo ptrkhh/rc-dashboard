@@ -257,8 +257,7 @@ pub(crate) async fn stopped(stop: Option<axum::Extension<tokio::sync::watch::Rec
     }
 }
 
-/// One `data:` line per note, first those of the schedule loop that no stream
-/// has taken yet. Ends when the server stops, so `Bound::stop` never waits on an
+/// One `data:` line per note, first those kept from the last ten minutes. Ends when the server stops, so `Bound::stop` never waits on an
 /// open stream. A lagged receiver skips ahead.
 pub async fn get_notify(
     State(ctx): State<Arc<Ctx>>,
@@ -268,15 +267,12 @@ pub async fn get_notify(
     use futures_util::StreamExt;
     use tokio::sync::broadcast::error::RecvError;
     let (waiting, rx) = ctx.schedules.kept.listen(&ctx.notes);
-    let live = futures_util::stream::unfold((ctx, rx, Box::pin(stopped(stop))), |(ctx, mut rx, mut stopped)| async move {
+    let live = futures_util::stream::unfold((rx, Box::pin(stopped(stop))), |(mut rx, mut stopped)| async move {
         loop {
             tokio::select! {
                 _ = &mut stopped => return None,
                 r = rx.recv() => match r {
-                    Ok(n) => {
-                        ctx.schedules.kept.taken(&n);
-                        return Some((n, (ctx, rx, stopped)));
-                    }
+                    Ok(n) => return Some((n, (rx, stopped))),
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return None,
                 },
