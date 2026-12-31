@@ -216,6 +216,11 @@ mod tests {
         for (model, prompts, subagents) in [("haiku", true, false), ("codex:gpt-b", false, true), ("opencode:lab/qwen", false, false)] {
             let text = guide(&Launch { model: model.into(), ..launch() }, "Asia/Jakarta", None);
             assert_eq!((text.contains(claude), text.contains(codex)), (prompts, subagents), "{model}");
+            assert!(text.contains("\nOnly for a job"), "{model}");
+        }
+        // One for any other name would be left out for everybody.
+        for line in GUIDE.lines().filter_map(|l| l.strip_prefix("Only in ")) {
+            assert!(["Claude Code: ", "Codex: ", "OpenCode: "].iter().any(|tool| line.starts_with(tool)), "{line}");
         }
     }
 
