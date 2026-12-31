@@ -1459,7 +1459,8 @@ function noteOpen(s) {
   return api('/api/schedules', undefined, pollSignal()).then(d => {
     if (!d?.schedules) throw new Error(NO_ANSWER); // it stopped half-way
     const of = d.schedules.find(x => x.runs.some(r => r.session === s));
-    if (of) cdashSchedules.open(of.id); else toast('This session has ended.');
+    if (of?.runs.some(r => r.session === s && r.open)) cdashHome.go({ chat: s }); // it started while this page was hidden, so the list is from before
+    else if (of) cdashSchedules.open(of.id); else toast('This session has ended.');
   }).catch(e => toast(e.status === 404 ? 'This session has ended.' : e.message)); // an older agent has no schedules
 }
 function flushOpen() {

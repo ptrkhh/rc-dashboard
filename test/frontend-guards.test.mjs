@@ -1238,15 +1238,17 @@ test('the switch says why it cannot work here', () => {
   assert.equal(notifyBlocked(env({ tauri: true, secure: false, push: false })), '', 'the apps use their own channel');
 });
 test('a tapped notification opens its chat, its schedule, or says the session has ended', async () => {
-  const schedules = [], answers = [{ schedules: [{ id: '9a1b2c3d', runs: [] }, { id: '0a1b2c3d', runs: [{ text: 'Skipped' }, { session: 'cdash-run' }] }] }, { schedules: [] }, Object.assign(new Error('Not Found'), { status: 404 }),
+  const schedules = [], answers = [{ schedules: [{ id: '9a1b2c3d', runs: [] }, { id: '0a1b2c3d', runs: [{ text: 'Skipped' }, { session: 'cdash-run' }] }] }, { schedules: [{ id: '0a1b2c3d', runs: [{ session: 'cdash-new', open: true }, { session: 'cdash-run' }] }] }, { schedules: [] }, Object.assign(new Error('Not Found'), { status: 404 }),
     {}, new Error('The agent did not answer.'), Object.assign(new Error('Computer offline'), { status: 503 }), Object.assign(new Error('Internal Server Error'), { status: 500 })];
   const c = notifyHelpers({ NO_ANSWER: 'The agent did not answer.', lastRunning: [{ name: 'cdash-a', chat: true }], cdashSchedules: { open: id => schedules.push(id) },
     pollSignal: () => 'a limit', api: async (path, body, signal) => { assert.deepEqual([path, body, signal], ['/api/schedules', undefined, 'a limit']); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
   c.noteOpen('cdash-a');
   c.noteOpen('schedule-5a1b2c3d');
-  assert.deepEqual([c.opened, schedules, answers.length], [['cdash-a'], ['5a1b2c3d'], 7], 'a skipped run has no session, only its schedule');
+  assert.deepEqual([c.opened, schedules, answers.length], [['cdash-a'], ['5a1b2c3d'], 8], 'a skipped run has no session, only its schedule');
   await c.noteOpen('cdash-run');
   assert.deepEqual([schedules, c.toasts], [['5a1b2c3d', '0a1b2c3d'], []], 'a run that was closed since');
+  await c.noteOpen('cdash-new');
+  assert.deepEqual([c.opened.splice(1), schedules.length, c.toasts], [['cdash-new'], 2, []], 'a run that started while the page was hidden is not in its list yet');
   await c.noteOpen('cdash-gone');
   await c.noteOpen('cdash-gone');
   assert.deepEqual([c.opened, schedules.length, c.toasts], [['cdash-a'], 2, ['This session has ended.', 'This session has ended.']], 'also with an agent that has no schedules');
