@@ -223,7 +223,9 @@ async fn a_setup_chat_gets_the_agents_path_after_its_file_was_replaced() {
     server.envs([("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/false"), ("PORT", "0"), ("CDASH_HOOK_PORT", "0")]);
     let mut server = Agent(server.stdout(Stdio::piped()).spawn().unwrap());
     let mut line = String::new();
-    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    // Kept open: the agent prints a second line when a program is missing, and would end on a closed pipe.
+    let mut said = BufReader::new(server.0.stdout.take().unwrap());
+    said.read_line(&mut line).unwrap();
     let addr = line.trim().rsplit_once("http://").expect("it says where it listens").1.to_string();
 
     install(built, &agent);
