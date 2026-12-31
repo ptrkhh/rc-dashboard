@@ -208,6 +208,13 @@ pub(crate) fn assert_default_effort(effort: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The agent's own file, which a session starts again for its claude.ai side. The server asks for it as it starts: after
+/// an update, Linux adds " (deleted)" to the path of a running executable.
+pub fn executable() -> &'static std::io::Result<PathBuf> {
+    static EXE: std::sync::OnceLock<std::io::Result<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(std::env::current_exe)
+}
+
 pub async fn launch(
     ctx: &Arc<Ctx>,
     dir: &str,
@@ -353,7 +360,7 @@ pub async fn launch(
         .await
         .map_err(|e| Refused::Failed(e.to_string()))?;
     super::spawn::trust(ctx, &control.to_string_lossy()).await;
-    let agent = std::env::current_exe().map_err(|e| Refused::Failed(format!("agent executable: {e}")))?;
+    let agent = executable().as_ref().map_err(|e| Refused::Failed(format!("agent executable: {e}")))?;
     let agent_env = format!("CDASH_CODEX_AGENT={}", agent.display());
     let media_env = format!("CDASH_MEDIA_DIR={}", crate::chat::media::media_dir().display());
     let (script, state) = (script.to_string_lossy(), state.to_string_lossy());

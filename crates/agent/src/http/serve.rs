@@ -413,6 +413,7 @@ pub async fn frame_deny(req: axum::extract::Request, next: axum::middleware::Nex
 /// stderr to scrape and no child to have exited.
 pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
     crate::schedule::text::remember_executable(&cfg.claude_dir);
+    let _ = crate::collect::codex::executable();
     // Fetched before binding: a cf-access origin that cannot verify anything
     // must fail as a service that did not start, with a named reason, rather
     // than as a successful SSO followed by 401 on every request.

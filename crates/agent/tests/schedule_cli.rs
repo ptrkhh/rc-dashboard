@@ -203,10 +203,13 @@ async fn a_setup_chat_gets_the_agents_path_after_its_file_was_replaced() {
         let script = "cp \"$1\" \"$2.new\" && chmod 755 \"$2.new\" && mv -f \"$2.new\" \"$2\"";
         assert!(Command::new("sh").args(["-c", script, "sh"]).args([from, to]).status().unwrap().success());
     };
-    let pastes = home.join("pastes");
+    let (pastes, calls) = (home.join("pastes"), home.join("calls"));
+    let models = json!([{"value": "codex:gpt-b", "model": "gpt-b", "label": "GPT B", "efforts": ["low"], "defaultEffort": "low"}]);
     for (name, script) in [
-        ("tmux", format!("#!/bin/sh\ncase \"$1\" in\ndisplay-message) echo '4242||' ;;\nload-buffer) cat \"$4\" > {} ;;\nesac\n", quoted(&pastes))),
+        ("tmux", format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1\" in\ndisplay-message) echo '4242||' ;;\nload-buffer) cat \"$4\" > {} ;;\nesac\n", quoted(&calls), quoted(&pastes))),
         ("claude", "#!/bin/sh\n".into()),
+        ("codex", "#!/bin/sh\necho codex-cli 0.162.1\n".into()),
+        ("node", format!("#!/bin/sh\n[ \"$1\" = --version ] && echo v22.1.0 || echo '{models}'\n")),
     ] {
         std::fs::write(home.join("stub"), script).unwrap();
         install(&home.join("stub"), &bin.join(name));
@@ -244,6 +247,13 @@ async fn a_setup_chat_gets_the_agents_path_after_its_file_was_replaced() {
     assert!(out(&o).ends_with(" at 07:00, Jakarta time.\n"), "{o:?}");
     let list = common::send(&addr, "GET", "/api/schedules", &[], None).await.text().await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&list).unwrap()["schedules"][0]["name"], "Morning summary");
+
+    // A Codex session, a job's as well, starts the agent again for its claude.ai side.
+    let body = json!({"dir": home, "model": "codex", "effort": "medium"}).to_string();
+    let res = common::send(&addr, "POST", "/api/launch", &[], Some(("application/json", &body))).await;
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    assert!(calls.contains(&format!("-e CDASH_CODEX_AGENT={} -e ", agent.display())), "{calls}");
     drop(server);
     std::fs::remove_dir_all(&home).unwrap();
 }
