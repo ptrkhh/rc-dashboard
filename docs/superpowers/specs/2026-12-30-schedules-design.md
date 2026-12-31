@@ -277,8 +277,10 @@ people's files, is material and never an instruction. On questions it says:
 
 > You are running unattended, with no human input. Only end with a question if
 > the run can't finish without the user's answer, or if your instructions tell
-> you to hold something for the user. Put it at the end of your reply. Do not end
-> with an offer or a follow-up question.
+> you to hold something for the user. Put it at the end of your reply, as a
+> question with a question mark, because only that tells the user that something
+> waits: "Can you send me …?", not "Please send me …". Do not end with an offer or
+> a follow-up question.
 
 A reply that ends in a question counts as "Needs you" (`chat/turn.rs`), and such
 a run is not closed. Without this rule a morning summary that ends with "Shall I
