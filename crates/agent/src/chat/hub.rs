@@ -576,6 +576,8 @@ struct Passing {
     at: Instant,
     /// The main session has read it. What it told the subagent before was something else.
     seen: bool,
+    /// The title of another subagent that it told something since, with no other request open.
+    other: Option<String>,
     reply: oneshot::Sender<Result<(), String>>,
 }
 
@@ -979,7 +981,10 @@ impl<E: Engine> Actor<E> {
     /// Answers the open requests that `which` picks.
     fn settle_passing(&mut self, which: impl Fn(&Passing) -> bool, result: Result<(), &str>) {
         for p in self.passing.extract_if(.., |p| which(p)) {
-            let _ = p.reply.send(result.map_err(String::from));
+            let _ = p.reply.send(match (p.other, result) {
+                (Some(title), Err(NOT_PASSED)) => Err(format!("The main session passed it to another agent: {title}")),
+                _ => result.map_err(String::from),
+            });
         }
     }
 
@@ -1030,6 +1035,13 @@ impl<E: Engine> Actor<E> {
                 });
             }
             if ev["state"] == "told" {
+                // Only Codex's have a title. Its model can mix its subagents up; Claude's goes by the id in the request.
+                // Not settled before the turn ends: the right one can still follow.
+                if let ([p], Some(title)) = (&mut self.passing[..], ev["title"].as_str()) {
+                    if p.seen && ev["agent"] != p.agent.as_str() {
+                        p.other = Some(title.into());
+                    }
+                }
                 // Also when it was reworded: Send again would deliver it twice. Two that were read together both count,
                 // even if only one was sent. Which one cannot be told, and a message that is missing does less harm
                 // than one that arrives twice.
@@ -1214,7 +1226,7 @@ impl<E: Engine> Actor<E> {
             return Err(e.into());
         }
         let (reply, outcome) = oneshot::channel();
-        self.passing.push(Passing { agent: id, prompt, at: Instant::now(), seen: false, reply });
+        self.passing.push(Passing { agent: id, prompt, at: Instant::now(), seen: false, other: None, reply });
         Ok(Mail::Passing(outcome))
     }
 
@@ -2914,6 +2926,28 @@ mod tests {
         assert_eq!(outcome(&mut rx), None, "a turn that ended before the prompt was read does not count");
         play(&hub, &tx, vec![passes("u1", "a1", "one"), answer("k1"), agent_ev("told", "a2", "T1"), result("s2")]).await;
         assert_eq!(outcome(&mut rx), Some(Err(NOT_PASSED.into())));
+    }
+    #[tokio::test]
+    async fn a_message_that_went_to_another_agent_says_so() {
+        // Codex's events have the title.
+        let told = |id: &str| {
+            let mut ev = agent_ev("told", id, "T1");
+            ev["title"] = json!(format!("the {id}"));
+            ev
+        };
+        let (hub, tx, _) = rig();
+        let mut rx = passing(&hub, "a1", "one").await;
+        play(&hub, &tx, vec![told("a3"), passes("u1", "a1", "one"), told("a2")]).await;
+        assert_eq!(outcome(&mut rx), None, "the right one can still follow in this turn; sent again it would arrive twice");
+        play(&hub, &tx, vec![result("s1")]).await;
+        assert_eq!(outcome(&mut rx), Some(Err("The main session passed it to another agent: the a2".into())));
+        let mut rx = passing(&hub, "a1", "two").await;
+        play(&hub, &tx, vec![passes("u2", "a1", "two"), told("a2"), told("a1"), result("s2")]).await;
+        assert_eq!(outcome(&mut rx), Some(Ok(())));
+        // One of two open requests was for that one.
+        let (mut one, mut two) = (passing(&hub, "a1", "three").await, passing(&hub, "a2", "four").await);
+        play(&hub, &tx, vec![passes("u3", "a1", "three"), passes("u4", "a2", "four"), told("a2"), result("s3")]).await;
+        assert_eq!((outcome(&mut one), outcome(&mut two)), (Some(Err(NOT_PASSED.into())), Some(Ok(()))));
     }
     #[tokio::test(start_paused = true)]
     async fn an_idle_session_that_stays_quiet_passes_nothing_on_any_more() {

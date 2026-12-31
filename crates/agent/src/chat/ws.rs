@@ -88,9 +88,15 @@ async fn pump(
     let mut focus = FocusGuard::new(ctx, name);
     // The one open upload and its `ref`; dropping it deletes its folder.
     let mut upload: Option<(String, Upload)> = None;
-    // The hub's answer to the last command.
-    let mut answer: Option<Frame> = None;
+    // The hub's answer to the last command, and how many frames the hub had sent before it that are still to go out: a
+    // message is listed before its ack.
+    let mut answer: Option<(usize, Frame)> = None;
     loop {
+        if let Some((_, f)) = answer.take_if(|(before, _)| *before == 0) {
+            if !send_or_drop(ws, Message::Text(f.as_ref().into())).await {
+                return None;
+            }
+        }
         tokio::select! {
             _ = ping.tick() => {
                 if !std::mem::take(&mut heard) || !send_or_drop(ws, Message::Ping(axum::body::Bytes::new())).await {
@@ -107,17 +113,13 @@ async fn pump(
                     if ends_session(&f) {
                         return Some((ENDED, "session ended"));
                     }
+                    if let Some((before, _)) = &mut answer {
+                        *before -= 1;
+                    }
                 }
                 Err(RecvError::Lagged(_)) => return Some((BEHIND, "fell behind")),
                 Err(RecvError::Closed) => return Some((ENDED, "session ended")),
             },
-            // After what the hub said before it: a message is listed before its ack.
-            _ = std::future::ready(()), if answer.is_some() && sub.live.is_empty() => {
-                let Some(f) = answer.take() else { continue };
-                if !send_or_drop(ws, Message::Text(f.as_ref().into())).await {
-                    return None;
-                }
-            }
             c = next_chunk(aside) => {
                 let Some((id, _)) = aside.as_ref() else { continue };
                 let f = aside_frame(id, &c);
@@ -178,7 +180,7 @@ async fn pump(
                             }
                             continue;
                         }
-                        answer = hub.command(frame).await;
+                        answer = hub.command(frame).await.map(|f| (sub.live.len(), f));
                     }
                     Some(Ok(Message::Binary(b))) => {
                         let Some((_, u)) = upload.as_mut() else { continue };
@@ -214,6 +216,7 @@ async fn pump(
 #[cfg(test)]
 mod tests {
     use crate::chat::claude::tests::{append, fixture_lines, fixture_with, write_session};
+    use crate::chat::hub::{Attachment, Engine, EngineMsg, Hub, Sent};
     use crate::chat::media;
     use crate::chat::tmux_io::tests::{eventually, tempfile_path};
     use crate::collect::ctx::Ctx;
@@ -333,6 +336,46 @@ mod tests {
         eventually("chat focus counted", || b.ctx.focused("cdash-a")).await;
         drop(ws); // no "focus off": the phone went to sleep
         eventually("dropped socket uncounted", || !b.ctx.focused("cdash-a")).await;
+    }
+    /// Takes every message, and says so.
+    struct Taken(Arc<tokio::sync::Notify>);
+    impl Engine for Taken {
+        async fn send(&self, _text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+            self.0.notify_one();
+            Ok(Sent::Unconfirmed)
+        }
+        async fn stop(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn an_answer_waits_for_what_came_before_it_and_no_longer() {
+        let (b, _dir) = chat_server("answer").await;
+        let (taken, (tx, rx)) = (Arc::new(tokio::sync::Notify::new()), tokio::sync::mpsc::channel(64));
+        let hub = Hub::spawn("claude", Taken(Arc::clone(&taken)), rx, Arc::clone(&b.ctx.host.log), "cdash-answer".into());
+        b.ctx.chats.lock().await.insert("cdash-answer".into(), hub.clone());
+        // A state frame is more than the connection holds (4 MB at the sender) while the client does not read.
+        for m in [EngineMsg::Sub(json!({"title":"a","running":true})), EngineMsg::Settings(json!("x".repeat(6_000_000))), EngineMsg::Ready] {
+            tx.send(m).await.unwrap();
+        }
+        let tcp = tokio::net::TcpSocket::new_v4().unwrap();
+        tcp.set_recv_buffer_size(256 * 1024).unwrap();
+        let tcp = tokio_tungstenite::MaybeTlsStream::Plain(tcp.connect(b.addr).await.unwrap());
+        let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://{}/api/chat?name=cdash-answer", b.addr), tcp).await.unwrap();
+        next_of(&mut ws, "state").await;
+        ws.send(WsMsg::Text(r#"{"t":"send","cid":"c1","text":"hi"}"#.into())).await.unwrap();
+        taken.notified().await;
+        hub.folder().await;
+        for id in ["m1", "m2"] {
+            tx.send(EngineMsg::Delta { id: id.into(), text: "later".into() }).await.unwrap();
+        }
+        while tx.capacity() < tx.max_capacity() { tokio::task::yield_now().await; }
+        hub.folder().await;
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            got.push(next_json(&mut ws).await["t"].as_str().unwrap().to_string());
+        }
+        assert_eq!(got, ["state", "ack", "delta", "delta"]);
     }
     #[tokio::test]
     async fn a_subagents_socket_is_its_own_and_counts_as_looking_at_the_session() {

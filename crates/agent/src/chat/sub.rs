@@ -442,18 +442,19 @@ const FOR: &str = "The user has a message for your subagent `";
 const CLAUDE: &str = "`. Pass it on with SendMessage, word for word, and do nothing else:";
 const CODEX: &str = "`). Pass it on word for word so that it acts on it now: use followup_task if it has finished, send_message if it is still running. Do nothing else for it:";
 
-/// Asks the main session to pass `text` on; `nick` is a Codex subagent's name.
-pub fn pass_on(id: &str, nick: Option<&str>, text: &str) -> String {
-    match nick {
+/// Asks the main session to pass `text` on. `path` is what Codex's model calls the subagent; the id behind it is for
+/// `passed_on`.
+pub fn pass_on(id: &str, path: Option<&str>, text: &str) -> String {
+    match path {
         None => format!("{FOR}{id}{CLAUDE}\n\n{text}"),
-        Some(nick) => format!("{FOR}{id}` (`{nick}{CODEX}\n\n{text}"),
+        Some(path) => format!("{FOR}{path}` (`{id}{CODEX}\n\n{text}"),
     }
 }
 
 /// The subagent's id and the message in a prompt that `pass_on` made.
 pub fn passed_on(prompt: &str) -> Option<(String, String)> {
     let (to, text) = prompt.strip_prefix(FOR)?.split_once("\n\n")?;
-    let id = to.strip_suffix(CLAUDE).or_else(|| Some(to.strip_suffix(CODEX)?.split_once("` (`")?.0))?;
+    let id = to.strip_suffix(CLAUDE).or_else(|| Some(to.strip_suffix(CODEX)?.rsplit_once("` (`")?.1))?;
     Some((id.to_string(), text.to_string()))
 }
 
@@ -472,9 +473,9 @@ mod tests {
     #[test]
     fn a_message_to_pass_on_reads_as_agreed_and_is_found_again() {
         let claude = "The user has a message for your subagent `a1`. Pass it on with SendMessage, word for word, and do nothing else:\n\none\n\ntwo";
-        let codex = "The user has a message for your subagent `a1` (`Scout`). Pass it on word for word so that it acts on it now: use followup_task if it has finished, send_message if it is still running. Do nothing else for it:\n\none\n\ntwo";
+        let codex = "The user has a message for your subagent `/root/scout` (`a1`). Pass it on word for word so that it acts on it now: use followup_task if it has finished, send_message if it is still running. Do nothing else for it:\n\none\n\ntwo";
         assert_eq!(pass_on("a1", None, "one\n\ntwo"), claude);
-        assert_eq!(pass_on("a1", Some("Scout"), "one\n\ntwo"), codex);
+        assert_eq!(pass_on("a1", Some("/root/scout"), "one\n\ntwo"), codex);
         for prompt in [claude, codex] {
             assert_eq!(passed_on(prompt), Some(("a1".into(), "one\n\ntwo".into())));
         }
@@ -718,7 +719,7 @@ mod tests {
                                 let Ok(Some(line)) = line else { break };
                                 let v: Value = serde_json::from_str(&line).unwrap();
                                 let answer = match v["t"].as_str() {
-                                    Some("req") => json!({"t":"res","rid":v["rid"],"ok":true,"data":{"name":"Scout"}}),
+                                    Some("req") => json!({"t":"res","rid":v["rid"],"ok":true,"data":{"path":"/root/sleeps"}}),
                                     _ => json!({"t":"ack","cid":v["cid"],"ok":true}),
                                 };
                                 heard.lock().unwrap().push((whose.clone(), v));
@@ -810,7 +811,7 @@ mod tests {
         assert_eq!(reply(&hub, ClientFrame::Stop).await["error"], "not supported");
         // Claude's chat leaves the mark of a picture out, Codex's shows what was typed.
         let texts = ["why is [Image #1] so dark?", "two", "three"];
-        let asks = |text: &str| pass_on(KID, Some("Scout"), text);
+        let asks = |text: &str| pass_on(KID, Some("/root/sleeps"), text);
         assert_eq!(send(&hub, "c1", texts[0]).await["status"], "sent");
         assert_eq!(mail(&state(&hub).await), [["c1", "passing"]]);
         b.says("", [ev(1, prompt("u1", Some("steer"), &asks(texts[0]))), ev(2, kid_ev("told"))]);

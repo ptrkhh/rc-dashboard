@@ -213,10 +213,18 @@ Esc without looking, which with a subagent on the screen stops that subagent, an
   passed on), `interrupted` or `completed`.
 - Neither its task nor a message that was passed on is in its own thread. Show the message from what the dashboard sent.
 - Passing on works while the main turn runs (`turn/steer`). For a finished subagent the wording has to ask for it to act.
-  With only "pass it on" it got the message and did nothing. This worked:
+  With only "pass it on" it got the message and did nothing.
+- The request has to name the subagent's path. Codex's model knows its subagents by that alone (`/root/sleeps`), never by
+  thread ID or nickname: asked for one of two by those, it guessed, and the message reached the wrong one. The ID stands
+  behind the path for our own reading. This was right five times out of five, with three subagents, running and finished:
 
-> The user has a message for your subagent `<id>` (`<name>`). Pass it on word for word so that it acts on it now: use
+> The user has a message for your subagent `<path>` (`<id>`). Pass it on word for word so that it acts on it now: use
 > followup_task if it has finished, send_message if it is still running. Do nothing else for it:
+
+- Without a path, as an older Codex may have it, a message is refused unless the session has only this one subagent. If
+  the main session writes to another subagent all the same, the message says so.
+- A subagent is called what its path ends with ("sleep sequence"). Subagents of subagents count in the main session's
+  "N running" too: the session does work, and the list is the way to open them.
 
 ### OpenCode (seen on 2.6.6)
 
@@ -259,8 +267,8 @@ Esc without looking, which with a subagent on the screen stops that subagent, an
 
 - Claude's screen shows the subagent for about a second while a message is typed. Someone in the Terminal sees that, and
   what they type in that second can end up in the message. The main chat has the same gap today.
-- For Codex, messages you sent to a subagent are missing from its chat after the agent restarts. They are still in the main
-  chat.
+- For Codex, messages you sent to a subagent are not in its own thread. Its chat takes them from the main session's, so one
+  that was taken out there by a rewind is missing after the session restarts.
 - The main session could reword a message, although it is asked not to. The dashboard cannot prevent that.
 
 ## Checks

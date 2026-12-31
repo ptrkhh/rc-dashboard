@@ -128,8 +128,8 @@ impl Engine for NativeEngine {
         if taken["typed"] == true {
             return Ok(ToAgent::Typed);
         }
-        let name = taken["name"].as_str().ok_or("not supported")?;
-        Ok(ToAgent::PassOn(pass_on(id, Some(name), text)))
+        let path = taken["path"].as_str().ok_or("not supported")?;
+        Ok(ToAgent::PassOn(pass_on(id, Some(path), text)))
     }
 
     async fn answer(&self, id: &str, a: &Answer) -> Result<(), String> {
@@ -489,7 +489,7 @@ mod tests {
         assert!(matches!(rx.recv().await, Some(EngineMsg::Agents(true))));
         let engine = Arc::new(engine);
         for (answer, taken) in [
-            (json!({"ok":true,"data":{"name":"Scout"}}), Ok(ToAgent::PassOn(pass_on("a1", Some("Scout"), "hi")))),
+            (json!({"ok":true,"data":{"path":"/root/scout"}}), Ok(ToAgent::PassOn(pass_on("a1", Some("/root/scout"), "hi")))),
             (json!({"ok":true,"data":{"typed":true}}), Ok(ToAgent::Typed)),
             (json!({"ok":true,"data":null}), Err("not supported".to_string())),
             (json!({"ok":false,"error":"no such agent in this session"}), Err("no such agent in this session".to_string())),

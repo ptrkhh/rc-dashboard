@@ -193,7 +193,7 @@ function agentMessages(item, title, uuid) {
       const [use, result] = toolCall(item.id, 'Agent', { description: title }, '');
       return [use, event('started', { call: item.id, title }), result];
     }
-    case 'interacted': return [event('told')];
+    case 'interacted': return [event('told', { title })];
     case 'completed': case 'interrupted': return [event('ended')];
     default: return [];
   }
@@ -213,7 +213,7 @@ const turnEnd = ({ status, error, completedAt }) => ({
 
 // The subagent and the message in a prompt that asks to pass it on. Twin of crates/agent/src/chat/sub.rs: passed_on.
 const passedOn = prompt => {
-  const [, agent, text] = /^The user has a message for your subagent `([\w-]+)` \(`[^\n]*`\)\. Pass it on word for word [^\n]*:\n\n([\s\S]+)$/.exec(prompt) || [];
+  const [, agent, text] = /^The user has a message for your subagent `[^\n]*` \(`([\w-]+)`\)\. Pass it on word for word [^\n]*:\n\n([\s\S]+)$/.exec(prompt) || [];
   return agent && { agent, text };
 };
 
@@ -223,7 +223,7 @@ const thinkingOf = item => { const thinking = (item.summary || []).join('\n\n');
 const textOnly = async item => ({ content: item.content.filter(b => b.type === 'text').map(b => ({ type: 'text', text: b.text })) });
 
 // `chat` is for the dashboard's chat, which also shows reasoning, subagents (`titleOf` an item) and when each thing
-// happened, and with `ends` how each turn ended.
+// happened. With `ends` it shows how each turn ended, and with `since` (epoch seconds) none that began before.
 async function replayHistory(codex, threadId, remoteSid, emit, submitted = new Set(), { shapeUser = textOnly, chat = null } = {}) {
   let cursor;
   const seen = new Set();
@@ -232,6 +232,7 @@ async function replayHistory(codex, threadId, remoteSid, emit, submitted = new S
       threadId, limit: 50, sortDirection: 'asc', itemsView: 'full', ...(cursor ? { cursor } : {}),
     });
     for (const turn of page.data) {
+      if (turn.startedAt < chat?.since) continue;
       // Stable UUIDs let the remote deduplicate a replay interrupted by a crash.
       const uuid = id => messageUuid(remoteSid, threadId, turn.id, id);
       for (const item of turn.items) {
@@ -657,19 +658,27 @@ async function nativeLauncher(statePath, state, script) {
     if (sides.has(id)) return null;
     if (!threads.has(id)) {
       const t = (await control.call('thread/read', { threadId: id, includeTurns: false }, 10_000).catch(() => null))?.thread;
-      if (!t) return null;
-      threads.set(id, { parent: t.parentThreadId, name: t.agentNickname || 'agent',
-        title: pathTitle(t.source?.subAgent?.thread_spawn?.agent_path) || t.agentNickname || t.agentRole || t.name || t.preview || 'agent' });
+      if (t?.id !== id) return null; // also when it was found by another spelling: its events would be nobody's
+      const path = t.source?.subAgent?.thread_spawn?.agent_path;
+      threads.set(id, { parent: t.parentThreadId, path, created: t.createdAt, name: t.agentNickname || 'agent',
+        title: pathTitle(path) || t.agentNickname || t.agentRole || t.name || t.preview || 'agent' });
     }
     return threads.get(id);
   };
   const pathTitle = path => path?.split('/').at(-1).replaceAll('_', ' ');
-  const titleOf = async item => pathTitle(item.agentPath) || (await threadOf(item.agentThreadId))?.title || 'agent';
+  const paths = new Map(); // every subagent of the session that an item named, or that was asked about, with its path
+  const titleOf = async item => {
+    if (item.agentPath || !paths.has(item.agentThreadId)) paths.set(item.agentThreadId, item.agentPath);
+    return pathTitle(item.agentPath) || (await threadOf(item.agentThreadId))?.title || 'agent';
+  };
   // The thread, if this session started it or one of its subagents did; null for any other.
   const subagentOf = async id => {
     const kid = await threadOf(id), seen = new Set();
     for (let t = kid; t?.parent && !seen.has(t.parent); t = await threadOf(t.parent)) {
-      if (t.parent === state.sid) return kid;
+      if (t.parent === state.sid) {
+        if (kid.path || !paths.has(id)) paths.set(id, kid.path);
+        return kid;
+      }
       seen.add(t.parent);
     }
     return null;
@@ -729,7 +738,7 @@ async function nativeLauncher(statePath, state, script) {
     }
   };
   // One thread in its feed, from its history and live. The session's own, or a subagent's: it knows of no other.
-  const conversation = (feed, thread, accept, ends = false) => {
+  const conversation = (feed, thread, accept, more) => {
     let held = null, gen = 0; // live messages held back while history replays, so history comes first
     const put = (msg, turn) => { if (held) held.push([stamp(msg, turn), turn]); else accept(msg, turn); }; // stamped on arrival, not on flush
     return {
@@ -748,7 +757,7 @@ async function nativeLauncher(statePath, state, script) {
           const at = msg.ts ?? (turn.startedAt ? new Date((turn.startedAt + 1) * 1000 - 1).toISOString() : ''); // a turn's start is a whole second
           while (extra[0]?.ts <= at) accept(extra.shift());
           accept(msg, turn);
-        }, new Set(), { chat: { titleOf, ends }, shapeUser: async item => {
+        }, new Set(), { chat: { titleOf, ...more }, shapeUser: async item => {
           const p = await chatPrompt(item);
           return { content: p.text ? [{ type: 'text', text: p.text }] : [], ...(p.files.length ? { files: p.files } : {}) };
         } })
@@ -765,23 +774,26 @@ async function nativeLauncher(statePath, state, script) {
   };
   // The subagents somebody looks at. One is read when its first client comes, and dropped with the last one.
   const kids = new Map();
-  const openKid = (id, { title }) => {
+  const openKid = (id, { title, created }) => {
     const kidFeed = new ChatFeed({ hello: { agent: id, title }, empty: () => kids.delete(id) });
     const kid = conversation(kidFeed, () => id, (msg, turn) => {
       const typed = msg.type === 'user' && !msg.message.content.some(b => b.type === 'tool_result');
       kidFeed.accept(stamp(typed ? { src: 'main', ...msg } : msg, turn)); // what it is told comes from its session, not from the user
-    }, true);
+    }, { ends: true, since: created }); // a forked one may have the session's turns before its own
     kids.set(id, kid);
     kidFeed.setTasks(ownTasks(id));
     kid.replay([...passed.values()].filter(p => p.agent === id).map(p => p.msg));
     return kid;
   };
   const ops = {
-    // A message for a subagent. Codex takes none from outside: the session has to pass it on, and calls it by this name.
+    // A message for a subagent. Codex takes none from outside: the session has to pass it on. Its model knows them by path
+    // alone, and with another name it guesses.
     agent_send: async ({ id }) => {
       const kid = await subagentOf(id);
       if (!kid) throw Error('no such agent in this session');
-      return { name: kid.name };
+      const path = paths.get(id);
+      if (!path && paths.size > 1) throw Error('The main session cannot tell this agent from the others');
+      return { path: path || kid.name };
     },
     rewind: async ({ uuid }) => {
       if (control.turnId) throw Error('Stop the turn or wait for it to finish');
