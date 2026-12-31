@@ -137,7 +137,7 @@ pub async fn get_browse(Query(q): Query<HashMap<String, String>>) -> Result<Resp
 use crate::collect::places::{add_recent, toggle_favorite};
 use crate::collect::spawn::{delete_session, kill_session, launch_session, purge_session, resume_session};
 use crate::collect::term::{bridge, origin_allowed, parse_size};
-use crate::collect::validate::{assert_kill_name, assert_path};
+use crate::collect::validate::{assert_agent_id, assert_kill_name, assert_path};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -572,7 +572,7 @@ pub async fn get_browser(
     Ok(ws.on_upgrade(move |socket| crate::collect::browser_bridge::bridge(ctx, name, port, acks, codecs, socket)))
 }
 
-/// A session's conversation over a WebSocket. Same checks and order as
+/// A session's conversation, or with `agent` one of its subagents', over a WebSocket. Same checks and order as
 /// `get_term`; every refusal happens before the upgrade and is logged.
 pub async fn get_chat(
     State(ctx): State<Arc<Ctx>>,
@@ -582,11 +582,16 @@ pub async fn get_chat(
 ) -> Result<Response, ApiError> {
     check_origin(&ctx, &headers, |origin| format!("chat refused: origin {origin:?}"))?;
     let name = q.get("name").cloned().unwrap_or_default();
-    if let Err(e) = assert_kill_name(&name) {
+    let agent = q.get("agent");
+    if let Err(e) = assert_kill_name(&name).and_then(|()| agent.map_or(Ok(()), |id| assert_agent_id(id))) {
         ctx.host.log.push(format!("chat refused: {}", e.0));
         return Err(e.into());
     }
-    let hub = match crate::chat::hub_for(&ctx, &name).await {
+    let hub = match agent {
+        Some(id) => crate::chat::sub::hub_for(&ctx, &name, id).await,
+        None => crate::chat::hub_for(&ctx, &name).await,
+    };
+    let hub = match hub {
         Ok(hub) => hub,
         Err(Refused::BadRequest(m) | Refused::Failed(m)) => {
             ctx.host.log.push(format!("chat refused {name}: {m}"));

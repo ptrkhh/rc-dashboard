@@ -1365,11 +1365,16 @@ function paintBars() {
   $('#term-more').hidden = r?.opens !== 'term' || !!term.ended;  // one with a chat has its menu there
 }
 
-// Called by home/home.js, which keeps the history and the layout.
-function openChat(name) {
+// Called by home/home.js, which keeps the history and the layout. `agent` is the subagent whose chat it is, `left` the one
+// that was just closed.
+function openChat(name, agent, left) {
+  const open = cdashHome.where().agent;
   chatOpenName = name;
   cdashChat.open({
-    name, wsUrl, toast, showSheet,
+    name, agent, left, nested: open?.includes('/'),
+    openAgent: id => cdashHome.go({ agent: open ? `${open}/${id}` : id }),
+    openMain: () => cdashHome.go({ agent: null }),
+    wsUrl, toast, showSheet,
     openTerm: () => openTerm(name, headline(name) || name),
     openBrowser: () => openBrowser(name, cdashHome.about(name)?.project),
     // The answer takes a moment: not over another chat, or over what has been opened meanwhile.
@@ -1382,6 +1387,7 @@ function openChat(name) {
     limits: () => ({ claude: lastStats?.claudeUsage || [], codex: lastStats?.codexUsage || [] }),
   });
   paintBars();
+  if (agent) return;
   // Opening the chat answers the notification: clear it, ignoring failures.
   if (pageMode !== 'web') { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
   else if ('serviceWorker' in navigator) navigator.serviceWorker.ready

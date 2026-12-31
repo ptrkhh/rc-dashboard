@@ -9,7 +9,8 @@
     working: false, waiting: false, ended: false, unreadable: false, held: [],
     events: new Map(),   // seq -> event
     streams: new Map(),  // message id -> text so far (deltas, never stored server-side)
-    mine: [],            // {cid, text, status, error, seq}; seq set once an event showed it
+    mine: [],            // {cid, text, status, error, seq, listed}; seq set once an event showed it, listed once `mail` had it
+    dropped: new Set(),  // the cids that dropMine took away
     rev: 0,              // bumped by whatever rows() reads; rows() is reused while it holds still
     forgetHeld: false,   // after a reset, the next state frame says which held ones survived
     asks: [], settings: {}, hooks: true, waiting_for: null,
@@ -18,6 +19,9 @@
     answered: new Map(), // ask id -> {ok, error}; forgotten once the ask leaves `asks`
     setReply: null,      // {ok, error} of the last settings change
     usage: null, tasks: [], stateTodo: null,  // from the state frame; stateTodo is the hub's checklist
+    sub: null,           // in a subagent's chat {title, running, to, asking, mail}, null in a session's
+    nested: false,       // it is a subagent of a subagent
+    agents: false, waits: [], runs: 'false',  // whether subagents can be opened, those the session waits for or had to stop, and what their lines were drawn from
   });
 
   const isPrompt = ev => ev.type === 'user' && !(Array.isArray(ev.message?.content) && ev.message.content.some(b => b?.type === 'tool_result'));
@@ -25,8 +29,12 @@
     const c = ev.message?.content;
     return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('') : '';
   };
+  // Whether a prompt shows a message of mine. Claude records a tab as four spaces, so any white space counts as the same, as in the agent's `same` in chat/hub.rs.
+  const same = (a, b) => a.trim().split(/\s+/).join(' ') === b.trim().split(/\s+/).join(' ');
   // What a search looks in, as the agent's `said` in chat/hub.rs: a prompt, or the text of a reply.
   const said = ev => isPrompt(ev) ? promptText(ev) : ev.type === 'assistant' ? (ev.message?.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
+  // Who else writes to a subagent, by the `src` of the event.
+  const FROM = { task: 'Task from the main session', main: 'From the main session', agent: 'From another agent' };
   const HEX64 = /^[0-9a-f]{64}$/;
   const keepFiles = fs => (Array.isArray(fs) ? fs : []).filter(f => f && (f.kind === 'image' ? typeof f.ref === 'string' && HEX64.test(f.ref) : f.kind === 'file' && typeof f.name === 'string'));
   const flatten = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b?.text ?? '').join('\n') : '';
@@ -42,13 +50,25 @@
     s.forgetHeld = true;
   }
 
+  // The hubs of one agent have epochs that begin alike (`BOOT` in `hub.rs`).
+  const restarted = (s, epoch) => !!s.epoch && s.epoch.slice(0, 8) !== epoch.slice(0, 8);
+
+  // What had become of my messages to a subagent went with the agent: refused is refused, of the others nobody knows.
+  function forgotten(s) {
+    for (const m of s.mine) {
+      if (m.listed && m.status !== 'refused') Object.assign(m, { status: 'unconfirmed', error: undefined });
+      m.listed = false;
+    }
+  }
+
   function store(s, seq, ev) {
     if (s.events.has(seq)) return;
     s.events.set(seq, ev);
     if (isPrompt(ev)) {
       const text = promptText(ev);
       const m = ev.cid ? s.mine.find(x => x.cid === ev.cid)
-        : s.mine.find(x => x.seq == null && x.text === text);  // the ack may have been lost across a reconnect
+        : FROM[ev.src] ? null
+        : s.mine.find(x => x.seq == null && !x.listed && same(x.text, text));  // the ack may have been lost across a reconnect
       if (m) { m.seq = seq; m.status = 'sent'; }
     }
     // Claude queued my message: the queued row stands in for my own until it is taken.
@@ -60,11 +80,25 @@
     if (ev.type === 'result') s.streams.clear();
   }
 
+  // What became of my messages to a subagent, also of those that were sent before this page was open.
+  function deliver(s, mail) {
+    const was = JSON.stringify(s.mine), ids = new Set(mail.map(l => l.cid));
+    for (const { cid, text, status, error } of mail) {
+      if (s.dropped.has(cid) && (error || status === 'passed')) continue;  // its `forget` is still on the way
+      const m = s.mine.find(x => x.cid === cid) ?? s.mine[s.mine.push({ cid, text, files: [] }) - 1];
+      Object.assign(m, { status, error, seq: null, listed: true });
+    }
+    // The others were read or dealt with on another device, also when this page slept and never saw it: sent again they would arrive twice.
+    s.mine = s.mine.filter(m => m.seq != null || !m.listed || ids.has(m.cid));
+    if (JSON.stringify(s.mine) !== was) s.rev++;
+  }
+
   function apply(s, f) {
     if (f?.t !== 'state') s.rev++;  // a state frame bumps it below, only when it changes `mine`
     switch (f?.t) {
       case 'hello':
         if (f.reset || f.epoch !== s.epoch) { clearConversation(s); s.first = f.first; }
+        if (restarted(s, f.epoch)) forgotten(s);
         s.epoch = f.epoch;
         s.tool = f.tool;
         s.find = !!f.find;
@@ -89,7 +123,12 @@
         s.streams.set(f.id, (s.streams.get(f.id) || '') + f.text);
         break;
       case 'state':
-        Object.assign(s, { usage: f.usage ?? null, tasks: f.tasks ?? [], stateTodo: f.todo ?? null });
+        Object.assign(s, { usage: f.usage ?? null, tasks: f.tasks ?? [], stateTodo: f.todo ?? null, agents: f.agents === true, waits: f.waits ?? [], sub: f.sub ?? null });
+        if (s.sub) deliver(s, s.sub.mail ?? []);
+        {
+          const runs = JSON.stringify(s.agents && [s.tasks, s.waits]);
+          if (runs !== s.runs) { s.runs = runs; s.rev++; }
+        }
         Object.assign(s, { working: !!f.working, waiting: !!f.waiting, ended: !!f.ended, unreadable: !!f.unreadable, held: f.held || [] });
         Object.assign(s, { asks: f.asks ?? [], settings: f.settings ?? {}, hooks: f.hooks !== false, waiting_for: f.waiting_for ?? null, heard: true });
         for (const id of s.answered.keys()) if (!s.asks.some(a => a.id === id)) s.answered.delete(id);
@@ -111,10 +150,10 @@
         break;
       case 'ack': {
         const m = s.mine.find(x => x.cid === f.cid);
-        if (!m) break;
+        if (!m || m.listed) break;  // `mail` knows more, and this can come late
         // `done`: the engine ran the command itself, so no prompt event will ever show this row.
         if (f.status === 'done') { s.mine = s.mine.filter(x => x !== m); break; }
-        m.status = f.status;
+        m.status = f.status === 'sent' && s.sub?.to === 'main' ? 'passing' : f.status;  // `mail` follows and says which
         if (f.id) m.heldId = f.id;
         if (f.error) m.error = f.error;
         // Handed back or never shown: it is the owner's text again.
@@ -143,14 +182,15 @@
   }
 
   // A new connection: what the agent said of these can have gone with the one before.
-  // Codex and OpenCode show an accepted message only when they take it up, which can be much later.
-  function doubt(s) { for (const m of s.mine) if (m.seq == null && (m.status === 'sending' || m.status === 'sent' && s.tool === 'claude')) m.doubt = m.status; }
+  // Codex, OpenCode and any subagent show an accepted message only when they take it up, which can be much later.
+  function doubt(s) { for (const m of s.mine) if (m.seq == null && (m.status === 'sending' || m.status === 'sent' && s.tool === 'claude' && !s.sub)) m.doubt = m.status; }
   // Nothing has been heard of them since. A later event still shows them as sent.
   function giveUp(s) { for (const m of s.mine) if (m.seq == null && m.doubt === m.status) { m.status = 'unconfirmed'; s.rev++; } }
 
   // The view removes own rows here, so rows() never serves a stale memo.
   function dropMine(s, cid) {
     s.mine = s.mine.filter(x => x.cid !== cid);
+    s.dropped.add(cid);
     s.rev++;
     return s;
   }
@@ -236,12 +276,12 @@
     return Array.isArray(items) ? { done: items.filter(i => i.status === 'completed').length, total: items.length, items } : null;
   }
 
-  const canRewind = (s, row) => row?.kind === 'user' && !!row.uuid && row.src !== 'steer' && !(s.working || s.waiting || s.ended || s.unreadable || s.mine?.some(m => m.status === 'sending'));
+  const canRewind = (s, row) => row?.kind === 'user' && !!row.uuid && row.src !== 'steer' && !(s.sub || s.working || s.waiting || s.ended || s.unreadable || s.mine?.some(m => m.status === 'sending'));
 
   function rows(s) {
-    // An idle session hides stale queued events, so a change of `working` rebuilds when the events hold one.
-    const queued = [...s.events.values()].some(e => e.subtype === 'queued');
-    if (s.memo?.rev !== s.rev || (queued && s.memo.idle !== (!s.working && !s.waiting))) s.memo = { rev: s.rev, idle: !s.working && !s.waiting, rows: build(s) };
+    // An idle session hides stale queued events and has no subagent at work, and a finished subagent runs nothing, so a change of `working` rebuilds where there can be one.
+    const either = s.agents || s.sub || [...s.events.values()].some(e => e.subtype === 'queued');
+    if (s.memo?.rev !== s.rev || (either && s.memo.idle !== (!s.working && !s.waiting))) s.memo = { rev: s.rev, idle: !s.working && !s.waiting, rows: build(s) };
     return s.memo.rows;
   }
 
@@ -251,6 +291,7 @@
     for (const q of seqs) { const e = s.events.get(q); if (e.type === 'cdash' && e.subtype === 'retract') gone.add(e.uuid); }
     const out = [];
     const calls = new Map();  // tool_use id -> call
+    const lines = new Map();  // a subagent's line, by the id of its call and by its own
     let lastResult = -1;
     for (const q of seqs) {
       const e = s.events.get(q);
@@ -260,7 +301,8 @@
         const text = promptText(e);
         const queued = out.findIndex(r => r.kind === 'user' && r.status === 'queued' && r.text === text);
         if (queued >= 0) out.splice(queued, 1);
-        const row = { kind: 'user', key: 'e' + q, text, status: 'sent', uuid: e.uuid, src: e.src, ts: e.ts };
+        const row = FROM[e.src] ? { kind: 'box', key: 'e' + q, head: e.src === 'task' && s.nested ? 'Task from another agent' : FROM[e.src], text, ts: e.ts }
+          : { kind: 'user', key: 'e' + q, text, status: 'sent', uuid: e.uuid, src: e.src, ts: e.ts };
         const files = keepFiles(e.files);
         if (files.length) row.files = files;
         out.push(row);
@@ -277,7 +319,10 @@
           if (b.type === 'tool_use') {
             const c = { id: b.id, name: b.name, input: b.input, result: null, error: false, done: false, at: q };
             calls.set(b.id, c);
-            if (last?.kind === 'tools' && last.name === b.name) last.calls.push(c);
+            if (s.agents && b.name === 'Agent') {
+              lines.set(b.id, { kind: 'agent', key: 'e' + q, title: b.input?.description, agent: null, started: null, ended: null, calls: [c], ts: e.ts });
+              out.push(lines.get(b.id));
+            } else if (last?.kind === 'tools' && last.name === b.name) last.calls.push(c);
             else out.push({ kind: 'tools', key: 'e' + q, name: b.name, calls: [c], ts: e.ts });
           }
         }
@@ -285,6 +330,11 @@
         lastResult = q;
         if (e.subtype === 'interrupted') out.push({ kind: 'note', key: 'e' + q, text: 'Stopped' });
         if (e.subtype === 'error_during_execution') out.push({ kind: 'note', key: 'e' + q, text: 'Turn ended with an error' });
+      } else if (e.type === 'cdash' && e.subtype === 'agent') {
+        const r = lines.get(e.call ?? e.agent);  // none when its call is further up than what is loaded
+        if (r && e.call) { Object.assign(r, { agent: e.agent, title: e.title || r.title }); lines.set(e.agent, r); }
+        if (r && e.state === 'started') Object.assign(r, { started: e.ts ?? null, ended: null });
+        if (r && e.state === 'ended') r.ended = e.ts ?? null;
       } else if (e.type === 'cdash' && e.subtype === 'shell') {
         out.push({ kind: 'shell', key: 'e' + q, command: e.command, stdout: '', stderr: '' });
       } else if (e.type === 'cdash' && e.subtype === 'shell_output') {
@@ -297,8 +347,17 @@
       }
     }
     for (const r of out) {
+      if (r.kind !== 'agent') continue;
+      const [c] = r.calls;
+      r.label = r.title ? 'Agent: ' + r.title : 'Agent';
+      if (lines.get(c.id) === r) r.agent ??= s.waits.find(w => w.call === c.id)?.id ?? null;  // a later call can have the same ID
+      const now = r.agent && [...s.waits.filter(w => !w.stopped), ...s.tasks.filter(t => t.kind === 'agent')].find(t => t.id === r.agent);
+      r.running = !!now || !c.done && !r.ended && c.at > lastResult && (s.working || s.waiting);
+      if (r.running) Object.assign(r, { started: now?.started ?? r.started ?? r.ts ?? null, ended: null });
+    }
+    for (const r of out) {
       if (r.kind !== 'tools') continue;
-      r.running = r.calls.some(c => !c.done && c.at > lastResult);
+      r.running = r.calls.some(c => !c.done && c.at > lastResult) && (!s.sub || s.working);  // a subagent's record does not say that a turn has ended
       r.label = groupLabel(r.name, r.calls, !r.running);
       const d = r.calls.length === 1 && editDiff(r.calls[0]);
       if (d) r.label += ' +' + d.add + ' \u2212' + d.del;
@@ -332,6 +391,7 @@
         : r.kind === 'staged' ? r.count
         : r.kind === 'text' ? r.text.length + '|' + r.streaming
         : r.kind === 'tools' ? [r.label, r.running, r.calls.map(c => c.error ? 'e' : c.done ? 'd' : 'r').join('')].join('|')
+        : r.kind === 'agent' ? [r.label, r.agent, r.running, r.running || r.started + r.ended, r.calls[0].error].join('|')  // the view keeps the time of a running one
         : r.kind === 'shell' ? [r.command, r.stdout.length, r.stderr.length].join('|')
         : r.text;
     }

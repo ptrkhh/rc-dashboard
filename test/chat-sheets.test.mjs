@@ -208,13 +208,35 @@ test('a socket lost mid-answer ends the answer, and closing then sends no cancel
 });
 
 
-test('the running list reads each task, odd starts included', () => {
-  const dom = fakeDom();
-  const { c } = chat({ tasks: [{ id: '1', kind: 'shell', title: 'sleep 60', started: new Date(Date.now() - 5000).toISOString() }, { id: '2', kind: 'agent', title: 'Review' }] });
-  C.openRunning(c);
-  const t = dom.body.textContent;
-  assert.match(t, /Shell.*sleep 60.*5s/);
-  assert.match(t, /Agent.*Review/);
+const T0 = Date.parse('2026-12-30T10:00:00Z');
+const TASKS = [{ id: 'a1', kind: 'agent', title: 'Alpha loop', started: '2026-12-30T10:00:00Z' }, { id: 'b1', kind: 'shell', title: 'sleep 60', started: '2026-12-30T10:03:00Z' }];
+test('the dropdown lists agents to open and commands as plain rows, each with its time', () => {
+  const opened = [], items = C.runningItems({ agents: true, tasks: TASKS }, T0 + 185000, id => opened.push(id));
+  assert.deepEqual(items.map(({ run, ...rest }) => rest), [{ id: 'a1', label: 'Alpha loop', time: '3m 05s' }, { id: 'b1', note: 'sleep 60', time: '5s' }]);
+  items[0].run();
+  assert.deepEqual(opened, ['a1']);
+  const plain = [{ id: 'a1', note: 'Alpha loop', time: '3m 05s' }, { id: 'b1', note: 'sleep 60', time: '5s' }];
+  assert.deepEqual(C.runningItems({ agents: false, tasks: TASKS }, T0 + 185000, () => {}), plain, 'an agent too old for it');
+  assert.deepEqual(C.runningItems({ agents: true, tasks: TASKS }, T0 + 185000, undefined), plain, 'nothing here opens them');
+  assert.deepEqual(C.runningItems({ agents: true, tasks: [{ id: 'a2', kind: 'agent', title: '', started: null }, { id: 'b2', kind: 'shell' }] }, T0, () => {}).map(i => [i.label ?? i.note, i.time]), [['Agent', ''], ['Shell', '']]);
+});
+test('an empty list says "Nothing is running."', () => {
+  assert.deepEqual(C.runningItems({ agents: true, tasks: [] }, T0, () => {}), [{ note: 'Nothing is running.' }]);
+});
+test('the open list stays live, and no other menu gets its rows', () => {
+  const dom = fakeDom(), { c } = chat({ agents: true, tasks: TASKS }, { openAgent() {} }), updates = [];
+  let closed;
+  globalThis.cdashPopup = { open: (anchor, items, onclose) => { closed = onclose; return true; }, update: items => updates.push(items.map(i => (i.label ?? i.note) + ' ' + i.time)) };
+  c.now = T0 + 185000;
+  C.refresh(c);
+  C.openRunning(c, dom.running);
+  assert.deepEqual(updates, [], 'not open yet');
+  c.now += 1000; C.refresh(c);
+  assert.deepEqual(updates, [['Alpha loop 3m 06s', 'sleep 60 6s']]);
+  c.state.tasks = []; C.refresh(c);
+  assert.deepEqual([updates.length, dom.running.hidden, dom.running.textContent], [2, false, '0 running'], 'the number stays while its list is open');
+  closed(); C.refresh(c);
+  assert.deepEqual([updates.length, dom.running.hidden], [2, true]);
 });
 
 test('usage, in the open settings, reads context, session tokens and the tool\'s plan limits', () => {

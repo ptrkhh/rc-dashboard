@@ -2,7 +2,9 @@
 //! `claude -p` `initialize` per project folder, and typed commands are routed
 //! to the pickers, pasted, or refused with a pointer.
 
-use super::tmux_io;
+use super::claude::TmuxTui;
+use super::rewind::{Tui, DRAFT};
+use super::{screen, tmux_io};
 use crate::collect::ctx::Ctx;
 use crate::collect::lookup::session_file_for;
 use serde_json::{json, Value};
@@ -176,10 +178,11 @@ const FOOTERS: [(&str, &str); 5] = [
 const PRESSES_MAX: usize = 5;
 const SETTLE_WAIT: Duration = Duration::from_secs(2);
 
-/// The permission mode the footer shows. Only the last 3 non-blank lines
-/// count, so a transcript line quoting a footer is not read as one.
+/// The permission mode the footer shows. Only the last 3 non-blank lines above
+/// the list of subagents count, so a transcript line quoting a footer is not
+/// read as one.
 pub fn footer_mode(screen: &str) -> Option<&'static str> {
-    screen.lines().rev().map(str::trim_start).filter(|l| !l.trim().is_empty()).take(3).find_map(|l| {
+    screen::above_list(screen).into_iter().rev().map(str::trim_start).filter(|l| !l.trim().is_empty()).take(3).find_map(|l| {
         FOOTERS.iter().find(|(start, _)| l.starts_with(start)).map(|(_, mode)| *mode)
     })
 }
@@ -253,15 +256,33 @@ pub async fn input_open(ctx: &Ctx, pid: i32) -> bool {
 }
 
 /// Clears a picker command left in the input box, once no dialog is open
-/// (a turn's input box takes the clear). The flag stays until it worked.
-pub async fn clear_leftover(ctx: &Ctx, name: &str, pid: i32, leftover: &Leftover) {
-    let Some(text) = leftover.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+/// (a turn's input box takes the clear) and the main session is on screen.
+/// The flag stays until it worked; an error says that the text is still there
+/// and that nothing may be typed onto it.
+pub async fn clear_leftover(ctx: &Ctx, name: &str, pid: i32, leftover: &Leftover) -> Result<(), String> {
+    let Some(text) = leftover.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return Ok(()) };
+    let tui = TmuxTui { ctx, name, pid, leftover };
     if !input_open(ctx, pid).await {
-        return;
+        // An old Claude writes no `status`, so its box is never known to take keys: once empty, the text is gone.
+        if tui.input().await.as_deref() != Some("") {
+            return Err(DRAFT.into());
+        }
+        *leftover.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(());
     }
-    match tmux_io::clear_input(&ctx.runner, name, &text).await {
-        Ok(()) => *leftover.lock().unwrap_or_else(|e| e.into_inner()) = None,
-        Err(e) => ctx.host.log.push(format!("chat clear failed {name}: {e}")),
+    let cleared = match screen::home(&tui).await {
+        Ok(()) => tmux_io::clear_input(&ctx.runner, name, &text).await,
+        e => e,
+    };
+    match cleared {
+        Ok(()) => {
+            *leftover.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Ok(())
+        }
+        Err(e) => {
+            ctx.host.log.push(format!("chat clear failed {name}: {e}"));
+            Err(DRAFT.into())
+        }
     }
 }
 
@@ -273,13 +294,13 @@ pub async fn type_setting(ctx: &Arc<Ctx>, name: &str, pid: i32, cmd: &str, value
     let title = CONFIRMS.iter().find(|(c, _)| *c == cmd).map(|(_, t)| *t);
     let text = format!("/{cmd} {value}");
     idle(ctx, pid).await?;
-    clear_leftover(ctx, name, pid, leftover).await;
+    clear_leftover(ctx, name, pid, leftover).await?;
     tmux_io::paste_raw(&ctx.runner, name, &text).await?;
     tokio::time::sleep(tmux_io::PASTE_PAUSE).await;
     if let Err(e) = idle(ctx, pid).await {
         // Behind a dialog the text waits; the next send or picker clears it.
         *leftover.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
-        clear_leftover(ctx, name, pid, leftover).await;
+        let _ = clear_leftover(ctx, name, pid, leftover).await;
         return Err(e);
     }
     tmux_io::key(&ctx.runner, name, "Enter").await?;
@@ -319,6 +340,7 @@ pub async fn type_setting(ctx: &Arc<Ctx>, name: &str, pid: i32, cmd: &str, value
 mod tests {
     use super::*;
     use crate::chat::claude::tests::{ctx_with_path, write_session};
+    use crate::chat::screen::tests::with_status;
     use crate::chat::tmux_io::tests::{install_stub, tempfile_path};
 
     #[test]
@@ -433,6 +455,20 @@ mod tests {
     #[test]
     fn a_footer_quoted_in_the_transcript_is_not_the_footer() {
         assert_eq!(footer_mode("  ⏸ plan mode on\n● one\n● two\n\n● three\n\n"), None);
+    }
+    #[test]
+    fn the_footer_is_found_above_the_list_of_subagents() {
+        let bypass = Some("bypassPermissions");
+        assert_eq!(footer_mode(include_str!("testdata/agents/main.txt")), bypass);
+        assert_eq!(footer_mode(include_str!("testdata/agents/narrow.txt")), bypass);
+        assert_eq!(footer_mode(include_str!("testdata/agents/queued.txt")), bypass);
+        assert_eq!(footer_mode(include_str!("testdata/agents/list-on-main.txt")), None, "the cursor in the list hides it");
+        // Also with a git branch in the user's own status line.
+        for status in ["  ● main", "  ● main ↑2"] {
+            for s in ["─────\n❯ \n─────\n  ⏵⏵ bypass permissions on\n", include_str!("testdata/agents/main.txt"), include_str!("testdata/agents/queued.txt")] {
+                assert_eq!(footer_mode(&with_status(s, status)), bypass, "{status}: {s}");
+            }
+        }
     }
 
     /// `<dir>/tmux-args` lines that press a key.

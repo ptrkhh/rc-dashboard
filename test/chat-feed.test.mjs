@@ -13,7 +13,8 @@ async function client(path, first) {                              // returns { l
   socket.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); } });
   await new Promise(r => socket.once('connect', r));
   socket.write(JSON.stringify(first) + '\n');
-  return { lines, write: o => socket.write(JSON.stringify(o) + '\n'), close: () => socket.destroy() };
+  const gone = new Promise(r => socket.once('close', r));
+  return { lines, gone, write: o => socket.write(JSON.stringify(o) + '\n'), close: () => socket.destroy() };
 }
 const until = async (f, ms = 30000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw Error('timed out'); await new Promise(r => setTimeout(r, 10)); } };
 
@@ -226,4 +227,62 @@ test('a long answer is never cut inside a surrogate pair', async t => {
   assert.equal(parts.map(l => l.text).join(''), text);
   for (const l of parts) assert.ok(!/[\ud800-\udbff]$|^[\udc00-\udfff]/.test(l.text), 'no lone surrogate at a piece edge');
   a.close();
+});
+
+test('a first line with an agent gets that agent’s feed, and none gets the main one', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cdash-feed-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const main = [], left = [];
+  const kid = new ChatFeed({ hello: { agent: 'a1', title: 'Scout' }, empty: () => left.push('a1') });
+  const feed = new ChatFeed({ send: async text => { main.push(text); }, stop: async () => { main.push('stop'); }, ops: { set: async () => { main.push('set'); } },
+    agent: async id => { await new Promise(setImmediate); return id === 'a1' ? kid : null; } });
+  t.after(() => feed.close());
+  feed.accept(user('m1', 'to the session')); kid.accept(user('k1', 'to the agent'));
+  const path = await feed.listen(dir), text = c => c.lines.filter(l => l.t === 'ev').map(l => l.ev.message.content[0].text);
+  const a = await client(path, { after: 0, epoch: null, agent: 'a1' });
+  // Sent before the feed was found: these wait for it, and never reach the main session.
+  a.write({ t: 'send', cid: 'c1', text: 'hi' }); a.write({ t: 'stop' }); a.write({ t: 'req', rid: 1, op: 'set' });
+  await until(() => a.lines.some(l => l.t === 'ack') && a.lines.some(l => l.t === 'res'));
+  assert.deepEqual(a.lines[0], { t: 'hello', epoch: kid.epoch, head: 1, agent: 'a1', title: 'Scout' });
+  assert.deepEqual([a.lines.find(l => l.t === 'ack'), a.lines.find(l => l.t === 'res')], [{ t: 'ack', cid: 'c1', ok: false, error: 'not supported' }, { t: 'res', rid: 1, ok: false, error: 'not supported' }]);
+  assert.deepEqual(main, []);
+  const b = await client(path, { after: 0, epoch: null });
+  await until(() => b.lines.some(l => l.t === 'tasks'));
+  assert.deepEqual(b.lines[0], { t: 'hello', epoch: feed.epoch, head: 1, agents: true });
+  feed.accept(user('m2', 'more to the session')); kid.accept(user('k2', 'more to the agent')); feed.setTasks([]); kid.setTasks([]);
+  await until(() => [a, b].every(c => c.lines.filter(l => l.t === 'tasks').length === 2));
+  assert.deepEqual([text(a), text(b)], [['to the agent', 'more to the agent'], ['to the session', 'more to the session']]);
+  const again = await client(path, { after: 1, epoch: kid.epoch, agent: 'a1' });
+  await until(() => again.lines.some(l => l.t === 'tasks'));
+  assert.deepEqual(text(again), ['more to the agent'], 'it resumes as the main one does');
+  a.close();
+  await a.gone;
+  kid.setTasks([]);
+  await until(() => again.lines.filter(l => l.t === 'tasks').length === 2);
+  assert.deepEqual(left, [], 'somebody still looks at it');
+  again.close();
+  await until(() => left.length === 1);
+  const last = await client(path, { after: 0, epoch: null, agent: 'a1' });
+  await until(() => last.lines.length);
+  feed.close();
+  await Promise.all([last.gone, b.gone]);  // or they would keep the supervisor's process alive
+});
+
+test('an agent nobody knows closes the socket and says nothing of the main conversation', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cdash-feed-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const main = [], given = [], opts = { send: async text => { main.push(text); }, stop: async () => { main.push('stop'); } };
+  const feed = new ChatFeed({ ...opts, agent: async id => { given.push(id); if (id === 'bad') throw Error('no answer'); return null; } });
+  const without = new ChatFeed(opts);
+  t.after(() => { feed.close(); without.close(); });
+  for (const [f, ids] of [[feed, ['b1', 'bad', '', null, 7, {}]], [without, ['b1']]]) {
+    f.accept(user('m1', 'to the session'));
+    const path = await f.listen(await mkdtemp(join(dir, 'f-')));
+    for (const agent of ids) {
+      const c = await client(path, { after: 0, epoch: null, agent });
+      c.write({ t: 'send', cid: 'c1', text: 'for the agent' }); c.write({ t: 'stop' });
+      await c.gone;
+      assert.deepEqual(c.lines, [], JSON.stringify(agent));
+    }
+  }
+  assert.deepEqual([main, given], [[], ['b1', 'bad', '']]);
+  assert.equal(without.log.length, 1);
 });

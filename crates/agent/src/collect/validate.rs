@@ -73,6 +73,13 @@ pub fn assert_opencode_sid(sid: &str) -> Result<(), BadRequest> {
     if ok { Ok(()) } else { Err(BadRequest(format!("bad OpenCode sid: {sid}"))) }
 }
 
+/// A subagent's id. The value comes from a browser and names a file, so nothing outside this shape may pass; that it
+/// belongs to the session is for `chat::sub::hub_for` to find out.
+pub fn assert_agent_id(id: &str) -> Result<(), BadRequest> {
+    let ok = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok { Ok(()) } else { Err(BadRequest("bad agent id".to_string())) }
+}
+
 /// Codex model picks are `codex:<model>`; bare `codex` is the legacy default.
 pub fn is_codex_model(model: &str) -> bool {
     model == "codex" || model.starts_with("codex:")
@@ -151,6 +158,17 @@ mod tests {
         }
         assert!(assert_opencode_sid(&format!("ses_{}", "a".repeat(129))).is_err());
         assert!(assert_valid_sid("ses_abc123").is_err());
+    }
+
+    #[test]
+    fn an_agent_id_is_plain() {
+        // It becomes part of a file's name.
+        for id in ["a79523a098cb38a00", "2f8a1c94-3b7e-4d51-9a02-6c5f8e1b7d34", "ses_1", &"a".repeat(64)] {
+            assert!(assert_agent_id(id).is_ok(), "{id:?}");
+        }
+        for id in ["", &"a".repeat(65), "../x", "a/b", "a.b", "é", "a\n", "a\0", "a b", "a%2e"] {
+            assert!(assert_agent_id(id).is_err(), "{id:?}");
+        }
     }
 
     #[test]
