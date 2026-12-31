@@ -18,6 +18,8 @@ pub enum Step {
 
 /// What to do about the newest due time. `Start` and `Skip` both handle it.
 pub fn decide(s: &Schedule, st: &State, now: i64) -> Step {
+    // shortcut: a clock that was hours ahead for a moment leaves `handled` in the future, and the runs until then do not
+    // start. Setting it back would run a job twice after a small correction; do so for hours only, if this ever shows.
     let Some(due) = latest_due(s, st.handled.max(s.since), now).filter(|_| s.on) else { return Step::Wait };
     if going(st) {
         // One run can hold up many: the first skip of each day is notified.
@@ -69,9 +71,11 @@ pub fn progress(run: &Run, now: &hub::Now) -> Progress {
     // An answer lets the job go on. In Codex it is a message too, and begins a turn.
     let waited = run.blocked || run.answered;
 
-    if now.blocked.is_some() {
+    if users_turn && run.outcome.is_some() {
+        Progress::Regular
+    } else if now.blocked.is_some() {
         Progress::Blocked
-    } else if users_turn && (run.outcome.is_some() || ended && !now.subagent && !waited) {
+    } else if users_turn && ended && !now.subagent && !waited {
         Progress::Regular
     } else if now.busy || now.subagent {
         Progress::Going
@@ -334,6 +338,14 @@ mod tests {
         // Codex ends its turn while the card stays.
         assert_eq!(progress(&run(), &Now { blocked: card(), ..idle(over()) }), Progress::Blocked);
         assert_eq!(progress(&run(), &Now { blocked: card(), ..busy(over()) }), Progress::Blocked);
+    }
+
+    #[test]
+    fn a_card_in_a_turn_of_the_user_does_not_make_an_ended_run_one_that_waits() {
+        for outcome in [Outcome::Finished, Outcome::Asked, Outcome::Failed] {
+            assert_eq!(progress(&has(outcome), &Now { blocked: card(), ..busy(taken()) }), Progress::Regular);
+        }
+        assert_eq!(progress(&has(Outcome::Finished), &Now { blocked: card(), ..busy(over()) }), Progress::Blocked, "a turn it began itself");
     }
 
     #[test]

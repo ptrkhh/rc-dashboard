@@ -2276,6 +2276,34 @@ esac
         assert_eq!(kept(&a), 0);
     }
 
+    fn waits_on_its_server() -> Vec<Value> {
+        vec![
+            json!({"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Check the page","prompt":"x"}}]}}),
+            json!({"type":"user","toolUseResult":{"isAsync":true,"agentId":"a1b2"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Async agent launched"}]}}),
+            says("A subagent checks the page."),
+            end(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_server_that_a_subagent_left_running_does_not_stop_the_schedule() {
+        let mut r = rig("server");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        r.writes(&name, &waits_on_its_server());
+        r.status(&name, "shell");
+        r.sees(&name, "the subagent works", |n| !n.busy && n.subagent).await;
+        // The subagent replied; the dev server it started stays. Claude tells the main conversation, which finishes the job.
+        let text = "<task-notification>\n<task-id>a1b2</task-id>\n<status>completed</status>\n<summary>Agent \"Check the page\" is waiting on its own background work</summary>\n<result>The page works.</result>\n</task-notification>";
+        r.writes(&name, &[json!({"type":"user","promptSource":"system","message":{"role":"user","content":text}}), says("All done: the page works."), end()]);
+        r.sees(&name, "only the server runs", |n| !n.busy && !n.subagent && n.background).await;
+        r.ticks(3).await;
+        assert_eq!(r.last().await.outcome, Some(Outcome::Finished));
+        r.at_due(1);
+        assert_ne!(r.starts().await, name, "the next run starts");
+        assert!(r.alive(&name), "and leaves the server alone");
+    }
+
     #[tokio::test]
     async fn a_run_that_fails_while_nobody_can_be_told_is_told_later() {
         let mut r = rig("kept");
@@ -2291,5 +2319,24 @@ esac
         // The app opens its stream a moment later; a push that found no network asks the same list.
         let (waiting, _) = r.ctx.schedules.kept.listen(&r.ctx.notes);
         assert_eq!(waiting.iter().map(|n| (n.session.as_str(), n.kind.as_str())).collect::<Vec<_>>(), [(name.as_str(), "error")]);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_waits_for_a_monitor_is_not_ended() {
+        let mut r = rig("monitor");
+        r.schedule(ID, |_| {}).await;
+        let name = r.starts().await;
+        // The shape Claude writes (keys of 45 real results: persistent, taskId, timeoutMs).
+        r.writes(&name, &[
+            json!({"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Monitor","input":{"description":"The client file","command":"until [ -e in.csv ]; do sleep 5; done; echo here"}}]}}),
+            json!({"type":"user","toolUseResult":{"taskId":"b7","timeoutMs":3600000,"persistent":false},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Monitor started"}]}}),
+        ]);
+        r.ends(&name, says("The file is not there yet. I go on when it arrives.")).await;
+        r.ticks(3).await;
+        r.at_due(1);
+        let second = r.starts().await;
+        r.ends(&second, says("Done.")).await;
+        r.ticks(3).await;
+        assert!(r.alive(&name), "something still runs in it");
     }
 }

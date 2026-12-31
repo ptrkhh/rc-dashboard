@@ -161,13 +161,18 @@ impl Tap {
     }
 
     /// `<task-notification>` text, wherever it was recorded: a finished task ends. An agent whose own
-    /// background work still runs is `completed` too, but may go on, and then notifies again.
+    /// background work still runs is `completed` too, but may go on, and then notifies again. It may also never
+    /// do so (a server it left running), hence `waits`. A Monitor that expires says so in an event, without a status.
     fn notified(&mut self, text: &str) {
         for chunk in text.split("<task-notification>").skip(1) {
             let done = between(chunk, "<status>", "</status>").is_some_and(|s| ["completed", "failed", "killed", "stopped"].contains(&s.trim()));
             let waits = between(chunk, "<summary>", "</summary>").is_some_and(|s| s.trim().ends_with("is waiting on its own background work"));
-            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>")) {
-                self.end_task(id.trim());
+            let expired = between(chunk, "<event>", "</event>").is_some_and(|s| s.trim_start().starts_with("[Monitor expired"));
+            let Some(id) = between(chunk, "<task-id>", "</task-id>").map(str::trim) else { continue };
+            if done && waits {
+                self.tasks.iter_mut().filter(|t| t["id"] == id).for_each(|t| t["waits"] = json!(true));
+            } else if done || expired {
+                self.end_task(id);
             }
         }
     }
@@ -239,7 +244,7 @@ impl Tap {
                     })
                     .collect();
                 out.push(self.todo_event());
-            } else if ["Bash", "Agent", "SendMessage", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
+            } else if ["Bash", "Monitor", "Agent", "SendMessage", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
                 if self.calls.len() >= MAX_CALLS {
                     self.calls.clear(); // results that never came
                 }
@@ -259,6 +264,11 @@ impl Tap {
                     self.start_task(id, "shell", title, r.timestamp.as_ref());
                 }
             }
+            "Monitor" => {
+                if let Some(id) = id_of(&res["taskId"]) {
+                    self.start_task(id, "shell", input["description"].as_str().unwrap_or(""), r.timestamp.as_ref());
+                }
+            }
             "Agent" if res["isAsync"] == true => {
                 if let Some(id) = id_of(&res["agentId"]) {
                     self.start_task(id, "agent", input["description"].as_str().unwrap_or(""), r.timestamp.as_ref());
@@ -267,6 +277,7 @@ impl Tap {
             // A message to an agent that had ended or failed runs it again.
             "SendMessage" => {
                 if let Some(id) = id_of(&res["resumedAgentId"]) {
+                    self.end_task(&id); // it may be listed as one that waits
                     let title = input["summary"].as_str().or(input["message"].as_str()).unwrap_or("");
                     self.start_task(id, "agent", title, r.timestamp.as_ref());
                 }
@@ -974,12 +985,37 @@ mod tests {
         send(&mut tap, json!({"to":"ac01226bd47b85051","summary":"Resume the clip","message":"Go on."}), resumed.clone());
         assert_eq!(tap.tasks(), row("Resume the clip"));
         tap.feed(&ended("completed", "Agent \"Clip\" is waiting on its own background work", "Interim."));
-        assert_eq!(tap.tasks(), row("Resume the clip"), "its shell still runs, and it notifies again");
+        let mut waits = row("Resume the clip");
+        waits[0]["waits"] = json!(true);
+        assert_eq!(tap.tasks(), waits, "its shell still runs, and it may notify again");
+        send(&mut tap, json!({"to":"ac01226bd47b85051","message":"Look once more."}), resumed.clone());
+        assert_eq!(tap.tasks(), row("Look once more."), "it works again");
         tap.feed(&ended("completed", "Agent \"Clip\" finished", "It is waiting on its own background work"));
         assert!(tap.tasks().is_empty(), "only the summary says that it waits, not what the agent wrote");
         send(&mut tap, json!({"to":"ac01226bd47b85051","message":"Go on."}), resumed);
         assert_eq!(tap.tasks(), row("Go on."), "a message without a summary");
         tap.feed(&ended("failed", "Agent \"Clip\" failed", ""));
+        assert!(tap.tasks().is_empty());
+    }
+    #[test]
+    fn a_monitor_runs_until_its_stream_ends_it_expires_or_is_stopped() {
+        let note = |rest: &str| json!({"type":"queue-operation","operation":"enqueue","content":format!(
+            "<task-notification>\n<task-id>b7</task-id>\n<summary>Monitor event: \"The file\"</summary>\n{rest}\n</task-notification>")}).to_string();
+        let call = |tap: &mut Tap, name: &str, input: Value, res: Value| {
+            tap.feed(&json!({"type":"assistant","uuid":"s1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":name,"input":input}]}}).to_string());
+            tap.feed(&json!({"type":"user","uuid":"s2","timestamp":"2026-12-28T01:55:28.505Z","toolUseResult":res,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}).to_string());
+        };
+        let runs = [json!({"id":"b7","kind":"shell","title":"The file","started":"2026-12-28T01:55:28.505Z"})];
+        let mut tap = Tap::default();
+        for end in ["<status>completed</status>", "<event>[Monitor expired after 30m with 2 events delivered. Re-arm it if you still need the watch.]</event>"] {
+            call(&mut tap, "Monitor", json!({"description":"The file","command":"x"}), json!({"taskId":"b7","timeoutMs":1800000,"persistent":false}));
+            tap.feed(&note("<event>half of it is here</event>"));
+            assert_eq!(tap.tasks(), runs, "an event ends nothing");
+            tap.feed(&note(end));
+            assert!(tap.tasks().is_empty(), "{end}");
+        }
+        call(&mut tap, "Monitor", json!({"description":"The file","command":"x"}), json!({"taskId":"b7","timeoutMs":1800000,"persistent":false}));
+        call(&mut tap, "TaskStop", json!({"task_id":"b7"}), json!({"task_id":"b7"}));
         assert!(tap.tasks().is_empty());
     }
     #[test]

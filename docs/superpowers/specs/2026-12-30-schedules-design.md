@@ -227,6 +227,7 @@ at 03:40, it is skipped.
 still runs, or a subagent of it does: Claude can end its turn while one works, and
 begins another by itself when that is done (seen in the first proof). A background
 command does not count, or a server left running would stop the schedule for good.
+Neither does a subagent that has replied and only waits for a command it left running.
 The new one is skipped with that reason, and **Run now** is
 refused. When one run holds up several, the first skip of each day is notified:
 an hourly job does not flood, and a daily one that is stuck does not go quiet

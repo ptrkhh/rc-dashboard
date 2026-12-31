@@ -645,7 +645,7 @@ impl<E: Engine> Actor<E> {
             blocked: self.blocked(),
             turn: self.reader.turn.clone(),
             background: !self.tasks.is_empty(),
-            subagent: self.tasks.iter().any(|t| t["kind"] == "agent"),
+            subagent: self.tasks.iter().any(|t| t["kind"] == "agent" && t["waits"] != true),
         });
         let changed = self.now.send_if_modified(|old| {
             let changed = *old != now;
@@ -2165,6 +2165,9 @@ mod tests {
             settle(&hub, &tx).await;
             assert_eq!(hub.now().map(|n| (n.background, n.subagent)), Some(now), "{kinds:?}");
         }
+        tx.send(EngineMsg::Tasks(vec![json!({"id":"a","kind":"agent","waits":true})])).await.unwrap();
+        settle(&hub, &tx).await;
+        assert_eq!(hub.now().map(|n| (n.background, n.subagent)), Some((true, false)), "only what it left running runs");
     }
 
     #[tokio::test]
