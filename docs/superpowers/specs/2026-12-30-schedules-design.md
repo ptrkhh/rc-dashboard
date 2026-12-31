@@ -304,14 +304,19 @@ In each case the session is left running. An hourly check therefore sends
 
 | | Permission prompts |
 |---|---|
-| Claude Code | skipped already (`--dangerously-skip-permissions`), except what the user's own "ask" rules name and what Claude always asks about, such as dangerous deletes: these are refused and the run is told |
+| Claude Code | skipped already (`--dangerously-skip-permissions`), except what the user's own "ask" rules name and what Claude always asks about. A delete that Claude finds risky goes ahead; the rest is refused and the run is told |
 | Codex | none already (`approvalPolicy: never`, full access) |
 | OpenCode | approved already (`--auto`); what its settings deny stays denied |
 
 Refusing, not approving, what the user asked to be asked about is **(my
-call)**: it never hangs and never overrides a rule of theirs.
+call)**: it never hangs and never overrides a rule of theirs. That a risky delete
+goes ahead is **the user's decision** (2026-12-31), as in every other session once
+`feat/permission-prompts` is in. A mistaken one then goes ahead too. Two things look
+the same to the command, so they go ahead as well: a risky delete that an "ask"
+rule also names, and a shell read stopped by the user's
+`blockReadsOutsideWorkingDirectories`.
 
-For Claude the refusal is a fixed command in the run's `--settings`, not
+For Claude the answer is a fixed command in the run's `--settings`, not
 today's permission hook. That one needs a running agent, a free port and tmux
 3.2, and without them the prompt would wait all night. It covers every tool
 except the question and plan tools, which must reach the user. Tried with Claude

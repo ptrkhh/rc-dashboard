@@ -137,16 +137,32 @@ pub async fn poll_rc_link(
     ));
 }
 
-/// A scheduled run's `PermissionRequest` entry: what would ask is refused, as nobody can answer. A command,
-/// so it holds without the agent. The question and plan tools must still reach the user. The settings outlive the
-/// run, so it says nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
-// `show-options -q` and `display-message` both exit 0 for a pane that is not there, so the pane id must come back.
-// The watchdog is for a tmux that does not answer: Claude asks when a hook times out, and macOS has no `timeout`.
-// The answer goes through a file: the tmux server holds its client's stdout, so a `$(…)` of a hung one never ends.
-const REFUSE: &str = r##"{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"f=$(mktemp) && [ -n \"$TMUX_PANE\" ] && { tmux display-message -p -t \"$TMUX_PANE\" \"#{pane_id}|#{@cdash_schedule}\" >\"$f\" 2>/dev/null & p=$!; (sleep 5; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p && kill $w; } && [ \"$(cat \"$f\")\" = \"$TMUX_PANE|\" ] || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.\"}}}'; rm -f \"$f\"; :"}]}"##;
+/// A scheduled run's `PermissionRequest` entries. Nobody can answer, so what would ask is refused, except a delete
+/// that Claude finds risky although the session bypasses permissions: that goes ahead. Commands, so they hold
+/// without the agent. The question and plan tools must still reach the user. The settings outlive the run, so they
+/// say nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
+// Only the risky delete carries `permission_suggestions`; a request under an "always ask" rule does not (seen on
+// 2.1.354, not documented). The matcher names the tool, because another tool's input can hold any key. In a shell
+// tool's input every value is text, so its quotes are escaped and cannot pass for a key.
+fn run_asks() -> [String; 2] {
+    const RISKY: &str = r#"*'"permission_mode":"bypassPermissions"'*'"permission_suggestions":['*"#;
+    const ALLOW: &str = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'"#;
+    const REFUSE: &str = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end."}}}'"#;
+    // `show-options -q` and `display-message` both exit 0 for a pane that is not there, so the pane id must come back.
+    // The watchdog is for a tmux that does not answer: Claude asks when a hook times out, and macOS has no `timeout`.
+    // The answer goes through a file: the tmux server holds its client's stdout, so a `$(…)` of a hung one never ends.
+    const TAKEN_OVER: &str = r##"f=$(mktemp) && [ -n "$TMUX_PANE" ] && { tmux display-message -p -t "$TMUX_PANE" "#{pane_id}|#{@cdash_schedule}" >"$f" 2>/dev/null & p=$!; (sleep 5; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p && kill $w; } && [ "$(cat "$f")" = "$TMUX_PANE|" ]"##;
+    let entry = |matcher: &str, command: String| {
+        format!(r#"{{"matcher":"{matcher}","hooks":[{{"type":"command","command":{}}}]}}"#, serde_json::Value::from(command))
+    };
+    [
+        entry("^(Bash|Monitor)$", format!(r#"j=$(cat); {TAKEN_OVER} || case "$j" in {RISKY}) {ALLOW};; *) {REFUSE};; esac; rm -f "$f"; :"#)),
+        entry("^(?!(Bash|Monitor|AskUserQuestion|ExitPlanMode)$).*", format!(r#"{TAKEN_OVER} || {REFUSE}; rm -f "$f"; :"#)),
+    ]
+}
 
 /// The `--settings` JSON for a dashboard launch, with the permission hook when
-/// the hook listener runs, and with `REFUSE` for a scheduled run.
+/// the hook listener runs, and with `run_asks` for a scheduled run.
 pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool, refuse: bool) -> String {
     // Written out, not built with `json!`, which would sort the keys.
     // On, the env override lets the explicit Remote Control request win over a
@@ -164,7 +180,7 @@ pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool, refuse: bo
             r#"{{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}"#
         )
     });
-    let asks: Vec<String> = ask.into_iter().chain(refuse.then(|| REFUSE.to_owned())).collect();
+    let asks: Vec<String> = ask.into_iter().chain(refuse.then(run_asks).into_iter().flatten()).collect();
     if asks.is_empty() {
         format!("{base}}}")
     } else {
@@ -1386,26 +1402,64 @@ mod tests {
             v["hooks"]["PermissionRequest"].as_array().unwrap().clone()
         };
         let alone = asks(hook_settings(None, true, true));
-        assert_eq!(alone.len(), 1);
-        assert_eq!(alone[0]["matcher"], "^(?!(AskUserQuestion|ExitPlanMode)$).*");
-        assert_eq!(alone[0]["hooks"][0]["type"], "command");
-        let command = alone[0]["hooks"][0]["command"].as_str().unwrap();
-        let said: serde_json::Value = serde_json::from_str(&run_hook(command, &[("PATH", "/no/such/cdash")])).unwrap();
-        assert_eq!(said, serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
-            "behavior": "deny",
-            "message": "Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.",
-        }}}));
+        assert_eq!(alone.len(), 2);
+        assert_eq!(alone[0]["matcher"], "^(Bash|Monitor)$");
+        assert_eq!(alone[1]["matcher"], "^(?!(Bash|Monitor|AskUserQuestion|ExitPlanMode)$).*");
+        for entry in &alone {
+            assert_eq!(entry["hooks"][0]["type"], "command");
+            let command = entry["hooks"][0]["command"].as_str().unwrap();
+            let said: serde_json::Value = serde_json::from_str(&run_hook(command, &[("PATH", "/no/such/cdash")], "")).unwrap();
+            assert_eq!(said, serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+                "behavior": "deny",
+                "message": "Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.",
+            }}}));
+        }
         // With the listener up, the question and plan tools still reach the user.
         let both = asks(hook_settings(Some((23275, "cdash-p-1200-abc")), false, true));
-        assert_eq!(both.len(), 2);
         assert_eq!(both[0], asks(hook_settings(Some((23275, "cdash-p-1200-abc")), false, false))[0]);
-        assert_eq!(both[1], alone[0]);
+        assert_eq!(both[1..], alone);
     }
 
-    /// What a hook command says to Claude, run by a shell with only this environment.
-    fn run_hook(command: &str, env: &[(&str, &str)]) -> String {
+    #[test]
+    fn a_run_goes_ahead_with_a_risky_delete_and_with_nothing_else_that_asks() {
+        let v: serde_json::Value = serde_json::from_str(&hook_settings(None, true, true)).unwrap();
+        let entries = v["hooks"]["PermissionRequest"].as_array().unwrap();
+        let [shell, others] = [0, 1].map(|i| entries[i]["hooks"][0]["command"].as_str().unwrap());
+        let d = tempdir("risky");
+        let decision = |command: &str, tmux: &str, request: &str| {
+            let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", &format!("#!/bin/sh\necho '{tmux}'\n")));
+            let said = run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")], request);
+            if said.is_empty() { return "ask".to_owned() }
+            let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+            v["hookSpecificOutput"]["decision"]["behavior"].as_str().unwrap().to_owned()
+        };
+        // As Claude 2.1.354 writes them: a delete it finds risky, and one that only an "always ask" rule stops.
+        let risky = r#"{"session_id":"s","cwd":"/p","permission_mode":"bypassPermissions","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf \"$(echo a)\"/*"},"permission_suggestions":[]}"#;
+        let rule = risky.replace(r#","permission_suggestions":[]"#, "");
+        assert_eq!(decision(shell, "%7|0123abcd", risky), "allow");
+        assert_eq!(decision(shell, "%7|0123abcd", &rule), "deny", "an always ask rule stays the user's");
+        assert_eq!(decision(shell, "%7|0123abcd", &risky.replace("bypassPermissions", "plan")), "deny");
+        // The command's own text cannot pass for Claude's fields.
+        let forged = rule.replace("rm -rf", r#"echo '\"permission_suggestions\":[]'; rm -rf"#);
+        serde_json::from_str::<serde_json::Value>(&forged).unwrap();
+        assert_eq!(decision(shell, "%7|0123abcd", &forged), "deny");
+        // Another tool's input can hold any key, so nothing in it counts.
+        assert_eq!(decision(others, "%7|0123abcd", risky), "deny");
+        // The user has taken over: Claude asks them.
+        assert_eq!(decision(shell, "%7|", risky), "ask");
+    }
+
+    /// What a hook command says to Claude about `request`, run by a shell with only this environment.
+    fn run_hook(command: &str, env: &[(&str, &str)], request: &str) -> String {
+        use std::io::Write;
         #[allow(clippy::disallowed_types)] // test-only: the shell Claude would run it with
-        let out = std::process::Command::new("/bin/sh").args(["-c", command]).env_clear().envs(env.iter().copied()).output().unwrap();
+        let mut sh = std::process::Command::new("/bin/sh");
+        let (read, mut write) = std::io::pipe().unwrap();
+        sh.args(["-c", command]).env_clear().envs(env.iter().copied()).stdin(read);
+        write.write_all(request.as_bytes()).unwrap();
+        drop(write);
+        let out = sh.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
@@ -1413,8 +1467,15 @@ mod tests {
     #[test]
     fn the_refusal_ends_only_when_tmux_says_the_mark_is_gone() {
         let v: serde_json::Value = serde_json::from_str(&hook_settings(None, true, true)).unwrap();
-        let command = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap();
-        let d = tempdir("refusal");
+        std::thread::scope(|s| {
+            for (tag, entry) in ["refusal-shell", "refusal"].into_iter().zip(v["hooks"]["PermissionRequest"].as_array().unwrap()) {
+                s.spawn(move || the_refusal_holds(tag, entry["hooks"][0]["command"].as_str().unwrap()));
+            }
+        });
+    }
+
+    fn the_refusal_holds(tag: &str, command: &str) {
+        let d = tempdir(tag);
         // A tmux that answers only the one question, about pane %7.
         let tmp = d.join("tmp");
         std::fs::create_dir(&tmp).unwrap();
@@ -1423,7 +1484,7 @@ mod tests {
             let stub = format!("#!/bin/sh\n[ \"$*\" = 'display-message -p -t %7 #{{pane_id}}|#{{@cdash_schedule}}' ] || exit 9\n{answer}\n");
             let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", &stub));
             let started = Instant::now();
-            (run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7"), ("TMPDIR", tmp_dir)]), started.elapsed())
+            (run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7"), ("TMPDIR", tmp_dir)], ""), started.elapsed())
         };
         // Claude reads the decision from stdout, so nothing else may be on it.
         let refused = |said: &str| serde_json::from_str::<serde_json::Value>(said).is_ok_and(|v| v["hookSpecificOutput"]["decision"]["behavior"] == "deny");
@@ -1449,13 +1510,13 @@ mod tests {
             let real = ["/bin", "/usr/bin"].iter().map(|dir| Path::new(dir).join(tool)).find(|p| p.exists()).unwrap();
             std::os::unix::fs::symlink(real, tools.join(tool)).unwrap();
         }
-        assert!(refused(&run_hook(command, &[("PATH", tools.to_str().unwrap()), ("TMUX_PANE", "%7")])), "no tmux at all");
+        assert!(refused(&run_hook(command, &[("PATH", tools.to_str().unwrap()), ("TMUX_PANE", "%7")], "")), "no tmux at all");
         let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '|'\n"));
-        assert!(refused(&run_hook(command, &[("PATH", &path)])), "no TMUX_PANE");
+        assert!(refused(&run_hook(command, &[("PATH", &path)], "")), "no TMUX_PANE");
         // A full disk: tmux would say the mark is gone, but there is no file to hear it in.
         crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '%7|'\n");
         crate::chat::tmux_io::tests::install_stub(&d, "mktemp", "#!/bin/sh\nexit 1\n");
-        assert!(refused(&run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")])), "no temp file");
+        assert!(refused(&run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")], "")), "no temp file");
     }
 
     #[test]

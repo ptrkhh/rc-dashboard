@@ -500,6 +500,10 @@ in `--settings` and this hook, both beside `"tui":"fullscreen"`:
   `display-message` for `#{pane_id}|#{@cdash_schedule}`: for such a pane the id comes back empty.
 - A tmux client hands its stdout to the server: with a frozen server, `$(tmux …)` stays open after the client is
   killed, until the server resumes. So the command reads the answer through a file (refused after 5 s).
+- Since 2026-12-31 a delete that Claude finds risky goes ahead in a run. The request under an "ask" rule has no
+  `permission_suggestions`, the one for a risky delete has `[]`, after `permission_mode`. In a marked
+  session `rm -rf a/logs/*/*` ran, in the main conversation and in a subagent, and `touch` was refused. After
+  `set-option -u` the same kind of delete showed the prompt (haiku).
 
 ### Questions and MCP forms
 
