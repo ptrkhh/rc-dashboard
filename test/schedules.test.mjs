@@ -330,6 +330,41 @@ test('a list that gets no answer says so after 30 s and is asked for again', asy
   assert.deepEqual([p.asked().length, p.rows().length, p.errors()[0]], [2, 2, 'The agent did not answer.']);
 });
 
+// `api()` gives {} for a body it cannot read to its end, and the app gives null.
+test('a list that stops half-way is no answer: it says so, the rows still open, and it is asked for again', async () => {
+  for (const half of [{}, null]) {
+    const p = page();
+    await p.open();
+    p.routes['/api/schedules'] = half; p.asked();
+    await pass(30000);
+    assert.deepEqual([p.errors()[0], p.rows().length], ['The agent did not answer.', 2]);
+    p.into('Client data');
+    assert.deepEqual([p.one.open, p.$('#schedule-name').textContent, p.$('#schedule-new').disabled], [true, 'Client data', false]);
+    p.routes['/api/schedules'] = answer();
+    await pass(30000);
+    assert.deepEqual([p.asked().length, p.errors()], [2, ['', '']]);
+    // The first one.
+    const q = page(half);
+    await q.open();
+    assert.deepEqual([q.$('#schedules-list').textContent, q.errors()[0]], ['', 'The agent did not answer.'], 'no Loading… that never ends');
+    q.routes['/api/schedules'] = answer();
+    await pass(30000);
+    assert.deepEqual([q.rows().length, q.errors()[0]], [2, '']);
+  }
+});
+
+test('a button whose answer stops half-way opens no chat and claims nothing', async () => {
+  for (const [path, id] of [['run', '#schedule-run'], ['setup', '#schedule-change'], ['delete', '#schedule-delete']]) {
+    const p = page();
+    p.routes[`/api/schedules/${path}`] = {};
+    await p.open('0a1b2c3d');
+    p.since(); p.asked();
+    p.$(id).click(); if (path === 'delete') { await pass(400); p.$(id).click(); }
+    await settled();
+    assert.deepEqual([p.since(), p.errors()[1], p.one.open, p.asked().at(-1)], [[], 'The agent did not answer.', true, '/api/schedules'], path);
+  }
+});
+
 test('while one button works the others wait, also when no answer comes', async () => {
   const p = page(), off = () => ['run', 'change', 'delete'].map(id => p.$(`#schedule-${id}`).disabled);
   p.routes['/api/schedules/setup'] = never;

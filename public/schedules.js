@@ -17,12 +17,14 @@
 
   /* ---------- Asking the agent ---------- */
   const within = ms => g.AbortSignal?.timeout?.(ms);  // a request from before a sleep may never be answered
+  // Of an answer that stops half-way `api()` leaves {}, and the app null.
+  const whole = (got, what) => { if (!got?.[what]) throw new Error('The agent did not answer.'); return got; };
   let turn = 0, timer, lost = '';  // `lost` is why the last list did not come
   async function refresh() {
     clearTimeout(timer);
     const mine = ++turn;
     let got = null, why = '', old = false;
-    try { got = await S.api('/api/schedules', undefined, within(30000)); } catch (e) {
+    try { got = whole(await S.api('/api/schedules', undefined, within(30000)), 'schedules'); } catch (e) {
       old = e.status === 404;
       why = old ? 'This agent can’t run schedules yet. Update it to use them.' : e.message;
     }
@@ -45,7 +47,7 @@
     b.disabled = mine.busy = true;
     buttons();
     try {
-      const got = await S.api(`/api/schedules/${path}`, body, within(180000));  // a launch may take the agent nearly two minutes
+      const got = whole(await S.api(`/api/schedules/${path}`, body, within(180000)), path === 'delete' ? 'ok' : 'name');  // a launch may take the agent nearly two minutes
       if (seen()) then(got);
     } catch (e) { if (seen()) write(error, e.message); else S.toast(e.message); }
     b.disabled = mine.busy = false;

@@ -1457,9 +1457,10 @@ function noteOpen(s) {
   if (lastRunning.some(r => r.name === s && r.chat)) return cdashHome.go({ chat: s });
   // A run that was closed since is still in the list of its schedule.
   return api('/api/schedules', undefined, pollSignal()).then(d => {
+    if (!d?.schedules) throw new Error(NO_ANSWER); // it stopped half-way
     const of = d.schedules.find(x => x.runs.some(r => r.session === s));
     if (of) cdashSchedules.open(of.id); else toast('This session has ended.');
-  }, e => toast(e.status ? 'This session has ended.' : e.message)); // an older agent has no schedules, and one that is out of reach says nothing
+  }).catch(e => toast(e.status === 404 ? 'This session has ended.' : e.message)); // an older agent has no schedules
 }
 function flushOpen() {
   const s = pendingOpen;
@@ -1589,6 +1590,7 @@ $('#launcher').addEventListener('submit', async e => {
   paintLaunch();
   try {
     const { name } = await (mine.schedule ? api('/api/schedules/setup', { dir, ...selection, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) : api('/api/launch', { dir, ...selection }));
+    if (!name) throw new Error(NO_ANSWER); // it stopped half-way
     const stay = !shown();
     if (!stay) mine.launched = performance.now();
     mine.dir = $('#dir').value.trim(); // launched, so nothing typed is lost now

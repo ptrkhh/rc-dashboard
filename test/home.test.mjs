@@ -937,7 +937,7 @@ function launcher() {
     addEventListener: (_, f) => listeners.push(f), clearTimeout() {}, setTimeout() {}, closeOtherMenus() {},
     modelDD: { value: 'opus' }, effortDD: { value: 'high' }, refreshModels: (_, dir) => { calls.push(['models', dir ?? $('#dir').value]); },
     api: (path, body) => new Promise((yes, no) => { asked.push({ path, body: { ...body }, yes, no: text => no(new Error(text)) }); }),
-    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashRemote: {}, cdashSchedules: { setUp: (name, s) => calls.push(['setUp', name, { ...s }]) }, Intl,
+    toast: text => calls.push(['toast', text]), poll: () => calls.push(['poll']), cdashRemote: {}, cdashSchedules: { setUp: (name, s) => calls.push(['setUp', name, { ...s }]) }, Intl, NO_ANSWER: 'The agent did not answer.',
     // As home.js: the step of what has closed goes.
     cdashHome: { started: s => calls.push(['started', { ...s }]), tidy() { const id = { new: '#new', picker: '#picker', logs: '#logs-dialog' }[Object.keys(history.state).at(-1)]; if (id && !$(id).open) history.back(); } },
   };
@@ -1048,6 +1048,15 @@ test('New schedule is the same form with its own words, and opens the chat that 
   p.asked[2].yes({ name: 'cdash-later' });
   await p.settled();
   assert.deepEqual(p.calls.at(-2), ['started', { name: 'cdash-later', dir: '/proj/infra', stay: true }]);
+});
+test('an answer that stops half-way launches nothing as far as the form knows, and it says so', async () => {
+  for (const [schedule, label] of [[true, 'Set up'], [false, 'Launch']]) {
+    const p = launcher();
+    p.openNew('/proj/storefront', { schedule }); p.pass(1000); p.launch();
+    p.asked[0].yes({});
+    await p.settled();
+    assert.deepEqual([p.says(), p.calls.filter(([what]) => what === 'started' || what === 'setUp')], [[true, '/proj/storefront', label, false, 'The agent did not answer.'], []]);
+  }
 });
 test('a launch whose dialog was closed meanwhile opens nothing, and says so when it is refused', async () => {
   const p = launcher();
