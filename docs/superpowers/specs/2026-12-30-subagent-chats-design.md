@@ -183,8 +183,9 @@ cursor and `●` the one on screen:
   every message.
 - **A small pane, or a long text in the box, hides the list.** The box and all below it get half the pane and are cut from
   the end: first the list, then the box's lower border, then its text. Going by the list alone, a subagent on screen then
-  looks like the main session. Its name on the upper border tells, unless an earlier prompt is in the box ("History 1/1").
-  If a subagent may be on screen, press nothing. With room for a list and none there, it is the main session.
+  looks like the main session. The upper border tells: any name on it that is not the session's own is a subagent's. That is
+  its description, `@` and its name for a forked skill, or "History 1/1" while an earlier prompt is in the box. If a
+  subagent may be on screen, press nothing. With room for a list and none there, it is the main session.
 - **A row does not say which subagent it is.** Its text changes while the subagent works, and in a narrow pane (45 columns;
   a phone's Terminal leaves the pane that size) it has none. Go by its place in the list, and if the border shows another
   one, try the next row.

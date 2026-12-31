@@ -150,18 +150,19 @@ pub(super) fn on_border(line: &str) -> Option<(bool, &str)> {
     })
 }
 
-/// Whether one of the subagents called `titles` may be on a screen without a list. Claude gives the box and what is below
+/// Whether a subagent may be on a screen without a list, in a session called `own`. Claude gives the box and what is below
 /// it half the pane, and cuts it from the end: the list goes first, then the box's lower border, then its text. The upper
-/// border stays, with a subagent's name; an earlier prompt in the box hides that.
-fn may_hide_subagent(screen: &str, titles: &[String]) -> bool {
+/// border stays, with what the subagent is called: its description, `@` and a name, or while an earlier prompt is in the
+/// box nothing but `History 1/1`. So whatever is not the session's own name counts.
+fn may_hide_subagent(screen: &str, own: &str) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
-    let named = lines.iter().enumerate().rev().find_map(|(i, l)| on_border(l).filter(|(_, name)| !name.is_empty()).map(|(_, name)| (i, name)));
-    match named {
-        // Nothing is cut: a list would be there.
-        Some((top, _)) if lines.len() - top + 1 < lines.len() / 2 => false,
-        Some((_, name)) => !titles.is_empty() && name.starts_with("History ") || titles.iter().any(|t| fits(name, t) != Fit::No),
+    let borders = lines.iter().enumerate().rev().filter_map(|(i, l)| Some((i, on_border(l)?.1)));
+    // The box has two borders: with two that name nobody, a line above them is the conversation's.
+    match borders.take(2).find(|(_, name)| !name.is_empty()) {
+        // With less than half the pane nothing is cut: a list would be there.
+        Some((top, name)) => lines.len() - top + 1 >= lines.len() / 2 && fits(name, own) == Fit::No,
         // Three lines have no room even for the border.
-        None => !titles.is_empty() && lines.len() <= 3,
+        None => lines.len() <= 3,
     }
 }
 
@@ -248,7 +249,7 @@ async fn back(tui: &impl Tui, mut seen: bool) -> Result<(), String> {
         let Some(l) = list(&screen) else {
             // A dialog that opened meanwhile hides the list, and maybe a subagent behind it. Only a box that is not a subagent's is home.
             let mains = in_box(&screen).is_some() && subagent.is_none_or(|name: Option<String>| name.is_some() && border(&screen) != name);
-            let home = at_home(&screen) && (!seen || mains) && !may_hide_subagent(&screen, &tui.subagents().await);
+            let home = at_home(&screen) && (!seen || mains) && !tui.own_name().await.is_some_and(|own| may_hide_subagent(&screen, &own));
             return if home { Ok(()) } else { Err(NOT_HOME.into()) };
         };
         if at_home(&screen) {
@@ -451,19 +452,19 @@ pub(super) mod tests {
     }
     #[test]
     fn a_pane_that_cuts_off_the_list_still_tells_whose_box_it_is() {
-        let titles = ["Clip probe", "Beta loop with quite a long descriptive name for a pane"].map(String::from);
         let screens: Vec<_> = CLIPPED.split("=== ").skip(1).map(|s| s.split_once('\n').unwrap()).collect();
-        assert_eq!(screens.len(), 19);
+        assert_eq!(screens.len(), 20);
         for (who, s) in screens {
             assert!(list(s).is_none(), "{who}");
-            assert_eq!(at_home(s) && !may_hide_subagent(s, &titles), who.starts_with("main"), "{who}:\n{s}");
-            assert!(!may_hide_subagent(s, &[]), "no subagents, so as ever: {who}");
+            assert_eq!(at_home(s) && !may_hide_subagent(s, "my own name"), who.starts_with("main"), "{who}:\n{s}");
         }
         // With room for a list there would be one, so it is the main session's, whatever its box says.
         for border in ["─── History 7/7 ─────", "──────── Clip probe ─"] {
             let s = format!("{}{border}\n❯ go on\n─────────────────────\n  ⏵⏵ auto mode on\n\n", "● Done.\n".repeat(19));
-            assert!(!may_hide_subagent(&s, &titles), "{s}");
+            assert!(!may_hide_subagent(&s, ""), "{s}");
         }
+        // A line of the conversation can end like a border.
+        assert!(!may_hide_subagent("● Done ─\n\n─────\n❯ go on\n─────\n  ⏵⏵ auto mode on\n", ""));
     }
     #[test]
     fn a_status_line_or_a_kind_of_agent_called_main_is_not_the_main_session() {
@@ -554,8 +555,8 @@ pub(super) mod tests {
         delay: Duration,
         /// The pane has so many lines, and cuts off what the lower half has no room for.
         height: Option<usize>,
-        /// Whoever was ever started: a finished one's name stays on file.
-        titles: Vec<String>,
+        /// The session has started subagents, finished ones too.
+        started: bool,
         /// So long after so many keys, this row leaves the list; one on screen stays until it is not.
         leaves: Option<(usize, Duration, usize)>,
         /// After so many keys this covers the list.
@@ -570,9 +571,8 @@ pub(super) mod tests {
 
     impl FakeClaude {
         fn new(titles: &[&str]) -> Self {
-            let names = std::iter::once(&"").chain(titles).map(|t| t.to_string()).collect();
-            let titles = titles.iter().map(|t| t.to_string()).collect();
-            Self { titles, m: Mutex::new(Model { now: View { names, ..View::default() }, ..Model::default() }), ..Self::default() }
+            let names: Vec<String> = std::iter::once(&"").chain(titles).map(|t| t.to_string()).collect();
+            Self { started: names.len() > 1, m: Mutex::new(Model { now: View { names, ..View::default() }, ..Model::default() }), ..Self::default() }
         }
         /// Starts with `shown` on screen, the cursor on `cursor` and `text` in the box.
         fn at(self, shown: usize, cursor: Option<usize>, text: &str) -> Self {
@@ -761,8 +761,8 @@ pub(super) mod tests {
         async fn input(&self) -> Option<String> {
             input_text(&self.drawn(true))
         }
-        async fn subagents(&self) -> Vec<String> {
-            self.titles.clone()
+        async fn own_name(&self) -> Option<String> {
+            self.started.then(|| self.model().now.names[0].clone())
         }
         async fn clear(&self, _text: &str) {
             self.model().change(Instant::now()).text.clear();
@@ -894,8 +894,9 @@ pub(super) mod tests {
     async fn in_a_pane_without_room_for_the_list_only_the_main_session_is_home() {
         let long = (1..=10).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
         for (height, text) in [(7, ""), (13, "half a thought"), (13, &long), (24, &long)] {
-            for (shown, r) in [(7, Err(NOT_HOME.to_string())), (0, Ok(()))] {
+            for (shown, name, r) in [(7, "", Err(NOT_HOME.to_string())), (7, "my-session", Err(NOT_HOME.to_string())), (0, "", Ok(())), (0, "my-session", Ok(()))] {
                 let c = FakeClaude { height: Some(height), ..FakeClaude::new(&SEVEN) }.at(shown, None, text);
+                c.m.lock().unwrap().now.names[0] = name.into();
                 assert!(list(&c.drawn(false)).is_none(), "{height}:\n{}", c.drawn(false));
                 assert_eq!(home(&c).await, r, "{height} {shown} {text}");
                 assert!(c.keys().is_empty(), "{:?}", c.keys());

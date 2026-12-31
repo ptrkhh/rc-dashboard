@@ -206,3 +206,11 @@
   (foreground, timeout 300000). Then reply
   DONE.
 ─────────────────────────────────────────────
+=== subagent of a forked skill 45x7
+● Working on it.
+● Working on it.
+● Working on it.
+● Working on it.
+                         ◐ medium · /effort
+──────────────────────────────────── @forky ─
+❯ Message @forky…

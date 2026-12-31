@@ -11,7 +11,7 @@ use super::sub;
 use super::tap::{is_cut, Listed, Tap};
 use super::tmux_io;
 use crate::collect::ctx::Ctx;
-use crate::collect::lookup::{conversation_file, session_file_for, SessionFile};
+use crate::collect::lookup::{conversation_file, session_file_for};
 use crate::host::log::LogBuffer;
 use crate::parse::paths::project_dir_name;
 use serde_json::{json, Value};
@@ -569,10 +569,10 @@ impl Tui for TmuxTui<'_> {
     async fn input(&self) -> Option<String> {
         tmux_io::input_text(&tmux_io::capture_styled(&self.ctx.runner, self.name).await.ok()?)
     }
-    async fn subagents(&self) -> Vec<String> {
-        let Some(SessionFile { session_id: Some(sid), cwd: Some(cwd), .. }) = session_file_for(&self.ctx.claude_dir, self.pid).await else { return Vec::new() };
-        let Some((transcript, _)) = conversation_file(self.ctx, &sid, &[&cwd]).await else { return Vec::new() };
-        sub::metas(&sub::folder(&transcript)).await.into_iter().map(|m| m.description).collect()
+    async fn own_name(&self) -> Option<String> {
+        let file = session_file_for(&self.ctx.claude_dir, self.pid).await?;
+        let (transcript, _) = conversation_file(self.ctx, &file.session_id?, &[&file.cwd?]).await?;
+        tokio::fs::metadata(sub::folder(&transcript)).await.ok().map(|_| file.name.unwrap_or_default())
     }
     /// Cleared now when the box takes keys, else before the next send. Whoever is on screen: a long text can hide the
     /// list that leads home.
