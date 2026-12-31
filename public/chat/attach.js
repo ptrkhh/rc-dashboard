@@ -187,7 +187,7 @@
     d.addEventListener('click', () => d.close());
     d.addEventListener('close', () => {
       $('#chat-viewer-img').removeAttribute('src');
-      if (history.state?.viewer) history.back();
+      if (history.state?.viewer) cdashHome.back();
     });
     addEventListener('popstate', () => { if (!history.state?.viewer && d.open) d.close(); });
   }

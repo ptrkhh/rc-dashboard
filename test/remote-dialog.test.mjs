@@ -342,6 +342,7 @@ function pageApi({ tauri = false, last = null, storage = 'works', status = 401, 
     invoke: async () => { if (lost) throw lost; return { status, body: { error: 'no' } }; },
     fetch: async () => { if (lost) throw lost; return { ok: false, status, statusText: page ? '' : 'x', json: async () => { if (page) throw new SyntaxError('<h1>'); return { error: 'no' }; } }; },
     cdashBackoff: globalThis.cdashBackoff,
+    cdashSites: { loaded: () => [] },
     sessionStorage: storage === 'works'
       ? { getItem: () => (last === null ? null : String(last)), setItem: (k, v) => log.stored.push([k, v]) }
       : { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } },

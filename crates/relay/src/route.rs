@@ -7,20 +7,18 @@ use axum::{
     extract::{Request, State},
     http::{
         header::{
-            HeaderName, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST,
-            PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
+            HeaderName, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST,
+            UPGRADE,
         },
         uri::Authority,
-        HeaderMap, HeaderValue, StatusCode, Uri,
+        HeaderValue, StatusCode, Uri,
     },
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use cdash_tunnel::http::{has_token, pipe, strip_hop_by_hop};
 use hyper_util::rt::TokioIo;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::OwnedSemaphorePermit,
-};
+use tokio::{sync::OwnedSemaphorePermit, time::timeout};
 use tokio_yamux::Control;
 
 use crate::Relay;
@@ -33,6 +31,8 @@ pub enum Route {
     Own,
     /// A computer's address: this label.
     Computer(String),
+    /// A website on that computer, `<label>-<port>`: this label.
+    Site(String),
     /// A name under the domain that cannot be a computer.
     NotConnected,
 }
@@ -55,41 +55,71 @@ pub fn route(domain: &str, host: Option<&str>) -> Route {
     else {
         return Route::Own;
     };
-    if under.len() == 10 && under.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
-        Route::Computer(under.into())
-    } else {
-        Route::NotConnected
+    let (label, port) = under.split_once('-').map_or((under, None), |(label, port)| (label, Some(port)));
+    if label.len() != 10 || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        return Route::NotConnected;
+    }
+    match port {
+        None => Route::Computer(label.into()),
+        // One spelling per port: digits only (`parse` also takes "+88"), no leading zero.
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) && !p.starts_with('0') && p.parse::<u16>().is_ok() => {
+            Route::Site(label.into())
+        }
+        Some(_) => Route::NotConnected,
     }
 }
 
 /// The relay's own routes for its own names; a computer's name goes down its tunnel.
 pub(crate) async fn by_host(State(relay): State<Relay>, req: Request, next: Next) -> Response {
     let domain = relay.cfg.domain.as_str();
-    match route(domain, host_of(&req).as_deref()) {
-        Route::Own => next.run(req).await,
-        Route::Computer(label) => match relay.tunnels.get(&label) {
-            Some((control, streams)) => match streams.try_acquire_owned() {
-                Ok(permit) => proxy(&relay, &label, control, permit, req).await,
-                Err(_) => {
-                    (relay.cfg.log)(&format!("{label} {} 503 -", req.method()));
-                    too_many()
-                }
-            },
-            None => {
-                (relay.cfg.log)(&format!("{label} {} 503 -", req.method()));
-                not_connected(domain)
+    let (label, site) = match route(domain, host_of(&req).as_deref()) {
+        Route::Own => return next.run(req).await,
+        Route::Computer(label) => (label, false),
+        Route::Site(label) => (label, true),
+        Route::NotConnected => return not_connected(domain, None),
+    };
+    // The dashboard frames a site, so it may frame what the relay says there too.
+    let framer = site.then(|| format!("https://{label}.{domain}"));
+    let framer = framer.as_deref();
+    // Cloned: a borrow of `req` (its body is not `Sync`) cannot be held across the wait below.
+    let method = req.method().clone();
+    let refused = || (relay.cfg.log)(&format!("{label} {method} 503 -"));
+    let Some((control, streams, sites)) = relay.tunnels.get(&label) else {
+        refused();
+        return not_connected(domain, framer);
+    };
+    // A site's request waits for a place in the sites' share: a browser sends up to 256 at
+    // once through Cloudflare, and a development site with one file refused does not run.
+    let shared = match site {
+        true => match timeout(relay.cfg.limits.site_wait, sites.acquire_owned()).await {
+            Ok(Ok(permit)) => Some(permit),
+            _ => {
+                refused();
+                return too_many(framer);
             }
         },
-        Route::NotConnected => not_connected(domain),
-    }
+        false => None,
+    };
+    let Ok(permit) = streams.try_acquire_owned() else {
+        refused();
+        return too_many(framer);
+    };
+    // Dropped in this order: a request that waits for `shared` then finds its stream free, and is refused if it is not.
+    proxy(&relay, &label, framer, control, (permit, shared), req).await
 }
 
 /// A page the relay makes itself. These answers skip the router's layers (`by_host`
 /// runs first), so they carry their own headers; none has `Access-Control-Allow-Origin`.
-fn own_page(status: StatusCode, page: String) -> Response {
+/// `framer` is the one origin that may frame the page; `None` for no framing at all.
+fn own_page(status: StatusCode, page: String, framer: Option<&str>) -> Response {
+    // `X-Frame-Options` cannot name another origin, so only the policy goes with a framer.
+    let framing = match framer.and_then(|origin| HeaderValue::from_str(&format!("frame-ancestors {origin}")).ok()) {
+        Some(policy) => (CONTENT_SECURITY_POLICY, policy),
+        None => (X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
+    };
     let headers = [
         (CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8")),
-        (X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
+        framing,
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
     ];
     (status, headers, page).into_response()
@@ -97,7 +127,7 @@ fn own_page(status: StatusCode, page: String) -> Response {
 
 /// The same bytes for every address, whether or not it exists. No
 /// `Access-Control-Allow-Origin`: the page reads this answer as "offline".
-fn not_connected(domain: &str) -> Response {
+fn not_connected(domain: &str, framer: Option<&str>) -> Response {
     own_page(
         // 503, not 502: Cloudflare puts its own page in place of an origin's 502 or 504.
         StatusCode::SERVICE_UNAVAILABLE,
@@ -105,59 +135,19 @@ fn not_connected(domain: &str) -> Response {
             "<!doctype html><meta charset=\"utf-8\"><title>Not connected</title>\
              <p>This computer isn't connected.</p><p><a href=\"https://{domain}/\">{domain}</a></p>"
         ),
+        framer,
     )
 }
 
 /// The computer already has as many streams open as one tunnel may carry.
-fn too_many() -> Response {
+fn too_many(framer: Option<&str>) -> Response {
     own_page(
         StatusCode::SERVICE_UNAVAILABLE,
         "<!doctype html><meta charset=\"utf-8\"><title>Too busy</title>\
          <p>Too many connections to this computer.</p>"
             .to_string(),
+        framer,
     )
-}
-
-/// Whether any value of `name` lists `token` (comma-separated, case-insensitive).
-pub(crate) fn has_token(headers: &HeaderMap, name: HeaderName, token: &str) -> bool {
-    headers
-        .get_all(name)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|t| t.trim().eq_ignore_ascii_case(token))
-}
-
-/// Drops the hop-by-hop headers and any header `Connection` names; `Host` stays.
-/// With `keep_upgrade` (an upgrade request, or its 101) it keeps `Upgrade` and
-/// `Connection: upgrade`.
-fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
-    let upgrade = headers.get(UPGRADE).cloned().filter(|_| keep_upgrade);
-    let named: Vec<HeaderName> = headers
-        .get_all(CONNECTION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|t| HeaderName::from_bytes(t.trim().as_bytes()).ok())
-        .collect();
-    let fixed = [
-        CONNECTION,
-        HeaderName::from_static("keep-alive"),
-        HeaderName::from_static("proxy-connection"),
-        PROXY_AUTHENTICATE,
-        PROXY_AUTHORIZATION,
-        TE,
-        TRAILER,
-        TRANSFER_ENCODING,
-        UPGRADE,
-    ];
-    for name in named.iter().chain(&fixed).filter(|n| **n != HOST) {
-        headers.remove(name);
-    }
-    if let Some(upgrade) = upgrade {
-        headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
-        headers.insert(UPGRADE, upgrade);
-    }
 }
 
 /// Origin-form target and a `Host`: an HTTP/2 request names the host in its URI only.
@@ -175,28 +165,22 @@ fn prepare(req: &mut Request, keep_upgrade: bool) {
     strip_hop_by_hop(req.headers_mut(), keep_upgrade);
 }
 
-/// Copies `from` to `to` until either ends, counting into `total`, then half-closes
-/// `to`. Not `copy_bidirectional`: a yamux stream the agent drops resets, which makes
-/// that return an error and lose the totals the log line wants.
-async fn pipe(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin, total: &mut u64) {
-    let mut buf = vec![0u8; 16 << 10];
-    while let Ok(n @ 1..) = from.read(&mut buf).await {
-        if to.write_all(&buf[..n]).await.is_err() {
-            break;
-        }
-        *total += n as u64;
-    }
-    let _ = to.shutdown().await;
-}
-
 /// Sends `req` down a new stream of the computer's tunnel and relays the answer.
 /// Every failure is the "not connected" page. One log line per request: address, method, status
 /// and the answer's `Content-Length` (shortcut: streamed bodies log "-"; count them
 /// with a body wrapper if totals matter); an upgrade logs when its pipe ends.
-/// `permit` is this request's place among the computer's streams: the connection task
-/// holds it until the request is done, and an upgrade's pipe task until the pipe ends.
-async fn proxy(relay: &Relay, label: &str, mut control: Control, permit: OwnedSemaphorePermit, mut req: Request) -> Response {
-    let permit = Arc::new(permit);
+/// `permits` are this request's places among the computer's streams (and, for a site,
+/// among the sites' share): the connection task holds them until the request is done, and
+/// an upgrade's pipe task until the pipe ends.
+async fn proxy(
+    relay: &Relay,
+    label: &str,
+    framer: Option<&str>,
+    mut control: Control,
+    permits: (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>),
+    mut req: Request,
+) -> Response {
+    let permits = Arc::new(permits);
     let method = req.method().clone();
     let log = |status: u16, bytes: &str| (relay.cfg.log)(&format!("{label} {method} {status} {bytes}"));
     let upgrade = req.headers().contains_key(UPGRADE) && has_token(req.headers(), CONNECTION, "upgrade");
@@ -207,8 +191,8 @@ async fn proxy(relay: &Relay, label: &str, mut control: Control, permit: OwnedSe
     let answer = async {
         let stream = cdash_tunnel::unstalled(control.open_stream().await.ok()?);
         let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Body>(TokioIo::new(stream)).await.ok()?;
-        // An upgrade ends this task when the pipe takes over, so the pipe task holds the permit too.
-        let held = permit.clone();
+        // An upgrade ends this task when the pipe takes over, so the pipe task holds the permits too.
+        let held = permits.clone();
         tokio::spawn(async move {
             let _held = held;
             let _ = conn.with_upgrades().await;
@@ -218,20 +202,20 @@ async fn proxy(relay: &Relay, label: &str, mut control: Control, permit: OwnedSe
     .await;
     let Some(mut resp) = answer else {
         log(503, "-");
-        return not_connected(&relay.cfg.domain);
+        return not_connected(&relay.cfg.domain, framer);
     };
 
     if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
         // A 101 nobody asked for is not something to pass on.
         let Some(visitor) = visitor else {
             log(503, "-");
-            return not_connected(&relay.cfg.domain);
+            return not_connected(&relay.cfg.domain, framer);
         };
         let computer = hyper::upgrade::on(&mut resp);
         strip_hop_by_hop(resp.headers_mut(), true);
         let (log, label, method) = (relay.cfg.log.clone(), label.to_string(), method.clone());
         tokio::spawn(async move {
-            let _held = permit;
+            let _held = permits;
             let totals = match tokio::join!(visitor, computer) {
                 (Ok(visitor), Ok(computer)) => {
                     let (from_visitor, to_visitor) = tokio::io::split(TokioIo::new(visitor));
@@ -286,56 +270,17 @@ mod tests {
             assert_eq!(r(Some(other)), Route::NotConnected, "{other}");
         }
 
+        assert_eq!(r(Some("abcdefghij-8888.relay.test")), Route::Site("abcdefghij".into()));
+        assert_eq!(r(Some("abcdefghij-1.relay.test")), Route::Site("abcdefghij".into()));
+        for other in ["abcdefghij-0", "abcdefghij-65536", "abcdefghij-08888", "abcdefghij-", "abcdefghij-88-88", "abcdefghij-8a", "abcdefghij-+88", "abcdefghi-8888"] {
+            assert_eq!(r(Some(&format!("{other}.relay.test"))), Route::NotConnected, "{other}");
+        }
+
         let h = |uri, host| host_of(&req(uri, host));
         assert_eq!(h("/", Some("ABCDEFGHIJ.Relay.Test.:443")).as_deref(), Some("abcdefghij.relay.test"));
         assert_eq!(h("/", Some("[::1]:8080")).as_deref(), Some("[::1]"));
         assert_eq!(h("http://X.Relay.Test./", None).as_deref(), Some("x.relay.test"));
         assert_eq!(h("/", None), None);
         assert_eq!(h("/", Some("not a host")), None);
-    }
-
-    #[test]
-    fn hop_by_hop_headers_are_dropped_except_an_upgrade() {
-        let headers = |pairs: &[(&str, &str)]| {
-            let mut h = HeaderMap::new();
-            for (k, v) in pairs {
-                h.append(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
-            }
-            h
-        };
-        let names = |h: &HeaderMap| {
-            let mut n: Vec<_> = h.keys().map(|k| k.as_str().to_string()).collect();
-            n.sort();
-            n
-        };
-        let all = [
-            ("connection", "keep-alive, X-Private"),
-            ("keep-alive", "timeout=5"),
-            ("proxy-connection", "keep-alive"),
-            ("proxy-authenticate", "Basic"),
-            ("proxy-authorization", "Basic x"),
-            ("te", "trailers"),
-            ("trailer", "Expires"),
-            ("transfer-encoding", "chunked"),
-            ("upgrade", "websocket"),
-            ("x-private", "named by Connection"),
-            ("host", "abcdefghij.relay.test"),
-            ("cookie", "sid=1"),
-            ("content-length", "3"),
-        ];
-        let mut h = headers(&all);
-        strip_hop_by_hop(&mut h, false);
-        assert_eq!(names(&h), ["content-length", "cookie", "host"]);
-
-        let mut h = headers(&all);
-        strip_hop_by_hop(&mut h, true);
-        assert_eq!(names(&h), ["connection", "content-length", "cookie", "host", "upgrade"]);
-        assert_eq!(h["connection"], "upgrade");
-        assert_eq!(h["upgrade"], "websocket");
-
-        // Host stays even when Connection names it.
-        let mut h = headers(&[("connection", "host, close"), ("host", "x.relay.test")]);
-        strip_hop_by_hop(&mut h, false);
-        assert_eq!(names(&h), ["host"]);
     }
 }

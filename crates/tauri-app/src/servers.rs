@@ -204,6 +204,7 @@ pub const REMOTE_COMMANDS: &[&str] = &[
     "allow-notify-take-open",
     "allow-open-external",
     "allow-servers-open",
+    "allow-host-platform",
 ];
 
 /// A computer's page, when `address` keeps the relay page's rule
@@ -641,7 +642,7 @@ mod tests {
         assert!(call(&w, "host_platform", "tauri://localhost"), "the bundled page keeps its commands");
         assert!(call(&w, "notify_take_open", &format!("{mine}/")));
         assert!(call(&w, "notify_take_open", &format!("{mine}/some/path?q=1")));
-        assert!(!call(&w, "host_platform", &format!("{mine}/")));
+        assert!(call(&w, "host_platform", &format!("{mine}/")), "says where a site may be framed");
         assert!(!call(&w, "api_request", &format!("{mine}/")));
         assert!(!call(&w, "notify_take_open", "https://zzzzzzzzzz.relay.test/"));
         assert!(!call(&w, "notify_take_open", &format!("{mine}:8443/")));

@@ -54,7 +54,14 @@
     else if (item.confirm) sure(el, { label: item.label, confirm: item.confirm, run });
     else el.onclick = run;
     if (link && !item.confirm) el.onauxclick = e => { if (e.button === 1) run(); };  // a middle click opens it too
-    return el;
+    if (!item.also) return el;
+    // A second item at the end of the same row, such as Close. Read out on its own, it says of what.
+    const line = doc.createElement('div'), also = row(item.also);
+    line.className = 'also';
+    line.setAttribute('role', 'none');
+    also.setAttribute('aria-label', `${item.also.label} ${item.label}`);
+    line.append(el, also);
+    return line;
   }
 
   // Below the anchor with right edges aligned, above it for want of room, never off the window.
@@ -103,7 +110,7 @@
   /* The second tap of two must not press what the first one uncovered. Once a click has closed what it was on, by a ×, beside
      a dialog or however else, the presses at that place go nowhere for a moment. Everywhere else they count at once.
      Not `touchstart`: nothing is pressed by it, and a swipe may begin there. */
-  const ON_TOP = 'dialog[open], #panel.on, :is(.cb-menu, .chat-menu, #popup, #popup-veil, #chat, #term, #browser):not([hidden])';
+  const ON_TOP = 'dialog[open], #panel.on, :is(.cb-menu, .chat-menu, #popup, #popup-veil, #chat, #term, #browser, #site):not([hidden])';
   let first = null;  // the last click that counted
   const again = new Map();  // the pointers that came down once more at the place of a click: which click
   const closed = el => el && !(el.matches(ON_TOP) && shown(el));  // the first for one that still fades out, the second for one in something closed

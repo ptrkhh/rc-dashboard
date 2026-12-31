@@ -38,6 +38,9 @@ tokio-yamux = "0.3.21"
 
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
+# The client half that passes a request on to a site on localhost (src/sites/forward.rs).
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # The browser view as H.264. openh264 builds C++ from source; a target that
 # cannot builds with --no-default-features and streams JPEG only.
 openh264 = { version = "0.9", optional = true }
