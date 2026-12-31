@@ -232,7 +232,7 @@ async function replayHistory(codex, threadId, remoteSid, emit, submitted = new S
       threadId, limit: 50, sortDirection: 'asc', itemsView: 'full', ...(cursor ? { cursor } : {}),
     });
     for (const turn of page.data) {
-      if (turn.startedAt < chat?.since) continue;
+      if (turn.startedAt && turn.startedAt < chat?.since) continue;
       // Stable UUIDs let the remote deduplicate a replay interrupted by a crash.
       const uuid = id => messageUuid(remoteSid, threadId, turn.id, id);
       for (const item of turn.items) {
@@ -792,7 +792,8 @@ async function nativeLauncher(statePath, state, script) {
       const kid = await subagentOf(id);
       if (!kid) throw Error('no such agent in this session');
       const path = paths.get(id);
-      if (!path && paths.size > 1) throw Error('The main session cannot tell this agent from the others');
+      // After a rewind another one can have the path that this one had.
+      if ([...paths].some(([other, its]) => other !== id && (!path || its === path))) throw Error('The main session cannot tell this agent from the others');
       return { path: path || kid.name };
     },
     rewind: async ({ uuid }) => {

@@ -1026,11 +1026,15 @@ test('the session is told by path which subagent is meant, and is not left to gu
   await f.item(SID, 't1', activity('call_1', 'started', 0));
   await until(() => agents(c).length);
   assert.deepEqual([await send(4, KID), await send(5, NESTED)], [{ path: '/root/sleep_sequence' }, guess], 'the item had it');
+  // After a rewind another one can have got the same path. A message for the first would reach the one that has it now.
+  await f.item(SID, 't1', activity('call_2', 'started', 1000, { agentThreadId: NESTED }));
+  await until(() => agents(c).length === 2);
+  assert.deepEqual([await send(6, KID), await send(7, NESTED)], [guess, guess]);
 });
 
 test('a subagent that was forked shows its own turns only', { timeout: 20000 }, async t => {
   const secs = Math.floor(T0 / 1000), turn = (id, startedAt, items) => ({ id, status: 'interrupted', startedAt, items });
-  const turns = [turn('t0', secs - 5, [says('m1', 'of the session', -4000)]), turn('t1', secs - 1, []), turn('k1', secs, [says('a1', 'its first', 500)]), turn('k2', secs + 9, [])];
+  const turns = [turn('t0', secs - 5, [says('m1', 'of the session', -4000)]), turn('t1', secs - 1, []), turn('k0', null, [says('a0', 'at some time', 100)]), turn('k1', secs, [says('a1', 'its first', 500)]), turn('k2', secs + 9, [])];
   const f = await native(t, false, { [KID]: { read: { ...GODEL.read, createdAt: secs }, turns } });
-  assert.deepEqual(evs(await f.open(KID)).map(brief), ['assistant: its first', 'end interrupted', 'end interrupted']);
+  assert.deepEqual(evs(await f.open(KID)).map(brief), ['assistant: at some time', 'end interrupted', 'assistant: its first', 'end interrupted', 'end interrupted']);
 });
