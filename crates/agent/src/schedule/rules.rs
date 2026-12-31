@@ -99,11 +99,18 @@ pub fn ending(turn: &Turn) -> (Outcome, Option<String>) {
     }
 }
 
-/// The runs a later one made superfluous by finishing. One that needs the user is never among them.
+/// The runs a later one made superfluous: a finished one by the next that finishes, a failed one by the next that ends in
+/// any way, or a job that fails all night leaves a session open each time. One that needs the user is never among them.
 pub fn closable(runs: &[Run]) -> Vec<String> {
-    let last = runs.iter().rposition(|r| r.outcome == Some(Outcome::Finished)).unwrap_or(0);
-    let done = |r: &&Run| r.open && !r.blocked && matches!(r.outcome, Some(Outcome::Finished | Outcome::Failed));
-    runs[..last].iter().filter(done).map(|r| r.id.clone()).collect()
+    use Outcome::{Asked, Failed, Finished};
+    let last = |of: &[Outcome]| runs.iter().rposition(|r| r.outcome.is_some_and(|o| of.contains(&o))).unwrap_or(0);
+    let (finished, ended) = (last(&[Finished]), last(&[Finished, Asked, Failed]));
+    let over = |(n, r): &(usize, &Run)| match r.outcome {
+        Some(Finished) => *n < finished,
+        Some(Failed) => *n < ended,
+        _ => false,
+    };
+    runs.iter().enumerate().filter(over).filter(|(_, r)| r.open && !r.blocked).map(|(_, r)| r.id.clone()).collect()
 }
 
 #[cfg(test)]
@@ -454,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_run_that_finishes_closes_the_earlier_ones() {
+    fn a_later_run_closes_the_earlier_ones() {
         use Outcome::*;
         let close = |outcomes: &[Option<Outcome>]| {
             let run = |(n, &outcome): (usize, &Option<Outcome>)| Run { id: n.to_string(), outcome, open: true, ..Run::default() };
@@ -464,7 +471,12 @@ mod tests {
         assert_eq!(close(&[Some(Asked), Some(Finished)]), [""; 0]);
         assert_eq!(close(&[Some(Failed), Some(Finished)]), ["0"]);
         assert_eq!(close(&[Some(Finished), Some(Failed)]), [""; 0]);
-        assert_eq!(close(&[Some(Failed), Some(Failed)]), [""; 0]);
+        assert_eq!(close(&[Some(Failed), Some(Failed)]), ["0"]);
+        assert_eq!(close(&[Some(Failed), Some(Asked)]), ["0"]);
+        assert_eq!(close(&[Some(Finished), Some(Failed), Some(Failed)]), ["1"], "the last good one stays beside the last failure");
+        for later in [None, Some(Skipped), Some(Stopped)] {
+            assert_eq!(close(&[Some(Failed), later]), [""; 0], "{later:?}: it is still the last failure");
+        }
         assert_eq!(close(&[Some(Finished), None]), [""; 0], "the newest still goes");
         assert_eq!(close(&[Some(Finished), Some(Asked)]), [""; 0], "an open question is no finish");
         assert_eq!(close(&[Some(Finished), Some(Skipped)]), [""; 0]);
@@ -476,5 +488,12 @@ mod tests {
         assert_eq!(two(Run { open: false, ..has(Finished) }), 0, "it is closed");
         assert_eq!(two(Run { blocked: true, ..has(Finished) }), 0, "it waits for the user");
         assert_eq!(closable(&[has(Finished), Run { open: false, ..has(Finished) }]).len(), 1, "the later one may be closed");
+        assert_eq!(closable(&[Run { blocked: true, ..has(Failed) }, has(Failed)]).len(), 0);
+
+        // An hourly job over a weekend, with the login expired.
+        let mut weekend = vec![Some(Failed); 73];
+        weekend[0] = Some(Finished);
+        let ended = close(&weekend);
+        assert_eq!((ended.len(), ended.contains(&"0".into()), ended.contains(&"72".into())), (71, false, false));
     }
 }

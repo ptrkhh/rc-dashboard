@@ -97,8 +97,8 @@ enum Look {
     Says(Progress, bool),
 }
 
-/// tmux sessions, each with the run it is marked with.
-type Marks = Vec<(String, String)>;
+/// tmux sessions, each with the run it is marked with, and whether somebody is attached to it.
+type Marks = Vec<(String, String, bool)>;
 
 pub fn spawn(ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>) {
     tokio::spawn(async move {
@@ -138,14 +138,14 @@ pub(crate) async fn tick(ctx: &Arc<Ctx>, now: i64) {
     let open = !book.left.is_empty() || book.jobs.values().any(|job| job.state.runs.iter().any(|r| r.open));
     let marks = if open { marks(ctx).await } else { None };
     if let Some(marks) = &marks {
-        for (name, _) in marks.iter().filter(|(_, mark)| book.left.contains(mark)) {
+        for (name, ..) in marks.iter().filter(|(_, mark, _)| book.left.contains(mark)) {
             unmark(ctx, name).await;
         }
-        book.left.retain(|run| marks.iter().any(|(_, mark)| mark == run));
+        book.left.retain(|run| marks.iter().any(|(_, mark, _)| mark == run));
     }
     for (id, job) in &mut book.jobs {
         let settled = job.follow(ctx, marks.as_ref(), now).await;
-        job.close(ctx, marks.as_ref()).await;
+        job.close(ctx, marks.as_ref(), now).await;
         let mut done = job.save(ctx).await;
         if settled && readable.contains(id) {
             done = done.and(job.decide(ctx, &lock, now).await);
@@ -366,7 +366,7 @@ impl Job {
                 _ => same,
             };
             let since = before.filter(|_| same).map_or(now, |b| b.since);
-            let marked = marks.into_iter().flatten().any(|(_, mark)| *mark == run.id);
+            let marked = marks.into_iter().flatten().any(|(_, mark, _)| *mark == run.id);
             if counts {
                 act(ctx, &self.schedule, run, &look, chat.as_ref(), marked).await;
             }
@@ -395,15 +395,21 @@ impl Job {
     }
 
     /// Ends the runs a later one made superfluous, unless somebody looks at one or something still runs in it.
-    // shortcut: somebody attached with tmux itself is not seen, and one whose chat cannot be read is never ended; ask tmux
-    // for `session_attached`, or end a failed one after a day, if that shows.
-    async fn close(&mut self, ctx: &Arc<Ctx>, marks: Option<&Marks>) {
+    async fn close(&mut self, ctx: &Arc<Ctx>, marks: Option<&Marks>, now: i64) {
+        let Some(marks) = marks else { return };
         for id in closable(&self.state.runs) {
             let Some(run) = self.state.runs.iter_mut().find(|r| r.id == id) else { continue };
             // Asked once more: if the user wrote since, it is theirs.
-            let (look, _) = look(ctx, run, marks).await;
-            let over = matches!(look, Look::Says(Progress::Ended(..), false)) && self.seen.get(&id).is_some_and(|s| s.counts && s.look == look);
-            let Some(name) = run.session.clone().filter(|name| over && !ctx.focused(name)) else { continue };
+            let (look, _) = look(ctx, run, Some(marks)).await;
+            let seen = self.seen.get(&id).filter(|s| s.look == look);
+            let over = match look {
+                Look::Says(Progress::Ended(..), false) => seen.is_some_and(|s| s.counts),
+                // A tool that waits at its login has no chat to read, and the job never reached it.
+                Look::Silent => run.sent.is_none() && seen.is_some_and(|s| s.settled(now)),
+                _ => false,
+            };
+            let looks = |name: &String| ctx.focused(name) || marks.iter().any(|(n, _, attached)| n == name && *attached);
+            let Some(name) = run.session.clone().filter(|name| over && !looks(name)) else { continue };
             if kill_session(ctx, &name).await.is_ok() {
                 run.open = false;
             }
@@ -411,11 +417,16 @@ impl Job {
     }
 }
 
-/// Every tmux session with its mark; `None` when tmux did not answer.
+/// `None` when tmux did not answer.
 async fn marks(ctx: &Ctx) -> Option<Marks> {
-    let args = ["list-sessions", "-F", "#{session_name}|#{@cdash_schedule}"];
+    let args = ["list-sessions", "-F", "#{session_name}|#{session_attached}|#{@cdash_schedule}"];
+    let read = |l: &str| {
+        let (rest, mark) = l.rsplit_once('|')?;
+        let (name, attached) = rest.rsplit_once('|')?;
+        Some((name.into(), mark.into(), attached.parse().is_ok_and(|n: u32| n > 0)))
+    };
     match ctx.runner.run_checked("tmux", &args, "tmux list-sessions").await {
-        Ok(out) => Some(out.lines().filter_map(|l| l.rsplit_once('|')).map(|(name, mark)| (name.into(), mark.into())).collect()),
+        Ok(out) => Some(out.lines().filter_map(read).collect()),
         // tmux's word for "no server runs", so no session does either.
         Err(e) if e.ends_with(": exit 1") => Some(Vec::new()),
         Err(_) => None,
@@ -430,8 +441,8 @@ async fn unmark(ctx: &Ctx, name: &str) {
 async fn look(ctx: &Arc<Ctx>, run: &mut Run, marks: Option<&Marks>) -> (Look, Option<hub::Now>) {
     let Some(marks) = marks else { return (Look::Silent, None) };
     // The mark first: an agent that stopped right after the launch did not save the name.
-    let marked = marks.iter().find(|(_, mark)| *mark == run.id);
-    let Some((name, _)) = marked.or_else(|| marks.iter().find(|(name, _)| run.session.as_ref() == Some(name))) else {
+    let marked = marks.iter().find(|(_, mark, _)| *mark == run.id);
+    let Some((name, ..)) = marked.or_else(|| marks.iter().find(|(name, ..)| run.session.as_ref() == Some(name))) else {
         return (Look::Gone, None);
     };
     run.session = Some(name.clone());
@@ -670,7 +681,8 @@ new-session)
 list-sessions)
     [ -e silent ] && exit 2
     [ -n "$(ls tmux)" ] || exit 1
-    for f in tmux/*; do printf '%s|%s\n' "${f#tmux/}" "$(cat "$f")"; done ;;
+    [ -e attached ] && read -r looks < attached
+    for f in tmux/*; do n=${f#tmux/}; [ "$n" = "$looks" ]; printf '%s|%s|%s\n' "$n" $((1 - $?)) "$(cat "$f")"; done ;;
 display-message) t=${4#=}; t=${t%:}; [ -e "tmux/$t" ] || exit 1; echo "$(cat "pid/$t")|||DIR/proj" ;;
 has-session) [ -e "tmux/$t" ] || exit 1 ;;
 kill-session) rm "tmux/$t" ;;
@@ -1286,6 +1298,10 @@ esac
         r.ticks(2).await;
         assert!(r.alive(&first), "somebody looks at it");
         drop(look);
+        std::fs::write(r.dir.join("attached"), format!("{first}\n")).unwrap();
+        r.ticks(2).await;
+        assert!(r.alive(&first), "somebody looks at it with tmux itself");
+        std::fs::remove_file(r.dir.join("attached")).unwrap();
         r.tick().await;
         assert!(!r.alive(&first) && r.alive(&second));
         assert_eq!(r.called(&format!("kill-session -t ={first}")), 1);
@@ -1294,6 +1310,35 @@ esac
         assert_eq!((runs[0].outcome, runs[0].open), (Some(Outcome::Finished), false), "ended by the loop, not by the user");
         assert_eq!(r.runs(), HashMap::from([(second.clone(), ID.to_string())]));
         assert_eq!(r.noted(), [(second, "done")]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_whose_chat_was_never_read_is_closed_too() {
+        let mut r = rig("closing-login");
+        r.schedule(ID, |s| s.on = false).await;
+        let started = r.due - 9_000;
+        let failed = |id: &str, name: &str| Run { id: id.into(), session: Some(name.into()), started, outcome: Some(Outcome::Failed), open: true, ..Run::default() };
+        let reached = Run { sent: Some(r.due - 8_000), ..failed("33333333", "cdash-c") };
+        let runs = vec![failed("11111111", "cdash-a"), failed("22222222", "cdash-b"), reached, failed("44444444", "cdash-d")];
+        for run in &runs {
+            let name = run.session.as_deref().unwrap();
+            r.session(name, &run.id);
+            std::fs::remove_file(r.session_file(name).0).unwrap(); // Claude waits at its login
+        }
+        r.stored(r.due, runs).await;
+        let alive = |r: &Rig| ["cdash-a", "cdash-b", "cdash-c", "cdash-d"].map(|name| r.alive(name));
+        let ctx = Arc::clone(&r.ctx);
+        let mut look = FocusGuard::new(&ctx, "cdash-b");
+        look.set(true);
+        r.ticks(3).await;
+        assert_eq!(alive(&r), [true; 4], "a chat needs a moment after a restart, and may show what the user wrote");
+        r.now += 91_000;
+        r.tick().await;
+        assert_eq!(alive(&r), [false, true, true, true], "somebody looks at the second, the job reached the third");
+        drop(look);
+        r.ticks(2).await;
+        assert_eq!(alive(&r), [false, false, true, true]);
+        assert_eq!(r.state().await.runs.iter().map(|r| r.open).collect::<Vec<_>>(), [false, false, true, true]);
     }
 
     #[tokio::test]
