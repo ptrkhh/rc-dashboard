@@ -2900,7 +2900,7 @@ async function foldsGuide(width, theme) {
   const last = page.locator('#chat-log [data-row]').last(), place = async () => Math.round((await last.boundingBox()).y), before = await place();
   say({ t: 'page', events: Array.from({ length: 30 }, (_, i) => ({ seq: i + 1, ev: i ? reply(`Line ${i}`) : mine(text) })), more: false });
   await until(() => guide.count(), 1, 'the guide is there');
-  assert.deepEqual([await isOpen(), await place(), await page.locator('div.chat-bubble').innerText()], [false, before, long]);
+  assert.deepEqual([await isOpen(), Math.abs(await place() - before) <= 1, await page.locator('div.chat-bubble').innerText()], [false, true, long]);  // a scroll position is whole pixels, a height is not
   assert.deepEqual(page.errors, []);
 }
 
