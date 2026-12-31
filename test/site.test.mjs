@@ -623,10 +623,10 @@ test('renew: on this machine its ping has 3 seconds too', async () => {
 test("the agent's line before a site's worker hands a code in once", async () => {
   const rust = readFileSync(new URL('../crates/agent/src/sites/forward.rs', import.meta.url), 'utf8');
   const line = rust.match(/WORKER_GUARD: &str =\s*"([^]*?)";/)[1].replace(/\\\n\s*/g, '');
-  const ask = async (path, { preloaded, ok = true } = {}) => {
+  const ask = async (path, { preloaded, ok = true, blocked } = {}) => {
     const sent = [], res = { ok };
     let listener, answer, stopped = false;
-    new Function('addEventListener', 'fetch', 'Response', line)((_, f) => { listener = f; }, async (...a) => { sent.push(a); return res; }, { redirect: to => `on to ${to}` });
+    new Function('addEventListener', 'fetch', 'Response', line)((_, f) => { listener = f; }, async (...a) => { if (blocked) throw new TypeError('Failed to fetch'); sent.push(a); return res; }, { redirect: to => `on to ${to}` });
     listener({
       request: { url: `https://site.test${path}` },
       preloadResponse: Promise.resolve(preloaded),
@@ -642,5 +642,8 @@ test("the agent's line before a site's worker hands a code in once", async () =>
   // By its address alone: Firefox does not send a page load on as one, and the agent's 204 to it leaves an empty tab.
   assert.deepEqual(await ask(enter), { stopped: true, answer: 'on to /', sent: [[url]] });
   assert.deepEqual(await ask(enter, { ok: false }), { stopped: true, answer: 'as it came', sent: [[url]] }, 'a refusal is shown');
+  // The worker's own CSP may forbid it to connect. The browser then sends the code itself, and no worker answers that.
+  assert.deepEqual(await ask(enter, { blocked: true }), { stopped: true, answer: `on to ${url}&`, sent: [] });
+  assert.deepEqual(await ask(`${enter}&`), { stopped: true, answer: undefined, sent: [] });
   assert.deepEqual(await ask('/lab?next=/.cdash/enter', { preloaded: 'preloaded' }), { stopped: false, answer: undefined, sent: [] }, "the site's own");
 });

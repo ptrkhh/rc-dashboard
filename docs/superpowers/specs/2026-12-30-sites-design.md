@@ -249,7 +249,9 @@ For a request with a valid site cookie:
    the code never arrived and the site stayed at 503. The line runs first, hands the
    code in itself and goes on to `/`. Where the site uses navigation preload, the
    browser has sent that page load already: the line takes its answer, because a
-   second one would find the code used.
+   second one would find the code used. Where the worker's own Content-Security-Policy
+   forbids it to connect, the line sends the browser to the same link with a `&` at
+   its end and leaves that one alone.
 6. **Nothing answering** is a 503 page: "No website answers on port 8888. Start
    it, then reload." Not 502 or 504, which Cloudflare replaces with its own page.
 

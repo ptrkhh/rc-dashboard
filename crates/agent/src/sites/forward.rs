@@ -24,9 +24,10 @@ use tokio::net::TcpStream;
 /// answers every page load from its own store, `/.cdash/enter` too, and the code would never arrive.
 /// With navigation preload the browser has sent the code already, and it works once: that answer is taken.
 /// Else it is handed in as no page load, because Firefox does not send one on as such, and `enter` tells them apart.
-const WORKER_GUARD: &str = "addEventListener('fetch',e=>{if(new URL(e.request.url).pathname==='/.cdash/enter'){\
-    e.stopImmediatePropagation();e.respondWith(e.preloadResponse.then(r=>r||\
-    fetch(e.request.url).then(r=>r.ok?Response.redirect('/'):r)))}});";
+/// Where the worker's own CSP forbids that, the browser is sent there once more, with a `&` to know it by, and left alone.
+const WORKER_GUARD: &str = "addEventListener('fetch',e=>{const u=e.request.url;if(new URL(u).pathname==='/.cdash/enter'){\
+    e.stopImmediatePropagation();if(!u.endsWith('&'))e.respondWith(e.preloadResponse.then(r=>r||\
+    fetch(u).then(r=>r.ok?Response.redirect('/'):r,()=>Response.redirect(u+'&'))))}});";
 
 /// Nothing accepts on the port, it broke off before an answer, or the sign-in ended while one was awaited.
 #[derive(Debug)]
