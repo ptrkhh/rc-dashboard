@@ -1164,7 +1164,7 @@ test('the Sites menu comes only where it is still wanted', () => {
   let still, popup, dialog;
   const context = {
     chatOpenName: null, term: null, browserView: null, pageMode: 'web', navigator: {}, wsUrl: 0, toast: 0, showSheet: 0, store: 0, api: 0, paintBars() {},
-    cdashChat: { open: opts => opts.sites('button') }, cdashSites: { menu: (name, button, f) => { still = f; } },
+    cdashHome: { where: () => ({}) }, cdashChat: { open: opts => opts.sites('button') }, cdashSites: { menu: (name, button, f) => { still = f; } },
     $: () => popup, document: { querySelector: () => dialog },
   };
   runInNewContext(app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat(')), context);
