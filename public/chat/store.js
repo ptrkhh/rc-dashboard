@@ -336,7 +336,7 @@
       if (r.kind !== 'agent') continue;
       const [c] = r.calls;
       r.label = r.title ? 'Agent: ' + r.title : 'Agent';
-      r.agent ??= s.waits.find(w => w.call === c.id)?.id ?? null;
+      if (lines.get(c.id) === r) r.agent ??= s.waits.find(w => w.call === c.id)?.id ?? null;  // a later call can have the same ID
       const now = r.agent && [...s.waits, ...s.tasks.filter(t => t.kind === 'agent')].find(t => t.id === r.agent);
       r.running = !!now || !c.done && !r.ended && c.at > lastResult && (s.working || s.waiting);
       if (r.running) Object.assign(r, { started: now?.started ?? r.started ?? r.ts ?? null, ended: null });

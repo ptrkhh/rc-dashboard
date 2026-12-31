@@ -372,6 +372,9 @@ test('every subagent has a line of its own, with its title, time and state', () 
   // OpenCode lists one that is waited for among those that run as well.
   S.apply(s, { ...AGENTS, tasks: [task('a3', 'Gamma', at(5))], waits: [{ id: 'a3', call: 't3', title: 'Gamma', started: at(3) }] });
   assert.deepEqual(lines(s)[2], ['agent', 'Agent: Gamma', 'a3', true, at(3), null], 'since its call');
+  // A call ID can come again. The one that waits is the last of them.
+  const twice = feed([hello(), ev(1, starts('t1', 'Alpha', at(0))), ev(2, done('r1', 't1', 'failed')), ev(3, starts('t1', 'Beta', at(2))), { ...AGENTS, waits: [{ id: 'a2', call: 't1', title: 'Beta', started: at(2) }] }]);
+  assert.deepEqual(lines(twice).map(l => l.slice(1, 4)), [['Agent: Alpha', null, false], ['Agent: Beta', 'a2', true]]);
   assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), AGENTS]))[0][1], 'Agent', 'nobody has named it');
   assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), ev(2, agent('started', 'a1', at(1), { call: 't1', title: 'Scout' })), AGENTS]))[0][1], 'Agent: Scout', 'its own event has');
 });

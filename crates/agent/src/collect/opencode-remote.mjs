@@ -25,7 +25,7 @@ export async function submitPrompt(client, state, remoteId, text, save, files = 
   const path = `/api/session/${encodeURIComponent(state.sid)}`;
   try {
     const result = await client.request(`${path}/prompt`, { method: 'POST', body: { id: entry.id, text, delivery: 'steer', ...(files.length ? { files } : {}) } });
-    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw new Error('OpenCode returned an unmatched prompt');
+    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw Object.assign(new Error('OpenCode returned an unmatched prompt'), { unmatched: true });
   } catch (error) {
     if (error.status !== 409) throw error;
     const inbox = (await client.request(`${path}/inbox`))?.data;
@@ -133,7 +133,7 @@ export class RemoteBridge {
   constructor(client, remote, state, save) {
     this.client = client; this.remote = remote; this.state = state; this.save = save;
     this.approvals = new Map(); this.forms = new Set(); this.sent = new Set(); this.activity = false; this.completedSinceStart = false; this.chat = false;
-    this.openRow = null; this.named = new Map(); // the reply with calls that are open, and whom OpenCode says a call started
+    this.openRow = null; this.named = new Map(); // the reply with calls that are open, and whom OpenCode says a call started, by reply and call: a later one can have the same ID
     this.path = `/api/session/${encodeURIComponent(state.sid)}`;
   }
   connect(signal, onError = () => {}, beforeReplay = Promise.resolve()) {
@@ -196,7 +196,7 @@ export class RemoteBridge {
       // In this order: who is in the list by now has been called before, and the reply shows that call.
       const kids = (await this.client.request('/api/session?' + new URLSearchParams({ parentID: this.state.sid }))).data;
       const calls = agentCalls((await this.client.request(`${this.path}/message/${encodeURIComponent(this.openRow)}`)).data);
-      const nameOf = call => call.state.metadata?.sessionID ?? this.named.get(call.id), taken = new Set(calls.map(nameOf));
+      const nameOf = call => call.state.metadata?.sessionID ?? this.named.get(`${this.openRow}/${call.id}`), taken = new Set(calls.map(nameOf));
       for (const call of calls.filter(isOpen)) {
         const title = call.state.input?.description, since = call.time?.ran;
         const fits = kids.filter(k => !taken.has(k.id) && k.title === title && k.time?.created >= since);
@@ -212,7 +212,7 @@ export class RemoteBridge {
     if (event.type === 'form.created' && data.form?.sessionID === this.state.sid) { await this.showForm(data.form.id); return; }
     if (event.type === 'session.created' && data.parentID === this.state.sid) return this.syncWaits();
     if (data.sessionID !== this.state.sid) return;
-    if (event.type === 'session.tool.progress' && data.metadata?.sessionID) { this.named.set(data.id, data.metadata.sessionID); return this.syncWaits(); }
+    if (event.type === 'session.tool.progress' && data.metadata?.sessionID) { this.named.set(`${data.assistantMessageID}/${data.id}`, data.metadata.sessionID); return this.syncWaits(); }
     if (event.type === 'form.replied' || event.type === 'form.cancelled') { this.forms.delete(data.id); await this.syncPermissions(); return; }
     if (event.type === 'permission.asked' || event.type === 'permission.replied') { await this.syncPermissions(); return; }
     if (event.type === 'session.execution.started') {
@@ -541,13 +541,16 @@ async function supervise(statePath, name, remote) {
     const ops = {
       // A message for a subagent. OpenCode takes it like any other, also while the subagent works.
       agent_send: async ({ id, text }) => {
-        if (!await childOf(id)) throw new Error('no such agent in this session');
-        const key = randomBytes(8).toString('hex'), send = () => submitPrompt(client, { sid: id, remote_inputs: letters }, key, text, async () => {});
+        // The hub waits 10 seconds and then says that nobody knows. Nothing may go out after that: by then the user may have typed it again.
+        const signal = AbortSignal.timeout(8000);
+        if (!await childOf(id, signal)) throw new Error('no such agent in this session');
+        const quick = Object.create(client, { request: { value: (path, options) => client.request(path, { ...options, signal, timeout: 4000 }) } });
+        const key = randomBytes(8).toString('hex'), send = () => submitPrompt(quick, { sid: id, remote_inputs: letters }, key, text, async () => {});
         const refused = { 404: 'This agent no longer exists.', 409: 'This agent is closed and takes no more messages.' };
         let lost = false;
         try {
           // Without an answer it can have arrived all the same. Asked again with the same ID, OpenCode gives back what it has.
-          await send().catch(error => { if (error.status < 500) throw error; lost = true; return send(); });
+          await send().catch(error => { if (error.status < 500 || error.unmatched) throw error; lost = true; return send(); });
         } catch (error) {
           // Any other no to the second try leaves the first one in doubt, and Send again could deliver it twice.
           if (refused[error.status] || !lost && error.status < 500) throw new Error(refused[error.status] ?? error.message);
@@ -631,6 +634,7 @@ async function supervise(statePath, name, remote) {
     let held = null; // events that arrive while rebuild() replays are kept and follow it
     const runs = new Set(); // see isNews
     const emit = async m => {
+      if (!m) return runs.clear(); // a new bridge begins with the whole record
       if (!isNews(m, runs)) return;
       if (isPrompt(m)) {
         m = await chatPrompt(m, rowFiles.get(m.message?.id));
@@ -698,10 +702,10 @@ async function supervise(statePath, name, remote) {
     // The running list: shells of the session or its subagents, and the subagents themselves.
     const children = new Map(); // session id -> { parent, title } of a subagent, or of one that a subagent started
     // One of these, or null for any other session. A failed read says neither, and is thrown.
-    const childOf = async id => {
+    const childOf = async (id, signal) => {
       const kid = await startedBy(id, state.sid, async id => {
         if (children.has(id) || !/^ses_[A-Za-z0-9_-]+$/.test(id)) return children.get(id) ?? null;
-        const session = (await client.request(`/api/session/${encodeURIComponent(id)}`).catch(error => { if (error.status < 500) return null; throw error; }))?.data;
+        const session = (await client.request(`/api/session/${encodeURIComponent(id)}`, { signal }).catch(error => { if (error.status < 500) return null; throw error; }))?.data;
         return session?.id === id ? { parent: session.parentID, title: session.title ?? id } : null;
       });
       if (kid) children.set(id, kid);
@@ -720,25 +724,28 @@ async function supervise(statePath, name, remote) {
       if (info?.id && info.status === 'running' && (info.metadata?.sessionID === state.sid || children.has(info.metadata?.sessionID)))
         shells.set(info.id, { id: info.id, kind: 'shell', title: info.command, started: new Date(Number.isFinite(Number(info.time?.started)) ? Number(info.time.started) : Date.now()).toISOString() });
     };
-    const addAgent = id => subagents.set(id, { id, kind: 'agent', title: children.get(id).title, started: new Date().toISOString() });
+    const addAgent = (id, started = new Date().toISOString()) => subagents.set(id, { id, kind: 'agent', title: children.get(id).title, started });
     const loadTasks = async () => {
       const own = await list('/api/session?' + new URLSearchParams({ parentID: state.sid }));
       const found = await list('/api/shell');
       const active = Object.keys((await client.request('/api/session/active')).data ?? {}); // all reads first: a failure keeps the list as it was
       for (const c of own) children.set(c.id, { parent: state.sid, title: c.title ?? c.id });
-      const running = [];
-      for (const id of active) if (await childOf(id)) running.push(id);
+      const running = []; let failed;
+      // One that cannot be read must not hide the others. If it is in the list, it stays.
+      for (const id of active) if (await childOf(id).catch(error => { failed = error; return subagents.has(id); })) running.push([id, subagents.get(id)?.started]);
       shells.clear(); subagents.clear();
       for (const sh of found) addShell(sh);
-      for (const id of running) addAgent(id);
+      for (const [id, since] of running) addAgent(id, since);
       publishTasks();
+      if (failed) throw failed;
     };
     // Tried again after a failed read: one that runs and is not in the list would show as finished.
-    let retry;
-    const load = () => loadTasks().catch(error => {
-      log.write('chat tasks: ' + error.message + '\n').catch(() => {});
-      clearTimeout(retry);
-      retry = setTimeout(() => { if (!closing) enqueue(load); }, 2000).unref();
+    let again, failing = false;
+    const load = () => loadTasks().then(() => { failing = false; }, error => {
+      if (!failing) log.write('chat tasks: ' + error.message + '\n').catch(() => {});
+      failing = true;
+      clearTimeout(again);
+      again = setTimeout(() => { if (!closing) enqueue(load); }, 2000).unref();
     });
     const taskEvent = async (type, data) => {
       if (type === 'session.created' && (data.parentID === state.sid || children.has(data.parentID))) children.set(data.sessionID ?? data.id, { parent: data.parentID, title: data.title ?? data.sessionID ?? data.id });
@@ -843,14 +850,14 @@ async function supervise(statePath, name, remote) {
       };
       kids.set(id, kid);
       kid.setTasks(ownTasks(id));
-      startChat(kid, () => new KidBridge(client, { sid: sink.sid, event, state: async () => {}, waits: waits => kid.setWaits(waits) }, { sid: id }, async () => {}), gone.signal);
+      startChat(kid, () => { runs.clear(); return new KidBridge(client, { sid: sink.sid, event, state: async () => {}, waits: waits => kid.setWaits(waits) }, { sid: id }, async () => {}); }, gone.signal);
       return kid;
     };
     state.chat_sock = await feed.listen(chatDir);
     await saveNative();
     let first = true;
     stagedAt = (await client.request(sessionPath).catch(() => ({}))).data?.revert?.messageID ?? null; // a revert staged before this start; a failed read only loses the hiding
-    startChat(feed, () => bridge = new ChatBridge(client, sink, chatState, async () => {}), events.signal, () => {
+    startChat(feed, () => { sink.event(null); return bridge = new ChatBridge(client, sink, chatState, async () => {}); }, events.signal, () => {
       const staged = first && stagedAt;
       first = false;
       return staged ? rebuild() : feed.ready();
