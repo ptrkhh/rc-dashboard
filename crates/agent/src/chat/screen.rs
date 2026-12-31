@@ -140,14 +140,20 @@ fn empty_for_subagent(screen: &str) -> bool {
 /// counts as home, as without subagents: Esc then closes what the user sees, also
 /// with a subagent behind it. The end of a list without its box is not home: the
 /// pane is too short to say who is on screen. Below the box's lower border such a
-/// line is the user's own status line.
+/// line is the user's own status line, unless it is about `main`: then it can be a
+/// list that is not understood.
 pub fn at_home(screen: &str) -> bool {
     match list(screen) {
         Some(l) => l.cursor.is_none() && l.shown == Some(0),
         None => {
-            let last = screen.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
-            let boxed = lower_border(&screen.lines().collect::<Vec<_>>()).is_some();
-            !empty_for_subagent(screen) && (boxed || row(last).is_none() && more(last, "↓").is_none())
+            let lines: Vec<&str> = screen.lines().collect();
+            let last = lines.iter().rfind(|l| !l.trim().is_empty()).copied().unwrap_or_default();
+            let main = |l: &&str| row(l).is_some_and(|(.., name)| name.starts_with("main"));
+            !empty_for_subagent(screen)
+                && match lower_border(&lines) {
+                    Some(low) => !lines[low..].iter().any(main),
+                    None => row(last).is_none() && more(last, "↓").is_none(),
+                }
         }
     }
 }
@@ -360,6 +366,17 @@ pub(super) mod tests {
         for status in ["  ● my-project", "  ◯ my-project", "  ● my-project  ↓ 2 more"] {
             let s = format!("─────\n❯ \n─────\n  ⏵⏵ auto mode on\n{status}\n");
             assert!(at_home(&s), "a status line of the user's own: {s}");
+        }
+        // A list that is not understood, with a draft in the subagent's box, which hides whose box it is.
+        for s in [OPEN, QUEUED, NARROW_OPEN] {
+            let changed = |l: &'static str| match l {
+                l if in_box(s) == Some(l.trim_start_matches('❯').trim()) => "❯ half a thought",
+                l if l.starts_with("  ◯ main") => "  ◯ main  1 queued",
+                l => l,
+            };
+            let s = s.lines().map(changed).collect::<Vec<&str>>().join("\n");
+            assert!(list(&s).is_none() && in_box(&s) == Some("half a thought"), "{s}");
+            assert!(!at_home(&s), "{s}");
         }
     }
 

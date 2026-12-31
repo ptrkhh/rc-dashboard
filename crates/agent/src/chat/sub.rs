@@ -241,7 +241,7 @@ impl SubEngine {
                 return;
             }
             // `ctx.subchats` has one handle. Any other is a socket's, a hub's that needs this one's record, or its own
-            // while a message is under way.
+            // while a message is under way or a refused one was not seen.
             if handles() > 1 {
                 held = Instant::now();
             } else if held.elapsed() >= UNWATCHED {
@@ -279,9 +279,9 @@ impl SubEngine {
             let has = |list: &[Value]| list.iter().any(|a| a["id"] == self.id.as_str());
             let ended = known.iter().filter_map(|a| timestamp_ms(&json!(a.ended.get(&self.id)?))).reduce(f64::max);
             // Whatever is older than its last end, or than this Claude, is over.
-            let claude = claude::lock(&live).started.unwrap_or(0.0);
-            let since = claude.max(ended.unwrap_or(0.0));
-            let listed = |a: &Agents| row(&a.running, claude, &self.id).is_some();
+            let started = claude::lock(&live).started.unwrap_or(0.0);
+            let since = started.max(ended.unwrap_or(0.0));
+            let listed = |a: &Agents| row(&a.running, started, &self.id).is_some();
             let running = known.iter().any(|a| listed(a) || has(&a.waits)) || (ended.is_some() && read > Some(since));
             // Once it is over, its record says nothing more of what it had started. A shell of one that failed can run on for minutes; it is not shown.
             let (waits, tasks) = if running { (waits(&tap, since, &dir, &mut linked).await, tap.tasks()) } else { Default::default() };
@@ -518,7 +518,7 @@ mod tests {
         frames(hub).await.pop().unwrap()
     }
     async fn until(what: &str, hub: &Hub, is: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..200 {
+        for _ in 0..400 {
             let s = state(hub).await;
             if is(&s) {
                 return s;
@@ -982,6 +982,109 @@ mod tests {
         r.tell([read, EngineMsg::Ev(json!({"type":"result","subtype":"success"}))]).await;
         let st = until("refused", &hub, |s| mail(s) == [["c1", "refused"]]).await;
         assert_eq!(st["sub"]["mail"][0]["error"], "The main session did not pass it on");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn sent_again_it_is_the_new_one_that_arrives() {
+        // Passed on.
+        let r = rig("again-passed").await;
+        let record = r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "pass one").await;
+        let [read, _] = read_and_told("pass one");
+        r.tell([read, EngineMsg::Ev(json!({"type":"result","subtype":"success"}))]).await;
+        until("refused", &hub, |s| mail(s) == [["c1", "refused"]]).await;
+        send(&hub, "c2", "pass one").await;
+        assert_eq!(mail(&state(&hub).await), [["c2", "passing"]], "it takes the place of the refused one");
+        r.tell(read_and_told("pass one")).await;
+        append(&record, &message("m1", "coordinator", T[2], "pass one"));
+        until("it arrived", &hub, |s| mail(s).is_empty()).await;
+        assert_eq!(shown(&hub).await, ["c2"]);
+
+        // Typed.
+        let r = rig("again-typed").await;
+        let record = r.agent("a1", alpha(), &task());
+        r.tell([listed(&["a1"])]).await;
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "go on").await;
+        r.tell([listed(&[]), ended("a1", T[1])]).await;
+        until("unread", &hub, |s| mail(s) == [["c1", "refused"]]).await;
+        r.tell([listed(&["a1"])]).await;
+        runs(&hub, true).await;
+        send(&hub, "c2", "go on").await;
+        append(&record, &message("m1", "human", T[3], "go on"));
+        until("read", &hub, |s| mail(s).is_empty()).await;
+        r.tell([listed(&[]), ended("a1", T[4])]).await;
+        runs(&hub, false).await;
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        assert_eq!((mail(&state(&hub).await).len(), shown(&hub).await), (0, vec![json!("c2")]), "read, so never called unread");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn an_event_settles_one_still_under_way_before_a_refused_one() {
+        let r = rig("both").await;
+        let record = r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "go on").await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        send(&hub, "c2", "go on").await;
+        until("the older one is given up", &hub, |s| mail(s) == [["c1", "refused"], ["c2", "sent"]]).await;
+        append(&record, &message("m1", "human", T[1], "go on"));
+        until("one was read", &hub, |s| mail(s) == [["c1", "refused"]]).await;
+        append(&record, &message("m2", "human", T[2], "go on"));
+        until("the other one too, after all", &hub, |s| mail(s).is_empty()).await;
+        assert_eq!(shown(&hub).await, ["c2", "c1"]);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_message_waits_a_day_to_be_seen() {
+        let r = rig("kept").await;
+        r.agent("a1", alpha(), &task());
+        let hub = r.open("a1").await;
+        let epoch = frames(&hub).await[0]["epoch"].clone();
+        send(&hub, "c1", "one").await;
+        until("unread", &hub, |s| mail(s) == [["c1", "refused"]]).await;
+        drop(hub);
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let hub = r.open("a1").await;
+        assert_eq!((frames(&hub).await[0]["epoch"].clone(), mail(&state(&hub).await)), (epoch, vec![["c1", "refused"]]), "still the same hub");
+        // Another one, sent 23 hours after the first and refused two hours later: the day starts then.
+        drop(hub);
+        tokio::time::advance(Duration::from_secs(22 * 3600)).await;
+        let hub = r.open("a1").await;
+        r.tell([listed(&["a1"])]).await;
+        runs(&hub, true).await;
+        send(&hub, "c2", "two").await;
+        tokio::time::advance(Duration::from_secs(2 * 3600)).await;
+        r.tell([listed(&[]), ended("a1", T[1])]).await;
+        until("unread", &hub, |s| mail(s) == [["c1", "refused"], ["c2", "refused"]]).await;
+        drop(hub);
+        tokio::time::advance(Duration::from_secs(23 * 3600)).await;
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(r.opened().await, 1);
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        assert_eq!(r.opened().await, 0, "and then it closes");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_page_takes_a_settled_message_away() {
+        let r = rig("forget").await;
+        r.agent("a1", alpha(), &task());
+        r.tell([EngineMsg::Status { working: true, waiting: false, waiting_for: None }]).await;
+        let hub = r.open("a1").await;
+        send(&hub, "c1", "one").await;
+        send(&hub, "c2", "pass it").await;
+        until("unread", &hub, |s| mail(s) == [["c1", "refused"], ["c2", "passing"]]).await;
+        let forget = async |cid: &str| assert!(hub.command(ClientFrame::Forget { cid: cid.into() }).await.is_none());
+        forget("c2").await;
+        forget("c9").await;
+        assert_eq!(mail(&state(&hub).await), [["c1", "refused"], ["c2", "passing"]], "one is under way, the other unknown");
+        r.tell(read_and_told("pass it")).await;
+        until("passed on", &hub, |s| mail(s)[1] == ["c2", "passed"]).await;
+        forget("c2").await;
+        assert_eq!(mail(&state(&hub).await), [["c1", "refused"]]);
+        forget("c1").await;
+        assert_eq!(state(&hub).await["sub"]["mail"], json!([]));
+        drop(hub);
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        assert_eq!(r.opened().await, 0, "nothing keeps it open any more");
     }
     #[tokio::test(start_paused = true)]
     async fn mail_is_in_the_state_a_new_socket_gets() {

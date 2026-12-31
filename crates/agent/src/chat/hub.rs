@@ -44,6 +44,9 @@ pub const ASK_AFTER: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(250);
 /// Messages to a subagent that its chat keeps the status of.
 const MAIL_MAX: usize = 20;
+/// How long a refused one keeps the hub open for someone to see it.
+const UNSEEN: Duration = Duration::from_secs(24 * 3600);
+const STOPPING: &str = "stopping; send again in a moment";
 
 /// What an engine reports about its session.
 #[derive(Debug)]
@@ -534,6 +537,7 @@ struct Letter {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// When it was sent, or refused.
     #[serde(skip)]
     at: Instant,
     /// The `src` of the event that will show it.
@@ -545,8 +549,11 @@ impl Letter {
     fn under_way(&self) -> bool {
         ["sent", "passing"].contains(&self.status)
     }
+    fn refused(&self) -> bool {
+        self.status == "refused"
+    }
     fn refuse(&mut self, error: &str) {
-        (self.status, self.error) = ("refused", Some(error.into()));
+        (self.status, self.error, self.at) = ("refused", Some(error.into()), Instant::now());
     }
 }
 
@@ -625,7 +632,8 @@ struct Actor<E> {
     /// The open requests to pass something on, oldest first.
     passing: Vec<Passing>,
     own: mpsc::WeakSender<Cmd>,
-    /// This hub's own handle while a message to the subagent is under way: without one it closes when nobody looks.
+    /// This hub's own handle while a message to the subagent is under way or a refused one was not seen: without one it
+    /// closes when nobody looks.
     kept_open: Option<mpsc::Sender<Cmd>>,
 }
 
@@ -678,7 +686,16 @@ impl<E: Engine> Actor<E> {
                     // Every handle was dropped; nobody can reach this hub.
                     None => return,
                 },
-                _ = tick.tick() => self.tick().await,
+                _ = tick.tick() => {
+                    // What came in while the hub was busy counts before the tick gives anything up. No more than that:
+                    // a tool that never pauses must not keep the clients waiting.
+                    for _ in 0..events.len() {
+                        if let Ok(m) = events.try_recv() {
+                            self.engine_msg(m).await;
+                        }
+                    }
+                    self.tick().await
+                }
             }
             self.release().await;
             self.tidy_mail();
@@ -954,13 +971,14 @@ impl<E: Engine> Actor<E> {
         }
     }
 
-    /// Forgets the oldest settled messages to the subagent, and keeps this hub open while one is under way.
+    /// Forgets the oldest settled messages to the subagent, and keeps this hub open for the others.
     fn tidy_mail(&mut self) {
         while self.mail.len() > MAIL_MAX {
             let Some(settled) = self.mail.iter().position(|m| !m.under_way()) else { break };
             self.mail.remove(settled);
         }
-        self.kept_open = if self.mail.iter().any(Letter::under_way) { self.own.upgrade() } else { None };
+        let keeps = |m: &Letter| m.under_way() || m.refused() && m.at.elapsed() < UNSEEN;
+        self.kept_open = if self.mail.iter().any(keeps) { self.own.upgrade() } else { None };
     }
 
     /// Changes what `Hub::agents` answers.
@@ -994,7 +1012,9 @@ impl<E: Engine> Actor<E> {
                 });
             }
             if ev["state"] == "told" {
-                // Also when it was reworded: Send again would deliver it twice.
+                // Also when it was reworded: Send again would deliver it twice. Two that were read together both count,
+                // even if only one was sent. Which one cannot be told, and a message that is missing does less harm
+                // than one that arrives twice.
                 self.settle_passing(|p| p.seen && ev["agent"] == p.agent.as_str(), Ok(()));
             }
             // The rest is about turns, and this is part of none.
@@ -1025,7 +1045,10 @@ impl<E: Engine> Actor<E> {
             if let Some(p) = self.passing.iter_mut().find(|p| !p.seen && clean(&p.prompt).0 == text) {
                 p.seen = true;
             }
-            if let Some(i) = self.mail.iter().position(|m| ev["src"] == m.src && clean(&m.text).0 == text) {
+            // A refused one only if no other waits for this event. Then it was read after all, and Send again would
+            // deliver it twice.
+            let oldest = |refused: bool| self.mail.iter().position(|m| m.refused() == refused && ev["src"] == m.src && clean(&m.text).0 == text);
+            if let Some(i) = oldest(false).or_else(|| oldest(true)) {
                 ev["cid"] = json!(self.mail.remove(i).cid);
             }
             self.turn_ok = false;
@@ -1152,12 +1175,17 @@ impl<E: Engine> Actor<E> {
                 Some(frame(rewound(Value::Null, r.map(|()| json!({})))))
             }
             ClientFrame::Aside { .. } | ClientFrame::AsideCancel { .. } => None,
+            ClientFrame::Forget { cid } => {
+                self.mail.retain(|m| m.cid != cid || m.under_way());
+                None
+            }
         }
     }
 
     /// Refused for the same reasons as the main chat's own messages, and as "Send now" never held.
     async fn send_to_agent(&mut self, id: String, text: &str) -> Result<Mail, String> {
-        if let Some(e) = self.refusal() {
+        // Never while a Stop settles, even with no prompt open: it could stop what is typed now as well.
+        if let Some(e) = self.refusal().or(self.stopped_at.map(|_| STOPPING)) {
             return Err(e.into());
         }
         let ToAgent::PassOn(prompt) = self.engine.to_agent(&id, text).await? else {
@@ -1277,7 +1305,7 @@ impl<E: Engine> Actor<E> {
             Some(if self.asks.is_empty() { "answer in Terminal first" } else { "answer the card first" })
         } else if self.stopped_at.is_some() && self.pending.iter().any(|p| !p.exempt) {
             // A paste now could join a prompt Claude is handing back.
-            Some("stopping; send again in a moment")
+            Some(STOPPING)
         } else {
             None
         }
@@ -1297,6 +1325,8 @@ impl<E: Engine> Actor<E> {
             }
             // Its record may show it much later: no `Pending`, which would be given up on.
             Ok(taken) if !self.sub.is_null() => {
+                // Sent again, it takes the place of the one that was refused.
+                self.mail.retain(|m| !m.refused() || m.text != text);
                 let (status, src) = if taken == Sent::Passing { ("passing", "passed") } else { ("sent", "steer") };
                 self.mail.push(Letter { cid: cid.into(), text: text.into(), status, error: None, at: Instant::now(), src });
                 ack(cid, "sent", None)
@@ -1441,8 +1471,8 @@ impl<E: Engine> Actor<E> {
             return;
         }
         self.stopped_at = None;
-        // Stopped before any reply: Claude put the prompt back in its input box.
-        let Some(i) = self.pending.iter().rposition(|p| !p.exempt) else { return };
+        // Stopped before any reply: Claude put the prompt back in its input box. One typed after the Stop is not it.
+        let Some(i) = self.pending.iter().rposition(|p| !p.exempt && p.at <= at) else { return };
         let p = self.pending.remove(i);
         if let Some(i) = self.passing.iter().rposition(|q| q.prompt == p.text) {
             let _ = self.passing.remove(i).reply.send(Err(NOT_PASSED.into()));
@@ -2733,7 +2763,7 @@ mod tests {
         settle(&hub, &tx).await;
         assert_eq!(hub.to_agent("a1", "hi").await.unwrap_err(), "session ended");
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn nothing_is_typed_to_a_subagent_while_a_stop_settles() {
         let (hub, tx, calls) = rig();
         hub.command(send("c1", "first")).await;
@@ -2742,6 +2772,38 @@ mod tests {
         hub.command(ClientFrame::Stop).await;
         assert_eq!(hub.to_agent("direct", "hi").await.unwrap_err(), "stopping; send again in a moment");
         assert_eq!(*calls.lock().unwrap(), ["send:first:false", "stop"]);
+        // In the middle of a turn no prompt is open, before and after the session went idle.
+        for idle in [false, true] {
+            let (hub, tx, calls) = rig();
+            tx.send(engine_status(true, false)).await.unwrap();
+            play(&hub, &tx, vec![prompt("u0", "work"), answer("k0")]).await;
+            hub.command(ClientFrame::Stop).await;
+            if idle {
+                tx.send(engine_status(false, false)).await.unwrap();
+                tx.send(turn_end("interrupted")).await.unwrap();
+                settle(&hub, &tx).await;
+            }
+            for id in ["direct", "a1"] {
+                assert_eq!(hub.to_agent(id, "hi").await.map(|_| ()), Err("stopping; send again in a moment".into()), "{id}, idle: {idle}");
+            }
+            assert_eq!(*calls.lock().unwrap(), ["stop"]);
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn what_is_typed_after_a_stop_is_not_the_prompt_it_hands_back() {
+        let (hub, tx, calls) = rig();
+        let mut page = hub.subscribe(None, None).await.unwrap();
+        tx.send(engine_status(true, false)).await.unwrap();
+        play(&hub, &tx, vec![prompt("u0", "work"), answer("k0")]).await;
+        hub.command(ClientFrame::Stop).await;
+        tx.send(engine_status(false, false)).await.unwrap();
+        tx.send(turn_end("interrupted")).await.unwrap();
+        settle(&hub, &tx).await;
+        hub.command(send("c1", "next")).await;
+        tokio::time::sleep(STOP_SETTLE + Duration::from_secs(1)).await;
+        assert!(!frames(&mut page).iter().any(|f| f["status"] == "returned"));
+        assert_eq!(*calls.lock().unwrap(), ["stop", "send:next:false"], "and nobody clears the input box");
+        assert_eq!(hub.to_agent("a1", "hi").await.map(|_| ()), Ok(()), "the Stop is over");
     }
     #[tokio::test]
     async fn passing_on_goes_out_at_once_also_while_busy() {
@@ -2845,6 +2907,33 @@ mod tests {
             tokio::time::sleep(CONFIRM_AFTER).await;
             assert_eq!(outcome(&mut later), Some(Err(NOT_PASSED.into())));
         }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn what_happened_while_the_hub_was_busy_counts_first() {
+        // Often enough: which of the hub's inputs comes first is up to chance.
+        for _ in 0..20 {
+            let (hub, tx, _) = rig_slow(CONFIRM_AFTER + Duration::from_secs(1));
+            let mut rx = passing(&hub, "a1", "one").await;
+            // The session reads it while the hub types the next one.
+            let (_next, ()) = tokio::join!(passing(&hub, "a2", "two"), async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                tx.send(engine_status(true, false)).await.unwrap();
+                tx.send(EngineMsg::Ev(passes("u1", "a1", "one"))).await.unwrap();
+            });
+            tokio::time::sleep(TICK * 2).await;
+            assert_eq!(outcome(&mut rx), None, "its turn is running");
+        }
+    }
+    #[tokio::test]
+    async fn a_main_chat_has_nothing_to_forget() {
+        let (hub, tx, calls) = rig();
+        tx.send(engine_status(true, false)).await.unwrap();
+        settle(&hub, &tx).await;
+        hub.command(send("c1", "later")).await;
+        assert!(hub.command(ClientFrame::Forget { cid: "c1".into() }).await.is_none());
+        let state = last_state(&hub.subscribe(None, None).await.unwrap());
+        assert_eq!((&state["held"][0]["text"], &state["sub"]), (&json!("later"), &Value::Null));
+        assert!(calls.lock().unwrap().is_empty());
     }
     #[tokio::test(start_paused = true)]
     async fn stop_or_the_sessions_end_fails_what_is_under_way() {
