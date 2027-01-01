@@ -7,10 +7,11 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::time::Instant;
 
-const POLL: Duration = Duration::from_millis(50);
+pub(super) const POLL: Duration = Duration::from_millis(50);
 const ESC_GAP: Duration = Duration::from_millis(250);
 const OPEN_WAIT: Duration = Duration::from_secs(2);
-const STEP_WAIT: Duration = Duration::from_secs(1);
+/// How long the screen may take to show what a key did.
+pub(super) const STEP_WAIT: Duration = Duration::from_secs(1);
 const IDLE_WAIT: Duration = Duration::from_secs(2);
 /// How long after `idle` Claude may take to put the rewound prompt back in the box.
 const BOX_WAIT: Duration = Duration::from_secs(1);
@@ -23,11 +24,19 @@ const CONFIRM_HEAD: &str = "to the point before you sent this message:";
 
 /// The pane chat drives. Named `Tui` because `tmux_io::Pane` already exists.
 pub trait Tui: Sync {
-    /// The pane's visible text.
-    fn screen(&self) -> impl Future<Output = String> + Send;
+    /// The pane's visible text. An error is not an empty screen: nobody knows what is on it.
+    fn screen(&self) -> impl Future<Output = Result<String, String>> + Send;
     fn press(&self, key: &str) -> impl Future<Output = Result<(), String>> + Send;
+    /// Paste into the input box, without Enter.
+    fn paste(&self, _text: &str) -> impl Future<Output = Result<(), String>> + Send {
+        async { Err("not supported".to_string()) }
+    }
     /// What is typed on the input box's first line; `None` when no box shows.
     fn input(&self) -> impl Future<Output = Option<String>> + Send;
+    /// What the session itself can be called on screen; `None` when it never had a subagent.
+    fn own_names(&self) -> impl Future<Output = Option<Vec<String>>> + Send {
+        async { None }
+    }
     /// Empty the input box Claude put the rewound prompt back into.
     fn clear(&self, text: &str) -> impl Future<Output = ()> + Send;
     /// The box should hold `text` but does not show it yet: clear it before the next send.
@@ -179,10 +188,17 @@ async fn dialog_open(tui: &impl Tui) -> bool {
 async fn choose(tui: &impl Tui, listed: &[Listed], target: usize, files: bool) -> Result<(), &'static str> {
     tui.press("Escape").await.map_err(|_| FAILED)?;
     let deadline = Instant::now() + OPEN_WAIT;
-    let pos = loop {
-        if let Some((pos, entry)) = selector(&tui.screen().await) {
-            if entry == "(current)" && dialog_open(tui).await {
-                break pos;
+    // `(current)` sits below every row listed. A Claude resumed after a
+    // compaction lists only the rows from it on; any other count drifted
+    // from the transcript and gets no Up. Claude 2.1.354 first draws the rows
+    // without their changes lines, which counts as fewer: it is read again.
+    let (pos, skip) = loop {
+        if let Some((pos, entry)) = tui.screen().await.ok().and_then(|s| selector(&s)) {
+            let skip = listed.len().checked_sub(pos).filter(|&s| s == 0 || listed.get(s).is_some_and(|p| p.after_compact));
+            if let Some(skip) = skip.filter(|_| entry == "(current)") {
+                if dialog_open(tui).await {
+                    break (pos, skip);
+                }
             }
         }
         if Instant::now() >= deadline {
@@ -190,10 +206,6 @@ async fn choose(tui: &impl Tui, listed: &[Listed], target: usize, files: bool) -
         }
         tokio::time::sleep(POLL).await;
     };
-    // `(current)` sits below every row listed. A Claude resumed after a
-    // compaction lists only the rows from it on; any other count drifted
-    // from the transcript and gets no Up.
-    let skip = listed.len().checked_sub(pos).filter(|&s| s == 0 || listed.get(s).is_some_and(|p| p.after_compact)).ok_or(FAILED)?;
     let target = target.checked_sub(skip).ok_or(RESUMED)?;
     walk(tui, &listed[skip..], target, pos, files).await.ok_or(FAILED)
 }
@@ -228,7 +240,7 @@ async fn walk(tui: &impl Tui, listed: &[Listed], target: usize, mut pos: usize, 
 async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + within;
     loop {
-        if let Some(v) = f(&tui.screen().await) {
+        if let Some(v) = tui.screen().await.ok().and_then(|s| f(&s)) {
             return Some(v);
         }
         if Instant::now() >= deadline {
@@ -243,7 +255,7 @@ async fn watch<T>(tui: &impl Tui, within: Duration, f: impl Fn(&str) -> Option<T
 async fn back_out(tui: &impl Tui) {
     let open = |s: &str| if confirm(s).is_some() { 2 } else { u8::from(selector(s).is_some()) };
     for _ in 0..3 {
-        let was = open(&tui.screen().await);
+        let was = tui.screen().await.map_or(0, |s| open(&s));
         if was == 0 || tui.press("Escape").await.is_err() {
             return;
         }
@@ -392,6 +404,8 @@ mod tests {
         ups: usize,
         /// The changes lines were redrawn: the rows differ, the cursor did not move.
         restat: bool,
+        /// Screen reads until the selector shows the changes lines.
+        bare: usize,
         presses: Vec<String>,
     }
 
@@ -430,6 +444,7 @@ mod tests {
                 fill_in: Some(0),
                 ups: 0,
                 restat: false,
+                bare: 0,
                 presses: Vec::new(),
             };
             Self {
@@ -466,6 +481,10 @@ mod tests {
             self.s.lock().unwrap().fill_in = reads;
             self
         }
+        fn bare(self, reads: usize) -> Self {
+            self.s.lock().unwrap().bare = reads;
+            self
+        }
         fn presses(&self) -> Vec<String> {
             self.s.lock().unwrap().presses.clone()
         }
@@ -490,6 +509,7 @@ mod tests {
                     for i in s.top..rows.min(s.top + ROWS) {
                         let mark = if i == s.cursor { "   ❯ " } else { "     " };
                         match self.entries.get(i) {
+                            Some(e) if s.bare > 0 => out += &format!("{mark}{e}\n"),
                             Some(e) => out += &format!("{mark}{e}\n     {changes}\n\n"),
                             None => out += &format!("{mark}(current)\n\n"),
                         }
@@ -522,7 +542,7 @@ mod tests {
     }
 
     impl Tui for FakeTui {
-        async fn screen(&self) -> String {
+        async fn screen(&self) -> Result<String, String> {
             let mut s = self.s.lock().unwrap();
             // After the digit, Claude puts the prompt back in the box, maybe late.
             if s.view == View::Closed && s.presses.iter().any(|k| k.bytes().all(|b| b.is_ascii_digit())) {
@@ -535,7 +555,11 @@ mod tests {
                     None => {}
                 }
             }
-            self.render(&s)
+            let shown = self.render(&s);
+            if s.view == View::Selector {
+                s.bare = s.bare.saturating_sub(1);
+            }
+            Ok(shown)
         }
         async fn press(&self, key: &str) -> Result<(), String> {
             let mut s = self.s.lock().unwrap();
@@ -595,7 +619,7 @@ mod tests {
             self.s.lock().unwrap().presses.push("leave".into());
         }
         async fn input(&self) -> Option<String> {
-            crate::chat::tmux_io::input_text(&self.screen().await)
+            crate::chat::tmux_io::input_text(&self.screen().await.ok()?)
         }
         async fn status(&self) -> (Option<String>, Option<String>) {
             let s = self.s.lock().unwrap();
@@ -672,6 +696,13 @@ mod tests {
         let twice = FakeTui::new(&["go on", "go on"]);
         drive(&twice, &listed(&["go on", "go on"]), 0, false).await.unwrap();
         assert_eq!(twice.presses()[..5], ["Escape", "Escape", "Up", "Up", "Enter"], "the same text twice in a row still counts as a move");
+    }
+
+    #[tokio::test]
+    async fn a_selector_that_is_still_being_drawn_is_read_again() {
+        let tui = FakeTui::new(&["one", "two"]).bare(2);
+        drive(&tui, &listed(&["one", "two"]), 1, false).await.unwrap();
+        assert_eq!(tui.presses(), ["Escape", "Escape", "Up", "Enter", "1", "clear"]);
     }
 
     #[tokio::test]

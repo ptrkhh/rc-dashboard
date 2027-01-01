@@ -6,6 +6,7 @@ self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Prom
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.pathname.startsWith('/api/')) return;                  // network only
+  if (url.pathname.startsWith('/.cdash/')) return;               // a site's: a kept `ok` would answer for one that is gone
   if (e.request.mode === 'navigate') {
     e.respondWith((async () => {
       try {

@@ -40,6 +40,10 @@ tokio = { version = "1", features = ["net", "io-util", "sync", "time"] }
 [target.'cfg(all(not(windows), not(target_os = "android")))'.dependencies]
 cdash-agent = { path = "../agent" }
 
+# The cookie policy of the app's WebKitGTK. The same version as Tauri's own.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0.2"
+
 # Desktop system notifications. 2.6+ needs tauri ^2.12.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-notification = "2.6"

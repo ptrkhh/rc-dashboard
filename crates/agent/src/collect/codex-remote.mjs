@@ -171,46 +171,90 @@ function toolMessages(item, completed = true) {
     default: return [];
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) input = { input: input ?? null };
-  const messages = [{ type: 'assistant', parent_tool_use_id: null, message: {
-    id: `${item.id}-tool-use`, role: 'assistant', stop_reason: 'tool_use',
-    content: [{ type: 'tool_use', id: item.id, name, input }],
-  } }];
-  // shortcut: remote tool text is capped at 65,536 characters; use the native terminal for larger output.
-  if (completed) messages.push({ type: 'user', parent_tool_use_id: null, message: {
-    id: `${item.id}-tool-result`, role: 'user',
-    content: [{ type: 'tool_result', tool_use_id: item.id, content: output.slice(0, 65_536), is_error }],
-  } });
-  return messages;
+  const [use, result] = toolCall(item.id, name, input, output, is_error);
+  return completed ? [use, result] : [use];
 }
+
+const toolCall = (id, name, input, output, is_error = false) => [{ type: 'assistant', parent_tool_use_id: null, message: {
+  id: `${id}-tool-use`, role: 'assistant', stop_reason: 'tool_use',
+  content: [{ type: 'tool_use', id, name, input }],
+} }, { type: 'user', parent_tool_use_id: null, message: {
+  id: `${id}-tool-result`, role: 'user',
+  // shortcut: remote tool text is capped at 65,536 characters; use the native terminal for larger output.
+  content: [{ type: 'tool_result', tool_use_id: id, content: output.slice(0, 65_536), is_error }],
+} }];
+
+// A subagent's line in the conversation that started it, and what became of it. Chat only: Remote Control has none.
+function agentMessages(item, title, uuid) {
+  const event = (state, more) => ({ type: 'cdash', subtype: 'agent', state, agent: item.agentThreadId, ...more, uuid: uuid(`${item.id}-${state}`) });
+  switch (item.kind) {
+    case 'started': {
+      // With a result at once: Codex says nothing more of one that fails, and its line would go on spinning.
+      const [use, result] = toolCall(item.id, 'Agent', { description: title }, '');
+      return [use, event('started', { call: item.id, title }), result];
+    }
+    case 'interacted': return [event('told', { title })];
+    case 'completed': case 'interrupted': return [event('ended')];
+    default: return [];
+  }
+}
+
+// With the item's own time: when a call began, and when all else was done. Codex gives it with the item or beside it;
+// without one the turn's counts.
+const timed = (msg, item, beside) => {
+  const key = msg.message?.content[0]?.type === 'tool_use' ? 'startedAtMs' : 'completedAtMs', ms = item?.[key] ?? beside?.[key];
+  return ms && !msg.ts ? { ...msg, ts: new Date(ms).toISOString() } : msg;
+};
+
+const turnEnd = ({ status, error, completedAt }) => ({
+  type: 'result', subtype: status === 'interrupted' ? 'interrupted' : status === 'completed' ? 'success' : 'error_during_execution',
+  ...(completedAt && { ts: new Date(completedAt * 1000).toISOString() }), errors: [error?.message || `Codex turn ${status}`],
+});
+
+// The subagent and the message in a prompt that asks to pass it on. Twin of crates/agent/src/chat/sub.rs: passed_on.
+const passedOn = prompt => {
+  const [, agent, text] = /^The user has a message for your subagent `[^\n]*` \(`([\w-]+)`\)\. Pass it on word for word [^\n]*:\n\n([\s\S]+)$/.exec(prompt) || [];
+  return agent && { agent, text };
+};
 
 // A reasoning item as a thinking message body; null when it has no summary.
 const thinkingOf = item => { const thinking = (item.summary || []).join('\n\n'); return thinking ? [{ type: 'thinking', thinking }] : null; };
 
 const textOnly = async item => ({ content: item.content.filter(b => b.type === 'text').map(b => ({ type: 'text', text: b.text })) });
 
-async function replayHistory(codex, threadId, remoteSid, emit, submitted = new Set(), { shapeUser = textOnly, reasoning = false } = {}) {
+// `chat` is for the dashboard's chat, which also shows reasoning, subagents (`titleOf` an item) and when each thing
+// happened. With `ends` it shows how each turn ended, and with `since` (epoch seconds) none that began before.
+async function replayHistory(codex, threadId, remoteSid, emit, submitted = new Set(), { shapeUser = textOnly, chat = null } = {}) {
   let cursor;
   const seen = new Set();
   do {
     const page = await codex.call('thread/turns/list', {
       threadId, limit: 50, sortDirection: 'asc', itemsView: 'full', ...(cursor ? { cursor } : {}),
     });
-    for (const turn of page.data) for (const item of turn.items) {
-      for (const payload of toolMessages(item, item.status !== 'inProgress')) {
-        await emit({ ...payload, uuid: messageUuid(remoteSid, threadId, turn.id, payload.message.id) }, turn);
-      }
-      const thinking = reasoning && item.type === 'reasoning' && thinkingOf(item);
-      if (thinking) {
-        await emit({ uuid: messageUuid(remoteSid, threadId, turn.id, item.id), type: 'assistant', message: { id: item.id, role: 'assistant', content: thinking } }, turn);
-        continue;
-      }
-      const role = item.type === 'userMessage' ? 'user' : item.type === 'agentMessage' ? 'assistant' : null;
-      if (!role || (role === 'user' && submitted.has(item.clientId))) continue;
-      const { content, files } = role === 'user' ? await shapeUser(item) : { content: [{ type: 'text', text: item.text }] };
-      if (!content.length && !files?.length) continue;
+    for (const turn of page.data) {
+      if (turn.startedAt && turn.startedAt < chat?.since) continue;
       // Stable UUIDs let the remote deduplicate a replay interrupted by a crash.
-      const uuid = messageUuid(remoteSid, threadId, turn.id, item.id);
-      await emit({ uuid, type: role, message: { id: item.id, role, content, ...(role === 'assistant' ? { stop_reason: item.phase === 'commentary' ? null : 'end_turn' } : {}) }, ...(files?.length ? { files } : {}) }, turn);
+      const uuid = id => messageUuid(remoteSid, threadId, turn.id, id);
+      for (const item of turn.items) {
+        const put = msg => emit(chat ? timed(msg, item) : msg, turn);
+        const underWay = chat && turn.status === 'inProgress' && item.startedAtMs && !item.completedAtMs;
+        for (const payload of toolMessages(item, item.status !== 'inProgress')) await put({ ...payload, uuid: uuid(payload.message.id) });
+        if (underWay) continue; // it comes live once it is whole; what there is of it would take its place
+        if (chat && item.type === 'subAgentActivity') {
+          for (const msg of agentMessages(item, await chat.titleOf(item), uuid)) await put({ uuid: uuid(msg.message?.id), ...msg });
+        }
+        const thinking = chat && item.type === 'reasoning' && thinkingOf(item);
+        if (thinking) {
+          await put({ uuid: uuid(item.id), type: 'assistant', message: { id: item.id, role: 'assistant', content: thinking } });
+          continue;
+        }
+        const role = item.type === 'userMessage' ? 'user' : item.type === 'agentMessage' ? 'assistant' : null;
+        if (!role || (role === 'user' && submitted.has(item.clientId))) continue;
+        const { content, files } = role === 'user' ? await shapeUser(item) : { content: [{ type: 'text', text: item.text }] };
+        if (!content.length && !files?.length) continue;
+        await put({ uuid: uuid(item.id), type: role, message: { id: item.id, role, content, ...(role === 'assistant' && !chat ? { stop_reason: item.phase === 'commentary' ? null : 'end_turn' } : {}) }, ...(files?.length ? { files } : {}) });
+      }
+      if (chat?.ends && turn.status !== 'inProgress') await emit({ ...turnEnd(turn), uuid: uuid('result') }, turn);
     }
     cursor = page.nextCursor;
     if (cursor && seen.has(cursor)) throw Error('Repeated Codex history cursor');
@@ -266,8 +310,9 @@ async function chatPrompt(item) {
 // Chat's view of one app-server notification, in the shapes the worker sends
 // Remote Control. Prompts typed in the native TUI arrive here too.
 // ponytail: mirrors the worker's inline shaping; fold the two together when the worker is next reworked.
-async function chatMessages(m, sid) {
+async function chatMessages(m, sid, titleOf) {
   const p = m.params || {};
+  const uuid = id => messageUuid('cdash-chat', sid, p.turnId ?? p.turn?.id, id);
   let out = [];
   if (m.method === 'item/started' && p.item) out = toolMessages(p.item, false);
   else if (m.method === 'item/completed' && p.item) {
@@ -280,15 +325,14 @@ async function chatMessages(m, sid) {
     } else if (item.type === 'reasoning') {
       const content = thinkingOf(item);
       if (content) out = [{ type: 'assistant', message: { id: item.id, role: 'assistant', content } }];
-    } else out = toolMessages(item);
+    } else if (item.type === 'subAgentActivity') out = agentMessages(item, await titleOf(item), uuid);
+    else out = toolMessages(item);
   } else if (m.method === 'turn/plan/updated') { // live only: a reread or restart clears the checklist until the next plan update
     out = [{ type: 'cdash', subtype: 'todo', items: (p.plan || []).map(s => ({ text: s.step, status: s.status === 'inProgress' ? 'in_progress' : s.status })) }];
   } else if (m.method === 'turn/completed') {
-    const status = p.turn?.status;
-    out = [{ type: 'result', subtype: status === 'interrupted' ? 'interrupted' : status === 'completed' ? 'success' : 'error_during_execution',
-      ts: new Date().toISOString(), errors: [p.turn?.error?.message || `Codex turn ${status}`] }]; // own ts: stamp() would give the end the turn's start
+    out = [{ ...turnEnd(p.turn ?? {}), ts: new Date().toISOString() }]; // own ts: stamp() would give the end the turn's start
   }
-  return out.map(msg => msg.type === 'cdash' ? msg : ({ ...msg, uuid: messageUuid('cdash-chat', sid, p.turnId ?? p.turn?.id, msg.message?.id ?? 'result') }));
+  return out.map(msg => timed(msg.type === 'cdash' ? msg : { ...msg, uuid: uuid(msg.message?.id ?? 'result') }, p.item, p));
 }
 
 // A prompt's input blocks: text with the other files as `Attached:` lines, then each image as a data URL.
@@ -568,7 +612,7 @@ async function worker() {
 async function nativeLauncher(statePath, state, script) {
   const dir = await mkdtemp(join(tmpdir(), 'cdash-codex-native-'));
   const resuming = Boolean(state.sid);
-  const { ChatFeed } = await import(new URL('./chat-feed.mjs', import.meta.url));
+  const { ChatFeed, startedBy } = await import(new URL('./chat-feed.mjs', import.meta.url));
   const asks = new Map();
   const dropAsk = id => { asks.delete(id); feed.dropAsk(id); };
   const settleAsyncAsks = replies => {
@@ -580,7 +624,7 @@ async function nativeLauncher(statePath, state, script) {
   let lastPlan = null, plan = null, models = null;
   let usage = { cwd: state.dir, model: state.model, context: null, tokens: null, cost: null };
   const openRequests = new Set(); // ids of server requests not yet resolved
-  const running = new Map(), children = new Map(); // id -> task; thread id -> { agent, title }
+  const running = new Map(); // id -> task
   state.tasks = 0; // a count saved by an earlier supervisor is not ours
   // A side question: { id, child, turnId, item, cancelled, closed }. `asking` holds it by question id from the
   // moment it is asked; `sides` by its thread, kept once closed so the thread's late notifications are still dropped.
@@ -608,9 +652,36 @@ async function nativeLauncher(statePath, state, script) {
       if (!side.cancelled) feed.pushAside(side.id, '', true, e.message);
     }
   };
+  // Who a thread is. A failed read is not kept: whoever asks next tries again.
+  const threads = new Map();
+  const threadOf = async id => {
+    if (sides.has(id)) return null;
+    if (!threads.has(id)) {
+      const t = (await control.call('thread/read', { threadId: id, includeTurns: false }, 10_000).catch(() => null))?.thread;
+      if (t?.id !== id) return null; // also when it was found by another spelling: its events would be nobody's
+      const path = t.source?.subAgent?.thread_spawn?.agent_path;
+      threads.set(id, { parent: t.parentThreadId, path, created: t.createdAt, name: t.agentNickname || 'agent',
+        title: pathTitle(path) || t.agentNickname || t.agentRole || t.name || t.preview || 'agent' });
+    }
+    return threads.get(id);
+  };
+  const pathTitle = path => path?.split('/').at(-1).replaceAll('_', ' ');
+  const paths = new Map(); // every subagent of the session that an item named, or that was asked about, with its path
+  const titleOf = async item => {
+    if (item.agentPath || !paths.has(item.agentThreadId)) paths.set(item.agentThreadId, item.agentPath);
+    return pathTitle(item.agentPath) || (await threadOf(item.agentThreadId))?.title || 'agent';
+  };
+  // The thread, if this session started it or one of its subagents did; null for any other.
+  const subagentOf = async id => {
+    const kid = await startedBy(id, state.sid, threadOf);
+    if (kid && (kid.path || !paths.has(id))) paths.set(id, kid.path);
+    return kid;
+  };
+  const ownTasks = id => [...running.values()].filter(t => threads.get(t.id)?.parent === id);
   // The dashboard card stays Working while a shell or subagent outlives the turn.
   const publishTasks = () => {
     feed.setTasks([...running.values()]);
+    for (const [id, kid] of kids) kid.feed.setTasks(ownTasks(id));
     if (state.tasks !== running.size) { state.tasks = running.size; saveNative().catch(() => {}); }
   };
   const publishSettings = () => feed.setSettings({ model: state.model, effort: state.effort, plan, agent: null, variant: null });
@@ -640,10 +711,85 @@ async function nativeLauncher(statePath, state, script) {
       if (!firstOf.has(turnId)) firstOf.set(turnId, msg.uuid);
       prompts.set(msg.uuid, { turnId, text: msg.message.content.find(b => b.type === 'text')?.text ?? '' });
       if (firstOf.get(turnId) !== msg.uuid) msg = { ...msg, src: 'steer' };
+      const on = passedOn(prompts.get(msg.uuid).text);
+      if (on) asked = [...asked.filter(a => a.turnId === turnId), { ...on, turnId, uuid: msg.uuid }];
     }
-    feed.accept(stamp(msg, turn));
+    msg = stamp(msg, turn);
+    feed.accept(msg);
+    if (msg.state === 'told') deliver(msg, turnId);
+  };
+  // What the user had the session pass on is in no subagent's history. It shows there once Codex says that the session
+  // wrote to it in that turn: all that it had been asked for by then, as hub.rs counts it.
+  let asked = [];
+  const passed = new Map(); // by uuid: a second read gives the same
+  const deliver = ({ agent, ts }, turnId) => {
+    const given = asked.filter(a => a.agent === agent && a.turnId === turnId);
+    asked = asked.filter(a => !given.includes(a));
+    for (const { uuid, text } of given) {
+      const msg = { type: 'user', uuid, src: 'passed', ts, message: { role: 'user', content: [{ type: 'text', text }] } };
+      passed.set(uuid, { agent, msg });
+      kids.get(agent)?.put(msg);
+    }
+  };
+  // One thread in its feed, from its history and live. The session's own, or a subagent's: it knows of no other.
+  const conversation = (feed, thread, accept, more) => {
+    let held = null, gen = 0; // live messages held back while history replays, so history comes first
+    const put = (msg, turn) => { if (held) held.push([stamp(msg, turn), turn]); else accept(msg, turn); }; // stamped on arrival, not on flush
+    return {
+      feed, put,
+      async live(m) {
+        const p = m.params || {};
+        for (const msg of await chatMessages(m, thread(), titleOf)) put(msg, p.turn ?? { id: p.turnId });
+        if (m.method === 'item/agentMessage/delta') feed.delta(p.itemId, p.delta);
+      },
+      // `extra`: messages that the history lacks, in order. Each goes before the first that came after it.
+      replay(extra = []) {
+        const mine = ++gen;
+        held = [];
+        replayHistory(control, thread(), 'cdash-chat', (msg, turn) => {
+          if (gen !== mine) return;
+          const at = msg.ts ?? (turn.startedAt ? new Date((turn.startedAt + 1) * 1000 - 1).toISOString() : ''); // a turn's start is a whole second
+          while (extra[0]?.ts <= at) accept(extra.shift());
+          accept(msg, turn);
+        }, new Set(), { chat: { titleOf, ...more }, shapeUser: async item => {
+          const p = await chatPrompt(item);
+          return { content: p.text ? [{ type: 'text', text: p.text }] : [], ...(p.files.length ? { files: p.files } : {}) };
+        } })
+          .catch(e => log.write(`${new Date().toISOString()} chat history replay failed: ${e.message}\n`).catch(() => {}))
+          .finally(() => {
+            if (gen !== mine) return; // a newer replay owns `held`
+            const live = [...extra.map(msg => [msg]), ...held];
+            held = null;
+            for (const [msg, turn] of live) accept(msg, turn);
+            feed.ready();
+          });
+      },
+    };
+  };
+  // The subagents somebody looks at. One is read when its first client comes, and dropped with the last one.
+  const kids = new Map();
+  const openKid = (id, { title, created }) => {
+    const kidFeed = new ChatFeed({ hello: { agent: id, title }, empty: () => kids.delete(id) });
+    const kid = conversation(kidFeed, () => id, (msg, turn) => {
+      const typed = msg.type === 'user' && !msg.message.content.some(b => b.type === 'tool_result');
+      kidFeed.accept(stamp(typed ? { src: 'main', ...msg } : msg, turn)); // what it is told comes from its session, not from the user
+    }, { ends: true, since: created }); // a forked one may have the session's turns before its own
+    kids.set(id, kid);
+    kidFeed.setTasks(ownTasks(id));
+    kid.replay([...passed.values()].filter(p => p.agent === id).map(p => p.msg));
+    return kid;
   };
   const ops = {
+    // A message for a subagent. Codex takes none from outside: the session has to pass it on. Its model knows them by path
+    // alone, and with another name it guesses.
+    agent_send: async ({ id }) => {
+      const kid = await subagentOf(id);
+      if (!kid) throw Error('no such agent in this session');
+      const path = paths.get(id);
+      // After a rewind another one can have the path that this one had.
+      if ([...paths].some(([other, its]) => other !== id && (!path || its === path))) throw Error('The main session cannot tell this agent from the others');
+      return { path: path || kid.name };
+    },
     rewind: async ({ uuid }) => {
       if (control.turnId) throw Error('Stop the turn or wait for it to finish');
       const p = prompts.get(uuid);
@@ -725,6 +871,11 @@ async function nativeLauncher(statePath, state, script) {
   // long as the pane, independent of Remote Control.
   const feed = new ChatFeed({
     ops,
+    agent: async id => {
+      const kid = await subagentOf(id);
+      // Nothing is awaited from here until the client has its place: the last one leaving would drop the feed.
+      return kid && (kids.get(id) ?? openKid(id, kid)).feed;
+    },
     send: async (text, { steer, files = [] }) => {
       const [, name, rest = ''] = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/.exec(text) || []; // `/usr/bin/x ...` is a prompt
       // ponytail: attachments on a command are ignored; refuse them if owners hit it.
@@ -746,7 +897,7 @@ async function nativeLauncher(statePath, state, script) {
     },
     stop: async () => { if (control?.turnId) await control.call('turn/interrupt', { threadId: state.sid, turnId: control.turnId }); },
   });
-  let replayed = null; // live chat messages held back while history replays, so history comes first
+  const main = conversation(feed, () => state.sid, accept);
   // Codex's Unix listener fails its socket-parent check on every Android path
   // (/ and /data are unreadable to apps), so Android uses token-guarded loopback.
   const loopback = process.platform === 'android';
@@ -847,18 +998,14 @@ async function nativeLauncher(statePath, state, script) {
       feed.putAsk(questionAsk(m));
     }
     if (m.method === 'thread/status/changed' && !mainThread(m, state.sid)) {
-      let kid = children.get(p.threadId);
-      if (!kid) {
-        const t = (await control.call('thread/read', { threadId: p.threadId, includeTurns: false }, 10_000).catch(() => null))?.thread;
-        if (t) children.set(p.threadId, kid = { agent: t.parentThreadId === state.sid, title: t.agentNickname || t.agentRole || t.name || t.preview || 'agent' }); // a failed read is not cached: the next status change retries
-      }
-      if (kid?.agent) {
+      const kid = await subagentOf(p.threadId);
+      if (kid) {
         if (p.status?.type === 'active') { if (!running.has(p.threadId)) running.set(p.threadId, { id: p.threadId, kind: 'agent', title: kid.title, started: new Date().toISOString() }); }
         else running.delete(p.threadId);
         publishTasks();
       }
     }
-    if (!mainThread(m, state.sid)) return; // a subagent's turns and items are not this conversation; its questions (above) still are
+    if (!mainThread(m, state.sid)) return kids.get(p.threadId)?.live(m); // a subagent's turns and items are not this conversation; its questions (above) still are
     const item = p.item;
     if (m.method === 'item/completed' && item?.type === 'agentMessage' && item.delivery === 'async') {
       for (const [index, q] of (item.questions ?? []).entries()) {
@@ -880,12 +1027,7 @@ async function nativeLauncher(statePath, state, script) {
         feed.putAsk({ id, kind: 'plan', tool: 'codex', plan: lastPlan.text });
       }
     }
-    if (state.sid) {
-      const chat = await chatMessages(m, state.sid);
-      const turn = p.turn ?? { id: p.turnId };
-      for (const msg of chat) if (replayed) replayed.push([stamp(msg, turn), turn]); // stamped on arrival, not on flush
-      else accept(msg, turn);
-    }
+    if (state.sid) await main.live(m);
     const shell = p.item?.type === 'commandExecution' && p.item.source === 'unifiedExecStartup';
     if (shell && m.method === 'item/started') { running.set(p.item.id, { id: p.item.id, kind: 'shell', title: p.item.command, started: new Date().toISOString() }); publishTasks(); }
     if (shell && m.method === 'item/completed' && running.delete(p.item.id)) publishTasks();
@@ -895,7 +1037,6 @@ async function nativeLauncher(statePath, state, script) {
         tokens: { input: total.inputTokens, output: total.outputTokens, cache_read: total.cachedInputTokens, cache_write: total.cacheWriteInputTokens ?? 0 } };
       feed.setUsage(usage);
     }
-    if (m.method === 'item/agentMessage/delta') feed.delta(p.itemId, p.delta);
     if (m.method === 'thread/reverted' && p.threadId === state.sid) reread(); // chat's own revert too: it reaches every connection
     if (m.method === 'turn/started') {
       feed.setState({ working: true });
@@ -945,24 +1086,6 @@ async function nativeLauncher(statePath, state, script) {
   await atomic(statePath, JSON.stringify(state));
   await saveNative();
   feed.setState({ working: state.working });
-  // Not awaited: the TUI must not wait for history.
-  let gen = 0;
-  const replay = () => {
-    const mine = ++gen;
-    replayed = [];
-    replayHistory(control, state.sid, 'cdash-chat', (msg, turn) => { if (gen === mine) accept(msg, turn); }, new Set(), { reasoning: true, shapeUser: async item => {
-      const p = await chatPrompt(item);
-      return { content: p.text ? [{ type: 'text', text: p.text }] : [], ...(p.files.length ? { files: p.files } : {}) };
-    } })
-      .catch(e => log.write(`${new Date().toISOString()} chat history replay failed: ${e.message}\n`).catch(() => {}))
-      .finally(() => {
-        if (gen !== mine) return; // a newer replay owns `replayed`
-        const live = replayed;
-        replayed = null;
-        for (const [msg, turn] of live) accept(msg, turn);
-        feed.ready();
-      });
-  };
   // A revert changed the conversation: start chat over from the thread's turns.
   const reread = () => {
     settleAsyncAsks();
@@ -973,9 +1096,9 @@ async function nativeLauncher(statePath, state, script) {
     firstOf.clear(); prompts.clear();
     for (const [id, t] of running) if (t.kind === 'shell') running.delete(id); // a revert kills background terminals
     publishTasks();
-    replay();
+    main.replay();
   };
-  if (resuming) replay(); else feed.ready();
+  if (resuming) main.replay(); else feed.ready(); // not awaited: the TUI must not wait for history
   let restarting = false, killTimer;
   const startTui = () => {
     tui = spawn('codex', ['resume', '--remote', loopback ? endpoint : `unix://${socket}`, ...(loopback ? ['--remote-auth-token-env', 'CDASH_CODEX_TOKEN'] : []), '-c', 'tui.fullscreen_transcript=true', '-c', 'tui.alternate_screen="always"', state.sid], {

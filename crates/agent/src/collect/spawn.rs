@@ -176,7 +176,7 @@ pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool, refuse: bo
         // A pane name is what keeps the JSON and the URL below well formed.
         debug_assert!(assert_kill_name(name).is_ok(), "not a pane name");
         format!(
-            r#"{{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}"#
+            r#"{{"matcher":"*","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}"#
         )
     });
     let asks: Vec<String> = ask.into_iter().chain(refuse.then(run_asks).into_iter().flatten()).collect();
@@ -269,7 +269,9 @@ async fn spawn_claude(
     // from the phone's terminal key bar.
     let mut args: Vec<&str> = vec!["new-session", "-d", "-s", &name, "-c", dir];
     if let Some(env) = &env {
-        args.extend_from_slice(&["-e", env]);
+        // The variable: a delete prompt would answer itself with no after two minutes, and after three of those Claude
+        // stops asking. Claude reads it from its environment only, never from settings.
+        args.extend_from_slice(&["-e", env, "-e", "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1"]);
     }
     args.extend_from_slice(&["claude", "--settings", &settings]);
     args.extend_from_slice(claude_args);
@@ -1354,7 +1356,7 @@ mod tests {
     #[test]
     fn the_hook_settings_are_exactly_the_spec_s() {
         assert_eq!(hook_settings(None, true, false), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}}"#);
-        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true, false), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
+        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true, false), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
         assert!(hook_settings(Some((23275, "cdash-p-1200-abc")), false, false).starts_with(r#"{"tui":"fullscreen","remoteControlAtStartup":false,"hooks":{"#));
     }
     #[tokio::test]
@@ -1366,7 +1368,7 @@ mod tests {
         let launch = args.lines().find(|l| l.starts_with("new-session")).unwrap();
         let token = launch.split("-e CDASH_HOOK_TOKEN=").nth(1).unwrap().split(' ').next().unwrap();
         assert!(token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(launch.starts_with(&format!("new-session -d -s {name} -c {} -e CDASH_HOOK_TOKEN={token} claude --settings ", d.display())));
+        assert!(launch.starts_with(&format!("new-session -d -s {name} -c {} -e CDASH_HOOK_TOKEN={token} -e CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 claude --settings ", d.display())));
         assert!(launch.contains(&format!("--settings {} ", hook_settings(Some((23999, &name)), true, false))));
         assert!(launch.ends_with(&format!(" ; set-option -t {name} @cdash_hook {token}")));
         assert!(launch.contains("--remote-control "));

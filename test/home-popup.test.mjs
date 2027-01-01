@@ -12,9 +12,12 @@ class El {
   classList = { add: c => this.classes.add(c), remove: c => this.classes.delete(c), contains: c => this.classes.has(c) };
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
-  append(...c) { this.children.push(...c); }
-  replaceChildren(...c) { this.children = c; }
-  querySelectorAll() { return this.children.filter(c => c.attrs.role === 'menuitem'); }
+  append(...c) { this.children.push(...c); for (const x of c) x.parent = this; }
+  replaceChildren(...c) { this.children = []; this.append(...c); }
+  remove() { const { children } = this.parent; children.splice(children.indexOf(this), 1); if (active === this) active = null; }
+  insertBefore(c, at) { this.children.splice(at ? this.children.indexOf(at) : this.children.length, 0, c); c.parent = this; }
+  get lastChild() { return this.children.at(-1); }
+  querySelectorAll() { return this.children.flatMap(c => c.attrs.role === 'menuitem' ? [c] : c.querySelectorAll()); }
   getBoundingClientRect() { return this.rect; }
   getClientRects() { return this.isConnected && !this.hidden ? [this.rect] : []; }
   focus() { if (active !== this) { const old = active; active = this; old?.onblur?.(); } }
@@ -45,7 +48,7 @@ performance.now = () => now;
 const advance = ms => { now += ms; for (const t of timers.filter(t => t.at <= now)) { timers = timers.filter(x => x !== t); t.fn(); } };
 
 await import('../public/home/popup.js');
-const { open, close, sure } = globalThis.cdashPopup;
+const { open, close, sure, update } = globalThis.cdashPopup;
 const menu = ids.popup, veil = ids['popup-veil'];
 const anchor = (rect = { left: 300, top: 100, right: 344, bottom: 144 }) => Object.assign(new El('button'), { rect });
 const rows = () => menu.querySelectorAll();
@@ -204,11 +207,11 @@ test('a held key does its thing once: no reopening, and Escape goes no further',
 const all = ['pointerdown', 'mousedown', 'click'];
 let clock = 0;
 // `id` is the pointer's: a mousedown never has one, and Safari's click has none either.
-function tap(layer, { x = 30, y = 40, detail = 1, id = 1, safari = false, types = all, during = () => {} } = {}) {
+function tap(layer, { x = 30, y = 40, detail = 1, id = 1, safari = false, types = all, during = () => {}, target = { closest: () => layer } } = {}) {
   const got = [];
   for (const type of types) {
     let through = true, prevented = false;
-    listeners[type]({ type, detail: type === 'pointerdown' ? 0 : detail, pointerId: type === 'mousedown' || type === 'click' && safari ? undefined : id, clientX: x, clientY: y, timeStamp: clock, target: { closest: () => layer }, preventDefault() { prevented = true; }, stopImmediatePropagation() { through = false; } });
+    listeners[type]({ type, detail: type === 'pointerdown' ? 0 : detail, pointerId: type === 'mousedown' || type === 'click' && safari ? undefined : id, clientX: x, clientY: y, timeStamp: clock, target, preventDefault() { prevented = true; }, stopImmediatePropagation() { through = false; } });
     assert.equal(prevented, !through, 'what is stopped does nothing by itself either: no link, no focus');
     if (through) got.push(type);
     if (type === 'pointerdown') during();
@@ -227,6 +230,18 @@ test('the second tap of two reaches nothing where the first one has closed what 
   assert.deepEqual(after(80, { x: 79 }), all, 'and elsewhere at once');
   assert.deepEqual(after(80, {}, () => {}), all, 'or when all is still there');
   assert.ok(after(80, { detail: 0 }).includes('click'), 'a click by a key or by a script always counts');
+});
+test('a Terminal, a browser view and a site lie on top too', () => {
+  for (const id of ['#term', '#browser', '#site']) {
+    clock += 10000;
+    const layer = new El('div');
+    layer.matches = sel => !layer.hidden && /:is\((.*)\):not\(\[hidden\]\)/.exec(sel)[1].split(', ').includes(id);
+    const target = { closest: sel => layer.matches(sel) ? layer : null };
+    assert.deepEqual(tap(layer, { target }), all, id);
+    layer.hidden = true;
+    clock += 80;
+    assert.deepEqual(tap(null), [], id);
+  }
 });
 test('a held second press, a third tap, and one that comes while the first is still closing', () => {
   const l = new El('div');
@@ -263,6 +278,19 @@ test('a second press stops its own click there, and no other', () => {
     clock += 5000;
     assert.deepEqual(tap(null, { id: 0, safari, types: ['click'] }), ['click'], 'a swipe from the spot ends without a click: the next one, by a screen reader, counts');
   }
+});
+test('the second tap of two reaches nothing in a menu that has taken the place of the one it was meant for', () => {
+  const a = anchor();
+  menu.matches = () => true;
+  clock += 10000;
+  open(a, [{ label: '2 running', run: () => open(a, [{ label: 'Alpha loop' }]) }]);
+  assert.deepEqual(tap(menu), all);
+  rows()[0].click();
+  assert.deepEqual([menu.hidden, rows()[0].textContent], [false, 'Alpha loop']);
+  clock += 80;
+  assert.deepEqual(tap(menu), []);
+  clock += 600;
+  assert.deepEqual(tap(menu), all, 'later it is meant');
 });
 test('a press on the veil keeps the focus, a middle click on a link runs', () => {
   let runs = 0, kept = false;
@@ -301,6 +329,48 @@ test('sure again on an armed button disarms it, and the old 3 s cannot turn one 
   assert.equal(runs, 0);
 });
 
+// What a row says: a spinner, the title and the time, or only words.
+const said = el => el.children.length ? el.children.slice(1).map(c => c.textContent).join(' ') : el.textContent;
+test('a row with a time shows that it runs, as text', () => {
+  open(anchor(), [{ label: '<b>Alpha</b>', time: '5s' }, { note: 'npm test', time: '' }, { note: 'plain' }]);
+  assert.deepEqual(menu.children.map(el => [el.tagName, ...el.children.map(c => c.className)]), [['BUTTON', 'chat-spinner', 'popup-title', 'popup-time'], ['P', 'chat-spinner', 'popup-title', 'popup-time'], ['P']]);
+  assert.deepEqual(menu.children.map(said), ['<b>Alpha</b> 5s', 'npm test ', 'plain']);
+});
+test('an open menu takes new rows without losing the focused one', () => {
+  const ran = [], agent = (id, time, label = 'Alpha') => ({ id, label, time, run: () => ran.push(id) }), shell = time => ({ id: 'b1', note: 'npm test', time });
+  open(anchor(), [agent('a1', '9s'), agent('a2', '3s'), shell('1s')]);
+  press('ArrowDown');
+  const second = active, now = () => menu.children.map(said);
+  update([agent('a1', '10s'), agent('a2', '4s'), shell('2s')]);
+  assert.deepEqual([now(), active === second], [['Alpha 10s', 'Alpha 4s', 'npm test 2s'], true]);
+  update([agent('a2', '5s'), shell('3s'), agent('a3', '0s', 'Gamma')]);
+  assert.deepEqual(now(), ['Alpha 5s', 'npm test 3s', 'Gamma 0s']);
+  assert.ok(active === second && rows()[0] === second, 'the same button, so a press that has begun counts too');
+  update([agent('a0', '1m 00s', 'First'), agent('a2', '6s'), agent('a3', '1s', 'Gamma')]);
+  assert.deepEqual([now(), active === second], [['First 1m 00s', 'Alpha 6s', 'Gamma 1s'], true]);
+  update([agent('a0', '1m 01s', 'First'), agent('a3', '2s', 'Gamma')]);
+  assert.equal(said(active), 'Gamma 2s', 'the focused one has ended: the next one has the focus');
+  update([{ note: 'Nothing is running.' }]);
+  assert.deepEqual([now(), active === menu, menu.hidden], [['Nothing is running.'], true, false]);
+  update([agent('a4', '0s')]);
+  rows()[0].click();
+  assert.deepEqual([ran, menu.hidden], [['a4'], true]);
+  update([agent('a5', '0s')]);
+  assert.deepEqual([now(), menu.hidden], [['Alpha 0s'], true], 'a closed one stays closed');
+});
+test('who opened a menu is told once when it closes, whatever closed it', () => {
+  const a = anchor(), b = anchor(), closed = [], show = (at, name) => open(at, [{ label: 'x' }], () => closed.push(name));
+  assert.equal(show(a, 'a'), true);
+  show(b, 'b');
+  assert.deepEqual(closed, ['a'], 'another menu');
+  press('Escape');
+  assert.deepEqual(closed, ['a', 'b']);
+  b.hidden = true;
+  assert.ok(!show(b, 'never opened'));
+  open(a, [{ label: 'x' }]); close();
+  assert.deepEqual(closed, ['a', 'b']);
+});
+
 test('labels are text, links are links, and run goes with the link', () => {
   let runs = 0;
   open(anchor(), [{ label: '<img src=x>', href: 'https://example.test/s', run: () => runs++ }, { note: '<b>n</b>' }]);
@@ -311,6 +381,24 @@ test('labels are text, links are links, and run goes with the link', () => {
   link.click();
   assert.equal(runs, 1);
   assert.equal(menu.hidden, true);
+});
+
+test('a row with `also` has a second item at its end, and each runs its own action', () => {
+  const ran = [];
+  const items = [{ label: 'JupyterLab  8888', run: () => ran.push('open'), also: { label: 'Close', run: () => ran.push('close') } }, { label: 'Other port…' }];
+  const a = anchor();
+  open(a, items);
+  const [site, shut] = rows();
+  assert.deepEqual(rows().map(r => [r.textContent, r.attrs.role]), [['JupyterLab  8888', 'menuitem'], ['Close', 'menuitem'], ['Other port…', 'menuitem']]);
+  assert.deepEqual([menu.children[0].children, menu.children[0].attrs.role], [[site, shut], 'none'], 'one row, and the menu still owns both');
+  assert.equal(shut.attrs['aria-label'], 'Close JupyterLab  8888', 'read out, it says which');
+  press('ArrowDown');
+  assert.equal(active, shut, 'the arrow keys reach it');
+  shut.click();
+  assert.deepEqual([ran, menu.hidden], [['close'], true]);
+  open(a, items);
+  rows()[0].click();
+  assert.deepEqual(ran, ['close', 'open']);
 });
 
 test('the menu stays inside the window for an anchor at any edge', () => {

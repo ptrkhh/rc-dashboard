@@ -1,6 +1,6 @@
-/* The chat's sheets: Changes, the running list and side questions, in
-   #chat-sheet, and Usage, in the settings dialog. They render with textContent
-   only; a side answer is the one thing that goes through cdashMd.render. Diff lines, paths, task titles and
+/* The chat's sheets: Changes and side questions, in #chat-sheet, Usage, in the
+   settings dialog, and the list of what runs, in the small menu. They render with
+   textContent only; a side answer is the one thing that goes through cdashMd.render. Diff lines, paths, task titles and
    model names come from the session, so they stay text. document is touched
    only inside functions so node --test can import the pure helpers. */
 (function (g) {
@@ -8,7 +8,7 @@
   const el = (...a) => g.cdashCards.el(...a);
   const BIG = 100000;  // Claude side questions above this many context tokens ask first
   const TOO_BIG = 'Over 2 MB of changes: the rest is listed without its lines. Use Terminal to see them.';
-  const S = { wired: new WeakSet(), seq: 0, working: false, usageSig: '', aside: null };
+  const S = { wired: new WeakSet(), seq: 0, working: false, usageSig: '', aside: null, list: false };  // `list`: the list of what runs is open
 
   // [cls, line] per patch line. Headers are meta only before a file's first hunk.
   function diffLines(patch) {
@@ -138,22 +138,18 @@
 
   /* ---------- Running list ---------- */
 
-  function openRunning(c) {
-    sheet(c, 'running', 'Running');
-    renderRunning(c);
+  // As rows of the menu: subagents that `open` can open, and the rest plain.
+  function runningItems(state, now, open) {
+    if (!state.tasks.length) return [{ note: 'Nothing is running.' }];
+    return state.tasks.map(({ id, kind, title, started }) => {
+      const agent = kind === 'agent', text = title || (agent ? 'Agent' : 'Shell'), time = elapsed(started, now);
+      return agent && id && state.agents && open ? { id, label: text, time, run: () => open(id) } : { id, note: text, time };
+    });
   }
+  const running = c => runningItems(c.state, c.now, c.opts.openAgent), number = c => (c.state.tasks?.length || 0) + ' running';
 
-  function renderRunning(c) {
-    const body = $('#chat-sheet-body');
-    body.textContent = '';
-    const tasks = c.state.tasks || [];
-    if (!tasks.length) body.append(note('Nothing is running.'));
-    const now = Date.now();
-    for (const t of tasks) {
-      const r = el('div', 'chat-task');
-      r.append(el('span', 'chat-task-kind', t.kind === 'agent' ? 'Agent' : 'Shell'), el('span', 'chat-task-title', String(t.title ?? '')), el('span', 'chat-task-time', elapsed(t.started, now)));
-      body.append(r);
-    }
+  function openRunning(c, anchor) {
+    S.list = g.cdashPopup.open(anchor, running(c), () => { S.list = false; }, number(c));
   }
 
   /* ---------- Side chat ---------- */
@@ -225,16 +221,16 @@
   /* ---------- Called on every render and every second ---------- */
 
   function refresh(c) {
-    const n = c.state.tasks?.length || 0;
-    const run = $('#chat-running');
-    run.hidden = !n;
-    if (n && run.textContent !== n + ' running') run.textContent = n + ' running';
+    const run = $('#chat-running'), focused = document.activeElement === run;
+    run.hidden = !c.state.tasks?.length && !S.list;  // hidden, it would take its list along
+    if (focused && run.hidden) $('#chat-close').focus({ preventScroll: true });
+    if (run.textContent !== number(c)) run.textContent = number(c);
+    if (S.list) g.cdashPopup.update(running(c), number(c));
     const was = S.working;
     S.working = !!c.state.working;
     if (showing('diff') && was && !S.working) loadDiff(c);  // a turn ended: its edits are in
-    else if (showing('running')) renderRunning(c);
     if ($('#chat-settings').open) renderUsage(c);
   }
 
-  g.cdashSheets = { diffLines, elapsed, asideConfirm, btw, openDiff, openRunning, openAside, onFrame, lost, refresh };
+  g.cdashSheets = { diffLines, elapsed, asideConfirm, btw, openDiff, runningItems, openRunning, openAside, onFrame, lost, refresh };
 })(typeof globalThis === 'undefined' ? this : globalThis);

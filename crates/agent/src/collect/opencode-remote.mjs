@@ -25,12 +25,12 @@ export async function submitPrompt(client, state, remoteId, text, save, files = 
   const path = `/api/session/${encodeURIComponent(state.sid)}`;
   try {
     const result = await client.request(`${path}/prompt`, { method: 'POST', body: { id: entry.id, text, delivery: 'steer', ...(files.length ? { files } : {}) } });
-    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw Object.assign(new Error('OpenCode returned an unmatched prompt'), { unknown: true });
+    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw Object.assign(new Error('OpenCode returned an unmatched prompt'), { unmatched: true, unknown: true });
   } catch (error) {
     if (error.status !== 409) throw error;
     const inbox = (await client.request(`${path}/inbox`))?.data;
     const accepted = Array.isArray(inbox) && inbox.some(item => item.id === entry.id && item.sessionID === state.sid && item.type === 'user');
-    if (!accepted && !(await client.messages(state.sid)).some(item => item.id === entry.id && item.type === 'user')) throw new Error('OpenCode prompt ID conflict');
+    if (!accepted && !(await client.messages(state.sid)).some(item => item.id === entry.id && item.type === 'user')) throw Object.assign(new Error('OpenCode prompt ID conflict'), { status: 409 });
   }
 }
 
@@ -50,12 +50,23 @@ function editFiles(files) {
   });
 }
 
+// The calls in a reply that start a subagent. With a session's ID a call tells that one something more.
+const agentCalls = row => (Array.isArray(row.content) ? row.content : []).filter(p => p?.type === 'tool' && p.name === 'subagent' && p.state && !p.state.input?.sessionID);
+// OpenCode 2.2.6 names the subagent only once the call is done, if the session waits for it.
+const isOpen = call => call.state.status === 'running' && !call.state.metadata?.sessionID;
+
+const timed = ms => ms != null && Number.isFinite(Number(ms)) ? { ts: new Date(Number(ms)).toISOString() } : {};
+
 export function historyMessages(row, nativeSid, remoteSid, submitted = new Set(), { chat = false } = {}) {
   const messages = [];
-  const ts = chat && row.time?.created != null && Number.isFinite(Number(row.time.created)) ? { ts: new Date(Number(row.time.created)).toISOString() } : {};
-  const emit = (part, payload) => messages.push({ ...payload, ...ts, uuid: messageUuid(remoteSid, nativeSid, row.id, part) });
+  const ts = chat ? timed(row.time?.created) : {};
+  const emit = (part, payload) => messages.push({ ...ts, ...payload, uuid: messageUuid(remoteSid, nativeSid, row.id, part) });
   if (row.type === 'user' && typeof row.text === 'string' && !submitted.has(row.id)) {
     emit('user', { type: 'user', message: { id: row.id, role: 'user', content: [{ type: 'text', text: row.text }] } });
+  }
+  // Written for the model each time a subagent that works in the background has nothing left to do; its text is not shown.
+  if (chat && row.type === 'synthetic' && row.metadata?.source === 'subagent' && row.metadata.childID) {
+    emit('agent', { type: 'cdash', subtype: 'agent', state: 'ended', agent: row.metadata.childID });
   }
   if (row.type !== 'assistant' || !Array.isArray(row.content)) return messages;
   for (const [index, part] of row.content.entries()) {
@@ -66,17 +77,30 @@ export function historyMessages(row, nativeSid, remoteSid, submitted = new Set()
       emit(`reasoning:${index}`, { type: 'assistant', message: { id: `${row.id}-reasoning-${index}`, role: 'assistant', content: [{ type: 'thinking', thinking: part.text }], stop_reason: null } });
     }
     if (part.type !== 'tool' || !part.state || !part.id) continue;
-    const tool = part.state, name = ['shell', 'bash'].includes(part.name) ? 'Bash' : part.name;
-    const input = tool.input && typeof tool.input === 'object' && !Array.isArray(tool.input) ? tool.input : {};
+    const tool = part.state, input = tool.input && typeof tool.input === 'object' && !Array.isArray(tool.input) ? tool.input : {};
+    const agent = chat && part.name === 'subagent', told = !!input.sessionID, child = agent && tool.metadata?.sessionID;
+    const name = ['shell', 'bash'].includes(part.name) ? 'Bash' : agent && !told ? 'Agent' : part.name;
     emit(`tool:${part.id}:start`, { type: 'assistant', parent_tool_use_id: null, message: { id: `${part.id}-tool-use`, role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: part.id, name, input }] } });
+    const life = (state, ms, more) => emit(`tool:${part.id}:${state}`, { type: 'cdash', subtype: 'agent', state, agent: child, ...more, ...timed(ms) });
+    if (child && told) life('told', part.time?.ran);
+    if (child) life('started', part.time?.ran, !told && { call: part.id, title: input.description });
     if (!['completed', 'error'].includes(tool.status)) continue;
     // shortcut: tool results are capped at 65,536 characters; use Terminal for larger output.
     const output = (tool.content || []).filter(item => item.type === 'text' && typeof item.text === 'string').map(item => item.text).join('\n').slice(0, 65536);
     const files = chat && Array.isArray(tool.metadata?.files) ? editFiles(tool.metadata.files) : null;
     emit(`tool:${part.id}:result`, { type: 'user', parent_tool_use_id: null, message: { id: `${part.id}-tool-result`, role: 'user', content: [{ type: 'tool_result', tool_use_id: part.id, content: output || (tool.status === 'error' ? 'Tool failed' : ''), is_error: tool.status === 'error', ...(files?.length && { diff: files }) }] } });
+    // One that goes on in the background is still "running" then. A failed call keeps that word, but waits no more.
+    if (child && (tool.status === 'error' || tool.metadata.status !== 'running')) life('ended', part.time?.completed);
   }
   return messages;
 }
+
+// What a reply that is still being written shows already.
+const isTool = m => m.type === 'cdash' || ['tool_use', 'tool_result'].includes(m.message?.content?.[0]?.type);
+// Whether that is new of a subagent, by those that run, `runs`: one that runs is not started again, and it ends once, though
+// OpenCode tells of each later round too.
+const isNews = (m, runs) => m.subtype !== 'agent' || m.state === 'told' || (m.state === 'ended' ? runs.delete(m.agent) : !runs.has(m.agent) && !!runs.add(m.agent));
+const isPrompt = m => m.type === 'user' && m.message?.content?.[0]?.type !== 'tool_result';
 
 function updateModel(state, selected) {
   const model = `${selected.providerID}/${selected.id}`;
@@ -109,6 +133,7 @@ export class RemoteBridge {
   constructor(client, remote, state, save) {
     this.client = client; this.remote = remote; this.state = state; this.save = save;
     this.approvals = new Map(); this.forms = new Set(); this.sent = new Set(); this.activity = false; this.completedSinceStart = false; this.chat = false;
+    this.openRow = null; this.named = new Map(); // the reply with calls that are open, and whom OpenCode says a call started, by reply and call: a later one can have the same ID
     this.path = `/api/session/${encodeURIComponent(state.sid)}`;
   }
   connect(signal, onError = () => {}, beforeReplay = Promise.resolve()) {
@@ -130,10 +155,11 @@ export class RemoteBridge {
     });
   }
   async emitHistory(row, onlyTools = false) {
+    if (this.chat && row.type === 'assistant') this.openRow = agentCalls(row).some(isOpen) ? row.id : null; // open ones before the last reply are dead
     const prefix = `${this.remote.sid || ''}:`;
     const submitted = new Set(Object.entries(this.state.remote_inputs || {}).filter(([key]) => key.startsWith(prefix)).map(([, value]) => value.id));
     for (const payload of historyMessages(row, this.state.sid, this.remote.sid || '', submitted, { chat: this.chat })) {
-      if (onlyTools && !['tool_use', 'tool_result'].includes(payload.message?.content?.[0]?.type)) continue;
+      if (onlyTools && !isTool(payload)) continue;
       if (this.sent.has(payload.uuid)) continue;
       await this.remote.event(payload);
       if (payload.type === 'assistant' && payload.message?.content?.[0]?.type === 'text') this.state.last_message = payload.message.content[0].text;
@@ -152,11 +178,34 @@ export class RemoteBridge {
     const active = (await this.client.request('/api/session/active')).data;
     this.state.working = Boolean(active?.[this.state.sid]);
     if (this.state.working) this.completedSinceStart = false;
+    else this.openRow = null;
+    await this.syncWaits();
     await this.syncForms();
     await this.syncPermissions();
     if (this.state.remote_sid !== this.remote.sid) this.state.remote_sequence = 0;
     this.state.remote_sid = this.remote.sid;
     await this.save();
+  }
+  // Whom the open calls wait for, so that their lines can be opened. OpenCode says it once, in `session.tool.progress`. Where
+  // that was missed the title tells, but only if a single call and a single subagent can be meant.
+  async syncWaits() {
+    if (!this.chat) return;
+    if (!this.openRow) return this.remote.waits([]);
+    const waits = [];
+    try {
+      // In this order: who is in the list by now has been called before, and the reply shows that call.
+      const kids = (await this.client.request('/api/session?' + new URLSearchParams({ parentID: this.state.sid }))).data;
+      const calls = agentCalls((await this.client.request(`${this.path}/message/${encodeURIComponent(this.openRow)}`)).data);
+      const nameOf = call => call.state.metadata?.sessionID ?? this.named.get(`${this.openRow}/${call.id}`), taken = new Set(calls.map(nameOf));
+      for (const call of calls.filter(isOpen)) {
+        const title = call.state.input?.description, since = call.time?.ran;
+        const fits = kids.filter(k => !taken.has(k.id) && k.title === title && k.time?.created >= since);
+        const single = fits.length === 1 && calls.filter(c => !nameOf(c) && c.state.input?.description === title).length === 1;
+        const id = nameOf(call) ?? (single ? fits[0].id : null);
+        if (id) waits.push({ id, call: call.id, title, started: timed(since).ts });
+      }
+    } catch { return; } // only links: the conversation goes on, and the next event tries again
+    this.remote.waits(waits);
   }
   // OpenCode files what an MCP server asks for under "global", also when a subagent or a `/new` conversation
   // caused it. A pane has a server of its own, so all of it waits in this pane's Terminal.
@@ -164,8 +213,10 @@ export class RemoteBridge {
   async nativeEvent(event) {
     const data = event.data || {};
     if (event.type === 'form.created' && this.ownsForm(data.form?.sessionID)) { await this.showForm(data.form.id); return; }
+    if (event.type === 'session.created' && data.parentID === this.state.sid) return this.syncWaits();
     if (['form.replied', 'form.cancelled'].includes(event.type) && this.ownsForm(data.sessionID)) { this.forms.delete(data.id); await this.syncPermissions(); return; }
     if (data.sessionID !== this.state.sid) return;
+    if (event.type === 'session.tool.progress' && data.metadata?.sessionID) { this.named.set(`${data.assistantMessageID}/${data.id}`, data.metadata.sessionID); return this.syncWaits(); }
     if (event.type === 'permission.asked' || event.type === 'permission.replied') { await this.syncPermissions(); return; }
     if (event.type === 'session.execution.started') {
       this.state.working = true; this.completedSinceStart = false;
@@ -182,15 +233,19 @@ export class RemoteBridge {
     if (['session.tool.called', 'session.tool.success', 'session.tool.failed', 'session.step.ended', 'session.step.failed', 'session.text.ended'].includes(event.type) && data.assistantMessageID) {
       const row = (await this.client.request(`${this.path}/message/${encodeURIComponent(data.assistantMessageID)}`)).data;
       await this.emitHistory(row, !['session.step.ended', 'session.step.failed', 'session.text.ended'].includes(event.type));
-      return;
+      return this.syncWaits();
     }
     if (['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'].includes(event.type)) {
       if (this.completedSinceStart) return;
       await this.reconcile();
+      this.openRow = null; // also if the session is still listed as active
+      await this.syncWaits();
       if (!this.activity) await this.startActivity();
       await this.remote.event({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_stop' } });
       const failed = event.type !== 'session.execution.succeeded';
-      await this.remote.event({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: this.state.last_message || '', errors: failed ? [data.error?.message || 'OpenCode execution did not complete'] : [], num_turns: 1, total_cost_usd: 0, duration_ms: 0, duration_api_ms: 0 });
+      // Chat must tell a stopped turn from a failed one, so a stop from any door holds the queue.
+      const stopped = this.chat && event.type === 'session.execution.interrupted';
+      await this.remote.event({ type: 'result', subtype: stopped ? 'interrupted' : failed ? 'error_during_execution' : 'success', is_error: failed, result: this.state.last_message || '', errors: failed ? [data.error?.message || 'OpenCode execution did not complete'] : [], num_turns: 1, total_cost_usd: 0, duration_ms: 0, duration_api_ms: 0 });
       this.state.working = false; this.state.ts = Date.now(); this.activity = false; this.completedSinceStart = true;
       await this.syncPermissions(); await this.save();
     }
@@ -476,7 +531,7 @@ async function supervise(statePath, name, remote) {
     // touched; the `dash:` prefix differs from the sink's sid on purpose, so
     // emitHistory still echoes chat's own prompts. OpenCode takes one delivery
     // mode (steer) whether or not a turn is running, so `steer` is not consulted.
-    const { ChatFeed } = await import(new URL('./chat-feed.mjs', import.meta.url));
+    const { ChatFeed, startedBy } = await import(new URL('./chat-feed.mjs', import.meta.url));
     chatDir = await mkdtemp(join(tmpdir(), 'cdash-opencode-'));
     const chatState = { sid: state.sid, model: state.model, variant: state.variant, remote_inputs: {} };
     const sessionPath = '/api/session/' + encodeURIComponent(state.sid);
@@ -490,7 +545,28 @@ async function supervise(statePath, name, remote) {
     const models = () => listModels(client);
     const promptRows = new Map(); // chat row uuid -> {id, text}, the prompts a rewind can stage
     const sides = new Map(); // side question id -> AbortController of its generate call
+    const letters = {}; // what went to subagents from here, as submitPrompt keeps it
     const ops = {
+      // A message for a subagent. OpenCode takes it like any other, also while the subagent works.
+      agent_send: async ({ id, text }) => {
+        // The hub waits 10 seconds and then says that nobody knows. Nothing may go out after that: by then the user may have typed it again.
+        const signal = AbortSignal.timeout(8000);
+        const kid = await childOf(id, signal).catch(error => { throw signal.aborted ? new Error('OpenCode did not answer. Nothing was sent.') : error; });
+        if (!kid) throw new Error('no such agent in this session');
+        const quick = Object.create(client, { request: { value: (path, options) => client.request(path, { ...options, signal, timeout: 4000 }) } });
+        const key = randomBytes(8).toString('hex'), send = () => submitPrompt(quick, { sid: id, remote_inputs: letters }, key, text, async () => {});
+        const refused = { 404: 'This agent no longer exists.', 409: 'This agent is closed and takes no more messages.' };
+        let lost = false;
+        try {
+          // Without an answer it can have arrived all the same. Asked again with the same ID, OpenCode gives back what it has.
+          await send().catch(error => { if (error.status < 500 || error.unmatched) throw error; lost = true; return send(); });
+        } catch (error) {
+          // Any other no to the second try leaves the first one in doubt, and Send again could deliver it twice.
+          if (refused[error.status] || !lost && error.status < 500) throw new Error(refused[error.status] ?? error.message);
+          return { unsure: true };
+        }
+        return { typed: true };
+      },
       rewind: async ({ uuid, files }) => {
         const row = promptRows.get(uuid);
         if (!row) throw new Error('this prompt cannot be rewound');
@@ -544,6 +620,11 @@ async function supervise(statePath, name, remote) {
     const commands = () => list('/api/command');
     feed = new ChatFeed({
       ops,
+      agent: async id => {
+        const kid = await childOf(id);
+        // Nothing is awaited from here until the client has its place: the last one leaving would drop the feed.
+        return kid && (kids.get(id) ?? openKid(id, kid));
+      },
       send: async (text, { cid, files = [] }) => {
         const [, name, rest = ''] = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/.exec(text) || []; // `/usr/bin/x ...` is a prompt
         // ponytail: attachments on a command are ignored; refuse them if owners hit it
@@ -559,21 +640,22 @@ async function supervise(statePath, name, remote) {
       stop: () => client.request(sessionPath + '/interrupt', { method: 'POST', body: {} }),
     });
     publishSettings();
-    // The bridge reports a stopped turn as a failed one; chat must tell them
-    // apart so a stop from any door holds the queue.
-    let lastExecution = '';
     let held = null; // events that arrive while rebuild() replays are kept and follow it
+    const runs = new Set(); // see isNews
     const emit = async m => {
-      if (m.type === 'user' && m.message?.content?.[0]?.type !== 'tool_result') {
+      if (!m) return runs.clear(); // a new bridge begins with the whole record
+      if (!isNews(m, runs)) return;
+      if (isPrompt(m)) {
         m = await chatPrompt(m, rowFiles.get(m.message?.id));
         if (m.uuid) promptRows.set(m.uuid, { id: m.message.id, text: m.message.content[0]?.text ?? '' });
       }
-      return feed.accept(m.type === 'result' && lastExecution === 'session.execution.interrupted' ? { ...m, subtype: 'interrupted' } : m);
+      return feed.accept(m);
     };
     const sink = {
       sid: 'cdash-chat',
       event: async m => held ? void held.push(m) : emit(m),
       state: async status => feed.setState({ working: status === 'running', waiting: status === 'requires_action' }),
+      waits: waits => feed.setWaits(waits),
     };
     const rowFiles = new Map(); // user row id -> its files, only while a row is replayed
     const withRowFiles = async (row, fn) => {
@@ -591,13 +673,13 @@ async function supervise(statePath, name, remote) {
         const at = (await client.request(sessionPath)).data?.revert?.messageID ?? null;
         const rows = await client.messages(state.sid);
         const shown = at ? rows.filter(r => r.id < at) : rows; // ids ascend
-        stagedAt = at; promptRows.clear(); lastTokens = null; feed.reset();
+        stagedAt = at; promptRows.clear(); runs.clear(); lastTokens = null; feed.reset();
         for (const row of shown) {
           if (row.type === 'assistant' && row.tokens) lastTokens = row.tokens;
           const onlyTools = row.type === 'assistant' && !row.time?.completed;
           await withRowFiles(row, async () => {
             for (const p of historyMessages(row, state.sid, sink.sid, new Set(), { chat: true })) {
-              if (!onlyTools || ['tool_use', 'tool_result'].includes(p.message?.content?.[0]?.type) || bridge?.sent.has(p.uuid)) await emit(p);
+              if (!onlyTools || isTool(p) || bridge?.sent.has(p.uuid)) await emit(p);
             }
           });
         }
@@ -627,11 +709,23 @@ async function supervise(statePath, name, remote) {
         context: lastTokens ? { used: usedOf(lastTokens), window: windowOf(usage.model) } : usage.context });
     };
     // The running list: shells of the session or its subagents, and the subagents themselves.
-    const children = new Map(); // child session id -> title
+    const children = new Map(); // session id -> { parent, title } of a subagent, or of one that a subagent started
+    // One of these, or null for any other session. A failed read says neither, and is thrown.
+    const childOf = async (id, signal) => {
+      const kid = await startedBy(id, state.sid, async id => {
+        if (children.has(id) || !/^ses_[A-Za-z0-9_-]+$/.test(id)) return children.get(id) ?? null;
+        const session = (await client.request(`/api/session/${encodeURIComponent(id)}`, { signal }).catch(error => { if (error.status < 500) return null; throw error; }))?.data;
+        return session?.id === id ? { parent: session.parentID, title: session.title ?? id } : null;
+      });
+      if (kid) children.set(id, kid);
+      return kid;
+    };
     const shells = new Map(), subagents = new Map();
     // The dashboard card stays Working while a shell or subagent outlives the turn.
+    const ownTasks = id => [...subagents.values()].filter(t => children.get(t.id).parent === id);
     const publishTasks = () => {
       feed.setTasks([...shells.values(), ...subagents.values()]);
+      for (const [id, kid] of kids) kid.setTasks(ownTasks(id));
       const n = shells.size + subagents.size;
       if (state.tasks !== n) { state.tasks = n; saveNative().catch(() => {}); }
     };
@@ -639,22 +733,35 @@ async function supervise(statePath, name, remote) {
       if (info?.id && info.status === 'running' && (info.metadata?.sessionID === state.sid || children.has(info.metadata?.sessionID)))
         shells.set(info.id, { id: info.id, kind: 'shell', title: info.command, started: new Date(Number.isFinite(Number(info.time?.started)) ? Number(info.time.started) : Date.now()).toISOString() });
     };
-    const addAgent = id => subagents.set(id, { id, kind: 'agent', title: children.get(id) ?? id, started: new Date().toISOString() });
+    const addAgent = (id, started = new Date().toISOString()) => subagents.set(id, { id, kind: 'agent', title: children.get(id).title, started });
     const loadTasks = async () => {
-      const kids = await list('/api/session?' + new URLSearchParams({ parentID: state.sid }));
+      const own = await list('/api/session?' + new URLSearchParams({ parentID: state.sid }));
       const found = await list('/api/shell');
       const active = Object.keys((await client.request('/api/session/active')).data ?? {}); // all reads first: a failure keeps the list as it was
-      for (const c of kids) children.set(c.id, c.title ?? c.id);
+      for (const c of own) children.set(c.id, { parent: state.sid, title: c.title ?? c.id });
+      const running = []; let failed;
+      // One that cannot be read must not hide the others. If it is in the list, it stays.
+      for (const id of active) if (await childOf(id).catch(error => { failed = error; return subagents.has(id); })) running.push([id, subagents.get(id)?.started]);
       shells.clear(); subagents.clear();
       for (const sh of found) addShell(sh);
-      for (const id of active) if (children.has(id)) addAgent(id);
+      for (const [id, since] of running) addAgent(id, since);
       publishTasks();
+      if (failed) throw failed;
     };
-    const taskEvent = (type, data) => {
-      if (type === 'session.created' && data.parentID === state.sid) children.set(data.sessionID ?? data.id, data.title ?? data.sessionID ?? data.id);
+    // Tried again after a failed read: one that runs and is not in the list would show as finished.
+    let again, failing = false;
+    const load = () => loadTasks().then(() => { failing = false; }, error => {
+      if (!failing) log.write('chat tasks: ' + error.message + '\n').catch(() => {});
+      failing = true;
+      clearTimeout(again);
+      again = setTimeout(() => { if (!closing) enqueue(load); }, 2000).unref();
+    });
+    const taskEvent = async (type, data) => {
+      if (type === 'session.created' && (data.parentID === state.sid || children.has(data.parentID))) children.set(data.sessionID ?? data.id, { parent: data.parentID, title: data.title ?? data.sessionID ?? data.id });
       else if (type === 'shell.created') addShell(data.info ?? data);
       else if (type === 'shell.exited' || type === 'shell.deleted') { if (!shells.delete(data.id)) return; }
-      else if (children.has(data.sessionID) && type === 'session.execution.started') addAgent(data.sessionID);
+      // After a restart a nested one is not known before it runs again.
+      else if (type === 'session.execution.started') { if (data.sessionID === state.sid || !await childOf(data.sessionID)) return; addAgent(data.sessionID); }
       else if (children.has(data.sessionID) && ['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'].includes(type)) { if (!subagents.delete(data.sessionID)) return; }
       else return;
       publishTasks();
@@ -668,7 +775,6 @@ async function supervise(statePath, name, remote) {
       }
       async nativeEvent(event) {
         const data = event.data || {};
-        if (event.type?.startsWith('session.execution.')) lastExecution = event.type;
         if (event.type === 'form.created' && this.ownsForm(data.form?.sessionID)) return this.addForm(data.form);
         if (['form.replied', 'form.cancelled'].includes(event.type) && this.ownsForm(data.sessionID)) dropForm(data.id);
         if (data.sessionID === this.state.sid) {
@@ -698,36 +804,89 @@ async function supervise(statePath, name, remote) {
         for (const form of mine) await this.addForm(form);
       }
     }
-    state.chat_sock = await feed.listen(chatDir);
-    await saveNative();
     // A bridge stops for good after one failed operation, so chat replaces it
     // after a pause; the feed drops what the new one replays. connect()
     // resolves after the first reconcile (the history replay). A failing feed
     // must not stop the pane, nor leave chat connecting forever.
-    const startChat = () => {
-      if (closing) return;
+    const startChat = (feed, make, signal, connected = () => feed.ready()) => {
+      if (signal.aborted) return;
       const own = new AbortController();
-      events.signal.addEventListener('abort', () => own.abort(), { once: true });
+      signal.addEventListener('abort', () => own.abort(), { once: true });
       let failed = false;
       const restart = error => {
         if (failed) return;
         failed = true;
         own.abort();
+        if (signal.aborted) return;
         log.write('chat feed: ' + error.message + '\n').catch(() => {});
         feed.ready();
-        if (!closing) setTimeout(startChat, 2000).unref();
+        setTimeout(startChat, 2000, feed, make, signal, connected).unref();
       };
-      (bridge = new ChatBridge(client, sink, chatState, async () => {})).connect(own.signal, restart)
-        .then(() => first && stagedAt ? rebuild() : feed.ready(), error => restart(error)).finally(() => { first = false; });
+      make().connect(own.signal, restart).then(connected, restart);
     };
+    // A subagent's conversation. Its questions are not part of it.
+    class KidBridge extends RemoteBridge {
+      chat = true;
+      emitHistory(row, onlyTools) { return withRowFiles(row, () => super.emitHistory(row, onlyTools)); }
+      async showForm() {}
+      async syncForms() {}
+      async syncPermissions() {}
+      // Stopped, it leaves what it has not read in its inbox, to be read with whatever comes next. Taken back, it can be sent again.
+      async nativeEvent(event) {
+        await super.nativeEvent(event);
+        const { sessionID, inboxID } = event.data || {}, ours = id => Object.values(letters).find(l => l.id === id);
+        if (sessionID !== this.state.sid) return;
+        if (event.type === 'session.execution.interrupted') {
+          for (const { id } of await list(`${this.path}/inbox`)) if (ours(id)) await client.request(`${this.path}/inbox/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }
+        // Only this says that it was not read: the request is answered alike for one that was.
+        if (event.type === 'session.inbox.cancelled' && ours(inboxID)) await this.remote.event({ type: 'cdash', subtype: 'unread', text: ours(inboxID).text });
+      }
+    }
+    // The feeds of the subagents somebody looks at. One is read when its first client comes, and dropped with the last one.
+    const kids = new Map();
+    const openKid = (id, { parent, title }) => {
+      const gone = new AbortController();
+      const kid = new ChatFeed({ hello: { agent: id, title }, empty: () => { kids.delete(id); gone.abort(); } });
+      // OpenCode keeps what the one that started it told it later like what somebody typed; only that call tells them apart.
+      // shortcut: reads all messages of the other one for each such row; keep its calls if opening a subagent gets slow.
+      const told = async text => (await client.messages(parent)).flatMap(row => Array.isArray(row.content) ? row.content : [])
+        .some(({ name, state: call }) => name === 'subagent' && call?.input?.sessionID === id && call.input.prompt === text);
+      let task; // the id of its first message
+      const from = async (row, text) => {
+        if (Object.values(letters).some(l => l.id === row)) return 'steer';
+        task ??= row;
+        return row === task ? 'task' : !await told(text) ? 'steer' : parent === state.sid ? 'main' : 'agent';
+      };
+      const runs = new Set();
+      const event = async m => {
+        if (!isNews(m, runs)) return;
+        if (isPrompt(m)) {
+          const { id: row, content: [{ text }] } = m.message, src = await from(row, text);
+          const shown = src === 'task' ? text.replace(/^You are a subagent spawned by another session\.\n/, '') : text;
+          m = { ...await chatPrompt({ ...m, message: { ...m.message, content: [{ type: 'text', text: shown }] } }, rowFiles.get(row)), src };
+        }
+        kid.accept(m);
+      };
+      kids.set(id, kid);
+      kid.setTasks(ownTasks(id));
+      startChat(kid, () => { runs.clear(); return new KidBridge(client, { sid: sink.sid, event, state: async () => {}, waits: waits => kid.setWaits(waits) }, { sid: id }, async () => {}); }, gone.signal);
+      return kid;
+    };
+    state.chat_sock = await feed.listen(chatDir);
+    await saveNative();
     let first = true;
     stagedAt = (await client.request(sessionPath).catch(() => ({}))).data?.revert?.messageID ?? null; // a revert staged before this start; a failed read only loses the hiding
-    startChat();
+    startChat(feed, () => { sink.event(null); return bridge = new ChatBridge(client, sink, chatState, async () => {}); }, events.signal, () => {
+      const staged = first && stagedAt;
+      first = false;
+      return staged ? rebuild() : feed.ready();
+    });
     let updates = Promise.resolve();
     const enqueue = operation => { updates = updates.then(operation).catch(() => {}); };
     void client.subscribe(event => enqueue(async () => {
       const data = event.data || {};
-      taskEvent(event.type, data);
+      await taskEvent(event.type, data).catch(load);
       if (data.sessionID !== state.sid) return;
       if (event.type === 'session.usage.updated' && data.tokens) publishUsage({ tokens: tokensOf(data.tokens), cost: data.cost ?? usage.cost });
       else if (event.type === 'session.step.ended' && data.tokens) publishUsage({ context: { used: usedOf(data.tokens), window: usage.context?.window ?? windowOf(usage.model) } });
@@ -747,7 +906,7 @@ async function supervise(statePath, name, remote) {
       if (session?.model) updateModel(state, session.model);
       await saveNative();
       });
-      enqueue(() => loadTasks().catch(error => log.write('chat tasks: ' + error.message + '\n').catch(() => {}))); // its own step: a failed read above cannot skip it
+      enqueue(load); // its own step: a failed read above cannot skip it
     }, events.signal);
     tui = spawn('opencode', ['--server', client.url, '--session', state.sid, '--auto'], { cwd: state.dir, env: { ...nativeEnv(), OPENCODE_PASSWORD: client.password }, stdio: 'inherit' });
     tui.once('error', () => stop().then(() => process.exit(1)));

@@ -28,11 +28,12 @@
 Coding agents do their best work while you are away from the keyboard, until they stop to ask you something. RC Dashboard puts every session in your pocket, so one question never stalls an afternoon of work.
 
 - **Launch from anywhere.** Tap **+**, pick a project, choose Claude Code, Codex or OpenCode with the model and effort you want, and tap **Launch**. Or resume an earlier session, with a summary of where it left off.
-- **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy.
+- **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy, or open one of its subagents to watch it and write to it.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
 - **Put a job on a schedule.** Describe it once in a chat, such as a summary every morning, and it starts by itself at its times. Each run is a normal session: watch it, answer it or carry on in it. [How it works](#schedules)
 - **Get your agent past the login.** When a website wants a password, a one-time code or a CAPTCHA, open the agent's browser from your phone and do that step yourself. The agent carries on from the same page.
+- **See what runs on your computer.** Open JupyterLab, or the site your agent is building, on your phone through the relay, without opening a port. [Sites](#sites) shows how.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. Use it directly without a dashboard account, or [link a computer to the relay](#open-it-from-anywhere) to reach it without opening a port.
 
 ## A closer look
@@ -132,7 +133,7 @@ RC Dashboard drives live coding sessions, so treat access to it like access to y
 
 - The agent listens on **127.0.0.1** with authentication **off** by default.
 - For direct network access, set **CDASH_BIND** and a guard in **CDASH_AUTH** (password, bearer token, Cloudflare Access or a trusted proxy), or put the agent behind a protected tunnel.
-- Sessions launch with broad permissions: Claude Code runs with `--dangerously-skip-permissions`.
+- Sessions launch with broad permissions: Claude Code runs with `--dangerously-skip-permissions`. In that mode it still asks about deletes (`rm`) it finds risky, and about commands it cannot check for one. **Auto-allow risky deletes** in the main **⋯** menu, off by default, approves those too: a mistaken `rm` then runs without a question. Each approval is in the agent's log.
 - The [hosted relay](#open-it-from-anywhere) grants access to linked computers through your Google or GitHub sign-in.
 
 <details>
@@ -142,7 +143,7 @@ RC Dashboard drives live coding sessions, so treat access to it like access to y
 |---|---|---|
 | **PORT** | 23274 | Listening port. Set to 0 to choose an available port. |
 | **CDASH_BIND** | 127.0.0.1 | Listen address. Network access requires an explicit bind address. |
-| **CDASH_HOOK_PORT** | 23275 | Loopback port where Claude Code sessions send questions and plan approvals to chat. If another agent holds it, new sessions answer in Terminal. |
+| **CDASH_HOOK_PORT** | 23275 | Loopback port where Claude Code sessions send questions, plan approvals and permission prompts to chat. If another agent holds it, new sessions answer in Terminal. |
 | **CLAUDE_DIR** | ~/.claude | Claude configuration and project directory. |
 | **DISK_EXTRA** | — | Optional second disk mount to report, such as /mnt/d. |
 | **ANTHROPIC_BASE_URL** | https://api.anthropic.com | HTTPS base URL for Claude usage lookup. |
@@ -295,7 +296,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 - Each tool call is one line; tap it for the command, input, output and any error.
 - A message sent while the session works is held by the dashboard and listed above the composer with **Send now**, **Edit** and **Remove**. When a turn ends on its own, the next held message goes out, one per turn.
 - **Stop** interrupts the running turn. After a stop, from any door, held messages stay held until you choose what to do with each. A Claude Code prompt stopped before any reply is marked not sent and its text can be edited.
-- Questions and plan approvals appear as cards above the composer and can be answered from chat; the first answer from any door wins and the card closes everywhere. Permission prompts and other dialogs still point to Terminal, as do Claude Code sessions started before upgrading until they are restarted.
+- Questions and plan approvals appear as cards above the composer and can be answered from chat; the first answer from any door wins and the card closes everywhere. Claude Code's permission prompts are cards too, with **Allow** and **Deny**; one from a subagent shows only in chat until it is answered. A card waits until you answer it. If you have a `PermissionRequest` hook of your own, Claude Code acts on its decision only once the card is answered too. Other dialogs still point to Terminal, as do Claude Code sessions started before upgrading until they are restarted.
 - Type `/` for the session's commands. The chip at the top shows the model, effort and plan mode (for OpenCode, the variant and agent); tap it for the session settings, where a change waits for **Apply** and the context, token and plan-limit usage is shown. Claude Code's pickers work while the session is idle, and a model or effort change there also becomes the default for new Claude sessions; Codex applies changes from the next turn.
 - Attach images and files with the paperclip, by pasting into the message box or by dropping them on the chat (20 MB per file, 10 per message). Images in the conversation show as thumbnails; tap one to see it full screen. Claude Code gets images as pasted attachments, Codex gets images and OpenCode images and PDFs as their own attachments, and every other file goes to the tool as a path it reads itself.
 - Uploads stay on the host in `~/.cache/cdash/uploads/<session>` (or under `$XDG_CACHE_HOME`), readable only by you, and are deleted when the session ends and after 7 days. Images seen in history are kept in `~/.cache/cdash/media` and removed after 7 days unused. Codex and OpenCode sessions started before upgrading need a restart to show images.
@@ -313,7 +314,7 @@ Then run `docker compose -f docker-compose.yml -f compose.build.yml up -d --buil
 - **Setting one up.** Choose **New schedule**, pick a folder, model and effort, and tap **Set up**. A chat opens that asks what the job is, what it may do without you and when it runs. It offers to try the job once, and saves the schedule after your yes. Every run uses the folder, model and effort of that chat. To change a schedule later, open it and choose **Change in chat**. Small models follow the rules of a job less reliably, so for a job that can do damage, choose a larger one and let it work on a copy.
 - **Runs.** A run is a normal session, marked with a clock. If it ends with a question, it waits under **Needs you**. A finished run is ended once a later one finishes, a failed one once a later one finishes, fails or asks. You can resume both under **Earlier**. One that waits for your answer or that you wrote in stays open. While a run is still working, the next one is skipped.
 - **The computer has to be on,** and the agent running. The Linux and macOS desktop apps run it themselves, so there the app has to stay open. A run that is up to 30 minutes late still starts; you can choose another limit in the setup, or that a late run never starts. A run that comes too late is skipped, and the list of schedules says so.
-- **A run has full access to the computer,** like every session the dashboard starts, and nobody is there to stop it. What you told it not to do is an instruction, not a sandbox. Text from strangers, such as mail or replies, can try to steer a run, so let it ask you before it posts or sends anything. Claude Code still asks about deletes (`rm`) it finds risky, and about commands it cannot read well enough to rule one out. In a run these go ahead unasked, so a mistaken delete does too. Anything else it asks about, such as a command under your own "always ask" rules, is refused, and the run goes on without it.
+- **A run has full access to the computer,** like every session the dashboard starts, and nobody is there to stop it. What you told it not to do is an instruction, not a sandbox. Text from strangers, such as mail or replies, can try to steer a run, so let it ask you before it posts or sends anything. Claude Code still asks about deletes (`rm`) it finds risky, and about commands it cannot read well enough to rule one out. In a run these go ahead unasked, whatever the **Auto-allow risky deletes** switch says, so a mistaken delete does too. Anything else it asks about, such as a command under your own "always ask" rules, is refused, and the run goes on without it.
 
 </details>
 
@@ -335,6 +336,44 @@ Keep the debugging port on `127.0.0.1`. Local processes can control logged-in ta
 **In Docker** none of this is needed. The container starts Chromium on a virtual display at `127.0.0.1:9222`, maps every folder to it, and registers Playwright MCP (named `playwright`) attached to it in Claude Code, Codex and OpenCode, so every session drives and streams the same browser. A `playwright` server you already configured in a CLI is left alone, and an existing `cdash-browsers.json` is kept. Its profile lives in the `home` volume, so sites you sign in to through the Browser view stay signed in. Docker's default seccomp profile leaves Chromium no sandbox, so it runs with `--no-sandbox` and the container is the boundary.
 
 The stream shows page content. Browser dialogs, saved-password menus and operating-system prompts stay on the browser host. The dashboard logs connection status and error categories without page addresses or typed input. Over the hosted relay, Cloudflare and the relay operator can see what you type here, passwords included, like [all other traffic through it](#open-it-from-anywhere).
+
+</details>
+
+<details id="sites">
+<summary><b>Sites</b>: JupyterLab, development servers and other websites on your computer</summary>
+
+**Sites** opens a website that runs on your computer, such as JupyterLab or the site your agent is building, on any of your devices, without opening a port. The button is in a session's chat; on a phone or in a narrow window it is under **⋯**. It is there when you use the dashboard on the computer itself or through the relay, not over your own domain or a network address. If you run your own relay, [update it first](docs/relay.md#agents).
+
+**JupyterLab**, once it is installed on the computer:
+
+1. Ask the agent to run `jupyter lab --no-browser` in the background. Or start a **Terminal** session in the project's folder (**+**, then **Terminal** in the Model menu) and run it there.
+2. In an agent's chat for that folder, tap **Sites** and pick **jupyter-lab**. On a Mac or Android it may have another name, so go by the port, usually 8888.
+3. The first time, JupyterLab asks for its token: the part after `token=` in the address it printed. `jupyter server list` shows it again.
+4. On a phone, tap the folder icon at the top left to close the file panel and get more room.
+
+**What is listed:** websites started from the chat's folder or a folder in it. Sites you have open stay in the list, also in another chat. On Android, the list has websites from the whole phone, not only from that folder. **Other port…** opens another one by its port number. The dashboard's own ports and a browser's debugging port are never listed or opened.
+
+**While a site is open:**
+
+- **←** and your device's Back go back a page in the site, then hide it.
+- **⟳** starts it again from its first page.
+- **↗** opens it in its own tab.
+- **×** hides it. It stays loaded, with what you typed, until you reload or leave the dashboard. **Close** next to it in the Sites menu ends that; the program itself keeps running.
+
+If the dashboard says you're signed out, for example after the agent restarted, tap **Sign in again** instead of reloading. It opens a new tab: sign in there, then come back to this one. The site and your unsaved work stay. JupyterLab reconnects by itself; if it still shows "Server Connection Error", close that box.
+
+**Who can open it:** it takes the same sign-in as the dashboard, and there are no public links. A site cannot read or control the dashboard, but a hostile one could still keep your browser out until you clear its cookies. Through the relay, Cloudflare and the relay operator can see its traffic, like the dashboard's.
+
+**Limits:**
+
+- A page with `http://localhost:…` addresses written into it, or with its back end on a second port, breaks on other devices. Your development server's proxy setting usually cures this.
+- Only `http` sites open, not `https` ones.
+- With Docker, `localhost` is the container, so the site must run inside it.
+- A sign-in (with Google, for example) that returns to a `localhost` address does not come back to the site on another device.
+- Once you have hidden a site and opened it again, or it has reloaded itself while hidden, Back and **←** may need extra presses, and **×** may take it back to an earlier page, losing what you typed since. JupyterLab keeps your text.
+- On the computer itself, a Vite site may not reload by itself after a lost connection (**⟳** does it), and Safari opens sites in a new tab.
+- In the apps, a site's links that open a new tab do nothing. **↗** opens the site in your browser, where they work.
+- In the Linux and macOS apps, a site on the computer itself forgets what it stored in the browser when the app is closed, except cookies. If the app cannot keep a site's cookies, the site opens in your browser instead.
 
 </details>
 
@@ -368,6 +407,8 @@ What Claude Code, Codex or OpenCode copies while Terminal is open goes to the cl
 **Open in Claude** takes you to the session's conversation in the Claude app or website through Remote Control. It needs a Claude account [set up for Remote Control](https://code.claude.com/docs/en/remote-control#requirements). Your code, tools and environment stay on the host; keep it on and reachable while you work remotely. It is the arrow icon on the session's row and an entry in its chat's **⋯** menu. When a Claude Code session's Remote Control link has not arrived 30 seconds after launch, the icon goes away and the menu says **Claude link unavailable**; Chat and Terminal still work. A session started outside the dashboard opens in Claude when you tap it. If it has no link yet, run `/remote-control` in its original terminal first.
 
 The cloud button in the main **⋯** menu turns Remote Control off for the host, on every device: new and resumed sessions are then not registered with claude.ai, and **Open in Claude** and its link notices are hidden. Sessions already running stay registered until they are restarted. A Codex session started before Terminal was available for Codex keeps its link, because it has no other control. While Claude Code is not installed or not signed in on the host, the button shows off and says why.
+
+**Auto-allow risky deletes**, the trash button in the same menu, is also one setting for the host. While it is off, a delete that Claude Code finds risky becomes a card in chat; while it is on, it runs without asking. The setting applies at once, also to running sessions started since the upgrade. It does nothing in projects where your Claude Code settings hold an "always ask" rule (other than for MCP tools) or `blockReadsOutsideWorkingDirectories`: Claude Code does not say which of them stopped a command, so those sessions keep asking. Rules in managed settings are not looked at.
 
 **Claude Code sessions.** Choose a model and effort level when launching or resuming. When the Claude account supports usage lookup, meters use the same undocumented OAuth endpoint as the CLI; that endpoint may change. Missing credentials hide usage meters without blocking session controls.
 

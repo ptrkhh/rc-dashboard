@@ -4,8 +4,8 @@ use std::time::Duration;
 
 /// Discovery deadline, request plus body.
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(5);
-/// Per-poll deadline for the card's Browser-button probe.
-const PROBE_DEADLINE: Duration = Duration::from_millis(300);
+/// Deadline for asking a port whether a browser debugs there: the card's button, and `sites::front`.
+pub(crate) const PROBE_DEADLINE: Duration = Duration::from_millis(300);
 
 /// Hand-edited map of absolute session dir to loopback CDP port, in `$CLAUDE_DIR`.
 pub const MAP_FILE: &str = "cdash-browsers.json";
@@ -36,16 +36,15 @@ fn fold(p: &str) -> std::borrow::Cow<'_, str> {
     if drive { p.to_lowercase().into() } else { p.into() }
 }
 
+/// Whether `dir` is `parent` or lies under it, by whole path parts.
+pub fn inside(dir: &str, parent: &str) -> bool {
+    let (dir, parent) = (fold(dir), fold(parent));
+    parent == "/" || dir == parent || dir.starts_with(&format!("{parent}/"))
+}
+
 /// Longest key that equals `dir` or is a parent of it, by path component.
 pub fn port_for(map: &[(String, u16)], dir: &str) -> Option<u16> {
-    let dir = fold(dir);
-    map.iter()
-        .filter(|(k, _)| {
-            let k = fold(k);
-            k == "/" || dir == k || dir.starts_with(&format!("{k}/"))
-        })
-        .max_by_key(|(k, _)| k.len())
-        .map(|(_, p)| *p)
+    map.iter().filter(|(k, _)| inside(dir, k)).max_by_key(|(k, _)| k.len()).map(|(_, p)| *p)
 }
 
 /// Built once: constructing a client loads the TLS roots (about 25 ms), which
@@ -415,6 +414,16 @@ pub(crate) mod tests {
         assert_eq!(port_for(&map, "/mnt/d/p/Downloads/JOBS/sub"), Some(9301));
         assert_eq!(port_for(&map, "/mnt/d/p/Downloads/JOBS2"), Some(9400), "sibling falls to the parent key");
         assert_eq!(port_for(&map, "/mnt/d/q"), None);
+    }
+
+    #[test]
+    fn inside_is_by_whole_path_parts() {
+        for (dir, parent) in [("/a", "/a"), ("/a/b/c", "/a"), ("/a", "/"), ("/mnt/d/p/downloads/jobs/sub", "/mnt/d/p/Downloads/JOBS")] {
+            assert!(inside(dir, parent), "{dir} in {parent}");
+        }
+        for (dir, parent) in [("/a-2", "/a"), ("/a", "/a/b"), ("/home/p/proj", "/home/p/Proj"), ("/mnt/d/p/jobs2", "/mnt/d/p/JOBS")] {
+            assert!(!inside(dir, parent), "{dir} in {parent}");
+        }
     }
 
     #[test]

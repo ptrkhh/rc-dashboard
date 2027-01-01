@@ -85,3 +85,20 @@ test('Edit brings back at most 10 attachments', () => {
   u.restore(Array.from({ length: 12 }, (_, n) => ({ id: String(n).padStart(16, '0'), name: n + '.txt', kind: 'file', size: 1 })));
   assert.equal(u.items.length, A.MAX);
 });
+test('closing the picture steps past the pages that a loaded site added', () => {
+  const els = {}, el = () => ({ on: {}, addEventListener(type, f) { this.on[type] = f; }, removeAttribute() {} });
+  const was = { document: globalThis.document, history: globalThis.history, cdashHome: globalThis.cdashHome, addEventListener: globalThis.addEventListener };
+  let steps = 0;
+  Object.assign(globalThis, {
+    document: { querySelector: s => els[s] ??= el() }, addEventListener() {}, cdashHome: { back: () => { steps++; } },
+    history: { state: { viewer: true }, back: () => assert.fail('it would only turn the site’s own page') },
+  });
+  try {
+    A.wire(() => null, () => {});
+    els['#chat-viewer'].on.close();
+    assert.equal(steps, 1);
+    history.state = {};  // Back has closed it
+    els['#chat-viewer'].on.close();
+    assert.equal(steps, 1);
+  } finally { Object.assign(globalThis, was); }
+});

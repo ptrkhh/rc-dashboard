@@ -552,6 +552,8 @@ dependencies = [
  "hickory-resolver",
  "hmac 0.12.1",
  "hwcodec-svt-av1-src",
+ "hyper",
+ "hyper-util",
  "jiff",
  "jsonwebtoken",
  "libc",
@@ -611,6 +613,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-store",
  "tokio",
+ "webkit2gtk",
  "webpki-root-certs",
 ]
 

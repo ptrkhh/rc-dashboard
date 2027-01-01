@@ -41,6 +41,18 @@ test('a question card renders with its Submit button (DOM append returns nothing
   assert.ok(all(box).some(n => n.textContent === 'Pick a color'));
 });
 
+test('a permission shows its command apart from the title, and what is typed says no', () => {
+  const box = node('div'), sent = [];
+  const q = { id: 'q0', header: 'Permission', question: 'Allow Bash: Clear the build?\ncd a\n  rm -r b/*', code: true, multi: false, other: true, secret: false, options: [{ label: 'Allow', description: '' }, { label: 'Deny', description: '' }] };
+  C.open('perm');
+  C.render(box, state([{ id: 'a9', kind: 'question', tool: 'claude', questions: [q] }]), f => sent.push(f));
+  assert.ok(all(box).some(n => n.textContent === 'Allow Bash: Clear the build?'));
+  assert.equal(all(box).find(n => n.tag === 'pre').textContent, 'cd a\n  rm -r b/*');
+  assert.equal(field(box).placeholder, 'No, do this instead');
+  button(box, 'Allow').onclick(); button(box, 'Submit').onclick();
+  assert.deepEqual(sent, [{ t: 'answer', id: 'a9', answers: { q0: { choices: ['Allow'], text: '' } } }]);
+});
+
 test('a pick changes the card in place, so the focus and the scrolled place stay', () => {
   const box = node('div'), sent = [];
   C.open('s');

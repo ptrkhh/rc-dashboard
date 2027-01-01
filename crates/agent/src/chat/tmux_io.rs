@@ -1,5 +1,6 @@
 //! Typing into a Claude pane through tmux. Every call goes through `Runner`.
 
+use super::screen::on_border;
 use super::hub::NO_ANSWER;
 use crate::host::cmd::Runner;
 use std::path::Path;
@@ -69,9 +70,12 @@ pub async fn capture_styled(runner: &Runner, name: &str) -> Result<String, Strin
 /// What is typed on the input box's first line, the last line starting with
 /// `❯`, read from a `capture_styled` screen. Claude draws a fresh session's
 /// placeholder (`Try "…"`) and a prompt suggestion after a turn dim (SGR 2) in
-/// the empty box; plain `capture-pane` cannot tell them from a draft.
+/// the empty box; plain `capture-pane` cannot tell them from a draft. Of a draft longer than the box, `…`.
 pub fn input_text(styled: &str) -> Option<String> {
-    styled.lines().rev().map(undimmed).find_map(|l| l.trim_start().strip_prefix('❯').map(|t| t.trim().to_string()))
+    styled.lines().rev().map(undimmed).find_map(|l| match l.trim_start().strip_prefix('❯') {
+        Some(t) => Some(t.trim().to_string()),
+        None => on_border(&l).filter(|(above, _)| *above).map(|_| "…".to_string()),
+    })
 }
 
 /// A line's text without escape sequences and without its dim runs.
@@ -180,6 +184,12 @@ pub async fn pane(runner: &Runner, name: &str) -> Option<Pane> {
     let bare = f.next()? == "terminal";
     let mut text = || f.next().filter(|s| !s.is_empty()).map(String::from);
     Some(Pane { pid, bare, hook: text(), dir: text() })
+}
+
+/// Whether the pane is a scheduled run that nobody has taken over.
+pub async fn scheduled(runner: &Runner, name: &str) -> bool {
+    let out = runner.run_checked("tmux", &["display-message", "-p", "-t", &target(name), "run:#{@cdash_schedule}"], "tmux chat run").await;
+    out.ok().is_some_and(|o| o.trim().strip_prefix("run:").is_some_and(|id| !id.is_empty()))
 }
 
 #[cfg(test)]
@@ -370,6 +380,8 @@ pub(crate) mod tests {
         assert_eq!(input_text("❯ typed \x1b[2mghost\x1b[22m more\n").as_deref(), Some("typed  more"), "only the dim run is dropped");
         assert_eq!(input_text("❯ \x1b[38;5;2mgreen is not dim\x1b[39m").as_deref(), Some("green is not dim"), "a 256-colour index 2 is a colour");
         assert_eq!(input_text("no box here"), None);
+        let long = "❯ an earlier prompt\n\n\x1b[38;5;244m─── \x1b[38;5;248m↑ 3 more \x1b[38;5;244m─────\x1b[39m\n  line 4\n  line 5\n\x1b[38;5;244m─────\x1b[39m\n";
+        assert_eq!(input_text(long).as_deref(), Some("…"), "its first line is out of view");
     }
     #[test]
     fn chips_are_counted_in_the_input_box_only() {

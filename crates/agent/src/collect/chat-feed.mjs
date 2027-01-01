@@ -58,27 +58,47 @@ export async function stashMedia(dir, bytes) {
   return { ref, mime };
 }
 
+// The session `id`, if `root` started it or one of its subagents did; null for any other. `read` gives what is known of
+// one, with its `parent`, or null.
+export async function startedBy(id, root, read) {
+  const kid = await read(id), seen = new Set();
+  for (let s = kid; s?.parent && !seen.has(s.parent); s = await read(s.parent)) {
+    if (s.parent === root) return kid;
+    seen.add(s.parent);
+  }
+  return null;
+}
+
+const notSupported = async () => { throw Error('not supported'); };
+
 export class ChatFeed {
-  #send; #stop; #ops; #opTimeout;
+  #send; #stop; #ops; #opTimeout; #hello; #agent; #empty;
   #asks = new Map();
   #settings = null;
   #settingsJson = '';
   #usage = null;
   #tasks = [];
+  #waits = null;
   #log = [];
   #uuids = new Set();
   #approvals = new Set();
   #state = { working: false, waiting: false };
   #ready = false;
   #clients = new Set();
+  #sockets = new Set(); // all that the server took, whichever feed they read
   #server = null;
   epoch = randomBytes(8).toString('hex');
 
-  constructor({ send, stop, ops = {}, opTimeout = 10000 }) {
+  // `agent` finds the feed of a subagent by ID, or null. A subagent's own feed says whose it is in `hello`, and hears
+  // when its last client has left. It takes no message unless it is told how: never on behalf of the session.
+  constructor({ send = notSupported, stop = notSupported, ops = {}, opTimeout = 10000, agent, hello = agent ? { agents: true } : {}, empty = () => {} }) {
     this.#opTimeout = opTimeout;
     this.#send = send;
     this.#stop = stop;
     this.#ops = ops;
+    this.#agent = agent;
+    this.#hello = hello;
+    this.#empty = empty;
   }
 
   get asks() { return [...this.#asks.values()]; }
@@ -110,6 +130,13 @@ export class ChatFeed {
     tasks = tasks.map(t => (typeof t.title === 'string' && t.title.length > 80 ? { ...t, title: [...t.title].slice(0, 80).join('') } : t));
     this.#tasks = tasks;
     this.#broadcast({ t: 'tasks', tasks });
+  }
+
+  // The subagents that the session waits for: { id, call, title, started }, with the ID of the call.
+  setWaits(waits) {
+    if (JSON.stringify(waits) === JSON.stringify(this.#waits ?? [])) return;
+    this.#waits = waits;
+    this.#broadcast({ t: 'waits', waits });
   }
 
   // A side answer is live only; long text is split so no line passes LINE_MAX.
@@ -194,8 +221,7 @@ export class ChatFeed {
   }
 
   close() {
-    for (const s of this.#clients) s.destroy();
-    this.#clients.clear();
+    for (const s of this.#sockets) s.destroy();
     this.#server?.close();
   }
 
@@ -223,11 +249,12 @@ export class ChatFeed {
   }
 
   #serve(socket) {
+    this.#sockets.add(socket);
     socket.on('error', () => {});
-    socket.on('close', () => this.#clients.delete(socket));
+    socket.on('close', () => this.#sockets.delete(socket));
     let buf = '';
-    let hello = false;
-    let chain = Promise.resolve(); // one request at a time, acks in order
+    let feed; // whose conversation this client reads: its first line says so, and all that follows waits for the answer
+    let chain; // one request at a time, acks in order
     socket.on('data', chunk => {
       buf += chunk;
       let i;
@@ -236,33 +263,45 @@ export class ChatFeed {
         buf = buf.slice(i + 1);
         let m;
         try { m = JSON.parse(line); } catch { m = null; }
-        if (!hello) {
-          hello = true;
-          this.#attach(socket, m && typeof m === 'object' ? m : {});
+        if (!feed) {
+          const first = m && typeof m === 'object' ? m : {};
+          feed = this.#feedOf(first);
+          chain = feed.then(f => { if (f) f.#attach(socket, first); else socket.destroy(); });
         } else if (m && typeof m === 'object') {
-          if (m.t === 'req') { this.#op(socket, m); continue; } // matched by rid; never waits behind sends
-          chain = chain.then(() => this.#request(socket, m));
+          if (m.t === 'req') { feed.then(f => f?.#op(socket, m)); continue; } // matched by rid; never waits behind sends
+          chain = chain.then(() => feed).then(f => f?.#request(socket, m));
         }
       }
       if (buf.length > LINE_MAX) socket.destroy();
     });
   }
 
+  // Never the session's own for a client that asked for a subagent.
+  async #feedOf(first) {
+    if (!('agent' in first)) return this;
+    if (typeof first.agent !== 'string' || !this.#agent) return null;
+    return this.#agent(first.agent).catch(() => null);
+  }
+
   #attach(socket, { after, epoch }) {
+    const left = () => { this.#clients.delete(socket); if (!this.#clients.size) this.#empty(); };
+    if (socket.destroyed) return left(); // while its feed was looked for
     const from = epoch === this.epoch && Number.isInteger(after) && after >= 0 ? after : 0;
     socket.write(this.#freshLines(from));
     this.#clients.add(socket);
+    socket.on('close', left);
   }
 
   // What a new connection gets, from log position `from`.
   #freshLines(from) {
-    const lines = [{ t: 'hello', epoch: this.epoch, head: this.head }];
+    const lines = [{ t: 'hello', epoch: this.epoch, head: this.head, ...this.#hello }];
     for (const e of this.#log.slice(from)) lines.push({ t: 'ev', seq: e.seq, ev: e.ev });
     lines.push({ t: 'state', ...this.state });
     const out = lines.map(l => JSON.stringify(l) + '\n');
     out.push(this.#asksLine() + '\n'); // also when empty: a reconnecting agent drops asks settled meanwhile
     if (this.#settings) out.push(JSON.stringify({ t: 'settings', settings: this.#settings }) + '\n');
     out.push(JSON.stringify({ t: 'tasks', tasks: this.#tasks }) + '\n'); // also when empty, like asks
+    if (this.#waits) out.push(JSON.stringify({ t: 'waits', waits: this.#waits }) + '\n');
     if (this.#usage) out.push(JSON.stringify({ t: 'usage', usage: this.#usage }) + '\n');
     if (this.#ready) out.push('{"t":"ready"}\n');
     return out.join('');

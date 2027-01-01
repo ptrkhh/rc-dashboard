@@ -1,7 +1,7 @@
 //! A conversation's events folded into its last turn: start, end, error, question.
 
 use super::hub::prompt_text;
-use super::tap::Tap;
+use super::tap::{is_agent, Tap};
 use crate::parse::question::question;
 use crate::parse::transcript::timestamp_ms;
 use serde::Serialize;
@@ -56,6 +56,9 @@ pub struct TurnReader {
 impl TurnReader {
     /// `now` stands in for an event without a time of its own; pass `None` for replayed history.
     pub fn feed(&mut self, ev: &Value, now: Option<f64>) {
+        if is_agent(ev) {
+            return;
+        }
         let time = timestamp_ms(&ev["ts"]).or(now);
         self.last = time.or(self.last);
         let prompt = prompt_text(ev);
@@ -270,6 +273,21 @@ mod tests {
     fn an_older_bridges_failed_end_does_not_show_the_last_reply_as_the_error() {
         let end = json!({"type":"result","subtype":"error_during_execution"});
         assert_eq!(read(&[prompt(T[0]), says(T[1], "Working on it."), end]).error.as_deref(), Some("The last turn failed."));
+    }
+
+    #[test]
+    fn an_agent_event_neither_opens_nor_closes_a_turn_nor_lends_it_its_time() {
+        let agent = |state: &str, t: &str| json!({"type":"cdash","subtype":"agent","state":state,"agent":"a1","ts":t});
+        let all = |r: &mut TurnReader, t: &str| ["started", "told", "ended"].iter().for_each(|state| r.feed(&agent(state, t), None));
+        let mut r = TurnReader::default();
+        for e in [prompt(T[1]), says(T[2], "Merge it?")] { r.feed(&e, None); }
+        all(&mut r, T[0]); // one the session waited for started before its record
+        assert_eq!((r.open(), r.last()), (true, Some(at(T[2]))));
+        r.feed(&ends(T[3], "success"), None);
+        let ended = r.turn.clone();
+        all(&mut r, T[4]);
+        assert_eq!((r.open(), r.last(), &r.turn), (false, Some(at(T[3])), &ended), "one that ends later changes nothing");
+        assert_eq!(ended.question.as_deref(), Some("Merge it?"));
     }
 
     #[test]

@@ -29,6 +29,8 @@ test('offline, the cached asset still answers', async () => {
   const r = await answer('/style.css', { cached: res('old'), network: null });
   assert.equal(await r.text(), 'old');
 });
+test('a site’s ping goes to the site: a kept `ok` would answer for one that cannot be reached', () =>
+  answer('/.cdash/ping', { cached: res('kept'), network: res('new') }).then(r => assert.equal(r, undefined)));
 test('a new service worker takes over at once, so old browsers pick up the fix on their next load', () => {
   const handlers = {};
   let skipped = false;

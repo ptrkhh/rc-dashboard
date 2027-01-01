@@ -44,7 +44,7 @@ const PAST = [...PINS, ...Array.from({ length: 63 }, (_, i) => past(['storefront
 }[i % 8]))];
 const EARLIER = { pinned: PINS, resumable: PAST.slice(2, 22) };
 const stats = { cpuPct: 18, ramUsedKb: 21e6, ramTotalKb: 64e6, disks: [{ mount: '/', freeKb: 612e6, totalKb: 1e9 }], claudeUsage: [{ short: 'Session', long: 'Current session', pct: 34 }], codexUsage: [] };
-const day = (running, more) => ({ running, ...EARLIER, projects: [...projects([...new Set(running.map(s => s.dir.slice(6)))].map(name => [name, 1])), ...QUIET], remoteControl: true, stats, ...more });
+const day = (running, more) => ({ running, ...EARLIER, projects: [...projects([...new Set(running.map(s => s.dir.slice(6)))].map(name => [name, 1])), ...QUIET], remoteControl: true, autoAllowDeletes: false, stats, ...more });
 
 const usual = [
   ask('mobile-app', 'Offline drafts', 4, 'Where should drafts be stored while the phone is offline?'),
@@ -72,7 +72,7 @@ const DAYS = {
   none: day([]),
   waiting: day([...Array.from({ length: 10 }, (_, i) => ask(NAMES[i % 7], `Question ${i + 1}`, (i + 2) * DAY, 'Should I go on with the second part?', { need: 'reply' })), run('storefront', 'Checkout v2', 'working', 5)]),
   runs: day([...usual, run('storefront', 'Morning summary', 'finished', 40, { name: 'cdash-morning', schedule: '0a1b2c3d' }), ask('infra', 'Client data', 9, 'One file has two rows for the same client. Which one counts?', { name: 'cdash-client', need: 'reply', schedule: '1a1b2c3d' })]),
-  old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined },
+  old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined, autoAllowDeletes: undefined },
 };
 
 // As the agent says them. One has a name without a space, instructions as long as they may be, and a run of every kind.
@@ -2720,17 +2720,17 @@ const bar = page => page.locator('.chat-bar button').evaluateAll(all => all.filt
 }).sort((a, b) => a.l - b.l));
 const menuOf = async (page, button = '#chat-more') => { await page.locator(button).click(); await page.locator('#popup').waitFor(); return page.locator('#popup > *').evaluateAll(all => all.map(e => `${e.textContent}${e.ariaDisabled === 'true' || e.disabled ? ' (off)' : ''}`).filter(Boolean)); };
 const popupOpen = page => page.locator('#popup').isVisible();
-const TASKS = [{ id: 'b1', name: 'npm run dev' }, { id: 'b2', name: 'a long test' }];
+const TASKS = [{ id: 'a1', kind: 'agent', title: 'Look for every place that still reads the old price and say what each one does with it', started: min(4) }, { id: 'b1', kind: 'shell', title: 'npm run dev', started: min(75) }];
 
 async function chatBar(width, height) {
   const phone = width < 720, page = await open(width, { height });
   page.states[CHECKOUT] = { tasks: TASKS };
   await inChat(page, CHECKOUT); await still2(page);
   const on = await bar(page), labels = !phone && width > 1100, wide = await page.locator('#chat').evaluate(e => e.clientWidth);
-  assert.deepEqual(on.map(b => b.id), phone ? ['close', ...(wide > 340 ? ['search'] : []), 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'search', 'changes', 'browser', 'term', 'more', 'close']);
+  assert.deepEqual(on.map(b => b.id), phone ? ['close', ...(wide > 340 ? ['search'] : []), 'browser', 'term', 'more'] : [...(wide > 560 ? ['running'] : []), 'search', 'changes', 'browser', ...(wide > 460 ? ['sites'] : []), 'term', 'more', 'close']);
   for (const b of on) {
     assert.ok(b.big && b.inside, JSON.stringify(b));
-    if (['search', 'changes', 'browser', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
+    if (['search', 'changes', 'browser', 'sites', 'term'].includes(b.id)) assert.deepEqual([b.text !== '', b.name, b.title], [labels, b.name || '?', b.name], b.id);
   }
   for (const [i, b] of on.slice(1).entries()) assert.ok(b.l >= on[i].r, `${b.id} lies on ${on[i].id}`);
   assert.equal(await page.getByRole('button', { name: phone ? /^Back 3 others need you$/ : /^Close chat$/ }).evaluate(b => b.id), 'chat-close');
@@ -2743,15 +2743,19 @@ async function chatBar(width, height) {
   assert.deepEqual(await page.evaluate(sticking), []);
 
   const items = await menuOf(page);
-  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'search') ? [] : ['Search']), ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
+  assert.deepEqual(items, ['Running for 12m', ...(on.some(b => b.id === 'search') ? [] : ['Search']), ...(on.some(b => b.id === 'running') ? [] : ['2 running']), ...(phone ? ['Changes'] : []), ...(on.some(b => b.id === 'sites') ? [] : ['Sites']), 'Open in Claude', 'Pin', 'Rename', 'Copy session ID', 'End session']);
   await page.keyboard.press('ArrowDown');
   assert.notEqual(await page.evaluate(() => document.activeElement.textContent), 'Running for 12m', 'a line that cannot be chosen');
   await page.keyboard.press('Escape');
-  if (phone) {
-    await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: '2 running' }).click();
-    await until(() => page.locator('#chat-sheet').isVisible(), true, 'what runs');
-    await page.locator('#chat-sheet-close').click();
-  }
+  // What runs, below its number or in the place of the ⋯ menu.
+  if (on.some(b => b.id === 'running')) await page.locator('#chat-running').click();
+  else { await menuOf(page); await page.locator('#popup [role=menuitem]', { hasText: '2 running' }).click(); }
+  await until(() => page.locator('#popup .popup-title').allInnerTexts().then(all => all.join()), TASKS.map(t => t.title).join(), 'what runs');
+  assert.deepEqual(await page.locator('#popup').evaluate(menu => [...menu.children].map(row => {
+    const [time, all] = [row.lastChild, menu].map(e => e.getBoundingClientRect());
+    return [time.right <= all.right && time.height < 30, row.offsetHeight];
+  })), [[true, 44], [true, 44]], 'a long title leaves the time its place');
+  await page.keyboard.press('Escape');
   // The second line is where the settings are, as high as a finger, and the bar stays as low as it is.
   const tall = await page.locator('.chat-bar').evaluate(e => e.offsetHeight);
   assert.ok(tall <= (phone ? 54 : 68), `the bar is ${tall} px high`);
@@ -2760,6 +2764,25 @@ async function chatBar(width, height) {
   await page.waitForTimeout(650);
   await page.mouse.click(sub.x + 20, sub.y + sub.height / 2);
   await page.locator('#chat-settings').waitFor();
+  assert.deepEqual(page.errors, []);
+}
+
+/* With every button and a long title: the widths between those of chatBar() must hold them too. */
+async function chatBarAtEveryWidth(tasks) {
+  const running = DAYS.usual.running.map(s => s.name === CHECKOUT ? { ...s, displayName: `[Claude] storefront · ${LONG}` } : s);
+  const page = await open(1280, { data: { ...DAYS.usual, running } });
+  page.states[CHECKOUT] = { tasks };
+  await inChat(page, CHECKOUT); await still2(page);
+  const bad = [];
+  for (let width = 320; width <= 1600; width += 20) {
+    await page.setViewportSize({ width, height: 700 });
+    const m = await page.evaluate(() => {
+      const box = s => document.querySelector(s).getBoundingClientRect(), bar = document.querySelector('.chat-bar');
+      return { chat: box('#chat').width, title: box('#chat-title').width, out: box('#chat-close').left < 0 || box('#chat-close').right > innerWidth, sideways: bar.scrollWidth > bar.clientWidth || document.scrollingElement.scrollWidth > innerWidth };
+    });
+    if (m.out || m.sideways || (m.chat >= 320 && m.title < 90)) bad.push(`${width}: title ${Math.round(m.title)}${m.out ? ', × outside' : ''}${m.sideways ? ', scrolls sideways' : ''}`);
+  }
+  assert.deepEqual(bad, []);
   assert.deepEqual(page.errors, []);
 }
 
@@ -3286,6 +3309,7 @@ async function holds() {
 
 const checks = [
   ...[[320, 640], [390, 844], [720, 900], [844, 390], [1010, 700], [1280, 900]].map(([w, h]) => [`the chat's bar at ${w} × ${h} px`, () => chatBar(w, h)]),
+  ...[[[], 'no'], [TASKS, '2']].map(([tasks, n]) => [`the chat's bar from 320 to 1600 px, ${n} running`, () => chatBarAtEveryWidth(tasks)]),
   ...[320, 390, 1280].map(width => [`search in a chat at ${width} px`, () => searchesChat(width)]),
   ...[[320, 'light'], [390, 'dark'], [1280, 'light']].map(([width, theme]) => [`the setup guide is folded at ${width} px, ${theme}`, () => foldsGuide(width, theme)]),
   ['the chat says where its session stands', chatStatus],

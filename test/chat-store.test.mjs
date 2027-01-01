@@ -26,6 +26,12 @@ test('tool calls pair with results, group by kind, and show a running state', ()
   assert.equal(S.toolLabel('Edit', { file_path: '/p/README.md' }, true), 'Edited README.md');
   assert.equal(S.toolLabel('mcp__beeper__search', {}, true), 'mcp__beeper__search');
 });
+test('my message with a tab is found again without its client id, though Claude records spaces', () => {
+  let s = feed([hello()]);
+  S.addMine(s, 'c1', 'fix:\n\treturn nil');
+  s = S.apply(s, ev(1, prompt('u1', 'fix:\n    return nil')));
+  assert.deepEqual(S.rows(s).map(r => r.status), ['sent']);
+});
 test('my message goes sending, sent by its client id, and is not doubled', () => {
   let s = feed([hello()]);
   S.addMine(s, 'c1', 'do it');
@@ -348,4 +354,216 @@ test('a chat knows when the latest messages it was promised are in', () => {
   assert.deepEqual(S.rows(s).map(r => r.text), ['before', 'hi', 'yo'], 'older ones go on top');
   S.apply(s, hello({ epoch: 'e2', first: 11, head: 40 }));
   assert.deepEqual([s.head, s.due], [0, 40], 'a rewound chat starts over');
+});
+
+/* ---------- Subagents ---------- */
+const at = min => `2026-12-30T10:0${min}:00Z`;
+const starts = (id, description, ts) => ({ ...use('c' + id, id, 'Agent', { description, prompt: 'Count.' }), ts });
+const agent = (state, id, ts, more) => ({ type: 'cdash', subtype: 'agent', state, agent: id, ts, ...more });
+const AGENTS = { ...WORKING, agents: true, tasks: [], waits: [] }, REST = { ...AGENTS, working: false };
+const task = (id, title, started) => ({ id, kind: 'agent', title, started });
+const lines = s => S.rows(s).map(r => [r.kind, r.label, r.agent, r.running, r.started, r.ended]);
+// Alpha runs in the background from 10:01 on.
+const ALPHA = [hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, done('r1', 't1', 'launched')), ev(3, agent('started', 'a1', at(1), { call: 't1', title: 'Alpha loop' }))];
+
+test('every subagent has a line of its own, with its title, time and state', () => {
+  const s = feed([...ALPHA, ev(4, starts('t2', 'Beta check', at(2))), ev(5, starts('t3', 'Gamma', at(3))),
+    { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1)), { id: 'b1', kind: 'shell', title: 'npm test', started: at(1) }], waits: [{ id: 'a2', call: 't2', title: 'Beta check', started: at(2) }] }]);
+  assert.deepEqual(lines(s), [
+    ['agent', 'Agent: Alpha loop', 'a1', true, at(1), null],
+    ['agent', 'Agent: Beta check', 'a2', true, at(2), null],
+    ['agent', 'Agent: Gamma', null, true, at(3), null],
+  ], 'in the background, waited for, and one that nobody has named yet');
+  assert.deepEqual(S.rows(s)[0].calls.map(c => c.input.prompt), ['Count.'], 'its details are there');
+  // OpenCode lists one that is waited for among those that run as well.
+  S.apply(s, { ...AGENTS, tasks: [task('a3', 'Gamma', at(5))], waits: [{ id: 'a3', call: 't3', title: 'Gamma', started: at(3) }] });
+  assert.deepEqual(lines(s)[2], ['agent', 'Agent: Gamma', 'a3', true, at(3), null], 'since its call');
+  // A call ID can come again. The one that waits is the last of them.
+  const twice = feed([hello(), ev(1, starts('t1', 'Alpha', at(0))), ev(2, done('r1', 't1', 'failed')), ev(3, starts('t1', 'Beta', at(2))), { ...AGENTS, waits: [{ id: 'a2', call: 't1', title: 'Beta', started: at(2) }] }]);
+  assert.deepEqual(lines(twice).map(l => l.slice(1, 4)), [['Agent: Alpha', null, false], ['Agent: Beta', 'a2', true]]);
+  assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), AGENTS]))[0][1], 'Agent', 'nobody has named it');
+  assert.equal(lines(feed([hello(), ev(1, starts('t1', undefined, at(0))), ev(2, agent('started', 'a1', at(1), { call: 't1', title: 'Scout' })), AGENTS]))[0][1], 'Agent: Scout', 'its own event has');
+});
+test('a finished one keeps its line and how long it ran', () => {
+  const s = feed([...ALPHA, { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1))] }]);
+  assert.equal(S.rows(s)[0].running, true);
+  S.apply(s, AGENTS);
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', false, at(1), null]], 'the state alone changes the line');
+  S.apply(s, ev(4, agent('ended', 'a1', at(4))));
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', false, at(1), at(4)]]);
+  // One that the session waited for: both events come with its result.
+  const f = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, done('r1', 't1', 'counted')), ev(3, agent('started', 'a1', at(0), { call: 't1', title: 'Alpha loop' })), ev(4, agent('ended', 'a1', at(2))), AGENTS]);
+  assert.deepEqual(lines(f), [['agent', 'Agent: Alpha loop', 'a1', false, at(0), at(2)]]);
+});
+test('one that was started again runs again on the same line', () => {
+  const s = feed([...ALPHA, ev(4, agent('ended', 'a1', at(4))), ev(5, agent('told', 'a1', at(6))), ev(6, agent('started', 'a1', at(6), { title: 'Go on, please' })), { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(6))] }]);
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', true, at(6), null]], 'under its own title');
+  S.apply(s, ev(7, agent('ended', 'a1', at(8))));
+  S.apply(s, AGENTS);
+  assert.deepEqual(lines(s), [['agent', 'Agent: Alpha loop', 'a1', false, at(6), at(8)]], 'the time of the last run');
+});
+test('one whose end is not in the record is finished and has no time', () => {
+  assert.deepEqual(lines(feed([...ALPHA, AGENTS])), [['agent', 'Agent: Alpha loop', 'a1', false, at(1), null]]);
+  const open = [hello(), ev(1, starts('t1', 'Alpha loop', at(0)))], still = s => S.rows(s)[0].running;
+  assert.equal(still(feed([...open, REST])), false, 'its call has no result, and the chat rests');
+  assert.equal(still(feed([...open, { ...REST, waiting: true }])), true, 'it asks for a permission');
+  const s = feed([...open, AGENTS]);
+  assert.equal(still(s), true);
+  assert.equal(still(S.apply(s, REST)), false, 'nothing but `working` has changed');
+  assert.equal(still(feed([...open, ev(2, { type: 'result', subtype: 'interrupted' }), AGENTS])), false, 'stopped, and another turn runs');
+  assert.equal(still(feed([...open, ev(2, agent('started', 'a1', at(1), { call: 't1' })), ev(3, agent('ended', 'a1', at(2))), AGENTS])), false, 'its end says more than a result that is missing');
+});
+test('without `agents` the lines stay as they were', () => {
+  const s = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, starts('t2', 'Beta check', at(1))), { ...WORKING, tasks: [task('a1', 'Alpha loop', at(0))] }]);
+  assert.deepEqual(S.rows(s).map(r => [r.kind, r.label, r.running]), [['tools', 'Agent ×2', true]]);
+  S.apply(s, AGENTS);
+  assert.deepEqual(S.rows(s).map(r => r.label), ['Agent: Alpha loop', 'Agent: Beta check'], 'the state can come after the events');
+});
+test('an event for a call further up than what is loaded changes nothing and throws nothing', () => {
+  const s = feed([hello({ first: 11 }), ev(11, prompt('u1', 'hi')), ev(12, agent('ended', 'a1', at(3))), ev(13, agent('started', 'a2', at(4), { call: 't9', title: 'Beta' })), ev(14, agent('started', 'a1', at(5), { title: 'Alpha loop' })),
+    { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(5))] }]);
+  assert.deepEqual(S.rows(s).map(r => r.kind), ['user']);
+  S.apply(s, { t: 'page', events: [{ seq: 1, ev: starts('t1', 'Alpha loop', at(0)) }, { seq: 2, ev: agent('started', 'a1', at(1), { call: 't1', title: 'Alpha loop' }) }], more: false });
+  assert.deepEqual(lines(s)[0], ['agent', 'Agent: Alpha loop', 'a1', true, at(5), null], 'and counts once its line is there');
+});
+test('a line is drawn anew when it shows something else, and only then', () => {
+  const s = feed([...ALPHA, { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1))] }]), rows = S.rows(s), sigs = [rows[0].sig];
+  S.apply(s, { ...AGENTS, tasks: [task('a1', 'Alpha loop', at(1))], usage: { cost: 1 } });
+  assert.equal(S.rows(s), rows, 'the same list');
+  S.apply(s, AGENTS); sigs.push(S.rows(s)[0].sig);
+  S.apply(s, ev(4, agent('ended', 'a1', at(4)))); sigs.push(S.rows(s)[0].sig);
+  assert.equal(new Set(sigs).size, 3, sigs.join('  '));
+  const unnamed = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), AGENTS]), before = S.rows(unnamed)[0].sig;
+  S.apply(unnamed, { ...AGENTS, waits: [{ id: 'a1', call: 't1', title: 'Alpha loop', started: at(0) }] });
+  const stopped = feed([hello(), ev(1, starts('t1', 'Alpha loop', at(0))), ev(2, done('r1', 't1', 'no')), { ...AGENTS, waits: [{ id: 'a1', call: 't1', stopped: true }] }]);
+  assert.deepEqual(S.rows(stopped).filter(r => r.kind === 'agent').map(r => [r.agent, r.running]), [['a1', false]], 'it opens, and does not run');
+  assert.notEqual(S.rows(unnamed)[0].sig, before, 'it can be opened now');
+});
+
+/* ---------- A subagent's own chat ---------- */
+const sub = (more, mail = []) => ({ ...AGENTS, working: more?.running ?? true, sub: { title: 'Alpha loop', running: true, to: 'agent', asking: false, ...more, mail } });
+const letter = (cid, text, status, error) => ({ cid, text, status, ...(error && { error }) });
+const own = s => S.rows(s).filter(r => r.kind === 'user').map(r => [r.text, r.cid ? r.status : 'shown', ...(r.error ? [r.error] : [])]);
+
+test('what others tell a subagent is a box with its sender, what the user wrote is a bubble', () => {
+  const s = feed([hello(), ev(1, prompt('u1', 'Count to 9.', { src: 'task' })), ev(2, prompt('u2', 'Faster.', { src: 'main' })), ev(3, prompt('u3', 'Mine is done.', { src: 'agent' })), ev(4, prompt('u4', 'Say 5 twice.', { src: 'steer' })), ev(5, prompt('u5', 'And 6.', { src: 'passed' })), sub()]);
+  assert.deepEqual(S.rows(s).map(r => [r.kind, r.head, r.text]), [
+    ['box', 'Task from the main session', 'Count to 9.'], ['box', 'From the main session', 'Faster.'], ['box', 'From another agent', 'Mine is done.'],
+    ['user', undefined, 'Say 5 twice.'], ['user', undefined, 'And 6.'],
+  ]);
+  const inner = [hello(), ev(1, prompt('u1', 'Count to 9.', { src: 'task' })), sub()].reduce(S.apply, Object.assign(S.initial(), { nested: true }));
+  assert.equal(S.rows(inner)[0].head, 'Task from another agent', 'a subagent of a subagent');
+  const rest = S.apply(s, sub({ running: false }));
+  assert.ok(S.rows(rest).every(r => !S.canRewind(rest, r)), 'and none can be rewound');
+});
+test('a finished subagent’s last call without a result does not spin', () => {
+  const s = feed([hello(), ev(1, use('k1', 't1', 'Bash', { command: 'sleep 9' })), sub()]), last = () => { const r = S.rows(s)[0]; return [r.label, r.running]; };
+  assert.deepEqual(last(), ['Running `sleep 9`', true]);
+  S.apply(s, sub({ running: false }));
+  assert.deepEqual(last(), ['Ran `sleep 9`', false]);
+});
+test('`mail` says what became of a message, until an event shows it', () => {
+  const s = feed([hello(), sub()]);
+  S.addMine(s, 'c1', 'go on');
+  assert.deepEqual(own(s), [['go on', 'sending']]);
+  S.apply(s, sub({}, []));
+  assert.deepEqual(own(s), [['go on', 'sending']], 'a state from before it got there');
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  S.apply(s, sub({}, []));
+  assert.deepEqual(own(s), [['go on', 'sent']], 'the same after the answer');
+  S.apply(s, sub({}, [letter('c1', 'go on', 'sent')]));
+  S.apply(s, ev(1, prompt('u1', 'go on', { src: 'steer', cid: 'c1' })));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['go on', 'shown']]);
+});
+test('the answer "sent" to one that is passed on does not say that the agent has it', () => {
+  const s = feed([hello(), sub({ to: 'main' })]);
+  S.addMine(s, 'c1', 'go on');
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  assert.deepEqual(own(s), [['go on', 'passing']]);
+  S.apply(s, sub({ to: 'main' }, [letter('c1', 'go on', 'passed')]));
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  assert.deepEqual(own(s), [['go on', 'passed']], 'an answer that comes late, by the socket before, says less than `mail`');
+});
+test('messages the page does not know of are added from `mail`, once and in order', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'sent'), letter('c2', 'two', 'refused', 'The agent stopped before reading it')])]);
+  const both = [['one', 'sent'], ['two', 'refused', 'The agent stopped before reading it']];
+  assert.deepEqual(own(s), both);
+  S.apply(s, hello({ reset: false }));
+  S.apply(s, sub({}, [letter('c1', 'one', 'sent'), letter('c2', 'two', 'refused', 'The agent stopped before reading it')]));
+  assert.deepEqual(own(s), both);
+  const rows = S.rows(s);
+  S.apply(s, sub({}, [letter('c1', 'one', 'sent'), letter('c2', 'two', 'refused', 'The agent stopped before reading it')]));
+  assert.equal(S.rows(s), rows, 'the same again draws nothing');
+});
+test('one that was dealt with on another device goes; one refused at once was never in `mail` and stays', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'refused', 'no')])]);
+  S.addMine(s, 'c2', 'two');
+  S.apply(s, { t: 'ack', cid: 'c2', status: 'refused', error: 'answer in Terminal first' });
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['two', 'refused', 'answer in Terminal first']]);
+});
+test('one that was dropped here does not come back with a state that was on its way', () => {
+  const s = feed([hello(), sub({}, [letter('c1', 'one', 'refused', 'no')])]);
+  S.dropMine(s, 'c1');
+  S.apply(s, sub({}, [letter('c1', 'one', 'refused', 'no')]));
+  assert.deepEqual(own(s), [], 'or a second tap on Send again would send it twice');
+  S.apply(s, sub({}, [letter('c1', 'one', 'sent')]));
+  assert.deepEqual(own(s), [['one', 'sent']], 'one that was not confirmed and has got there after all: it is not to be written again');
+});
+test('a new connection casts doubt only on what the agent never answered', () => {
+  const s = feed([hello(), sub()]);
+  for (const [cid, text] of [['c1', 'one'], ['c2', 'two'], ['c3', 'three']]) S.addMine(s, cid, text);
+  S.apply(s, { t: 'ack', cid: 'c1', status: 'sent' });
+  S.doubt(s);
+  S.apply(s, sub({}, [letter('c2', 'two', 'passing')]));
+  S.giveUp(s);
+  assert.deepEqual(own(s), [['one', 'sent'], ['two', 'passing'], ['three', 'unconfirmed']]);
+  S.apply(s, sub({}, [letter('c2', 'two', 'passing'), letter('c3', 'three', 'sent')]));
+  assert.deepEqual(own(s).at(-1), ['three', 'sent'], 'it had got there after all');
+});
+test('`mail` decides in a new epoch too: what it lists no more was read or dealt with while the page slept', () => {
+  const s = feed([hello({ epoch: 'agent--1hub1' }), sub({}, [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'sent'), letter('c3', 'three', 'sent')])]);
+  S.apply(s, hello({ epoch: 'agent--1hub2', first: 40, head: 40 }));
+  S.apply(s, ev(40, prompt('u40', 'something later', { src: 'steer' })));
+  S.apply(s, sub({}, [letter('c3', 'three', 'sent')]));
+  assert.deepEqual(own(s), [['something later', 'shown'], ['three', 'sent']]);
+});
+test('an agent that restarted knows of no message: refused ones stay, and the others are not confirmed until their text shows', () => {
+  const s = feed([hello({ epoch: 'agent--1hub1' }), sub({}, [letter('c1', 'one', 'refused', 'no'), letter('c2', 'two', 'passing'), letter('c3', 'three', 'sent')])]);
+  S.apply(s, hello({ epoch: 'agent--2hub1' }));
+  S.apply(s, ev(1, prompt('u1', 'three', { src: 'steer' })));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['three', 'shown'], ['one', 'refused', 'no'], ['two', 'unconfirmed']]);
+  // Sent again on another device before that, it is in the history and is not offered a second time.
+  S.apply(s, hello({ epoch: 'agent--3hub1' }));
+  S.apply(s, ev(1, prompt('u2', 'one', { src: 'steer' })));
+  S.apply(s, sub());
+  assert.deepEqual(own(s), [['one', 'shown'], ['two', 'unconfirmed']]);
+});
+test('one that the agent never answered is not confirmed in a new epoch either, until its text shows', () => {
+  const s = feed([hello(), sub()]);
+  S.addMine(s, 'c1', 'one');
+  S.doubt(s);
+  S.apply(s, hello({ epoch: 'e2' }));
+  S.apply(s, ev(1, prompt('u1', 'one', { src: 'main' })));
+  S.apply(s, sub());
+  S.giveUp(s);
+  assert.deepEqual(own(s), [['one', 'unconfirmed']], 'the main session said the same');
+  S.apply(s, ev(2, prompt('u2', 'one', { src: 'steer' })));
+  assert.deepEqual(own(s), [['one', 'shown']]);
+});
+test('one that is refused at once is there once, whether `mail` or the answer says it first', () => {
+  const answer = { t: 'ack', cid: 'c1', status: 'refused', error: 'no' }, state = sub({}, [letter('c1', 'one', 'refused', 'no')]);
+  for (const frames of [[answer, state], [state, answer]]) {
+    const s = feed([hello(), sub()]);
+    S.addMine(s, 'c1', 'one');
+    for (const f of frames) S.apply(s, f);
+    assert.deepEqual(own(s), [['one', 'refused', 'no']]);
+  }
+});
+test('an older message with the same words does not stand for one that waits', () => {
+  const s = feed([hello({ first: 5, head: 0 }), sub({}, [letter('c1', 'go on', 'sent')])]);
+  S.apply(s, { t: 'page', events: [{ seq: 2, ev: prompt('u0', 'go on', { src: 'steer' }) }], more: false });
+  assert.deepEqual(own(s), [['go on', 'shown'], ['go on', 'sent']]);
 });

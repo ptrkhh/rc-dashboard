@@ -5,6 +5,7 @@ use super::sessions::now_ms;
 use super::usage::UsageCache;
 use crate::host::cmd::Runner;
 use crate::host::init::Host;
+use crate::sites::sessions::SiteSessions;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -76,6 +77,8 @@ pub struct Ctx {
     /// One hub per pane that can chat, started by the first `/api/chat` for it, or for all of them by
     /// a live page or the notifier; see `notify::ensure_hubs`.
     pub chats: tokio::sync::Mutex<HashMap<String, crate::chat::hub::Hub>>,
+    /// One hub per opened subagent, by session name and the subagent's id; see `sub::hub_for`.
+    pub subchats: tokio::sync::Mutex<HashMap<(String, String), crate::chat::hub::Hub>>,
     /// Sockets per session whose device is looking at it; see `FocusGuard`.
     pub focus: Mutex<HashMap<String, usize>>,
     /// Finished, failed and needs-an-answer notes from every hub.
@@ -91,6 +94,10 @@ pub struct Ctx {
     ending_pids: Mutex<HashMap<i32, Instant>>,
     /// The port Claude's permission hook posts to, while that listener runs.
     pub hook_port: Option<u16>,
+    /// The dashboard's own port, while `serve` runs it.
+    pub port: Option<u16>,
+    /// Who is let into which local site.
+    pub sites: SiteSessions,
     /// Whether tmux has `new-session -e` (3.2+), once `tmux -V` answered; see `spawn::launch_hook_port`.
     pub tmux_env: tokio::sync::OnceCell<bool>,
 }
@@ -134,6 +141,7 @@ impl Ctx {
             password: std::sync::OnceLock::new(),
             account: std::sync::OnceLock::new(),
             chats: tokio::sync::Mutex::new(HashMap::new()),
+            subchats: tokio::sync::Mutex::new(HashMap::new()),
             focus: Mutex::new(HashMap::new()),
             notes: tokio::sync::broadcast::channel(64).0,
             schedules: crate::schedule::runner::Shared::default(),
@@ -141,6 +149,8 @@ impl Ctx {
             own_pids: Mutex::new(HashSet::new()),
             ending_pids: Mutex::new(HashMap::new()),
             hook_port: None,
+            port: None,
+            sites: SiteSessions::default(),
             tmux_env: tokio::sync::OnceCell::new(),
         }
     }

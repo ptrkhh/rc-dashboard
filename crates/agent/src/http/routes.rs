@@ -1,9 +1,15 @@
+use crate::account::web::RelayVisit;
+use crate::auth::cookie::{cookie, COOKIE_NAME_SECURE};
 use crate::collect::browse::list_dirs;
 use crate::collect::ctx::Ctx;
 use crate::collect::places::read_places;
 use crate::collect::sessions::{collect_sessions, RESUMABLE_CEILING, RESUMABLE_MAX};
 use crate::collect::validate::{BadRequest, Refused};
 use crate::parse::search::Query as SearchQuery;
+use crate::sites::address::{local_origin, relay_origin};
+use crate::sites::find::{find, Found};
+use crate::sites::front::{debugging, own_port, refused, Door};
+use crate::sites::sessions::Live;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -131,7 +137,7 @@ pub async fn get_browse(Query(q): Query<HashMap<String, String>>) -> Result<Resp
 use crate::collect::places::{add_recent, toggle_favorite};
 use crate::collect::spawn::{delete_session, kill_session, launch_session, purge_session, resume_session};
 use crate::collect::term::{bridge, origin_allowed, parse_size};
-use crate::collect::validate::{assert_kill_name, assert_path};
+use crate::collect::validate::{assert_agent_id, assert_kill_name, assert_path};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -173,9 +179,10 @@ pub struct PinBody {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettingsBody {
-    #[serde(rename = "remoteControl")]
-    pub remote_control: bool,
+    pub remote_control: Option<bool>,
+    pub auto_allow_deletes: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -230,7 +237,16 @@ pub async fn post_settings(
     State(ctx): State<Arc<Ctx>>,
     Json(body): Json<SettingsBody>,
 ) -> Result<Response, ApiError> {
-    crate::collect::settings::set_remote_control(&ctx.claude_dir, body.remote_control).await?;
+    use crate::collect::settings::{set_auto_allow_deletes, set_remote_control};
+    if body.remote_control.is_none() && body.auto_allow_deletes.is_none() {
+        return Err(ApiError { status: StatusCode::UNPROCESSABLE_ENTITY, message: "no known setting".into() });
+    }
+    if let Some(on) = body.remote_control {
+        set_remote_control(&ctx.claude_dir, on).await?;
+    }
+    if let Some(on) = body.auto_allow_deletes {
+        set_auto_allow_deletes(&ctx.claude_dir, on).await?;
+    }
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -417,6 +433,66 @@ fn check_origin(ctx: &Ctx, headers: &axum::http::HeaderMap, line: impl FnOnce(Op
     Err(ApiError { status: StatusCode::FORBIDDEN, message: "origin not allowed".into() })
 }
 
+/// The address to load a site on this computer at, with a code that signs the browser in there
+/// on this request's own sign-in. `direct` reaches it without the agent, from this computer only.
+pub async fn post_sites_open(
+    State(ctx): State<Arc<Ctx>>,
+    axum::Extension(door): axum::Extension<Door>,
+    relay: Option<axum::Extension<RelayVisit>>,
+    stop: Option<axum::Extension<tokio::sync::watch::Receiver<bool>>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    check_origin(&ctx, &headers, |_| "site refused: origin".into())?;
+    let refuse = |category: &str, status: StatusCode, message: &str| {
+        ctx.host.log.push(format!("site refused: {category}"));
+        ApiError { status, message: message.into() }
+    };
+    let Some(port) = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0) else {
+        return Err(refuse("bad port", StatusCode::BAD_REQUEST, "bad port"));
+    };
+    let closed = |category| refuse(category, StatusCode::FORBIDDEN, "That port can't be opened here.");
+    if refused(&ctx, port).await {
+        return Err(closed("port"));
+    }
+    if debugging(port).await {
+        return Err(closed("debugging port"));
+    }
+    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let sid = |name| cookie(&headers, name).unwrap_or_default();
+    let local = local_origin(header(axum::http::header::HOST), port);
+    let direct = (!matches!(door, Door::Relay { .. })).then(|| format!("http://localhost:{port}/"));
+    // The macOS and Linux apps ask for this; see `address::on_own_port`.
+    if body["own_port"] == true && matches!(door, Door::LocalOpen) {
+        let origin = own_port(&ctx, port, stopped(stop)).map_err(|e| {
+            refuse("no port", StatusCode::INTERNAL_SERVER_ERROR, &format!("The site could not be opened: {e}"))
+        })?;
+        let (url, enter) = (format!("{origin}/"), format!("{origin}/.cdash/enter"));
+        return Ok(Json(serde_json::json!({ "url": url, "enter": enter, "direct": direct })).into_response());
+    }
+    let site: Option<(String, Live)> = match door {
+        Door::Relay { address } => relay.map(|axum::Extension(visit)| {
+            let sid = sid(COOKIE_NAME_SECURE);
+            let live: Live = Arc::new(move || visit.sessions.is_valid(&sid));
+            (relay_origin(&address, port), live)
+        }),
+        Door::LocalOpen => local.map(|origin| (origin, Arc::new(|| true) as Live)),
+        Door::LocalPassword(password) => local.map(|origin| {
+            let sid = sid(password.cookie_name());
+            let live: Live = Arc::new(move || password.sessions.is_valid(&sid));
+            (origin, live)
+        }),
+        Door::LocalOther => None,
+    };
+    let (url, enter) = site
+        .map(|(origin, live)| {
+            let code = ctx.sites.code(&origin, live);
+            (format!("{origin}/"), format!("{origin}/.cdash/enter?code={code}"))
+        })
+        .unzip();
+    Ok(Json(serde_json::json!({ "url": url, "enter": enter, "direct": direct })).into_response())
+}
+
 /// Says `{"t":"changed"}` whenever the page should fetch `/api/sessions` again.
 /// Ends when the server stops, like `get_notify`: an open page would otherwise
 /// follow a server that no longer answers its fetches.
@@ -469,6 +545,31 @@ pub async fn get_term(
     Ok(ws.on_upgrade(move |socket| bridge(ctx, name, cols, rows, socket)))
 }
 
+/// The pane's own path, the one /api/sessions used to show the Browser button.
+async fn session_dir(ctx: &Ctx, name: &str) -> Option<String> {
+    let panes = ctx
+        .runner
+        .run("tmux", &["list-panes", "-a", "-F", crate::parse::tmux::PANE_FORMAT], "tmux list-panes")
+        .await;
+    crate::parse::tmux::parse_tmux_panes(&panes).into_iter().find(|p| p.name == name).map(|p| p.path)
+}
+
+/// The websites a session's project is running, looked for when its Sites button is tapped.
+pub async fn get_sites(State(ctx): State<Arc<Ctx>>, Query(q): Query<HashMap<String, String>>) -> Result<Json<Found>, ApiError> {
+    let refuse = |category: &str, status: StatusCode, message: &str| {
+        ctx.host.log.push(format!("sites refused: {category}"));
+        ApiError { status, message: message.into() }
+    };
+    let name = q.get("name").cloned().unwrap_or_default();
+    if assert_kill_name(&name).is_err() {
+        return Err(refuse("name", StatusCode::BAD_REQUEST, "bad session name"));
+    }
+    let Some(dir) = session_dir(&ctx, &name).await else {
+        return Err(refuse("session", StatusCode::NOT_FOUND, "no such session"));
+    };
+    Ok(Json(find(&ctx, &dir).await))
+}
+
 /// A session's browser tab over a WebSocket. Every check runs before the
 /// upgrade; the browser sees only a failed handshake, so each refusal logs its
 /// fixed category. Nothing the caller sent (Origin, name) is ever logged.
@@ -487,12 +588,7 @@ pub async fn get_browser(
     if assert_kill_name(&name).is_err() {
         return Err(refuse("name", StatusCode::BAD_REQUEST, "bad session name"));
     }
-    // The pane's own path, the one /api/sessions used to show the button.
-    let panes = ctx
-        .runner
-        .run("tmux", &["list-panes", "-a", "-F", crate::parse::tmux::PANE_FORMAT], "tmux list-panes")
-        .await;
-    let Some(dir) = crate::parse::tmux::parse_tmux_panes(&panes).into_iter().find(|p| p.name == name).map(|p| p.path) else {
+    let Some(dir) = session_dir(&ctx, &name).await else {
         return Err(refuse("session", StatusCode::NOT_FOUND, "no such session"));
     };
     let map = crate::collect::browser::read_port_map(&ctx.claude_dir).await;
@@ -505,7 +601,7 @@ pub async fn get_browser(
     Ok(ws.on_upgrade(move |socket| crate::collect::browser_bridge::bridge(ctx, name, port, acks, codecs, socket)))
 }
 
-/// A session's conversation over a WebSocket. Same checks and order as
+/// A session's conversation, or with `agent` one of its subagents', over a WebSocket. Same checks and order as
 /// `get_term`; every refusal happens before the upgrade and is logged.
 pub async fn get_chat(
     State(ctx): State<Arc<Ctx>>,
@@ -515,11 +611,16 @@ pub async fn get_chat(
 ) -> Result<Response, ApiError> {
     check_origin(&ctx, &headers, |origin| format!("chat refused: origin {origin:?}"))?;
     let name = q.get("name").cloned().unwrap_or_default();
-    if let Err(e) = assert_kill_name(&name) {
+    let agent = q.get("agent");
+    if let Err(e) = assert_kill_name(&name).and_then(|()| agent.map_or(Ok(()), |id| assert_agent_id(id))) {
         ctx.host.log.push(format!("chat refused: {}", e.0));
         return Err(e.into());
     }
-    let hub = match crate::chat::hub_for(&ctx, &name).await {
+    let hub = match agent {
+        Some(id) => crate::chat::sub::hub_for(&ctx, &name, id).await,
+        None => crate::chat::hub_for(&ctx, &name).await,
+    };
+    let hub = match hub {
         Ok(hub) => hub,
         Err(Refused::BadRequest(m) | Refused::Failed(m)) => {
             ctx.host.log.push(format!("chat refused {name}: {m}"));
@@ -585,9 +686,8 @@ pub async fn post_logout(
     Json(_body): Json<serde_json::Value>,
 ) -> Response {
     if let Some(axum::Extension(visit)) = relay {
-        use crate::auth::cookie::{clear_cookie, read_cookie, COOKIE_NAME_SECURE};
-        let cookie = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok());
-        if let Some(sid) = read_cookie(cookie, COOKIE_NAME_SECURE) {
+        use crate::auth::cookie::clear_cookie;
+        if let Some(sid) = cookie(&headers, COOKIE_NAME_SECURE) {
             visit.sessions.revoke(&sid);
         }
         return (
@@ -833,6 +933,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sites_refuses_bad_names_and_unknown_sessions() {
+        let b = serve(cfg_for(tempdir("sites"))).await.unwrap();
+        for (name, status, error) in [("other", 400, "bad session name"), ("cdash-gone", 404, "no such session")] {
+            let (got, body) = http_get(&format!("http://{}/api/sites?name={name}", b.addr)).await;
+            assert_eq!((got, body), (status, format!(r#"{{"error":"{error}"}}"#)), "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn chat_media_is_served_only_by_hash_and_only_as_an_image() {
         let b = serve(cfg_for(tempdir("media"))).await.unwrap();
         let png = [crate::chat::media::tests::PNG, b"route"].concat();
@@ -989,14 +1098,18 @@ mod tests {
     async fn the_remote_control_switch_is_saved_and_reported_by_the_next_poll() {
         let d = tempdir("settings");
         let b = serve(cfg_for(d.clone())).await.unwrap();
-        for body in ["{}", r#"{"remoteControl":"no"}"#] {
+        for body in ["{}", r#"{"remoteControl":"no"}"#, r#"{"autoAllowDeletes":1}"#] {
             assert_eq!(post(&b, "/api/settings", body).await, 422);
         }
         assert!(!d.join("cdash-settings.json").exists());
         assert_eq!(post(&b, "/api/settings", r#"{"remoteControl":false}"#).await, 200);
         let body = reqwest_get(&format!("http://{}/api/sessions", b.addr)).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["remoteControl"], false);
+        assert_eq!((&v["remoteControl"], &v["autoAllowDeletes"]), (&false.into(), &false.into()), "deletes ask by default");
+        assert_eq!(post(&b, "/api/settings", r#"{"autoAllowDeletes":true}"#).await, 200);
+        let body = reqwest_get(&format!("http://{}/api/sessions", b.addr)).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&v["remoteControl"], &v["autoAllowDeletes"]), (&false.into(), &true.into()));
     }
 
     #[tokio::test]
@@ -1311,6 +1424,7 @@ mod tests {
             ("/vendor/xterm.css", ".xterm"),
             ("/term/keys.js", "cdashKeys"),
             ("/browser/view.js", "cdashBrowser"),
+            ("/site/site.js", "cdashSites"),
         ] {
             let body = reqwest_get(&format!("http://{}{path}", b.addr)).await;
             assert!(body.contains(needle), "{path} is served");

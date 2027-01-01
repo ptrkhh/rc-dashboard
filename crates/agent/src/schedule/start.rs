@@ -220,7 +220,7 @@ mod tests {
         let sock = dir.join("chat.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let log = Arc::clone(&ctx.host.log);
-        let (engine, rx) = native::start(sock, Arc::clone(&log), "cdash-a".into());
+        let (engine, rx) = native::start(sock, Arc::clone(&log), "cdash-a".into(), None);
         let hub = Hub::spawn_with("codex", engine, rx, log, "cdash-a".into(), None);
         ctx.chats.lock().await.insert("cdash-a".into(), hub);
         let (r, mut w) = listener.accept().await.unwrap().0.into_split();
@@ -282,7 +282,7 @@ mod tests {
 
         // Never connected: nothing left this agent.
         let log = Arc::clone(&ctx.host.log);
-        let (engine, rx) = native::start("/no/such/chat.sock".into(), Arc::clone(&log), "cdash-b".into());
+        let (engine, rx) = native::start("/no/such/chat.sock".into(), Arc::clone(&log), "cdash-b".into(), None);
         let hub = Hub::spawn_with("codex", engine, rx, log, "cdash-b".into(), None);
         assert_eq!(send(&hub, "go").await, Err("The session refused the message: not connected".into()));
     }

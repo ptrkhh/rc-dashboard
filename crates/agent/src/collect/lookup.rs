@@ -19,6 +19,8 @@ pub struct SessionFile {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub name: Option<String>,
+    /// The agent that `--agent` made the main session run as.
+    pub agent: Option<String>,
     pub entrypoint: Option<String>,
     /// Epoch milliseconds. `f64` for the same reason `ts` is: the field is
     /// JSON-numeric and a wrongly-typed value must not drop the whole entry.

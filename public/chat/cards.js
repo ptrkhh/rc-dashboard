@@ -36,7 +36,9 @@
   function question(q, u, changed) {
     const box = el('div', 'chat-card-q');
     if (q.header) box.append(el('div', 'chat-card-head', q.header));
-    box.append(el('div', 'chat-card-text', q.question));
+    const [title, ...code] = q.code ? q.question.split('\n') : [q.question];  // a permission: the command is under its title
+    box.append(el('div', 'chat-card-text', title));
+    if (code.length) box.append(el('pre', 'chat-card-code', code.join('\n')));
     const p = u.picks[q.id] ||= { choices: [], text: '' };
     const opts = el('div', 'chat-card-opts'), marks = [];
     for (const o of q.options) {
@@ -66,8 +68,8 @@
     if (q.other) {
       const t = el('input', 'chat-card-other');
       t.type = q.secret ? 'password' : 'text';
-      t.placeholder = 'Other answer';
-      t.setAttribute('aria-label', 'Other answer');
+      t.placeholder = q.code ? 'No, do this instead' : 'Other answer';
+      t.setAttribute('aria-label', t.placeholder);
       t.value = p.text;
       t.disabled = u.locked;
       if (q.secret) t.autocomplete = 'off';
@@ -133,7 +135,8 @@
 
   function render(box, state, send) {
     const asks = state.asks || [];
-    if (state.heard) for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
+    // A subagent's chat has none of its session's cards, and does not say that they are answered.
+    if (state.heard && !state.sub) for (const id of ui.keys()) if (!asks.some(a => a.id === id)) ui.delete(id);
     for (const [id, d] of drawn) if (!asks.some(a => a.id === id)) { d.node.remove(); drawn.delete(id); }
     // Only a card that changed is drawn anew: another one may be typed in.
     asks.forEach((a, i) => {

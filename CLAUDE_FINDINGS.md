@@ -380,6 +380,58 @@ this is a supported contract; each item is what this version did.
 - **Slash menu.** The command list came back with 152 commands without
   creating a transcript or a session.
 
+## Permission prompts in bypass mode (Claude Code 2.1.354)
+
+Observed 2026-12-31 on a private tmux server with haiku at low effort. Unless
+a point names the documentation, it is what this version did.
+
+- **What still asks.** The documentation (permission-modes, "Actions no mode
+  auto-approves") lists risky `rm`/`rmdir` commands, "always ask" rules, tools
+  that need the user, and a few connector prompts. Allow rules and a
+  `PreToolUse` "allow" do not approve the deletes; a `PermissionRequest` hook
+  does.
+- **The official switch does not work here.**
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` turns the delete
+  prompt off, but not beside a `PermissionRequest` hook with any matcher. With
+  the dashboard's hook the start screen read "has no effect in this session:
+  dangerous rm commands keep their usual checks"; without a hook it read "is
+  set, so dangerous rm commands can run without a prompt".
+- **Telling them apart.** The hook request has no reason field. Risky deletes
+  (`cd a; …; rm -rf dn/build/fea/*`, `rm -rf "$(echo a/y)"`,
+  `rm -rf a/logs/*/*`) and a read stopped by
+  `blockReadsOutsideWorkingDirectories` came with `permission_suggestions: []`;
+  a command under an "always ask" rule came without the key. A risky delete
+  that such a rule covers as well came with `[]`, and so did
+  `touch out/asked && rm -rf "$(echo a/b)"` under a rule for `touch`: a plain
+  "allow" ran both without asking. An "allow" with `updatedInput` is checked
+  again, but then the delete prompt returns too. Only the transcript, written
+  afterwards, names the cause (`circuitBreaker`: `dangerousRemoval` or
+  `outsideReadsBlocked`). The documentation says that Claude's own switch has
+  no effect beside an ask rule for Bash, Edit or Read, or beside
+  `blockReadsOutsideWorkingDirectories`.
+- **Subagents.** Their requests carry `agent_id` and `agent_type`. While the
+  hook of a background subagent is held, Terminal shows no prompt and the
+  session file reads `busy`; the dialog comes only after an empty answer. In
+  the main conversation the dialog shows beside the held hook (`waiting`,
+  `permission prompt`).
+- **Not only deletes.** The same check asks about a command it cannot parse,
+  such as a heredoc that writes ordinary code; that request also came with
+  `permission_suggestions: []`. In six weeks of transcripts (`permissionDecision`
+  on each tool result, 67 prompts) no other permission prompt appeared.
+- **Two minutes.** In the main conversation an unanswered prompt of this check
+  is denied after 120 s, also while the hook is held; the transcript shows it as
+  `"decision":"reject"` with `"circuitBreaker":"dangerousRemoval"`; the held
+  request stays open. After three of those, says the documentation, it is denied
+  without a prompt until the next message.
+  `CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1` in the launch environment (not in
+  settings) turns the limit off: the prompt was still open after 126 s. A
+  subagent's prompt waited for hours; stopping the subagent closed its request.
+- **Several hooks.** Claude waits for every matching hook: a second
+  `PermissionRequest` hook that allowed at once had no effect while the first was
+  held, in the main conversation and in a subagent.
+- **Answers.** `{"behavior":"allow"}` ran the command in both. A deny with a
+  `message` reached Claude as "Reason: …".
+
 ## Dashboard chat later tier (Claude Code 2.1.325, codex-cli 0.167.0, OpenCode 2.2.6)
 
 Observed 2026-11-16; not a supported contract.

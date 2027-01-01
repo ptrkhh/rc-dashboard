@@ -1,0 +1,13 @@
+● Working on it.
+
+───────────────────────────────────────────────────────────────────────────────────────────────── my-session ─
+❯ Show me the results once they finish
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  enter to view · x to stop · ctrl+x ctrl+k to stop all agents
+
+  ● main                                                                                            ↑ 2 more
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       33s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       32s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 4 of 5)                                       32s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       32s · ↓ 23.9k tokens
+❯ ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       31s · ↓ 23.9k tokens
