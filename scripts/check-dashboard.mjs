@@ -44,7 +44,7 @@ const PAST = [...PINS, ...Array.from({ length: 63 }, (_, i) => past(['storefront
 }[i % 8]))];
 const EARLIER = { pinned: PINS, resumable: PAST.slice(2, 22) };
 const stats = { cpuPct: 18, ramUsedKb: 21e6, ramTotalKb: 64e6, disks: [{ mount: '/', freeKb: 612e6, totalKb: 1e9 }], claudeUsage: [{ short: 'Session', long: 'Current session', pct: 34 }], codexUsage: [] };
-const day = (running, more) => ({ running, ...EARLIER, projects: [...projects([...new Set(running.map(s => s.dir.slice(6)))].map(name => [name, 1])), ...QUIET], remoteControl: true, stats, ...more });
+const day = (running, more) => ({ running, ...EARLIER, projects: [...projects([...new Set(running.map(s => s.dir.slice(6)))].map(name => [name, 1])), ...QUIET], remoteControl: true, autoAllowDeletes: false, stats, ...more });
 
 const usual = [
   ask('mobile-app', 'Offline drafts', 4, 'Where should drafts be stored while the phone is offline?'),
@@ -71,7 +71,7 @@ const DAYS = {
   ]),
   none: day([]),
   waiting: day([...Array.from({ length: 10 }, (_, i) => ask(NAMES[i % 7], `Question ${i + 1}`, (i + 2) * DAY, 'Should I go on with the second part?', { need: 'reply' })), run('storefront', 'Checkout v2', 'working', 5)]),
-  old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined },
+  old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined, autoAllowDeletes: undefined },
 };
 
 const MODELS = [

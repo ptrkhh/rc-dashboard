@@ -122,8 +122,8 @@ test('⋯ directly precedes its menu, which holds the header buttons in order', 
   assert.match(html.slice(moreEnd), /^\s*<div id="more-menu" class="cb-menu more-menu" hidden>/, '#more directly precedes #more-menu');
   const menu = html.slice(moreEnd, html.indexOf('</div>', moreEnd));
   assert.deepEqual([...menu.matchAll(/<label class="more-row"><button id="([^"]+)"/g)].map(m => m[1]),
-    ['server-switch', 'agent-update', 'rc-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle', 'logs-open'],
-    'the seven rows keep the header buttons\' ids and order, and Logs is last');
+    ['server-switch', 'agent-update', 'rc-toggle', 'deletes-toggle', 'codec-toggle', 'remote-toggle', 'notify-toggle', 'theme-toggle', 'logs-open'],
+    'the rows keep the header buttons\' ids and order, and Logs is last');
 });
 
 test('the ⋯ menu grows to fit its rows instead of scrolling them', () => {
@@ -1275,7 +1275,7 @@ test('the composer follows the session: send, stop, or off', async () => {
 
 test('the Remote Control switch shows the agent\'s setting and asks the agent to flip it', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const code = src.slice(src.indexOf('let remoteControl = true;'), src.indexOf('/* ---------- Notifications'));
+  const code = src.slice(src.indexOf('let remoteControl = true;'), src.indexOf('/* Auto-allow risky deletes'));
   const attrs = {}, posts = [], toasts = [];
   const btn = { setAttribute: (k, v) => { attrs[k] = v; } };
   const context = { $: () => btn, ICONS: { cloud: 'on-icon', cloudOff: 'off-icon' }, toast: t => { toasts.push(t); }, poll: () => {},
@@ -1301,6 +1301,31 @@ test('the Remote Control switch shows the agent\'s setting and asks the agent to
   assert.deepEqual([btn.hidden, context.on()], [true, true], 'an agent from before the switch: no button, Remote Control as before');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /<button id="rc-toggle"[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Remote Control[^"]*"[^>]*hidden>/);
+});
+
+test('the risky deletes switch is off until the agent says on, and asks the agent to flip it', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = src.indexOf('let allowDeletes = false;');
+  assert.notEqual(start, -1);
+  const attrs = {}, posts = [], toasts = [];
+  const btn = { setAttribute: (k, v) => { attrs[k] = v; } };
+  const context = { $: () => btn, ICONS: { trash: 'on-icon', trashOff: 'off-icon' }, toast: t => { toasts.push(t); }, poll: () => {},
+    api: async (path, body) => { posts.push([path, body]); } };
+  runInNewContext(`${src.slice(start, src.indexOf('/* ---------- Notifications'))}; this.paint = paintAllowDeletes;`, context);
+  context.paint(false);
+  assert.deepEqual([btn.hidden, attrs['aria-checked'], btn.innerHTML], [false, 'false', 'off-icon']);
+  await btn.onclick();
+  assert.equal(attrs['aria-checked'], 'false', 'the switch moves when the agent reports it, not on the click');
+  context.paint(true);
+  assert.deepEqual([attrs['aria-checked'], btn.innerHTML], ['true', 'on-icon']);
+  await btn.onclick();
+  assert.equal(JSON.stringify(posts), '[["/api/settings",{"autoAllowDeletes":true}],["/api/settings",{"autoAllowDeletes":false}]]');
+  assert.match(toasts[0], /without asking/);
+  context.paint(undefined);
+  assert.equal(btn.hidden, true, 'an agent from before the switch');
+  assert.match(src, /paintAllowDeletes\(d\.autoAllowDeletes\)/);
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<button id="deletes-toggle"[^>]*role="switch"[^>]*aria-checked="false"[^>]*hidden><\/button>Auto-allow risky deletes</);
 });
 
 test('older history is asked for while the list cannot scroll, and Send again keeps its row offline', async () => {

@@ -14,7 +14,7 @@ const context = {
   esc: s => s,
   poll: () => { pollCount++; },
   cdashHome: { update: d => painted.push(d) }, cdashPanel: { stats() {} },
-  paintRemoteControl() {},
+  paintRemoteControl() {}, paintAllowDeletes() {},
   query: '', findLimit: 20,
 };
 runInNewContext(cut('function setQuery(', '// Dropdowns of past sessions'), context);
