@@ -1,6 +1,6 @@
 /* A site that runs on the computer, over the whole window. Its frame stays loaded after ×. Same IIFE shape as chat/store.js. */
 (function (g) {
-  const FRAMES_IN_APP = new Set();  // the platforms whose app was checked: elsewhere a site opens in the system browser
+  const FRAMES_IN_APP = new Set(['windows']);  // the platforms whose app was checked: elsewhere a site opens in the system browser
   // All a site may do here. It may not move the whole window.
   const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
   const doc = g.document, $ = id => doc.getElementById(id);
@@ -87,6 +87,7 @@
   }
 
   function newTab(url) {
+    if (pageMode !== 'web') return openExternal(url);  // an app has no tabs
     const tab = g.open(url, '_blank');
     if (tab) tab.opener = null;
     else toast('Your browser blocked the new tab.', { label: 'Open', run: () => g.open(url, '_blank', 'noopener') });
@@ -94,8 +95,7 @@
 
   async function open(port, name) {
     if (!$('term').hidden || !$('browser').hidden) return;  // one overlay at a time
-    // The app's own page may call every app function, so it never frames a site.
-    if (pageMode === 'bundled' || (pageMode === 'remote' && !inApp)) {
+    if (pageMode !== 'web' && !inApp) {
       try { const at = await api('/api/sites/open', { port }); openExternal(at.direct ?? at.enter); } catch (e) { toast(e.message); }
       return;
     }
@@ -137,8 +137,7 @@
     try {
       const at = await api('/api/sites/open', { port: shown.port });
       const url = at.enter ?? at.direct;
-      if (!web) openExternal(url);
-      else if (tab) tab.location = url;
+      if (tab) tab.location = url;
       else newTab(url);
     } catch (e) { tab?.close(); toast(e.message); }
   }
@@ -185,7 +184,7 @@
 
   function start(d) {
     ({ api, toast, popup, askPort, openExternal, pageMode, transition } = d);
-    if (pageMode === 'remote') d.platform().then(p => { inApp = FRAMES_IN_APP.has(p); });
+    if (pageMode !== 'web') d.platform().then(p => { inApp = FRAMES_IN_APP.has(p); });
     $('site-back').onclick = () => g.history.back();
     $('site-reload').onclick = reload;
     $('site-out').onclick = out;

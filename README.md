@@ -359,7 +359,8 @@ If the dashboard says you're signed out, for example after the agent restarted, 
 - A sign-in (with Google, for example) that returns to a `localhost` address does not come back to the site on another device.
 - Once you have hidden a site and opened it again, or it has reloaded itself while hidden, Back and **←** may need extra presses, and **×** may take it back to an earlier page, losing what you typed since. JupyterLab keeps your text.
 - On the computer itself, a Vite site may not reload by itself after a lost connection (**⟳** does it), and Safari opens sites in a new tab.
-- In the apps, a site opens in your browser instead, without the buttons above.
+- In the Android, Linux and macOS apps, a site opens in your browser instead, without the buttons above.
+- In the Windows app, a site's links that open a new tab do nothing. **↗** opens the site in your browser, where they work.
 
 </details>
 

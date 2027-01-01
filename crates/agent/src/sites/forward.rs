@@ -380,7 +380,7 @@ mod tests {
         let local = on_this_machine(Some("8888.localhost:23274")).unwrap();
         assert_eq!(
             answered(&local, "content-security-policy", &[]),
-            ["frame-ancestors 'self' http://localhost:23274 http://127.0.0.1:23274"]
+            ["frame-ancestors 'self' http://localhost:23274 http://127.0.0.1:23274 http://tauri.localhost"]
         );
     }
 

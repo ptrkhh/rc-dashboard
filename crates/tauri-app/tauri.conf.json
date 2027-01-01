@@ -11,7 +11,8 @@
       { "title": "RC Dashboard", "width": 1100, "height": 800, "dragDropEnabled": false }
     ],
     "security": {
-      "csp": null
+      "csp": "frame-ancestors 'none'",
+      "dangerousDisableAssetCspModification": true
     }
   },
   "bundle": {

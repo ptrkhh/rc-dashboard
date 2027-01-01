@@ -733,7 +733,7 @@ async fn the_same_works_on_the_local_port() {
         assert_eq!(r.status(), 200);
         assert_eq!(
             header(&r, "content-security-policy"),
-            Some(format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port}").as_str())
+            Some(format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port} http://tauri.localhost").as_str())
         );
         assert_eq!(r.text().await.unwrap(), "the site");
 

@@ -164,7 +164,8 @@ port. Names under `.localhost` always mean the same machine. There:
   `SameSite=None; Secure; Partitioned`, because browsers treat `8888.localhost`
   and `localhost` as two sites. Without it Jupyter's own sign-in fails in the
   frame. "Who may ask" below still keeps other pages out.
-- The framing policy and the `Origin` rule name the local addresses instead.
+- The framing policy and the `Origin` rule name the local addresses instead. The
+  framing policy also names `http://tauri.localhost`, the Windows app's own page.
 
 ### Agent: opening a site
 
@@ -356,13 +357,24 @@ for a place like any other.
 
 **In the apps:**
 
-- *The app's own local page never frames a site.* That page may call every app
-  function, so a site opens in the system browser instead, which is on the same
-  machine and needs no sign-in.
-- *A computer opened through the account* frames sites like the web does. Its
-  page may call a few harmless functions only. If a check under
-  [Order of work](#order-of-work) fails on a platform, sites open in the system
-  browser there too.
+- *On Windows* both kinds of page frame sites like the web does: the app's own
+  local page, and a computer opened through the account. The own page may call
+  every app function. Tauri goes by the origin that asks, so a framed site is
+  refused them all. The own page also sends `frame-ancestors 'none'`: otherwise a
+  site could load it inside itself and have the user press its buttons unseen.
+- *Elsewhere* sites open in the system browser until the check under
+  [Order of work](#order-of-work) was done there.
+- A site that cannot be framed opens in the system browser. An app has no tabs.
+- A site's links that open a new tab do nothing in the Windows app, which refuses
+  new windows. ↗ opens the site in the browser, where they work.
+
+Checked on Windows on 2027-01-01, on the app's own page (WebView2, a release build
+against an agent in WSL): JupyterLab signs in, runs a cell and keeps its page after
+×. A hostile site held Tauri's invoke key, which Windows gives to every frame, and
+was still refused all it asked for: through `invoke`, a request of its own with a
+forged `Origin`, and raw messages. It could not move the window, nor load the app's
+page inside itself. Still to do: a computer opened through the account, once the
+relay knows the sites' addresses.
 
 ### Known limits
 
@@ -474,7 +486,8 @@ for a place like any other.
 - Back goes through the site's own pages before it closes the view; × closes it
   at once.
 - After an agent restart the dashboard asks before reloading if a site is open.
-- On an app's own local page, sites open in the system browser.
+- On an app's own local page, sites open in the system browser. Changed by the
+  user on 2027-01-01: over the window, as on the web. Done for Windows.
 - Signing out cuts open sites within 10 seconds.
 - Browser debugging ports and the agent's own ports cannot be opened.
 - On Android the list shows every site on the device, not only the project's.

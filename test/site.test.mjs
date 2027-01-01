@@ -231,7 +231,7 @@ test('the button is busy while the menu is asked for, and a second tap does noth
   assert.equal(of('popup').length, 1, 'not over what has been opened meanwhile');
 });
 
-test('an app’s own page, and an app not yet checked, open a site in the system browser', async () => {
+test('an app on a platform not yet checked opens a site in the system browser', async () => {
   for (const mode of ['bundled', 'remote']) {
     start(mode);
     await flush();
@@ -244,6 +244,34 @@ test('an app’s own page, and an app not yet checked, open a site in the system
     assert.equal(of('external')[1][1], address(8888).enter, 'through the relay there is no direct');
     assert.deepEqual([sites.isOpen(), ids.site.hidden, at, frames().length, of('fetch').length], [false, true, 0, 0, 0], mode);
   }
+});
+
+test('the Windows app frames a site, on its own page and on a computer’s', async () => {
+  platform = async () => 'windows';
+  try {
+    for (const mode of ['bundled', 'remote']) {
+      start(mode);
+      await flush();
+      calls = [];
+      await sites.open(8888, 'JupyterLab');
+      assert.deepEqual([sites.isOpen(), frames().map(f => f.src), of('external')], [true, [address(8888).url], []], mode);
+      sites.leave();
+      await close(8888);
+    }
+  } finally { platform = async () => 'linux'; }
+});
+
+test('a site that the Windows app cannot frame opens in the system browser, as an app opens no tab', async () => {
+  platform = async () => 'windows';
+  try {
+    start('bundled');
+    await flush();
+    calls = [];
+    ping = false;
+    replies.push({ url: 'http://8888.localhost:7433/', enter: 'http://8888.localhost:7433/.cdash/enter?code=c', direct: 'http://localhost:8888/' });
+    await sites.open(8888, 'JupyterLab');
+    assert.deepEqual([sites.isOpen(), frames().length, of('window.open'), of('external')], [false, 0, [], [['external', 'http://localhost:8888/']]]);
+  } finally { platform = async () => 'linux'; }
 });
 
 test('the view and its step are there before anything is awaited, then sign-in, ping and the frame in that order', async () => {

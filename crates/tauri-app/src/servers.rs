@@ -647,8 +647,21 @@ mod tests {
         assert!(!call(&w, "notify_take_open", "https://zzzzzzzzzz.relay.test/"));
         assert!(!call(&w, "notify_take_open", &format!("{mine}:8443/")));
         assert!(!call(&w, "notify_take_open", "http://abcdefghij.relay.test/"));
+        // A framed site asks under its own origin, and gets nothing.
+        for site in ["https://abcdefghij-8888.relay.test/", "http://8888.localhost:23274/", "http://localhost:8888/"] {
+            assert!(!call(&w, "host_platform", site), "{site}");
+            assert!(!call(&w, "api_request", site), "{site}");
+        }
         assert!(super::grant(&app, "https://exa mple.test").is_err());
         assert!(!app.state::<super::Granted>().0.lock().unwrap().contains("https://exa mple.test"));
+    }
+
+    /// A framed site could load the app's page inside itself and put it under the user's pointer.
+    #[test]
+    fn nothing_frames_the_apps_own_page() {
+        let app = mock_builder().build(tauri::generate_context!()).unwrap();
+        let page = app.asset_resolver().get("index.html".into()).unwrap();
+        assert_eq!(page.csp_header(), Some("frame-ancestors 'none'"));
     }
 
     #[test]

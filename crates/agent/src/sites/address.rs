@@ -37,7 +37,8 @@ pub fn on_this_machine(host: Option<&str>) -> Option<Site> {
     Some(Site {
         port,
         origin: format!("http://{host}"),
-        framers: vec![format!("http://localhost{rest}"), format!("http://127.0.0.1{rest}")],
+        // The last is the Windows app's own page.
+        framers: vec![format!("http://localhost{rest}"), format!("http://127.0.0.1{rest}"), "http://tauri.localhost".into()],
     })
 }
 
@@ -81,10 +82,10 @@ mod tests {
     fn a_site_on_this_machine_is_read_from_its_host() {
         let s = on_this_machine(Some("8888.localhost:23274")).unwrap();
         assert_eq!((s.port, s.origin.as_str()), (8888, "http://8888.localhost:23274"));
-        assert_eq!(s.framers, ["http://localhost:23274", "http://127.0.0.1:23274"]);
+        assert_eq!(s.framers, ["http://localhost:23274", "http://127.0.0.1:23274", "http://tauri.localhost"]);
         let s = on_this_machine(Some("8888.LocalHost")).unwrap();
         assert_eq!(s.origin, "http://8888.localhost");
-        assert_eq!(s.framers, ["http://localhost", "http://127.0.0.1"]);
+        assert_eq!(s.framers, ["http://localhost", "http://127.0.0.1", "http://tauri.localhost"]);
         for no in [
             "localhost:23274",
             "a.localhost",
