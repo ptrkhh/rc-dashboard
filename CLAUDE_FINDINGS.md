@@ -324,6 +324,10 @@ Enter submitted it.
     confirm · esc to go back`, all lowercase. It shows as many rows as the pane
     has room for. The headings, `↑ N more` markers, option labels and the digit
     that confirms alone are as before.
+  - **Cut quote on 2.1.354** (2027-01-01, 201x57 and 80x24 panes). The confirm
+    screen quotes at most three rows of the prompt as wrapped to the pane, empty
+    rows included, and ends a cut one with `…`, which can stand on a row of its
+    own. Chat matches a cut quote as the start of the prompt.
   - **Dim text in the empty box.** A fresh session shows a placeholder and,
     after a turn, often a suggestion, both SGR 2 (`capture-pane -e`:
     `❯`, a no-break space, `ESC[2madd "two" to a.txtESC[0m`). Esc Esc still opens the
