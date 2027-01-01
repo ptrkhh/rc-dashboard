@@ -1,0 +1,3 @@
+# Gives each test binary a temp folder that is removed when it ends.
+[target.'cfg(unix)']
+runner = "scripts/test-tmp.sh"
