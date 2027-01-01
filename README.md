@@ -109,6 +109,7 @@ No desktop on that computer? See [On a server or in Docker](#on-a-server).
 | **Terminal interface** | Yes | Yes | Yes | Yes | Yes | Yes |
 | **Watch and use the agent's web browser** | Yes | No | No | Yes | No | Yes |
 | **Continue in the Claude app** | Yes | No | No | No | No | No |
+| **AI summaries of past chats** | Yes, [searchable](#a-closer-look) | No, [third-party plugin](https://github.com/christianblessing-me/fzf-sessions#previews-and-summaries) for Apple Intelligence Macs | No | No | No | No |
 | **Remote access through a built-in relay** | Yes, [web and apps](#open-it-from-anywhere) | No, [SSH](https://herdr.dev/tui/docs/how-to-work/) | No, [Tailscale or SSH](https://github.com/IvoryHeart/herdr-world/blob/v0.4.0/docs/DEPLOYMENT.md#private-remote-access) | Yes, [Orca Relay for mobile](https://orca.dev/docs/mobile#pairing) | Yes, [device pairing with direct connections when possible](https://www.superlogical.com/rex/docs/security/privacy#pairing) | Yes, [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/t3-connect-troubleshooting.md) |
 | **Account needed** | Only for relay access | No | No, local password or token | For Orca Cloud features, including its relay | No | Only for T3 Connect |
 | **Coding agents** | Claude Code, Codex, OpenCode | Any terminal agent | Any terminal agent | Any terminal agent | Any terminal agent | Built-in and ACP agents |
@@ -118,7 +119,7 @@ No desktop on that computer? See [On a server or in Docker](#on-a-server).
 | **Client disk footprint** | 33 MiB (macOS) | 29 MiB (shared binary) | Web only | 686 MiB (macOS) | 204 MiB (macOS) | 637 MiB (macOS) |
 | **Client idle memory (macOS)** | ~61 MB | ~5.8 MB | Web only | ~620 MB | ~60 MB | ~420 MB |
 
-Footprints measured on 16 December 2026. On-disk package sizes include bundled runtimes. For desktop clients, disk footprint is the unpacked `.app` from the published DMG for Apple Silicon, including Rex's universal build. RC Dashboard uses the WebKit runtime included with macOS. [Tauri WebView documentation](https://v2.tauri.app/reference/webview-versions/#macos--ios)
+AI summaries checked on 1 January 2027. Footprints measured on 16 December 2026. On-disk package sizes include bundled runtimes. For desktop clients, disk footprint is the unpacked `.app` from the published DMG for Apple Silicon, including Rex's universal build. RC Dashboard uses the WebKit runtime included with macOS. [Tauri WebView documentation](https://v2.tauri.app/reference/webview-versions/#macos--ios)
 
 Host idle memory was measured on Debian 12 (Linux x86-64), using proportional set size (PSS) summed across the headless service and its helpers. Host figures cover a fresh profile without connected clients, coding agents or a linked relay. The Herdr World host includes both the World service and herdr-core on one machine. The Herdr TUI disk figure is its Linux binary, shared by host and client.
 
