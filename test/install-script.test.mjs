@@ -2,14 +2,14 @@
 // on Android, WSL on Windows — so it is tested as a shell script. The three
 // functions that build it are evaluated as written in app.js, not re-typed
 // here: a second copy of the text could drift from the one that ships.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, chmodSync, copyFileSync, existsSync, statSync, lstatSync, rmSync, readdirSync, readlinkSync, symlinkSync, mkdirSync } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import os from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -19,6 +19,11 @@ import { promisify } from 'node:util';
 // holding the file open until the CI job times out.
 const execFileAsync = promisify(execFile);
 const run = (file, args, opts = {}) => execFileAsync(file, args, { timeout: 30_000, ...opts });
+
+// Every folder these tests make goes in this one, removed at the end. Retries: an agent a test started may still write to it.
+const TMP = mkdtempSync(join(os.tmpdir(), 'cdash-install-'));
+const tmpdir = () => TMP;
+after(() => rmSync(TMP, { recursive: true, force: true, maxRetries: 10 }));
 
 const AGENT = '#!/bin/sh\ntouch "$HOME/agent-started"\nprintf "%s" "${SSL_CERT_FILE-}" > "$HOME/agent-cert-file"\nsleep 2\n';
 // A port nothing else here is using: "down" must be decided from the agent's

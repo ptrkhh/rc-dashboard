@@ -1,6 +1,6 @@
 //! A message sent the moment a brand-new session is ready begins a turn, in the real tools. By hand, with
 //! the logins of this computer, on a tmux server of its own:
-//! `env -u TMUX TMUX_TMPDIR=$(mktemp -d) cargo test -p cdash-agent --test first_message_live -- --ignored --nocapture`
+//! `env -u TMUX TMUX_TMPDIR=$(mktemp -d) CODEX_HOME=~/.codex cargo test -p cdash-agent --test first_message_live -- --ignored --nocapture`
 
 use cdash_agent::collect::{ctx::Ctx, opencode, spawn::launch_session};
 use cdash_agent::host::{cmd::Runner, init, init::Host};
