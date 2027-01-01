@@ -116,13 +116,17 @@ pub fn entry_matches(entry: &str, p: &Listed) -> bool {
 /// The confirm screen's quote shows prompt `p`: its first 500 characters, at
 /// most four lines, wrapped to the pane; or the chip Claude shows instead.
 /// The whole quote is compared, so prompts that share a start are told apart.
+/// 2.1.354 keeps three wrapped rows and ends a cut quote with `…`: that one
+/// can only match as a start, and the row count in `walk` tells them apart.
 pub fn quote_matches(quote: &str, p: &Listed) -> bool {
     // Wrapping only breaks lines, so the text compares without whitespace.
     let squash = |s: &str| s.split_whitespace().collect::<String>();
     // ponytail: counts chars where Claude counts UTF-16 units; a quote cut inside astral text is refused, never mistaken.
     let shown = |s: &str| squash(&s.trim().chars().take(500).collect::<String>().lines().take(4).collect::<Vec<_>>().join("\n"));
     let q = squash(quote);
-    (!q.is_empty() && (q == shown(&p.raw) || q == shown(&p.text))) || chip(quote, p)
+    let cut = q.strip_suffix('…').filter(|c| !c.is_empty());
+    let shows = |s: &str| q == shown(s) || cut.is_some_and(|c| squash(s).starts_with(c));
+    (!q.is_empty() && (shows(&p.raw) || shows(&p.text))) || chip(quote, p)
 }
 
 /// Claude shows a chip instead of a long paste or an attached image.
@@ -358,6 +362,20 @@ mod tests {
    │ (27s ago)
 
    ❯ 1. Restore conversation
+";
+    /// A prompt of more than three rows: cut with `…`, which can take a row of its own (2.1.354's layout).
+    const CONFIRM_CUT: &str = "\
+  Rewind
+  Restore to the point before you sent this message:
+  │ Line one is long enough that the pane wraps it, so that it takes up
+  │ two rows
+  │ …
+  │ (6m ago)
+  The conversation goes back to before this message.
+  The code will be unchanged.
+  ❯ 1. Restore conversation
+    2. Summarize from here
+  enter to confirm · esc to go back
 ";
     const BRAVO: &str = "Reply with only the single word bravo, and do not add anything else at all to it, no punctuation, no quotes, nothing more";
     const SPIKE: [&str; 6] = [
@@ -660,6 +678,11 @@ mod tests {
         assert!(quote_matches(&long[..500], &p(&long)), "Claude quotes the first 500 characters");
         assert!(quote_matches("1\n2\n3\n4", &p("1\n2\n3\n4\n5")), "and at most four lines");
         assert!(quote_matches("[Pasted text #2 +40 lines]", &Listed { pasted: true, ..p("<pasted_content id=\"2\">") }));
+        let cut = confirm(CONFIRM_CUT).unwrap().quoted;
+        let long = "Line one is long enough that the pane wraps it, so that it takes up two rows\n\nLine two is cut.";
+        assert!(quote_matches(&cut, &p(long)), "2.1.354 cuts at three rows");
+        assert!(quote_matches("Line one is long enough that the\npane wraps it, so…", &p(long)), "or inside a line");
+        assert!(!quote_matches(&cut, &p("Line one is long enough to be another prompt")) && !quote_matches("…", &p(long)));
     }
 
     #[test]
