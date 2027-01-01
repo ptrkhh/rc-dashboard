@@ -7,7 +7,7 @@ use super::search::folder;
 use super::state::{judge_bridge, judge_claude, Facts, Status};
 use crate::chat::hub::Now;
 use crate::chat::turn::{of_transcript, Turn};
-use crate::host::disk::{disk_usage, DiskUsage};
+use crate::host::disk::{disk_usage, main_mount, DiskUsage};
 
 use crate::parse::git::parse_git_status;
 use crate::parse::history::{group_history, HistoryGroup};
@@ -398,8 +398,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
         s.machine_stats()
     };
     let mut disks: Vec<DiskUsage> = Vec::new();
-    // Android's / is the full, read-only system image; user data lives on /data.
-    if let Some(d) = disk_usage(if cfg!(target_os = "android") { "/data" } else { "/" }) {
+    if let Some(d) = disk_usage(main_mount()) {
         disks.push(d);
     }
     if let Some(extra) = ctx.disk_extra.as_deref() {
@@ -798,7 +797,7 @@ pub(crate) mod tests {
         let d = tempdir("disks");
         std::fs::write(d.join("history.jsonl"), "").unwrap();
         let r = collect_sessions(&ctx_for(d), RESUMABLE_MAX, None).await;
-        assert_eq!(r.stats.disks[0].mount, if cfg!(target_os = "android") { "/data" } else { "/" });
+        assert_eq!(r.stats.disks[0].mount, main_mount());
         assert!(r.stats.disks[0].total_kb > 0);
     }
 

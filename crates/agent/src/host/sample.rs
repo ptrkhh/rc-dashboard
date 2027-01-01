@@ -98,7 +98,9 @@ impl Sampler {
         let to_kb = |bytes: u64| (bytes as f64 / 1024.0).round() as u64;
         let total = self.sys.total_memory();
         // sysinfo reports a blocked /proc/loadavg as 0.0, indistinguishable from idle.
-        let blocked = cfg!(target_os = "android") && std::fs::File::open("/proc/loadavg").is_err();
+        // "linux" too: that is the build Termux runs on Android.
+        let blocked = cfg!(any(target_os = "linux", target_os = "android"))
+            && std::fs::File::open("/proc/loadavg").is_err();
         MachineStats {
             cpu_pct: (!blocked).then(|| pct.clamp(0.0, 100.0) as u32),
             // MemAvailable, like Node's os.freemem(); MemFree ignores reclaimable cache.
@@ -174,6 +176,10 @@ mod tests {
         // Node: Math.min(100, ...) — a load average above core count must not
         // render a 340% CPU bar.
         assert!(m.cpu_pct.is_none_or(|c| c <= 100));
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            let readable = std::fs::read("/proc/loadavg").is_ok();
+            assert_eq!(m.cpu_pct.is_some(), readable, "a blocked load average is not 0%");
+        }
     }
 
     #[test]
