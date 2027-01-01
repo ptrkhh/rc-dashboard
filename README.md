@@ -191,7 +191,25 @@ Sessions on an always-on host keep running while your laptop sleeps. The agent c
 
 3. Choose **Open** next to the new computer. Tap **+**, choose **Terminal** in the Model menu, open the `projects` folder, pick a project and tap **Launch**. Tap the new session to open its terminal and sign in to your agents there, for example by running `claude`.
 
-To update, run `docker pull ghcr.io/ptrkhh/rc-dashboard:latest` and `docker rm -f rc-dashboard`, then start it again as in step 1. This ends its running sessions; the volume keeps your logins, history and link.
+To update, run `docker pull ghcr.io/ptrkhh/rc-dashboard:latest` and `docker rm -f rc-dashboard`, then start it again as in step 1. This ends its running sessions; the volume keeps your logins, history and link. Packages installed inside the container are lost.
+
+**Update without losing installed packages.** Replace only the agent in the existing container. Run this on the Docker host; it ends the running sessions too.
+
+```sh
+c=rc-dashboard   # with Compose: c=$(docker compose ps -q tools)
+img=ghcr.io/ptrkhh/rc-dashboard:latest
+docker pull "$img"
+tmp=$(docker create "$img")
+docker cp "$tmp:/usr/local/bin/cdash-agent" cdash-agent.new
+docker rm "$tmp"
+docker cp "$c:/usr/local/bin/cdash-agent" cdash-agent.old
+docker cp cdash-agent.new "$c:/usr/local/bin/cdash-agent"
+docker restart "$c"
+```
+
+Within a minute, `docker inspect -f '{{.State.Health.Status}}' "$c"` should say `healthy`. If it does not, copy `cdash-agent.old` back the same way and restart.
+
+This updates the agent alone; the coding CLIs, Chromium and system packages stay as they were. If the new release changed the `Dockerfile` ([compare the two tags](https://github.com/ptrkhh/rc-dashboard/compare)), recreate the container instead. With Compose, `docker compose up -d` recreates the container once a newer image has been pulled; add `--no-recreate` to keep it.
 
 **Standalone agent.** For a Linux host you manage yourself, without a container.
 
