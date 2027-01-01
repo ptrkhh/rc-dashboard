@@ -285,17 +285,28 @@ pub fn go<R: Runtime>(app: &AppHandle<R>, to: Url) {
     }
 }
 
+/// The cached computer whose page this is.
+fn on_computer<'a>(page: &Url, computers: &'a [Computer], domain: Option<&str>) -> Option<&'a Computer> {
+    computers.iter().find(|c| {
+        let origin = domain.and_then(|d| origin_of(&c.address, d)?.parse().ok());
+        origin.is_some_and(|o| same_origin(page, &o))
+    })
+}
+
+/// The window's title: the app's name, and the computer whose page it shows.
+fn title(app_name: &str, page: &Url, computers: &[Computer], domain: Option<&str>) -> String {
+    match on_computer(page, computers, domain) {
+        Some(c) => format!("{app_name} - {}", c.name),
+        None => app_name.into(),
+    }
+}
+
 /// The strip's data: the bundled page's URL, the server tabs, and the one on
 /// screen. A page that is neither the app's own nor a cached computer's gets
 /// no tabs; fewer than two servers get no tabs either.
 fn strip_data(page: &Url, home: &Url, local: bool, computers: Vec<Computer>, own: Option<&str>, domain: Option<&str>) -> serde_json::Value {
     let on_home = same_origin(page, home);
-    let on_computer = domain.and_then(|d| {
-        computers.iter().find_map(|c| {
-            let origin = origin_of(&c.address, d)?;
-            same_origin(page, &origin.parse().ok()?).then_some(&c.id)
-        })
-    });
+    let on_computer = on_computer(page, &computers, domain).map(|c| &c.id);
     let mut tabs = Vec::new();
     if on_home || on_computer.is_some() {
         if local {
@@ -384,8 +395,8 @@ async fn open_signed_in<R: Runtime>(app: AppHandle<R>, id: String, next: String)
     go(&app, to);
 }
 
-/// Keeps the relay's page out of the main window and puts the server tabs on
-/// every page the main window loads.
+/// Keeps the relay's page out of the main window, puts the server tabs on
+/// every page the main window loads and names its computer in the titlebar.
 pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("servers")
         .on_navigation(|webview, url| {
@@ -409,16 +420,19 @@ pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 let app = webview.app_handle();
                 let home = bundled(app);
                 let own: Option<String> = get(app, OWN);
+                let (computers, domain) = (crate::account::computers(app), relay_domain(app));
+                let title = title(&app.package_info().name, &url, &computers, domain.as_deref());
                 let data = strip_data(
                     &url,
                     &home,
                     cfg!(inproc_agent) || get(app, LOCAL).unwrap_or(false),
-                    crate::account::computers(app),
+                    computers,
                     own.as_deref(),
-                    relay_domain(app).as_deref(),
+                    domain.as_deref(),
                 );
                 // The names stay off a page of another origin the window moved to meanwhile.
                 if webview.url().is_ok_and(|now| same_origin(&now, &url)) {
+                    let _ = webview.window().set_title(&title);
                     let _ = webview.eval(strip(&data));
                 }
             }));
@@ -804,6 +818,17 @@ mod tests {
         assert!(same("http://tauri.localhost/", "http://tauri.localhost/index.html"));
         assert!(!same("http://tauri.localhost/", "https://tauri.localhost/"));
         assert!(!same("tauri://localhost/", "https://abcdefghij.relay.test/"));
+    }
+
+    #[test]
+    fn the_title_names_the_computer_on_screen() {
+        let pc = |name: &str, address: &str| super::Computer { id: name.into(), name: name.into(), address: address.into() };
+        let list = [pc("Laptop", "aaaaaaaaaa"), pc("Work PC", "bbbbbbbbbb")];
+        let title = |page: &str| super::title("RC Dashboard", &page.parse().unwrap(), &list, Some("relay.test"));
+        assert_eq!(title("https://bbbbbbbbbb.relay.test/chat/x?y=1"), "RC Dashboard - Work PC");
+        for other in ["tauri://localhost/", "tauri://localhost/#servers", "https://cccccccccc.relay.test/", "https://bbbbbbbbbb.relay.test.evil/"] {
+            assert_eq!(title(other), "RC Dashboard", "{other}");
+        }
     }
 
     #[tokio::test]
