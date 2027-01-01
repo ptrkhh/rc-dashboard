@@ -5,6 +5,7 @@ use super::sessions::now_ms;
 use super::usage::UsageCache;
 use crate::host::cmd::Runner;
 use crate::host::init::Host;
+use crate::sites::sessions::SiteSessions;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -91,6 +92,10 @@ pub struct Ctx {
     ending_pids: Mutex<HashMap<i32, Instant>>,
     /// The port Claude's permission hook posts to, while that listener runs.
     pub hook_port: Option<u16>,
+    /// The dashboard's own port, while `serve` runs it.
+    pub port: Option<u16>,
+    /// Who is let into which local site.
+    pub sites: SiteSessions,
     /// Whether tmux has `new-session -e` (3.2+), once `tmux -V` answered; see `spawn::launch_hook_port`.
     pub tmux_env: tokio::sync::OnceCell<bool>,
 }
@@ -141,6 +146,8 @@ impl Ctx {
             own_pids: Mutex::new(HashSet::new()),
             ending_pids: Mutex::new(HashMap::new()),
             hook_port: None,
+            port: None,
+            sites: SiteSessions::default(),
             tmux_env: tokio::sync::OnceCell::new(),
         }
     }

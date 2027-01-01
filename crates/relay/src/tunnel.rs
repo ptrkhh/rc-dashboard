@@ -11,7 +11,8 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use cdash_tunnel::{
-    close_with, pump, verify, ws_config, Assigned, Nonce, Proof, BAD_OPENING, MAX_TEXT, SERVICE_DOWN, UNKNOWN_KEY,
+    close_with, http::has_token, pump, verify, ws_config, Assigned, Nonce, Proof, BAD_OPENING, MAX_TEXT, SERVICE_DOWN,
+    UNKNOWN_KEY,
 };
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
@@ -23,7 +24,7 @@ use tokio_tungstenite::{
 };
 use tokio_yamux::{Config, Session};
 
-use crate::{route::has_token, Relay};
+use crate::Relay;
 
 type Ws = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
@@ -114,7 +115,8 @@ async fn open(relay: Relay, mut ws: Ws) {
     let polling = tokio::spawn(async move { while let Some(Ok(_stream)) = session.next().await {} });
     // Registered before the agent hears its address, so a request sent the moment
     // it knows the address finds the tunnel.
-    let gen = relay.tunnels.insert(&label, &proof.key, control, close, limits.streams_per_computer);
+    let (streams, sites) = (limits.streams_per_computer, limits.site_streams_per_computer);
+    let gen = relay.tunnels.insert(&label, &proof.key, control, close, streams, sites);
     let assigned = Assigned { address: format!("{label}.{}", relay.cfg.domain) };
     let told = ws.send(Message::text(serde_json::to_string(&assigned).unwrap_or_default())).await;
     if told.is_ok() {

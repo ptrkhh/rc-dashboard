@@ -167,6 +167,22 @@
   </form>
 </dialog>
 
+<dialog id="site-port" class="dialog" aria-label="Open a port">
+  <form id="site-port-form" class="dialog-body">
+    <div class="dialog-head">
+      <h2 class="dialog-title">Open a port</h2>
+      <button id="site-port-close" class="icon-btn" type="button" aria-label="Close"></button>
+    </div>
+    <div class="setup-body">
+      <input id="site-port-number" class="cb-dir rename-input" inputmode="numeric" autocomplete="off" autofocus aria-label="Port" placeholder="Port, such as 3000">
+    </div>
+    <div class="dialog-foot">
+      <button id="site-port-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn btn-primary" type="submit">Open</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="setup" class="dialog" aria-label="Set up the agent">
   <div class="dialog-body">
     <div class="dialog-head">
@@ -249,6 +265,17 @@
     <button type="button" data-bkey="enter" aria-label="Enter">⏎</button>
   </div>
 </div>
+<div id="site" class="term site" role="dialog" aria-modal="true" aria-labelledby="site-title" hidden>
+  <div class="term-bar">
+    <span id="site-title" class="term-title"></span>
+    <span id="site-status" class="term-status" role="status" aria-live="polite"></span>
+    <button id="site-back" class="icon-btn" type="button" aria-label="Back" title="Back"></button>
+    <button id="site-reload" class="icon-btn" type="button" aria-label="Open again from the start" title="Open again from the start"></button>
+    <button id="site-out" class="icon-btn" type="button" aria-label="Open in its own tab" title="Open in its own tab"></button>
+    <button id="site-close" class="icon-btn" type="button" aria-label="Close site" title="Close site"></button>
+  </div>
+  <div id="site-frames" class="site-frames"></div>
+</div>
 <div id="chat" class="chat" hidden>
   <div class="chat-bar">
     <!-- An arrow over the main screen, with how many others wait; an × beside it. Only CSS knows which. -->
@@ -261,6 +288,7 @@
     <button id="chat-search" class="chat-bar-btn" type="button" aria-label="Search" title="Search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span class="chat-bar-label">Search</span></button>
     <button id="chat-changes" class="chat-bar-btn" type="button" aria-label="Changes" title="Changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM9 12h6M12 9v6M9 17.5h6"/></svg><span class="chat-bar-label">Changes</span></button>
     <button id="chat-browser" class="chat-bar-btn" type="button" aria-label="Browser" title="Browser" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9.5h17M3.5 14.5h17M12 3c-5 5.5-5 12.5 0 18M12 3c5 5.5 5 12.5 0 18"/></svg><span class="chat-bar-label">Browser</span></button>
+    <button id="chat-sites" class="chat-bar-btn" type="button" aria-label="Sites" title="Sites" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></svg><span class="chat-bar-label">Sites</span></button>
     <button id="chat-term" class="chat-bar-btn" type="button" aria-label="Terminal" title="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8"/></svg><span class="chat-bar-label">Terminal</span></button>
     <button id="chat-more" class="icon-btn" type="button" aria-label="More" title="More" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
   </div>
@@ -385,6 +413,7 @@
 <script src="home/popup.js"></script>
 <script src="home/panel.js"></script>
 <script src="home/home.js"></script>
+<script src="site/site.js"></script>
 <script src="remote.js"></script>
 <script src="servers.js"></script>
 <script src="app.js"></script>

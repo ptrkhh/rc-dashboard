@@ -38,13 +38,12 @@ pub async fn guard_mw(
     }
 
     // `HeaderMap::get` is case-insensitive and takes `&str`, so one function
-    // serves all four. A free fn and not a closure: a closure would hold its
+    // serves all three. A free fn and not a closure: a closure would hold its
     // borrow of `req` past the `next.run(req)` move below.
     let h = req.headers();
     let bearer = header(h, "authorization");
     let proxy_identity = header(h, &st.auth.proxy_header);
     let cf_assertion = header(h, "cf-access-jwt-assertion");
-    let cookie = header(h, "cookie");
 
     for g in &st.auth.guards {
         let ok = match g {
@@ -58,7 +57,7 @@ pub async fn guard_mw(
                 &st.auth.proxy_allow,
             ),
             GuardKind::Password => {
-                st.password.as_ref().is_some_and(|p| p.authenticated(cookie.as_deref()))
+                st.password.as_ref().is_some_and(|p| p.authenticated(h))
             }
             GuardKind::CfAccess => st.cf.as_ref().is_some_and(|cf| {
                 // No key set loaded yet means reject, not admit: a guard that

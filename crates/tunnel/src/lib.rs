@@ -1,6 +1,8 @@
 //! Both ends of the relay tunnel: the opening's messages, close codes, signing, the
 //! pump that carries yamux bytes over a WebSocket, and the agent's side of the dial.
 
+pub mod http;
+
 use std::{
     fmt::Display,
     future::{pending, poll_fn, Future},

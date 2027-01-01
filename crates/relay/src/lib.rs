@@ -41,6 +41,10 @@ pub struct RelayConfig {
 pub struct Limits {
     pub opening_timeout: Duration,
     pub streams_per_computer: usize,
+    /// How many of those the computer's sites may hold, so the dashboard keeps room.
+    pub site_streams_per_computer: usize,
+    /// How long a site's request waits for one of them.
+    pub site_wait: Duration,
     pub recheck: Duration,
     pub keepalive: Duration,
 }
@@ -50,6 +54,8 @@ impl Default for Limits {
         Limits {
             opening_timeout: Duration::from_secs(10),
             streams_per_computer: 256,
+            site_streams_per_computer: 128,
+            site_wait: Duration::from_secs(60),
             recheck: Duration::from_secs(600),
             keepalive: Duration::from_secs(20),
         }

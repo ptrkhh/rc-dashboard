@@ -3,6 +3,7 @@ use crate::auth::config::{AuthConfig, GuardKind};
 use crate::auth::layer::{guard_mw, GuardState};
 use crate::collect::ctx::Ctx;
 use crate::host;
+use crate::sites::front::{self, Door, Front};
 use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::http::{header, StatusCode};
@@ -54,6 +55,7 @@ crate::guarded_routes! {
     get "/api/hostinfo" => routes::get_hostinfo,
     get "/api/term" => routes::get_term,
     get "/api/browser" => routes::get_browser,
+    get "/api/sites" => routes::get_sites,
     get "/api/chat" => routes::get_chat,
     get "/api/chat/diff" => routes::get_chat_diff,
     get "/api/chat/media/{ref}" => routes::get_chat_media,
@@ -73,6 +75,7 @@ crate::guarded_routes! {
     post "/api/purge" => routes::post_purge,
     post "/api/delete" => routes::post_delete,
     post "/api/logout" => routes::post_logout,
+    post "/api/sites/open" => routes::post_sites_open,
     get "/api/remote" => routes::get_remote,
     post "/api/remote/code" => routes::post_remote_code,
     post "/api/remote/link" => routes::post_remote_link,
@@ -213,6 +216,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
         "home/live.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/home/live.js"),
+        ),
+        "site/site.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/site/site.js"),
         ),
         "home/popup.js" => (
             "text/javascript; charset=utf-8",
@@ -355,6 +362,13 @@ pub fn router(
     password: Option<crate::auth::login::PasswordState>,
     cf: Option<Arc<crate::auth::cfaccess::CfState>>,
 ) -> Router {
+    // What a sign-in is on this port, for the sites in front of it.
+    let door = match (auth.guards.as_slice(), &password) {
+        _ if auth.is_open() => Door::LocalOpen,
+        ([GuardKind::Password], Some(password)) => Door::LocalPassword(password.clone()),
+        _ => Door::LocalOther,
+    };
+    let front = Front { door, ctx: Arc::clone(&ctx), recheck: front::RECHECK };
     let st = GuardState { auth: Arc::clone(&auth), log: Arc::clone(&ctx.host.log), password: password.clone(), cf };
 
     // The guard is the outer layer: a request it refuses never reaches `remote_posts`.
@@ -388,7 +402,7 @@ pub fn router(
 
     // Outermost, so that no answer of the merged router (a 404, the guard's
     // 302, a refused extractor) leaves without it.
-    unauth.merge(guarded).layer(axum::middleware::from_fn(frame_deny))
+    front::wrap(front, unauth.merge(guarded).layer(axum::middleware::from_fn(frame_deny)))
 }
 
 /// `X-Frame-Options: DENY` on every answer: nothing frames the dashboard, and
@@ -438,6 +452,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
 
     let h = host::init::init().await;
     let mut ctx = Ctx::new(h, cfg.claude_dir, cfg.disk_extra);
+    ctx.port = Some(addr.port());
     let hook_listener = match hook_listener {
         Some(Ok(l)) => {
             ctx.hook_port = Some(l.local_addr()?.port());
@@ -576,6 +591,7 @@ pub(crate) mod tests {
         let b = serve(cfg_for(tempdir("bound"))).await.unwrap();
         assert_ne!(b.addr.port(), 0, "port 0 must resolve to a real port");
         assert!(b.addr.ip().is_loopback());
+        assert_eq!(b.ctx.port, Some(b.addr.port()));
     }
 
     #[tokio::test]

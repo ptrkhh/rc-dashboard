@@ -264,7 +264,7 @@ test('the socket asks for the subagent', async t => {
   await p.lose();
   assert.equal(p.socket.url, 'ws://agent/api/chat?name=cdash-a&agent=a1&after=0&epoch=agent--1');
 });
-test('its bar has ←, the title and "in Fix login · Working", and none of Search, Changes, Browser, Terminal, ⋯', async t => {
+test('its bar has ←, the title and "in Fix login · Working", and none of Search, Changes, Sites, Browser, Terminal, ⋯', async t => {
   const p = await subPage(t), bar = () => ['#chat-title', '#chat-project', '#chat-state'].map(id => p.$(id).textContent);
   assert.deepEqual([bar(), p.$('#chat').classList.contains('sub')], [['Agent', 'in Fix login', ''], true], 'before the agent has said anything');
   p.says(subState());
@@ -275,7 +275,7 @@ test('its bar has ←, the title and "in Fix login · Working", and none of Sear
   assert.equal(p.$('.chat-heading').dataset.copy, undefined, 'and no session ID under it');
   assert.equal(p.key('f', { ctrlKey: true }).prevented, false, 'the browser’s own search is left alone');
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8'), [, hidden] = /\.chat\.sub :is\(([^)]*)\) \{ display: none; \}/.exec(css);
-  assert.deepEqual(hidden.split(', '), ['#chat-search', '#chat-changes', '#chat-term', '#chat-attach', '.chat-x'], 'the rest goes by a class');
+  assert.deepEqual(hidden.split(', '), ['#chat-search', '#chat-changes', '#chat-sites', '#chat-term', '#chat-attach', '.chat-x'], 'the rest goes by a class');
   await p.open({ t: 'state' });
   assert.equal(p.$('#chat').classList.contains('sub'), true, 'each chat says what it is');
 });

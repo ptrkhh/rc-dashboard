@@ -184,6 +184,11 @@ fn agent_router(n: u32) -> Router {
             }
         })
     }
+    // An answer that takes a moment, so that many requests are open at once.
+    async fn slow() -> &'static str {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        "slow"
+    }
     // One chunk, then nothing for as long as the visitor stays: a long download, or an event stream.
     async fn hold() -> Response {
         let chunks = futures_util::stream::once(async { Ok::<_, std::convert::Infallible>(Bytes::from("first")) })
@@ -210,6 +215,7 @@ fn agent_router(n: u32) -> Router {
         .route("/deaf", get(ws_deaf))
         .route("/echo", post(echo))
         .route("/hold", get(hold))
+        .route("/slow", get(slow))
         .route("/flood", get(flood))
         .route("/ws", get(ws_echo))
         .fallback(move || async move { format!("host-{n}") })

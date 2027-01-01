@@ -759,6 +759,16 @@ pub fn run() {
             notify::on_tap(app.handle());
             #[cfg(inproc_agent)]
             start_locked(&app.state::<ServerState>().0).map_err(std::io::Error::other)?;
+            // WebKitGTK drops the cookies that a framed site sets in its answers: to it `tauri://localhost` is another party.
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| {
+                    use webkit2gtk::{CookieAcceptPolicy, CookieManagerExt, WebContextExt, WebViewExt};
+                    if let Some(cookies) = webview.inner().context().and_then(|c| c.cookie_manager()) {
+                        cookies.set_accept_policy(CookieAcceptPolicy::Always);
+                    }
+                })?;
+            }
             // The tabs need a fresh list without the Servers list being opened first; own_refresh goes first because the loopback call is quick and must land before the first page is evaluated.
             let h = app.handle().clone();
             tauri::async_runtime::spawn(async move {

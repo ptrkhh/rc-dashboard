@@ -375,11 +375,29 @@
   let travelling = false;  // on the way back to an entry of ours: popstate says when it is there
   let held = null;         // what to open once nothing lies on top any more, and no typed text would be lost
 
+  // Back over `n` entries of our own; popstate says when it is there. `history.go` counts a site's pages too.
+  // Chromium keeps 50 entries in all: where ours is gone, what lies on top closes as if Back had reached what is open.
+  function back(n = 1) {
+    const nav = g.navigation;
+    // shortcut: without the Navigation API a site's pages are counted too, until such browsers can be left out
+    if (!nav?.currentEntry) return history.go(-n);
+    const stay = () => { history.replaceState({ ...here }, ''); dispatchEvent(new PopStateEvent('popstate')); };
+    const to = nav.entries()[nav.currentEntry.index - n];
+    if (!to) return queueMicrotask(stay);
+    const way = nav.traverseTo(to.key);
+    way.committed.catch(stay);
+    way.finished.catch(() => {});  // rejects with `committed`
+  }
+  // For what must not open while a step of ours is on its way: popstate would close it again.
+  async function settled() {
+    while (travelling) await new Promise(done => addEventListener('popstate', done, { once: true }));
+  }
+
   // Gives the history as many entries as parts are open, the last one saying all of them.
   function settle() {
     if (covered() && !dead()) return;
     const by = steps(here) - steps(history.state) - covered();
-    if (by < 0) { travelling = true; return history.go(by); }
+    if (by < 0) { travelling = true; return back(-by); }
     if (by > 1) history.pushState({ ...here, ...less() }, '');  // a project and a chat at once
     history[by ? 'pushState' : 'replaceState']({ ...here }, '');
   }
@@ -390,7 +408,7 @@
     held = null;
     if (covered() || deps.unsaved()) {
       held = to;
-      if (!travelling && !deps.unsaved()) { travelling = true; history.back(); }
+      if (!travelling && !deps.unsaved()) { travelling = true; back(); }
       return;
     }
     const was = { ...here };
@@ -845,5 +863,5 @@
     setInterval(land, 30000);  // the times
   }
 
-  g.cdashHome = { start, update, changed, started, go, tidy, where: () => ({ tab: here.tab, chat: here.chat, agent: here.agent }), chatClosed, termClosed, about, end: endSession, menu: runningMenu };
+  g.cdashHome = { start, update, changed, started, go, tidy, back, settled, where: () => ({ tab: here.tab, chat: here.chat, agent: here.agent }), chatClosed, termClosed, about, end: endSession, menu: runningMenu };
 })(typeof globalThis === 'undefined' ? this : globalThis);
