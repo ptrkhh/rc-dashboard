@@ -28,10 +28,11 @@
 Coding agents do their best work while you are away from the keyboard, until they stop to ask you something. RC Dashboard puts every session in your pocket, so one question never stalls an afternoon of work.
 
 - **Launch from anywhere.** Tap **+**, pick a project, choose Claude Code, Codex or OpenCode with the model and effort you want, and tap **Launch**. Or resume an earlier session, with a summary of where it left off.
-- **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy.
+- **A chat made for your phone.** Follow the agent as it works, answer its questions, approve its plans and attach screenshots. Queue your next message while it is still busy, or open one of its subagents to watch it and write to it.
 - **One session, three ways in.** Chat in the dashboard, type in the session's real terminal, or carry on in the Claude app. All three drive the same live session.
 - **Know what needs you.** Sessions that wait for you stand on top, under **Needs you**, and every project with something running has its own tab. Get a notification when a session finishes, fails or asks you something, and keep an eye on your Claude and Codex usage limits.
 - **Get your agent past the login.** When a website wants a password, a one-time code or a CAPTCHA, open the agent's browser from your phone and do that step yourself. The agent carries on from the same page.
+- **See what runs on your computer.** Open JupyterLab, or the site your agent is building, on your phone through the relay, without opening a port. [Sites](#sites) shows how.
 - **Runs where your code lives.** Linux, macOS, Windows (WSL), Android (Termux) or Docker. Use it directly without a dashboard account, or [link a computer to the relay](#open-it-from-anywhere) to reach it without opening a port.
 
 ## A closer look
@@ -322,6 +323,44 @@ Keep the debugging port on `127.0.0.1`. Local processes can control logged-in ta
 **In Docker** none of this is needed. The container starts Chromium on a virtual display at `127.0.0.1:9222`, maps every folder to it, and registers Playwright MCP (named `playwright`) attached to it in Claude Code, Codex and OpenCode, so every session drives and streams the same browser. A `playwright` server you already configured in a CLI is left alone, and an existing `cdash-browsers.json` is kept. Its profile lives in the `home` volume, so sites you sign in to through the Browser view stay signed in. Docker's default seccomp profile leaves Chromium no sandbox, so it runs with `--no-sandbox` and the container is the boundary.
 
 The stream shows page content. Browser dialogs, saved-password menus and operating-system prompts stay on the browser host. The dashboard logs connection status and error categories without page addresses or typed input. Over the hosted relay, Cloudflare and the relay operator can see what you type here, passwords included, like [all other traffic through it](#open-it-from-anywhere).
+
+</details>
+
+<details id="sites">
+<summary><b>Sites</b>: JupyterLab, development servers and other websites on your computer</summary>
+
+**Sites** opens a website that runs on your computer, such as JupyterLab or the site your agent is building, on any of your devices, without opening a port. The button is in a session's chat; on a phone or in a narrow window it is under **⋯**. It is there when you use the dashboard on the computer itself or through the relay, not over your own domain or a network address. If you run your own relay, [update it first](docs/relay.md#agents).
+
+**JupyterLab**, once it is installed on the computer:
+
+1. Ask the agent to run `jupyter lab --no-browser` in the background. Or start a **Terminal** session in the project's folder (**+**, then **Terminal** in the Model menu) and run it there.
+2. In an agent's chat for that folder, tap **Sites** and pick **jupyter-lab**. On a Mac or Android it may have another name, so go by the port, usually 8888.
+3. The first time, JupyterLab asks for its token: the part after `token=` in the address it printed. `jupyter server list` shows it again.
+4. On a phone, tap the folder icon at the top left to close the file panel and get more room.
+
+**What is listed:** websites started from the chat's folder or a folder in it. Sites you have open stay in the list, also in another chat. On Android, the list has websites from the whole phone, not only from that folder. **Other port…** opens another one by its port number. The dashboard's own ports and a browser's debugging port are never listed or opened.
+
+**While a site is open:**
+
+- **←** and your device's Back go back a page in the site, then hide it.
+- **⟳** starts it again from its first page.
+- **↗** opens it in its own tab.
+- **×** hides it. It stays loaded, with what you typed, until you reload or leave the dashboard. **Close** next to it in the Sites menu ends that; the program itself keeps running.
+
+If the dashboard says you're signed out, for example after the agent restarted, tap **Sign in again** instead of reloading. It opens a new tab: sign in there, then come back to this one. The site and your unsaved work stay. JupyterLab reconnects by itself; if it still shows "Server Connection Error", close that box.
+
+**Who can open it:** it takes the same sign-in as the dashboard, and there are no public links. A site cannot read or control the dashboard, but a hostile one could still keep your browser out until you clear its cookies. Through the relay, Cloudflare and the relay operator can see its traffic, like the dashboard's.
+
+**Limits:**
+
+- A page with `http://localhost:…` addresses written into it, or with its back end on a second port, breaks on other devices. Your development server's proxy setting usually cures this.
+- Only `http` sites open, not `https` ones.
+- With Docker, `localhost` is the container, so the site must run inside it.
+- A sign-in (with Google, for example) that returns to a `localhost` address does not come back to the site on another device.
+- Once you have hidden a site and opened it again, or it has reloaded itself while hidden, Back and **←** may need extra presses, and **×** may take it back to an earlier page, losing what you typed since. JupyterLab keeps your text.
+- On the computer itself, a Vite site may not reload by itself after a lost connection (**⟳** does it), and Safari opens sites in a new tab.
+- In the apps, a site's links that open a new tab do nothing. **↗** opens the site in your browser, where they work.
+- In the Linux and macOS apps, a site on the computer itself forgets what it stored in the browser when the app is closed, except cookies. If the app cannot keep a site's cookies, the site opens in your browser instead.
 
 </details>
 

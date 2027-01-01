@@ -1,0 +1,14 @@
+● Working on it.
+
+───────────────────────────────────────────────────────────────────────────────────────────────── my-session ─
+❯ Show me the results once they finish
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Running sleep 6 run 4 of 5                                         30s · ↓ 23.9k tokens
+  ◯ general-purpose  Bravo                                                              29s · ↓ 23.9k tokens
+  ◯ general-purpose  Charlie                                                            29s · ↓ 23.9k tokens
+  ◯ general-purpose  Delta                                                              28s · ↓ 23.9k tokens
+  ◯ general-purpose  Echo                                                               28s · ↓ 23.8k tokens
+  ↓ 2 more

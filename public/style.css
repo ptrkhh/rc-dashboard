@@ -336,10 +336,17 @@ button, input, select, textarea { font: inherit; }
 }
 #popup :is(button, a) {
   display: flex; align-items: center; width: 100%; min-height: 44px; padding: 9px 12px;
-  text-align: left; text-decoration: none; cursor: pointer; overflow-wrap: anywhere;
+  text-align: left; text-decoration: none; cursor: pointer; overflow-wrap: anywhere; white-space: pre-wrap;  /* a site: name, two spaces, port */
   color: var(--text); background: none; border: 0; border-radius: var(--r-md);
 }
+#popup .also { display: flex; gap: 4px; }
+#popup .also > :last-child { flex: none; width: auto; color: var(--text-muted); font-size: var(--fs-md); }
 #popup p { padding: 6px 12px; font-size: var(--fs-md); color: var(--text-muted); overflow-wrap: anywhere; }
+/* Something that runs, and for how long. */
+#popup:has(.popup-time) { min-width: min(300px, calc(100vw - 16px)); }
+#popup :is(button, p):has(> .popup-time) { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.popup-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.popup-time, .chat-tool-time { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 #popup hr { border: 0; border-top: 1px solid var(--border); margin: 6px; }
 :where(html:not(.touch)) #popup :is(button, a):hover { background: var(--surface-hover); }
 :where(html.touch) #popup :is(button, a):active:not([aria-disabled]) { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
@@ -552,10 +559,12 @@ button, input, select, textarea { font: inherit; }
 .chat { view-transition-name: chat; }
 #term { view-transition-name: term; }
 #browser { view-transition-name: browser; }
+#site:not([hidden]) { view-transition-name: site; }
 /* :only-child: the screen is leaving (no new picture), not changing in place. */
 ::view-transition-old(chat):only-child,
 ::view-transition-old(term):only-child,
-::view-transition-old(browser):only-child { animation: screen-out 0.2s var(--ease-exit) both; }
+::view-transition-old(browser):only-child,
+::view-transition-old(site):only-child { animation: screen-out 0.2s var(--ease-exit) both; }
 
 /* ---------- Terminal overlay ---------- */
 .term {
@@ -627,6 +636,13 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 /* A mouse comes with a keyboard: the key rows are for touch. */
 @media (hover: hover) and (pointer: fine) { .term-keys { display: none; } .term { padding-bottom: env(safe-area-inset-bottom); } }
 
+/* ---------- A site's view (shares the terminal's bar) ---------- */
+html:has(.site:not([hidden])) { overflow: hidden; }
+.site { padding-bottom: env(safe-area-inset-bottom); }  /* no key row to keep it off the edge */
+.site-frames { position: relative; flex: 1; min-height: 0; background: #fff; }  /* as a browser tab: a site may bring no background of its own */
+/* Not the bar's dark scheme: a dark page of the same scheme stays see-through, its light text on the white. */
+.site-frames iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; color-scheme: light; }
+
 /* ---------- Chat ----------
    One reading column (--chat-measure) centred in whatever width chat gets;
    padding does the centring so rows need no wrapper. Spacing steps: 4, 8,
@@ -685,15 +701,26 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 
 .chat-bar .chat-bar-btn { flex: none; min-height: 44px; gap: 7px; padding: 0 12px; font-size: var(--fs-lg); font-weight: 560; }
 .chat-bar .chat-bar-btn svg { width: 18px; height: 18px; }
-/* A narrow chat (a phone, or beside the main screen in a small window) keeps the icons, and the title its room. */
-@container chat (max-width: 720px) {
+.chat-bar [aria-expanded="true"] { background: var(--fill-hover); color: var(--text); }
+/* A narrow chat (a phone, or beside the main screen in a window up to about 1280 px) keeps the icons, and the title its room. */
+@container chat (max-width: 900px) {
   .chat-bar .chat-bar-btn:not(#chat-running) { width: 44px; padding: 0; }
   .chat-bar-label { display: none; }
 }
 /* What has no place in the bar is in its menu (chat/view.js). */
 @container chat (max-width: 560px) { #chat-running { display: none; } }
 @container chat (max-width: 340px) { #chat-search { display: none; } }
-@media (max-width: 719.98px) { #chat-changes { display: none; } }
+@media (max-width: 719.98px) { #chat-changes, #chat-sites { display: none; } }
+@container chat (max-width: 460px) { #chat-sites { display: none; } }  /* also beside the main screen in a small window, for the title */
+.chat-bar [aria-busy] { opacity: 0.5; cursor: progress; }  /* asking for the list of sites */
+/* A subagent's chat: ← at any width, and nothing that belongs to its session. It has no menu, so the number stays in the bar. */
+.chat.sub :is(#chat-search, #chat-changes, #chat-sites, #chat-term, #chat-attach, .chat-x) { display: none; }
+.chat.sub .chat-back { display: flex; }
+.chat.sub #chat-close { order: 0; }
+.chat.sub #chat-running:not([hidden]) { display: inline-flex; }
+.chat.sub .chat-where { flex-wrap: nowrap; }
+.chat.sub .chat-project { max-width: none; }
+.chat.sub .chat-state { flex: none; }
 
 .chat-find {
   flex: none; display: flex; align-items: center; gap: 2px;
@@ -729,6 +756,9 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-log > .chat-user:not(:first-child) { margin-top: 12px; }
 .chat-log > .chat-user + .chat-user { margin-top: 0; }
 
+/* What another than the user told a subagent. */
+.chat-box { padding: 12px 16px; background: var(--surface); border-radius: var(--r-lg); }
+.chat-box-head { margin-bottom: 2px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); }
 .chat-user { align-self: flex-end; max-width: min(82%, 36rem); display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .chat-bubble {
   padding: 10px 16px; border-radius: var(--r-lg);
@@ -737,7 +767,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 }
 .chat-user.chat-sending .chat-bubble, .chat-user.chat-queued .chat-bubble { opacity: 0.65; }
 .chat-user:is(.chat-refused, .chat-returned, .chat-unconfirmed) .chat-bubble { background: transparent; box-shadow: inset 0 0 0 1px var(--danger); }
-.chat-meta { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
+.chat-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
 .chat-user:is(.chat-refused, .chat-returned, .chat-unconfirmed) .chat-meta { color: var(--danger); }
 
 .chat-text { line-height: 1.6; overflow-wrap: anywhere; }
@@ -806,6 +836,14 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-tool-dot { flex: none; width: 5px; height: 5px; margin-inline: 4.5px; border-radius: 50%; background: var(--text-faint); }
 .chat-tool.failed .chat-tool-dot { background: var(--danger); }
 .chat-tool.running { color: var(--text); }
+.chat-tool[data-agent] { scroll-margin: 8px; }  /* room for its focus ring, back from its chat */
+.chat-tool-time:empty { display: none; }
+/* A line that opens its subagent is as high as a finger. */
+.chat-tool[data-agent] { min-height: 44px; }
+.chat-tool[data-agent]::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 0 1px; rotate: -45deg;
+  border: solid var(--text-faint); border-width: 0 1.5px 1.5px 0;
+}
 .chat-spinner {
   flex: none; width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--border-strong); border-top-color: var(--work);
@@ -813,7 +851,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 }
 @keyframes chat-spin { to { transform: rotate(360deg); } }
 /* Without its connection nothing looks as if it still worked, neither this nor the caret. */
-#chat.away .chat-spinner, #chat.away .chat-text ::after { animation: none; }
+#chat.away .chat-spinner, #chat.away ~ #popup .chat-spinner, #chat.away .chat-text ::after { animation: none; }
 
 .chat-shell { align-self: stretch; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); }
 .chat-shell pre { margin: 0; padding: 8px 12px; font: var(--fs-md)/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -849,6 +887,7 @@ html:has(.browser:not([hidden])) { overflow: hidden; }
 .chat-todo-mark { flex: none; width: 1em; text-align: center; color: var(--accent-text); }
 
 .chat-hint { padding: 6px var(--chat-pad) 0; font-size: var(--fs-sm); color: var(--text-muted); }
+.chat-over { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px var(--chat-pad) 0; font-size: var(--fs-md); color: var(--text-muted); }
 
 .chat-rewind-text { margin: 0; }
 .chat-rewind-files { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
@@ -1002,7 +1041,7 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 }
 .chat-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file-size { flex: none; color: var(--text-muted); }
-.chat.chat-drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.chat.chat-drop:not(.sub) { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .chat-viewer {
   width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0;
   background: #000; border: 0; cursor: zoom-out;
@@ -1057,10 +1096,6 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-usage-title { margin: 0 0 2px; font-size: var(--fs-lg); font-weight: 600; }
 .chat-usage-row { display: flex; gap: 8px; }
 .chat-usage-label { flex: none; min-width: 7em; color: var(--text-muted); }
-.chat-task { display: flex; gap: 10px; align-items: baseline; }
-.chat-task-kind { flex: none; font-weight: 600; }
-.chat-task-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.chat-task-time { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .chat-aside-q { width: 100%; resize: vertical; padding: 8px 12px; font: inherit; }
 .chat-aside-out { display: flex; flex-direction: column; gap: 8px; }
 .chat-aside-out .btn { align-self: flex-end; }

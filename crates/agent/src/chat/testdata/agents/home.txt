@@ -1,0 +1,11 @@
+● Working on it.
+
+───────────────────────────────────────────────────────────────────────────────────────────────── my-session ─
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · /tasks to see subagents · esc to interrupt · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Running sleep 6 (run 4 of 5)                                       35s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       35s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                            34s · ↓ 23.9k tokens · 1 queued

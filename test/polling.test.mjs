@@ -18,7 +18,7 @@ function dashboard(session = {}, overrides = {}) {
   let off = 0; // how far the device's clock was set
   const running = [{ name: 'cdash-new', external: false, ...session }];
   const context = {
-    cdashBackoff: globalThis.cdashBackoff, cdashSessions: globalThis.cdashSessions, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web',
+    cdashBackoff: globalThis.cdashBackoff, cdashSessions: globalThis.cdashSessions, term: null, browserView: null, chatOpenName: null, paged: false, query: '', findLimit: 20, pageMode: 'web', renewDue: null,
     document: { hidden: false, body: { classList: { toggle: (c, on) => { body[on ? 'add' : 'delete'](c); } } }, addEventListener: (t, f) => { listeners[t] = f; } },
     addEventListener: (t, f) => { listeners[t] = f; },
     AbortSignal,
@@ -31,11 +31,11 @@ function dashboard(session = {}, overrides = {}) {
     render: data => rendered.push(data),
     markConnected() {}, refreshModels() {}, checkAgent() {}, flushOpen() {}, leave: update => update(),
     clearTimeout: key => timers.delete(key),
-    setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    setTimeout: (fn, ms = 0) => { timers.set(++id, { fn, at: now + ms }); return id; },
     setInterval: (fn, ms) => { every.set(++id, { fn, ms, at: now + ms }); },
     Date: { now: () => began + now + off },
     cdashChat: { isOpen: () => chat, open: () => { chat = true; }, close: () => { chat = false; } },
-    cdashHome: { chatClosed() {}, termClosed() {} }, showSheet() {}, paintBars() {}, navigator: {}, store: {}, toast() {}, remoteControl: false,
+    cdashHome: { chatClosed() {}, termClosed() {}, where: () => ({}) }, showSheet() {}, paintBars() {}, navigator: {}, store: {}, toast() {}, remoteControl: false,
     wsUrl: async q => `ws://dash.test${q}`,
     dial: url => { const s = { url, close() { s.closed = true; } }; sockets.push(s); return s; },
     ...overrides,
@@ -43,7 +43,7 @@ function dashboard(session = {}, overrides = {}) {
   const clock = { now: () => now, setTimeout: context.setTimeout, clearTimeout: context.clearTimeout };
   const { batch, start } = globalThis.cdashLive;
   context.cdashLive = { batch: run => batch(run, clock), start: o => start({ ...o, ...clock }) };
-  runInNewContext(`${search}\n${polling}\n${openChat}\n${closeTerm}`, context);
+  runInNewContext(`${overrides.before ?? ''}\n${search}\n${polling}\n${openChat}\n${closeTerm}`, context);
   return {
     context, running, rendered, listeners, nodes, sockets, timers, calls: () => calls,
     label: () => nodes['#health-label'].textContent,
@@ -542,4 +542,49 @@ test('a change right after the page is shown is asked for after it', async () =>
   assert.equal(asked.length, 2, 'the page\'s own request is still under way');
   await asked[1]();
   assert.equal(asked.length, 3, 'its answer may be older than the change');
+});
+
+// A dashboard with a site loaded and the page's own api(), which is what renews the sites; `h.in` says whether the agent takes the cookie.
+async function withSite() {
+  const h = { in: true, asked: 0, renews: 0, said: [] };
+  const d = dashboard({}, {
+    before: source.slice(source.indexOf('/* Through the relay, a 401'), source.indexOf('let listed =')),
+    fetch: async () => { h.asked++; const was = h.in; return { ok: was, status: was ? 200 : 401, json: async () => (was ? { running: [], projects: [] } : { error: 'unauthorized' }) }; },
+    cdashSites: { loaded: () => [{ port: 8888, name: 'JupyterLab' }], renew: () => h.renews++ },
+    toast: msg => h.said.push(msg),
+  });
+  d.nodes['#toast'] = { textContent: '', classList: { contains: () => false, remove() {} } };  // its 10 seconds are always over
+  h.changed = async socket => { socket.onmessage({ data: '{"t":"changed"}' }); await d.advance(2000); };
+  await d.poll();
+  await d.advance(1000);
+  d.sockets[0].onopen();
+  return { d, h };
+}
+
+test('signed out with a site loaded, a change the live socket reports ends the halt: renewed once, and polling goes on', async () => {
+  const { d, h } = await withSite();
+  h.in = false;  // the agent restarted
+  d.sockets[0].onclose();
+  await d.advance(5000);
+  assert.deepEqual([h.said.length, h.renews], [1, 0]);
+  h.in = true;  // signed in elsewhere: the next dial opens, and no other answer comes by itself
+  const socket = d.sockets.at(-1);
+  socket.onopen();
+  await h.changed(socket);
+  assert.equal(h.renews, 1);
+  const asked = h.asked;
+  await d.advance(60000);
+  assert.deepEqual([h.asked - asked, h.renews], [1, 1]);
+});
+
+test('a live socket that outlived the sign-out asks again and again, and says nothing new', async () => {
+  const { d, h } = await withSite();
+  h.in = false;  // signed out without a restart: the socket stays
+  await d.poll();
+  await d.advance(1000);
+  for (let i = 0; i < 3; i++) await h.changed(d.sockets[0]);
+  assert.equal(h.said.length, 1);
+  h.in = true;
+  await h.changed(d.sockets[0]);
+  assert.equal(h.renews, 1);
 });

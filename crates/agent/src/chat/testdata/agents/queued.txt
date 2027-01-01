@@ -1,0 +1,13 @@
+● Working on it.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────── Golf ─
+❯ Message @general-purpose…
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to stop · ↓ to manage
+
+  ◯ main                                                                                            ↑ 2 more
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       35s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       34s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 4 of 5)                                       34s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       34s · ↓ 23.9k tokens
+  ● general-purpose  Running sleep 6 (run 5 of 5)                            33s · ↓ 23.9k tokens · 1 queued

@@ -17,6 +17,8 @@ mod perf;
 pub mod push;
 pub mod queue;
 pub mod rewind;
+pub mod screen;
+pub mod sub;
 pub mod tap;
 pub mod tmux_io;
 pub mod turn;
@@ -68,14 +70,18 @@ pub async fn hub_for(ctx: &Arc<Ctx>, name: &str) -> Result<hub::Hub, Refused> {
     let log = Arc::clone(&ctx.host.log);
     let hub = match native {
         Some((tool, sock)) => {
-            let (engine, rx) = native::start(sock.into(), Arc::clone(&log), name.to_string());
-            hub::Hub::spawn_with(tool, engine, rx, log, name.to_string(), Some(notes))
+            let sock = std::path::PathBuf::from(sock);
+            let (engine, rx) = native::start(sock.clone(), Arc::clone(&log), name.to_string(), None);
+            let mut hub = hub::Hub::spawn_with(tool, engine, rx, log, name.to_string(), Some(notes));
+            hub.native = Some((tool, sock));
+            hub
         }
         None => {
             let (mut engine, rx) = claude::start(Arc::clone(ctx), name.to_string(), pid);
             engine.hooked = pane.hook.is_some() && ctx.hook_port.is_some();
             let live = engine.live();
             let mut hub = hub::Hub::spawn_with("claude", engine, rx, log, name.to_string(), Some(notes));
+            claude::lock(&live).agents = Some(hub.agents.clone());
             hub.claude = Some(live);
             hub
         }

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 await import('../public/home/sessions.js');
+await import('../public/transport/backoff.js');
 const { cdashSessions } = globalThis;
 
 test('app.js is wrapped so a second evaluation cannot throw', () => {
@@ -80,6 +81,29 @@ test('chat gets the store, copy, api and limits', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const open = app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat('));
   for (const s of ['store,', 'copy:', 'api,', 'limits:']) assert.ok(open.includes(s), s);
+});
+
+test('a chat opens its subagents one below the other, and only a session’s own answers its notification', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat('));
+  const run = (at, ...args) => {
+    const went = [], cleared = [];
+    let opts;
+    runInNewContext(`${code}; openChat(...args);`, {
+      args, chatOpenName: null, wsUrl() {}, toast() {}, showSheet() {}, store: {}, api() {}, paintBars() {}, pageMode: 'app', navigator: {}, invoke: async (...a) => { cleared.push(a[1].name); },
+      cdashHome: { where: () => ({ agent: at }), go: to => went.push({ ...to }) }, cdashChat: { open: o => { opts = o; } },
+    });
+    return { opts, went, cleared };
+  };
+  const main = run(null, 'a', null, 'a1');
+  assert.deepEqual([main.opts.name, main.opts.agent, main.opts.left, main.cleared], ['a', null, 'a1', ['a']]);
+  main.opts.openAgent('a1');
+  assert.deepEqual(main.went, [{ agent: 'a1' }]);
+  const sub = run('a1', 'a', 'a1', null);
+  assert.deepEqual([sub.opts.agent, sub.opts.left, sub.opts.nested, sub.cleared], ['a1', null, false, []]);
+  assert.equal(run('a1/a2', 'a', 'a2', null).opts.nested, true);
+  sub.opts.openAgent('a2'); sub.opts.openAgent('a2'); sub.opts.openMain();
+  assert.deepEqual(sub.went, [{ agent: 'a1/a2' }, { agent: 'a1/a2' }, { agent: null }], 'a second tap leads to the same place');
 });
 
 test('terminal scripts load before app.js', () => {
@@ -495,6 +519,8 @@ function overlayHarness({ protocol = 'http:', tauri = false, ...globals } = {}) 
     URL: { createObjectURL: () => { const u = `blob:${urls.length + 1}`; urls.push(u); return u; }, revokeObjectURL: u => revoked.push(u) },
     Terminal: FakeTerminal, FitAddon: { FitAddon: class { fit() {} } },
     cdashChat: { watchFocus: () => () => {}, focusNow: () => false }, paintBars() {}, cdashHome: { termClosed: e => e?.focus() },
+    cdashSites: { isOpen: () => false },
+    renewDue: null,
     ResizeObserver: class { observe() {} disconnect() {} },
     getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
     TextEncoder, setTimeout, clearTimeout,
@@ -1069,6 +1095,123 @@ test('the chat socket asks the same when it closes without having opened', () =>
   assert.match(view.slice(view.indexOf('const ws = new WebSocket(url)'), view.indexOf('ws.onclose =')), /ws\.onopen = \(\) => \{ opened = true; \}/);
 });
 
+test('Terminal and Browser do not open over a site', async () => {
+  const h = overlayHarness({ cdashSites: { isOpen: () => true } });
+  h.api.openTerm('cdash-a', 'JOBS');
+  h.api.openBrowser('cdash-a', 'JOBS');
+  await h.flush();
+  assert.deepEqual([h.api.termOpen(), h.api.isOpen(), h.sockets.length, h.history.pushes], [false, false, 0, 0]);
+});
+
+test('× of the Terminal and of the browser view steps past the pages that a loaded site added', async () => {
+  for (const [open, close] of [['openTerm', '#term-close'], ['openBrowser', '#browser-close']]) {
+    let steps = 0;
+    const h = overlayHarness({ cdashHome: { termClosed() {}, back: () => { steps++; } } });
+    h.history.back = () => assert.fail('it would only turn the site’s own page');
+    h.api[open]('cdash-a', 'JOBS');
+    await h.flush();
+    h.$(close).dispatch('click');
+    assert.equal(steps, 1, close);
+  }
+});
+
+test('the Sites button starts hidden between Browser and Terminal, and on a phone it is in the ⋯ menu', () => {
+  const read = f => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
+  const html = read('index.html'), at = s => html.indexOf(s);
+  assert.ok(at('<script src="site/site.js"></script>') > 0 && at('<script src="site/site.js"></script>') < at('<script src="app.js"></script>'));
+  assert.ok(at('id="chat-browser"') < at('id="chat-sites"') && at('id="chat-sites"') < at('id="chat-term"'));
+  assert.match(html, /<button id="chat-sites"[^>]*\shidden/);
+  assert.match(read('style.css'), /@media \(max-width: 719\.98px\) \{ #chat-changes, #chat-sites \{ display: none; \} \}/);
+  // Also beside the main screen in a small window, where all buttons would leave two letters of the title. scripts/check-dashboard.mjs measures it.
+  assert.match(read('style.css'), /@container chat \(max-width: 460px\) \{ #chat-sites \{ display: none; \} \}/);
+  assert.match(read('chat/view.js'), /\['#chat-sites', x => x\.opts\.sites\(\$\('#chat-more'\)\)\]/);
+});
+
+test('a site’s frame is white as a browser tab, and a dark page in it paints its own dark', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.site-frames \{[^}]*background: #fff;/);
+  assert.match(css, /\.site-frames iframe \{[^}]*color-scheme: light;/);
+});
+
+test('a closed site is display: none: under `visibility: hidden` its script can still take the focus, and what is typed', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /(#site|\.site-frames iframe)\[hidden\]/);  // left to `[hidden] { display: none !important; }`
+});
+
+test('the Sites button shows where sites can be opened, after asking whether this is the relay', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = app.slice(app.indexOf('/* The Sites button'), app.indexOf('/* The view of a site'));
+  const run = async (pageMode, hostname, ...answers) => {
+    const button = { hidden: true }, asked = [], waits = [];
+    const cdashSites = { here: ({ pageMode, hostname, viaRelay }) => pageMode === 'bundled' || hostname === 'localhost' || Boolean(viaRelay) };
+    runInNewContext(code, { pageMode, location: { hostname }, cdashSites, $: () => button, setTimeout: (fn, ms) => waits.push([fn, ms]), api: async path => { asked.push(path); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
+    await new Promise(setImmediate);
+    for (let i = 0; i < waits.length && i < 5; i++) { assert.equal(waits[i][1], 30000); waits[i][0](); await new Promise(setImmediate); }
+    return [button.hidden, asked];
+  };
+  assert.deepEqual(await run('web', 'localhost', {}), [false, []]);
+  assert.deepEqual(await run('web', 'pc.relay.test', { via_relay: true }), [false, ['/api/remote']]);
+  assert.deepEqual(await run('web', 'box.lan', { via_relay: false }), [true, ['/api/remote']]);
+  const down = () => Object.assign(new Error('This computer isn’t connected'), { status: 503 }), ask = '/api/remote';
+  assert.deepEqual(await run('web', 'pc.relay.test', new Error('The agent did not answer.'), down(), { via_relay: true }), [false, [ask, ask, ask]], 'after a start offline, until there is an answer');
+  assert.deepEqual(await run('web', 'box.lan', down(), { via_relay: false }), [true, [ask, ask]]);
+  assert.deepEqual(await run('web', 'pc.relay.test', Object.assign(new Error('unauthorized'), { status: 401 })), [true, [ask]], 'signed out: api() has said so, once');
+});
+
+const line = start => { const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), i = app.indexOf(start); assert.ok(i > 0, start); return app.slice(i, app.indexOf('\n', i)); };
+test('the Sites menu comes only where it is still wanted', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  let still, popup, dialog;
+  const context = {
+    chatOpenName: null, term: null, browserView: null, pageMode: 'web', navigator: {}, wsUrl: 0, toast: 0, showSheet: 0, store: 0, api: 0, paintBars() {},
+    cdashHome: { where: () => ({}) }, cdashChat: { open: opts => opts.sites('button') }, cdashSites: { menu: (name, button, f) => { still = f; } },
+    $: () => popup, document: { querySelector: () => dialog },
+  };
+  runInNewContext(app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat(')), context);
+  const reset = () => { popup = { hidden: true }; dialog = null; Object.assign(context, { term: null, browserView: null }); context.openChat('cdash-a'); };
+  for (const [what, change] of [['another chat', () => { context.chatOpenName = 'cdash-b'; }], ['the Terminal', () => { context.term = {}; }], ['the browser view', () => { context.browserView = {}; }],
+    ['a menu', () => { popup.hidden = false; }], ['a dialog', () => { dialog = {}; }]]) {
+    reset();
+    assert.equal(still(), true);
+    change();
+    assert.equal(still(), false, what);
+  }
+});
+
+test('a site that is open keeps its step in the history', () => {
+  let open = true;
+  const context = { term: null, browserView: null, moreMenu: { hidden: true }, dialogs: {}, $: () => ({ hidden: true }), cdashSites: { isOpen: () => open } };
+  runInNewContext(`${line('const over =')} this.over = over;`, context);
+  assert.equal(context.over('site'), true);
+  open = false;
+  assert.ok(!context.over('site'));
+});
+
+test('a tap beside the port dialog closes it, and one that began inside does not', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), els = {};
+  const $ = id => els[id] ??= { on: {}, closed: 0, addEventListener(type, f) { this.on[type] = f; }, close() { this.closed++; } };
+  runInNewContext(`${app.slice(app.indexOf('function closeBeside('), app.indexOf('/* Dialogs with a step'))}\n${line("for (const id of ['#logs-dialog'")}`, { $ });
+  const dlg = els['#site-port'];
+  for (const [down, closed] of [[{}, 0], [dlg, 1]]) {
+    dlg.on.pointerdown({ target: down });
+    dlg.on.click({ target: dlg, detail: 1 });
+    assert.equal(dlg.closed, closed);
+  }
+});
+
+test('only the app’s own page looks for an older agent: a computer’s page may now ask for the platform too', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  for (const [pageMode, wants] of [['remote', []], ['web', []], ['bundled', ['host_platform', 'agent_build', '/api/hostinfo']]]) {
+    const asked = [];
+    const context = { pageMode, host: null, chatOpenName: null, SHELL: { android: 'Termux' }, $: () => ({}), store: { get: () => null },
+      invoke: async cmd => { asked.push(cmd); return cmd === 'host_platform' ? 'android' : 'b'; }, api: async path => { asked.push(path); return { build: 'b' }; } };
+    runInNewContext(`${app.slice(app.indexOf('async function hostPlatform('), app.indexOf('/// The shell the agent lives in'))}
+      ${app.slice(app.indexOf('async function agentBuilds('), app.indexOf('/// Wherever the page learns the builds'))} this.checkAgent = checkAgent;`, context);
+    await context.checkAgent();
+    assert.deepEqual(asked, wants, pageMode);
+  }
+});
+
 test('chat scripts load before app.js and the chat markup exists', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const at = s => html.indexOf(s);
@@ -1206,13 +1349,13 @@ test('older history is asked for while the list cannot scroll, and Send again ke
   assert.equal(needPage(at({ more: false }), false, 9000, 600, true), false);
   assert.equal(moved([['e50', 10], ['e52', 60]], k => ({ e44: 300, e52: 400 })[k]), 340, 'the first row merged into an older one: the next one says how far');
   assert.equal(moved([], () => 5), 0);
-  const s = { mine: [{ cid: 'c1', text: 'hi', status: 'unconfirmed', seq: null }] };
+  const s = { ...globalThis.cdashChatStore.initial(), mine: [{ cid: 'c1', text: 'hi', status: 'unconfirmed', seq: null }] };
   assert.equal(resend(s, 'c1', () => false), false);
   assert.deepEqual(s.mine.map(m => m.cid), ['c1'], 'offline: the row and its text stay');
   assert.equal(resend(s, 'c1', text => text === 'hi'), true);
   assert.deepEqual(s.mine, []);
   const files = [{ id: '0123456789abcdef', name: 'a.png', kind: 'image', size: 8, mime: 'image/png' }];
-  const t = { mine: [{ cid: 'c2', text: '', status: 'unconfirmed', seq: null, files }] };
+  const t = { ...globalThis.cdashChatStore.initial(), mine: [{ cid: 'c2', text: '', status: 'unconfirmed', seq: null, files }] };
   assert.equal(resend(t, 'c2', (text, fs) => text === '' && fs === files), true, 'Send again carries the attachments');
 });
 
@@ -1534,4 +1677,227 @@ test('holding a session for half a second copies its ID, and the plus opens the 
   on.contextmenu({ target: target(true), preventDefault: () => prevented++ });
   on.contextmenu({ target: target(false), preventDefault: () => prevented++ });
   assert.equal(prevented, 1, 'the long-press menu is suppressed on titles only');
+});
+
+// sessionLost, api, and the listeners that ask again, as app.js has them.
+function signInHarness({ pageMode = 'web', loaded = ['JupyterLab'] } = {}) {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const part = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
+  const h = { renews: 0, reloads: 0, opened: [], toasts: [], action: null, asked: [], polled: [], loaded, note: new Map(), shown: false, hidden: false };
+  const timers = [], on = {}, nodes = {};
+  const box = { textContent: '', classList: { contains: () => h.shown, remove: () => { h.shown = false; } } };
+  const context = {
+    pageMode, live: null,
+    cdashBackoff: globalThis.cdashBackoff,
+    cdashSites: { loaded: () => h.loaded.map((name, i) => ({ port: 8888 + i, name })), renew: () => { h.renews++; return new Promise(() => {}); } },  // never done: api must not wait for it
+    fetch: () => new Promise(give => h.asked.push(status => give({ ok: status < 400, status, json: async () => (status < 400 ? {} : { error: 'unauthorized' }) }))),
+    sessionStorage: { getItem: k => h.note.get(k) ?? null, setItem: (k, v) => h.note.set(k, v) },
+    location: { reload: () => h.reloads++ },
+    window: { open: (...args) => h.opened.push(args) },
+    toast: (msg, action) => { h.toasts.push(msg); h.action = action; h.shown = true; box.textContent = action ? `${msg} ${action.label}` : msg; },
+    $: sel => (sel === '#toast' ? box : (nodes[sel] ??= { addEventListener: (type, fn) => { nodes[sel][type] = fn; } })),
+    term: null, browserView: null,
+    document: { get hidden() { return h.hidden; }, addEventListener: (type, fn) => { on[type] = fn; } },
+    addEventListener: (type, fn) => { on[type] = fn; },
+    setTimeout: f => timers.push(f),
+    poll: () => h.polled.push(context.api('/api/sessions').catch(() => {})),
+  };
+  runInNewContext([
+    part('/* Through the relay, a 401', 'let listed ='),
+    part("document.addEventListener('visibilitychange', () => {\n  if (!document.hidden)", '/* ---------- Agent setup'),
+    ...['term', 'browser'].map(of => src.match(new RegExp(`^\\$\\('#${of}-reconnect'\\)\\.addEventListener.*$`, 'm'))[0]),
+    'this.api = api;',
+  ].join(';\n'), context);
+  const flush = async () => { await new Promise(setImmediate); timers.splice(0).forEach(f => f()); };
+  // Sends a request, and gives what answers it. Its error is toasted, as most callers do.
+  h.ask = (path = '/api/sessions', say = true) => {
+    const done = context.api(path).then(() => 'ok', e => { if (say) context.toast(e.message); return e.message; });
+    const give = h.asked.at(-1);
+    return async status => { give(status); const got = await done; await flush(); return got; };
+  };
+  h.probe = () => h.ask('/api/hostinfo', false);  // as a chat whose socket was refused asks
+  h.answer = async status => { h.asked.at(-1)(status); await flush(); };  // the last one sent, such as a poll's
+  h.fire = async type => { on[type]?.(); await flush(); };
+  h.tap = async sel => { nodes[sel].click(); await flush(); };
+  return h;
+}
+const SIGNED_OUT = "You're signed out. Reloading loses unsaved work in ";
+
+test('a 401 with no site loaded reloads once, as before', async () => {
+  const h = signInHarness({ loaded: [] });
+  await h.ask()(401);
+  await h.ask()(401);
+  assert.deepEqual([h.reloads, h.note.size, h.toasts], [1, 1, ['unauthorized', 'unauthorized']], 'a reload under way is not asked for again');
+});
+
+test('a 401 with a site loaded keeps the page, and says so over the caller’s own words', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  assert.deepEqual([h.reloads, h.note.size, h.toasts.at(-1), h.action.label], [0, 0, `${SIGNED_OUT}JupyterLab.`, 'Sign in again']);
+  h.action.run();
+  assert.deepEqual([h.opened, h.reloads], [[['/']], 0]);
+  const remote = signInHarness({ pageMode: 'remote' });
+  await remote.ask()(401);
+  remote.action.run();
+  assert.deepEqual([remote.opened, remote.reloads], [[], 1]);
+});
+
+test('it names every loaded site', async () => {
+  for (const [loaded, names] of [[['JupyterLab', 'My shop'], 'JupyterLab and My shop'], [['A', 'B', 'C'], 'A, B and C']]) {
+    const h = signInHarness({ loaded });
+    await h.ask()(401);
+    assert.equal(h.toasts.at(-1), `${SIGNED_OUT}${names}.`);
+  }
+});
+
+test('a 401 while it already says so leaves the toast and its button under the pointer', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  h.toasts.length = 0;
+  await h.fire('focus');  // a tap on the button, from inside a site, focuses the window first
+  await h.answer(401);
+  assert.deepEqual(h.toasts, []);
+  h.shown = false;  // its 10 seconds are over
+  await h.fire('focus');
+  await h.answer(401);
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`], 'and then it is said again');
+});
+
+test('once an answer succeeds again the toast no longer says signed out, and another one stays', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  await h.ask()(200);
+  assert.equal(h.shown, false);
+  await h.ask()(401);
+  const other = h.ask();
+  await h.fire('focus');
+  await other(503);  // toasts its own words
+  await h.answer(200);
+  assert.deepEqual([h.shown, h.renews], [true, 2]);
+});
+
+test('when the last site is closed while signed out, the next 401 does as before', async () => {
+  const h = signInHarness();
+  await h.ask()(401);
+  h.loaded = [];
+  await h.ask()(401);
+  assert.equal(h.reloads, 1);
+});
+
+test('the first answer that succeeds after such a 401 renews the sites, once', async () => {
+  const h = signInHarness();
+  const early = h.ask(), one = h.ask(), two = h.ask();
+  await one(401);
+  await early(200);
+  assert.equal(h.renews, 0, 'sent before the 401: it says nothing about now');
+  await two(401);
+  await h.ask()(500);
+  assert.equal(h.renews, 0);
+  await h.ask()(200);
+  await h.ask()(200);
+  assert.equal(h.renews, 1);
+});
+
+test('a page shown again renews after its next answer, which never waits for it', async () => {
+  const h = signInHarness();
+  await h.ask()(200);
+  assert.equal(h.renews, 0);
+  const early = h.ask();
+  h.hidden = true; await h.fire('visibilitychange');
+  h.hidden = false; await h.fire('visibilitychange');
+  await early(200);
+  assert.equal(h.renews, 0, 'sent before the page was shown');
+  await h.answer(200);
+  await h.ask()(200);
+  assert.deepEqual([h.polled.length, h.renews], [1, 1]);
+});
+
+test('while signed out a focused window asks again, and only then', async () => {
+  const h = signInHarness();
+  await h.fire('focus');
+  h.hidden = false; await h.fire('visibilitychange');  // shown again is not signed out
+  await h.fire('focus');
+  assert.equal(h.polled.length, 1);
+  await h.answer(401);
+  await h.fire('focus');
+  assert.equal(h.polled.length, 2);
+  h.hidden = false; await h.fire('visibilitychange');  // and stays signed out over being shown
+  await h.fire('focus');
+  assert.equal(h.polled.length, 4);
+  await h.answer(200);
+  await h.fire('focus');
+  assert.deepEqual([h.polled.length, h.renews], [4, 1]);
+});
+
+test('while signed out a refused socket’s question says nothing more, and a poll or a tap says it again', async () => {
+  const h = signInHarness();
+  await h.probe()(401);
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`], 'whoever finds it says it');
+  h.shown = false;  // its 10 seconds are over
+  h.toasts.length = 0;
+  await h.probe()(401);
+  await h.probe()(401);
+  assert.deepEqual([h.toasts, h.shown], [[], false]);
+  await h.ask()(401);
+  assert.equal(h.toasts.at(-1), `${SIGNED_OUT}JupyterLab.`);
+});
+
+test('the socket’s question that succeeds renews the sites, and the next sign-out is said', async () => {
+  const h = signInHarness();
+  await h.probe()(401);
+  await h.probe()(401);
+  await h.probe()(200);
+  assert.equal(h.renews, 1, 'nothing else may have asked');
+  h.toasts.length = 0;
+  await h.probe()(401);
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`]);
+});
+
+test('a sign-out found while hidden is said again once the page is shown', async () => {
+  const h = signInHarness();
+  h.hidden = true; await h.fire('visibilitychange');
+  await h.probe()(401);
+  h.shown = false; h.toasts.length = 0;
+  h.hidden = false; await h.fire('visibilitychange');
+  await h.answer(401);  // its poll
+  assert.deepEqual(h.toasts, [`${SIGNED_OUT}JupyterLab.`]);
+});
+
+test('with the last site closed while signed out, a socket’s question reloads as before', async () => {
+  const h = signInHarness();
+  await h.probe()(401);
+  h.loaded = [];
+  await h.probe()(401);
+  assert.equal(h.reloads, 1);
+});
+
+test('a 401 to a request sent before the last renewal is not believed, but asked again, and that answer counts', async () => {
+  for (const [status, said] of [[200, []], [401, [`${SIGNED_OUT}JupyterLab.`]]]) {
+    const h = signInHarness();
+    const late = h.ask('/api/sessions', false);
+    await h.ask()(401);
+    await h.ask()(200);
+    h.toasts.length = 0;
+    await late(401);
+    assert.deepEqual([h.toasts, h.reloads, h.polled.length], [[], 0, 1], 'the poll asks, so it is not left halted');
+    await h.answer(status);
+    assert.deepEqual(h.toasts, said, String(status));
+  }
+});
+
+test('once said, the next 401 says it again after the page is shown, a focus or a tap on either Reconnect', async () => {
+  for (const [what, again] of [
+    ['shown', h => h.fire('visibilitychange')],
+    ['focus', h => h.fire('focus')],
+    ['the Terminal’s Reconnect', h => h.tap('#term-reconnect')],
+    ['the browser view’s Reconnect', h => h.tap('#browser-reconnect')],
+  ]) {
+    const h = signInHarness();
+    const redial = async () => { h.shown = false; h.toasts.length = 0; await h.probe()(401); return h.toasts; };
+    await h.probe()(401);
+    assert.deepEqual(await redial(), [], `${what}: a redial by itself says nothing new`);
+    await again(h);
+    assert.deepEqual(await redial(), [`${SIGNED_OUT}JupyterLab.`], what);
+    assert.deepEqual(await redial(), [], `${what}: once`);
+  }
 });

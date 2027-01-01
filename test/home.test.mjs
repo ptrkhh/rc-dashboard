@@ -94,8 +94,9 @@ function fakeDocument() {
 // `popstate` is what app.js listens with, for New session, Logs and the Terminal: a browser runs it in the order it came,
 // after what home.js adds when it loads and before what start() adds.
 // What a test puts on top is open (`onTop`) until it says that it has closed. After a reload nothing is.
+// With `nav` the browser has the Navigation API; 'refused', and it rejects every traversal.
 // The agent has the past sessions of `past`, and a request goes to `replies` first: a value, an Error, or a promise of either.
-function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief } = {}) {
+function open({ entries = [null], unsaved = () => false, onTop = new Set(), over = key => onTop.has(key), stale = () => false, popstate, calm = false, past = [], pins = [], told, brief, nav } = {}) {
   const { doc, $ } = fakeDocument(), listeners = {}, intervals = [], calls = [], timers = new Map(), asked = [], replies = {}, limits = {}, agent = { past, pins };
   let end = null, menu = null, near = () => {};
   let now = NOW;
@@ -105,12 +106,24 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
     get state() { return entries[at]; },
     pushState(s) { entries.splice(++at, Infinity, s); onTop.add(Object.keys(s).at(-1)); },
     replaceState(s) { entries[at] = s; },
-    go(by) { queueMicrotask(() => { at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); fire('popstate'); }); },
+    go(by) { queueMicrotask(() => { const was = entries[at]; at += by; assert.ok(at >= 0 && at < entries.length, 'the page is not left'); if (entries[at] !== was) fire('popstate'); }); },
     back() { this.go(-1); },
+  };
+  // A frame's page is a step under the same state object: `go` counts it, the Navigation API does not.
+  const own = () => entries.filter((s, i) => !i || s !== entries[i - 1]);
+  const navigation = {
+    entries: () => own().map((_, key) => ({ key })),
+    get currentEntry() { return { index: own().indexOf(entries[at]) }; },
+    traverseTo(key) {
+      if (nav === 'refused') return { committed: Promise.reject(new Error('refused')), finished: Promise.reject(new Error('refused')) };
+      const to = entries.lastIndexOf(own()[key]);
+      queueMicrotask(() => { at = to; fire('popstate'); });
+      return { committed: Promise.resolve(), finished: Promise.resolve() };
+    },
   };
   doc.window = e => fire(e.type, e);
   const context = {
-    document: doc, history, queueMicrotask, getComputedStyle: e => ({ marginBottom: '6px', backgroundColor: e.classList.contains('open') ? 'raised' : 'none' }),
+    document: doc, history, queueMicrotask, ...(nav && { navigation }), PopStateEvent: class { constructor(type) { this.type = type; } }, dispatchEvent: e => fire(e.type, e), getComputedStyle: e => ({ marginBottom: '6px', backgroundColor: e.classList.contains('open') ? 'raised' : 'none' }),
     addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
     performance: { now: () => now - NOW }, matchMedia: () => ({ matches: calm }), requestAnimationFrame() {}, ResizeObserver: class { observe() {} },
     IntersectionObserver: class {
@@ -188,6 +201,8 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
     // A click of a finger or a mouse, now.
     press: attr => list.querySelector(`[${attr}]`).dispatch('click', { detail: 1, timeStamp: now - NOW }),
     depth: () => at, entries,
+    frameStep: () => { const s = entries[at]; entries.splice(++at, Infinity, s); },
+    prune: () => { entries.splice(0, at); at = 0; },  // Chromium keeps 50 steps, a site's pages among them
     back: async () => { history.back(); await new Promise(setImmediate); },
     settled: () => new Promise(setImmediate),
     find: attr => list.querySelector(`[${attr}]`),
@@ -196,7 +211,7 @@ function open({ entries = [null], unsaved = () => false, onTop = new Set(), over
     where: () => ({ ...home.where() }), // of this realm, so deepEqual accepts it
   };
 }
-const ALL = { tab: null, chat: null }, at = (project, chat = null) => ({ tab: project && `/proj/${project}`, chat });
+const ALL = { tab: null, chat: null, agent: null }, at = (project, chat = null, agent = null) => ({ tab: project && `/proj/${project}`, chat, agent });
 const usual = () => listOf([run('checkout'), run('guest'), run('limits', 'api-gateway')]);
 // The answer to a search for `asked`, as app.js hands it on.
 const found = (asked, running, more) => listOf(running, { query: asked, asked, limit: 20, ...more });
@@ -278,7 +293,7 @@ test('a chat is one step, another beside it takes its place, and Back closes it'
   await p.back();
   assert.deepEqual([p.where(), p.depth(), app.contains('open')], [ALL, 0, false]);
   assert.equal(p.find('aria-current="true"'), null);
-  assert.deepEqual(p.calls, [['openChat', 'checkout'], ['openChat', 'limits'], ['closeChat']]);
+  assert.deepEqual(p.calls, [['openChat', 'checkout', null, null], ['openChat', 'limits', null, null], ['closeChat']]);
 });
 test('the window stays divided until the chat has slid out', async () => {
   const p = open();
@@ -331,7 +346,7 @@ test('Terminal, settings and pictures lie on top: their own steps change nothing
   p.tab('storefront'); p.tap('data-chat="checkout"');
   p.history.pushState({ ...p.history.state, term: 'checkout' }, '');
   await p.back();
-  assert.deepEqual([p.where(), p.calls], [at('storefront', 'checkout'), [['openChat', 'checkout']]]);
+  assert.deepEqual([p.where(), p.calls], [at('storefront', 'checkout'), [['openChat', 'checkout', null, null]]]);
 });
 
 test('a chat opened from a notification waits for the Terminal, browser, settings or picture on top to go', async () => {
@@ -347,6 +362,53 @@ test('a chat opened from a notification waits for the Terminal, browser, setting
     await p.back();
     assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${kind}: one Back closes it`);
   }
+});
+test('a step back counts the dashboard’s own entries, not the pages a site added', async () => {
+  const p = open({ nav: true });
+  p.history.go = () => assert.fail('it would only turn the site’s own page');
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.history.pushState({ ...p.history.state, site: 8888 }, '');
+  p.frameStep(); p.frameStep();
+  p.home.go({ chat: 'limits' });  // a notification
+  await p.settled();
+  assert.deepEqual([p.where(), p.history.state.site], [at(null, 'limits'), undefined]);
+  p.frameStep();  // the closed site adds a page
+  p.$('#chat-close').click();
+  await p.settled();
+  assert.deepEqual([p.where(), p.history.state.chat], [ALL, null]);
+  p.tap('data-chat="guest"');
+  await p.settled();
+  assert.deepEqual([p.where(), p.history.state.chat], [at(null, 'guest'), 'guest']);
+});
+test('where the step back is gone or refused, what lies on top closes and nothing stays on its way', async () => {
+  for (const nav of [true, 'refused']) {
+    const p = open({ nav });
+    p.home.update(usual());
+    p.tap('data-chat="checkout"');
+    p.history.pushState({ ...p.history.state, site: 8888 }, '');
+    if (nav === true) p.prune();
+    p.home.back();  // the site's ×
+    await p.settled();
+    assert.deepEqual({ ...p.history.state }, { ...at(null, 'checkout'), find: false }, `${nav}`);
+    p.$('#chat-close').click();
+    await p.settled();
+    assert.deepEqual([p.where(), p.history.state.chat], [ALL, null], `${nav}: the chat’s ×`);
+    p.home.go({ chat: 'limits' });
+    await p.settled();
+    assert.deepEqual([p.where(), p.history.state.chat], [at(null, 'limits'), 'limits'], `${nav}: and another opens`);
+  }
+});
+test('what waits for a step of ours is told once it has been taken', async () => {
+  const p = open({ nav: true });
+  p.home.update(usual());
+  p.history.pushState({ ...p.history.state, menu: true }, '');
+  p.onTop.delete('menu');
+  p.home.tidy();  // the menu has closed: its step back is on the way
+  let seen = 'not told';
+  p.home.settled().then(() => { seen = p.history.state.menu; });
+  await p.settled();
+  assert.equal(seen, undefined);
 });
 test('settings with unsaved edits stay, and the chat opens once they are closed', async () => {
   let edited = false;
@@ -445,7 +507,7 @@ test('what is opened as a menu closes comes once, and one step goes', async () =
   p.tap('data-chat="checkout"');  // the tap beside the menu lands on a row
   p.home.tidy();
   await p.settled();
-  assert.deepEqual([p.where(), p.depth(), p.calls], [at('storefront', 'checkout'), 2, [['openChat', 'checkout']]]);
+  assert.deepEqual([p.where(), p.depth(), p.calls], [at('storefront', 'checkout'), 2, [['openChat', 'checkout', null, null]]]);
 });
 test('a session that ends under a menu closes its chat when the menu has gone', async () => {
   const p = open();
@@ -485,6 +547,125 @@ test('a reload starts on All with no old steps under it, whatever was open', asy
   p.home.go({ chat: 'limits' });
   await p.settled();
   assert.deepEqual([p.where(), p.depth()], [at(null, 'limits'), 1], 'a notification that comes before the way back is done');
+});
+
+/* ---------- Subagents ----------
+   The IDs of those that are open stand in `agent`, the outermost first. */
+const opens = p => p.calls.filter(([what]) => what === 'openChat').map(([, ...args]) => args);
+test('a subagent is one step on top of its chat, a nested one another; Back and ← undo one at a time', async () => {
+  for (const undo of ['Back', '←']) {
+    const p = open(), back = async () => { if (undo === 'Back') return p.back(); p.$('#chat-close').click(); await p.settled(); };
+    p.home.update(usual());
+    p.tab('storefront'); p.tap('data-chat="checkout"');
+    p.home.go({ agent: 'a1' });
+    assert.deepEqual([p.where(), p.depth()], [at('storefront', 'checkout', 'a1'), 3]);
+    p.home.go({ agent: 'a1/b2' });
+    assert.deepEqual([p.where(), p.depth()], [at('storefront', 'checkout', 'a1/b2'), 4]);
+    for (const [where, depth] of [[at('storefront', 'checkout', 'a1'), 3], [at('storefront', 'checkout'), 2], [at('storefront'), 1]]) {
+      await back();
+      assert.deepEqual([p.where(), p.depth(), p.history.state.agent], [where, depth, where.agent], undo);
+    }
+    assert.deepEqual(opens(p), [['checkout', null, null], ['checkout', 'a1', null], ['checkout', 'b2', null], ['checkout', 'a1', 'b2'], ['checkout', null, 'a1']], `${undo}: each shows once, and says which one was left`);
+    assert.deepEqual(p.calls.at(-1), ['closeChat']);
+  }
+});
+test('the main chat can be opened from any depth, and knows which of its own subagents was left', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"'); p.home.go({ agent: 'a1' }); p.home.go({ agent: 'a1/b2' });
+  p.home.go({ agent: null });
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth(), opens(p).at(-1)], [at(null, 'checkout'), 1, ['checkout', null, 'a1']]);
+});
+test('closing the chat or opening another takes the subagents’ steps along', async () => {
+  const ways = {
+    'another chat': [p => p.tap('data-chat="limits"'), at(null, 'limits'), 1],
+    'a notification of this session, whose question stands in its own chat': [p => p.home.go({ chat: 'checkout' }), at(null, 'checkout'), 1],
+    'the end of the session': [p => p.home.update(listOf([run('limits', 'api-gateway')])), ALL, 0],
+    'another chat, tapped as a menu closes that had opened a subagent': [p => {
+      p.history.pushState({ ...p.history.state, menu: true }, '');
+      p.home.go({ agent: 'a1/b2/c3' });
+      p.home.go({ chat: 'limits' });
+    }, at(null, 'limits'), 1],
+  };
+  for (const [what, [way, end, depth]] of Object.entries(ways)) {
+    const p = open();
+    p.home.update(usual());
+    p.tap('data-chat="checkout"'); p.home.go({ agent: 'a1' }); p.home.go({ agent: 'a1/b2' });
+    way(p);
+    await p.settled();
+    assert.deepEqual([p.where(), p.depth(), { ...p.history.state }], [end, depth, { ...end, find: false }], what);
+    if (!depth) continue;
+    assert.deepEqual(opens(p).at(-1), [end.chat, null, end.chat === 'checkout' ? 'a1' : null], what);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [ALL, 0], `${what}, then Back`);
+  }
+});
+test('a tab changed beside a subagent stays, and leaves no dead step', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"'); p.home.go({ agent: 'a1' }); p.tab('api-gateway');
+  p.$('#chat-close').click();
+  await p.settled();
+  assert.deepEqual([p.where(), p.depth()], [at('api-gateway', 'checkout'), 2]);
+  await p.back();
+  assert.deepEqual([p.where(), p.depth()], [at(null, 'checkout'), 1]);
+});
+test('a reload with a subagent open shows it again, and Back leads to its chat', async () => {
+  const step = (...a) => ({ ...at(...a), find: false }), all = { ...ALL, find: false }, chat = step(null, 'checkout'), sub = step(null, 'checkout', 'a1'), nested = step(null, 'checkout', 'a1/b2');
+  for (const dead of [[], [{ ...nested, menu: true }], [{ ...nested, settings: true }, { ...nested, settings: true, viewer: true }]]) {
+    const p = open({ entries: [all, chat, sub, nested, ...dead] });
+    await p.settled();
+    assert.deepEqual([p.where(), p.depth(), p.calls, p.$('.app').classList.contains('open')], [at(null, 'checkout', 'a1/b2'), 3, [['openChat', 'checkout', 'b2', null]], true], 'before there is a list');
+    p.home.update(usual());
+    for (const where of [at(null, 'checkout', 'a1'), at(null, 'checkout'), ALL]) { await p.back(); assert.deepEqual(p.where(), where); }
+    assert.equal(p.depth(), 0);
+  }
+  const p = open({ entries: [all, step('storefront', 'gone'), step('storefront', 'gone', 'a1')] });
+  p.home.update(usual());
+  await p.settled();
+  assert.deepEqual([p.where(), p.calls.at(-1)], [at('storefront'), ['toast', 'This session has ended.']], 'it ended meanwhile');
+});
+test('a second tap on the same line while it opens adds no step', async () => {
+  for (const menu of [false, true]) {
+    const p = open();
+    p.home.update(usual());
+    p.tap('data-chat="checkout"');
+    if (menu) p.history.pushState({ ...p.history.state, menu: true }, '');  // "2 running": the list gives way first
+    p.home.go({ agent: 'a1' }); p.home.go({ agent: 'a1' });
+    await p.settled();
+    p.home.go({ agent: 'a1' });
+    assert.deepEqual([p.where(), p.depth(), opens(p).length], [at(null, 'checkout', 'a1'), 2, 2]);
+    await p.back();
+    assert.deepEqual([p.where(), p.depth()], [at(null, 'checkout'), 1]);
+  }
+});
+test('the focus goes to ← when the line it was on went with its chat, and stays where it is otherwise', async () => {
+  const p = open();
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.doc.activeElement = p.doc.body;
+  p.home.go({ agent: 'a1' });
+  assert.equal(p.doc.activeElement, p.$('#chat-close'));
+  const field = p.$('#chat-input');
+  field.parentElement = p.$('#chat');
+  field.focus();
+  await p.back();
+  assert.equal(p.doc.activeElement, p.$('#chat-close'), 'the field is another chat’s now');
+  p.find('data-chat="limits"').focus();
+  p.home.go({ agent: 'a1' });
+  assert.equal(p.doc.activeElement.dataset.key, 'session:limits');
+});
+test('that the session needs the user is read out while one of its subagents is open', async () => {
+  const p = open(), needs = run('checkout', 'storefront', { state: 'needs', need: 'question', needText: 'Which one?' });
+  p.home.update(usual());
+  p.tap('data-chat="checkout"');
+  p.home.update(listOf([needs]));
+  assert.equal(p.heard(), '', 'its chat says it');
+  p.home.update(usual());
+  p.home.go({ agent: 'a1' });
+  p.home.update(listOf([needs]));
+  assert.equal(p.heard(), 'storefront needs you: Which one?');
 });
 
 test('focus that went with what closed goes to the row of the chat, or to the open tab', async () => {
@@ -829,7 +1010,7 @@ test('the tab moves to the folder the agent reports, when a link was typed', asy
   const p = open();
   p.home.update(usual());
   link(p);
-  assert.deepEqual(p.where(), { tab: '/link', chat: null });
+  assert.deepEqual(p.where(), { ...ALL, tab: '/link' });
   p.home.update(real());
   assert.deepEqual([p.where(), p.depth(), keysOf(p), tabsOf(p).length], [at('mobile-app'), 1, ['new'], 3]);
   await p.back();
@@ -1221,7 +1402,7 @@ test('a tap or click that began before an update opens the row it began on', () 
     p.pass(50); // the click may come a little later
     assert.ok(row.isConnected);
     row.click();
-    assert.deepEqual(p.calls, [['openChat', 's-storefront']]);
+    assert.deepEqual(p.calls, [['openChat', 's-storefront', null, null]]);
   }
 });
 test('a session or project that is gone in the waiting update still answers the tap', () => {
@@ -1239,7 +1420,7 @@ test('a chat whose session ended closes once nothing moves, also one tapped afte
   finger(row, 'touchstart');
   p.home.update(listOf([run('guest')]));
   finger(row, 'touchend'); row.click();
-  assert.deepEqual([p.where(), p.calls], [at(null, 'checkout'), [['openChat', 'checkout']]]);
+  assert.deepEqual([p.where(), p.calls], [at(null, 'checkout'), [['openChat', 'checkout', null, null]]]);
   p.pass(1000);
   await p.settled();
   assert.deepEqual([p.where(), p.depth(), p.calls.slice(1)], [ALL, 0, [['closeChat'], ['toast', 'This session has ended.']]]);
@@ -1725,7 +1906,7 @@ test('Resume: the row leaves at once, the session starts in its project, and the
   const [, text, action] = p.calls.findLast(([what]) => what === 'toast');
   assert.deepEqual([text, action.label], ['Title s1 is running', 'Open']);
   action.run();
-  assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again']]);
+  assert.deepEqual([p.where(), p.calls.at(-1)], [at(null, 'again'), ['openChat', 'again', null, null]]);
   assert.equal(p.doc.activeElement, p.$('#chat-input'), 'the toast has gone, and the chat has the focus');
 });
 test('for a second after a row has left, a finger or the mouse resumes nothing, and the keyboard does', async () => {

@@ -57,6 +57,7 @@ const ICONS = {
   x: svg('<path d="M18 6 6 18"/><path d="M6 6l12 12"/>'),
   download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   refresh: svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>'),
+  out: svg('<path d="M7 17 17 7"/><path d="M8 7h9v9"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
   system: svg('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
@@ -349,8 +350,33 @@ const invoke = (...a) => {
    for a new sign-in; a 401 straight after that reload says so instead of looping. */
 let reloading = false;
 const RELOAD_KEY = 'cdash-reload-at';
-function sessionLost() {
+/* A restart of the agent ends the sites' sessions with the dashboard's own. Set while the loaded
+   sites may be cut off: the next answer that succeeds renews them. Only an answer to a request sent
+   since counts, so it is a new object each time. `out`: this page saw the 401. `said`: and has said so since
+   it was last shown, focused or told to reconnect. A 401 counts likewise only for a request sent since the
+   last renewal (`renewals`). */
+let renewDue = null, renewals = 0;
+const SIGNED_OUT = "You're signed out.";
+/* `unasked`: a socket asked, a refused one or the live one, not the user or the timer. Sockets ask every
+   few seconds, so with a site loaded they say nothing twice: the toast would lie over the site, and be
+   read out, for as long as the user stays there. */
+function sessionLost(unasked) {
   if (reloading) return;
+  const names = cdashSites.loaded().map(s => s.name);
+  if (names.length) { // a reload would throw their unsaved work away, so the user chooses
+    const said = renewDue?.said;
+    renewDue = { out: true, said: true };
+    if (unasked && said) return;
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+    const text = `${SIGNED_OUT} Reloading loses unsaved work in ${list}.`;
+    // Later: the caller's own "unauthorized" would take its place. And not anew while it shows: the tap on
+    // its button can itself ask again, and the button would be swapped under the pointer.
+    setTimeout(() => {
+      if ($('#toast').classList.contains('show') && $('#toast').textContent.startsWith(text)) return;
+      toast(text, { label: 'Sign in again', run: () => pageMode === 'web' ? window.open('/') : location.reload() });
+    });
+    return;
+  }
   let last = null, kept = true;
   try { last = sessionStorage.getItem(RELOAD_KEY); last = last == null ? null : Number(last); } catch { kept = false; }
   const now = Date.now();
@@ -362,7 +388,7 @@ function sessionLost() {
 }
 
 const NO_ANSWER = 'The agent did not answer.';  // the browser's own words, and the app's, say nothing to the user
-async function api(path, body, signal) {
+async function api(path, body, signal, unasked) {
   if (pageMode === 'bundled') {
     let res;
     try {
@@ -382,14 +408,22 @@ async function api(path, body, signal) {
   const opts = body
     ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
     : undefined;
+  const due = renewDue, sent = renewals; // as they were when this was sent
   const res = await fetch(path, { ...opts, signal }).catch(() => { throw new Error(NO_ANSWER); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401) sessionLost();
+    if (res.status === 401 && sent === renewals) sessionLost(unasked || path === '/api/hostinfo'); // what a refused socket asks
+    else if (res.status === 401) poll(); // sent before the last renewal, so it says nothing about now: ask again, lest the poll stays halted
     const err = new Error(data.error || res.statusText || NO_ANSWER);  // the relay's own page over HTTP/2 has neither
     err.status = res.status;
     err.data = data;
     throw err;
+  }
+  if (due && due === renewDue) {
+    renewDue = null;
+    renewals++;
+    if ($('#toast').textContent.startsWith(SIGNED_OUT)) $('#toast').classList.remove('show'); // no longer so
+    cdashSites.renew(); // not awaited: the caller has its answer
   }
   return data;
 }
@@ -690,7 +724,7 @@ function setCtrl(on) {
 }
 
 function openTerm(name, title) {
-  if (term || browserView) return;
+  if (term || browserView || cdashSites.isOpen()) return;
   const opener = document.activeElement;
   $('#term-title').textContent = title;
   $('#term').hidden = false;
@@ -767,9 +801,9 @@ function closeTerm() {
 
 $('#term-more').onclick = () => { if (term) cdashHome.menu($('#term-more'), term.name); };
 $('#term-close').innerHTML = ICONS.x;
-$('#term-close').addEventListener('click', () => history.back()); // popstate closes it
+$('#term-close').addEventListener('click', () => cdashHome.back()); // popstate closes it
 addEventListener('popstate', () => { if (!history.state?.term) closeTerm(); }); // not when only something on top of it has closed
-$('#term-reconnect').addEventListener('click', () => { if (term && !term.ws) termConnect(); });
+$('#term-reconnect').addEventListener('click', () => { if (renewDue) renewDue.said = false; if (term && !term.ws) termConnect(); });
 // Act on pointerdown and cancel it, so a tap neither moves focus nor closes
 // the phone keyboard; mousedown is cancelled too for browsers that still
 // focus on it.
@@ -1114,7 +1148,7 @@ async function browserConnect() {
 }
 
 function openBrowser(name, title) {
-  if (browserView || term) return; // one overlay at a time; each covers the page
+  if (browserView || term || cdashSites.isOpen()) return; // one overlay at a time; each covers the page
   browserView = {
     name, opener: document.activeElement, ws: null, retry: false, active: null, want: null,
     epoch: 0, seq: 0, pending: null, shown: null, composing: false, dedupe: null, enterSeen: false,
@@ -1288,11 +1322,11 @@ $('#browser-input').addEventListener('keydown', e => {
 $('#browser-close').innerHTML = ICONS.x;
 $('#browser-back').innerHTML = ICONS.back;
 $('#browser-reload').innerHTML = ICONS.refresh;
-$('#browser-close').addEventListener('click', () => history.back()); // popstate closes it
+$('#browser-close').addEventListener('click', () => cdashHome.back()); // popstate closes it
 addEventListener('popstate', () => { if (!history.state?.browser) closeBrowser(); });
 $('#browser-back').addEventListener('click', () => browserSend({ nav: 'back' }, false));
 $('#browser-reload').addEventListener('click', () => browserSend({ nav: 'reload' }, false));
-$('#browser-reconnect').addEventListener('click', () => { if (browserView && !browserView.ws) browserConnect(); });
+$('#browser-reconnect').addEventListener('click', () => { if (renewDue) renewDue.said = false; if (browserView && !browserView.ws) browserConnect(); });
 $('#browser-tabs').addEventListener('click', e => {
   const v = browserView, id = e.target.closest('[data-tab]')?.dataset.tab;
   if (!v || !id || id === v.active || v.ws?.readyState !== WebSocket.OPEN) return;
@@ -1334,13 +1368,20 @@ function paintBars() {
   $('#term-more').hidden = r?.opens !== 'term' || !!term.ended;  // one with a chat has its menu there
 }
 
-// Called by home/home.js, which keeps the history and the layout.
-function openChat(name) {
+// Called by home/home.js, which keeps the history and the layout. `agent` is the subagent whose chat it is, `left` the one
+// that was just closed.
+function openChat(name, agent, left) {
+  const open = cdashHome.where().agent;
   chatOpenName = name;
   cdashChat.open({
-    name, wsUrl, toast, showSheet,
+    name, agent, left, nested: open?.includes('/'),
+    openAgent: id => cdashHome.go({ agent: open ? `${open}/${id}` : id }),
+    openMain: () => cdashHome.go({ agent: null }),
+    wsUrl, toast, showSheet,
     openTerm: () => openTerm(name, headline(name) || name),
     openBrowser: () => openBrowser(name, cdashHome.about(name)?.project),
+    // The answer takes a moment: not over another chat, or over what has been opened meanwhile.
+    sites: button => cdashSites.menu(name, button, () => chatOpenName === name && !term && !browserView && $('#popup').hidden && !document.querySelector('dialog[open]')),
     menu: (button, more) => cdashHome.menu(button, name, more),
     end: () => cdashHome.end(name),
     store,
@@ -1349,6 +1390,7 @@ function openChat(name) {
     limits: () => ({ claude: lastStats?.claudeUsage || [], codex: lastStats?.codexUsage || [] }),
   });
   paintBars();
+  if (agent) return;
   // Opening the chat answers the notification: clear it, ignoring failures.
   if (pageMode !== 'web') { try { invoke('notify_clear', { name }).catch(() => {}); } catch {} }
   else if ('serviceWorker' in navigator) navigator.serviceWorker.ready
@@ -1511,6 +1553,16 @@ window.cdashOpenChat = noteOpen;
   if (tapped) { history.replaceState(null, '', location.pathname); noteOpen(tapped); }
 }
 
+/* The Sites button shows where a site's own address can be reached. Only the agent can tell that this came through the relay:
+   after a start offline it is asked until it answers. A 401 is an answer: api() has said so, and signing in loads the page anew. */
+const showSites = viaRelay => { $('#chat-sites').hidden = !cdashSites.here({ pageMode, hostname: location.hostname, viaRelay }); };
+const askSites = () => api('/api/remote').then(r => showSites(r.via_relay)).catch(e => { if (e.status !== 401) setTimeout(askSites, 30000); });
+showSites(false);
+if ($('#chat-sites').hidden) askSites();
+
+/* The view of a site (site/site.js). */
+for (const [id, icon] of [['back', ICONS.back], ['reload', ICONS.refresh], ['out', ICONS.out], ['close', ICONS.x]]) $(`#site-${id}`).innerHTML = icon;
+
 /* ---------- Dialogs that a tap beside them closes ---------- */
 function closeBeside(dlg) {
   let down; // where the press began: text selected past the edge of a field also ends in a click out there
@@ -1530,7 +1582,7 @@ function stepped(dlg, key) {
 }
 
 $('#logs-open').innerHTML = ICONS.lines;
-for (const id of ['#logs-dialog', '#new', '#picker', '#rename']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
+for (const id of ['#logs-dialog', '#new', '#picker', '#rename', '#site-port']) closeBeside($(id)); // not those where a stray tap would lose an answer or a code
 const showSheet = stepped($('#chat-sheet'), 'sheet'), showLogs = stepped($('#logs-dialog'), 'logs');
 cdashRemote.show = stepped($('#remote'), 'remote');
 $('#logs-open').onclick = () => { showLogs(); poll(); };
@@ -1627,6 +1679,21 @@ $('#rename-form').addEventListener('submit', async e => {
     if (renaming === mine) renameDlg.close();  // or another one was opened meanwhile
     cdashHome.changed(mine.sid, name);
   } catch (err) { toast(err.message); }
+});
+
+/* ---------- A site on a port that is not in the list ---------- */
+const portDlg = $('#site-port'), showPort = stepped(portDlg, 'port');
+let portTyped; // what site/site.js does with the number
+function askPort(typed) {
+  portTyped = typed;
+  $('#site-port-number').value = '';
+  showPort();
+}
+$('#site-port-close').innerHTML = ICONS.x;
+$('#site-port-close').onclick = $('#site-port-cancel').onclick = () => portDlg.close();
+$('#site-port-form').addEventListener('submit', e => {
+  e.preventDefault();
+  portTyped($('#site-port-number').value, () => portDlg.close());
 });
 
 /* ---------- Folder picker ----------
@@ -1826,7 +1893,7 @@ async function tick() {
   // A request can hang for its 30 s. Not at once: after a pause an answer in time must not flash it.
   if (updated) late = setTimeout(sayGone, Math.max(1000, updated + OLD - Date.now()));
   try {
-    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal());
+    const data = await api(`/api/sessions?resumable=${paged && !query ? 0 : findLimit}${query ? `&q=${encodeURIComponent(query)}` : ''}`, undefined, pollSignal(), bk.halted); // halted: the live socket asks
     if (g !== gen) return; // superseded mid-flight: never paint the old snapshot
     clearTimeout(late);
     setGone(false);
@@ -1881,11 +1948,12 @@ function poll() {
 addEventListener('online', () => { poll(); live?.stop(); live?.sync(); });
 addEventListener('offline', () => poll()); // an agent on this device answers all the same
 
-// The agent says something changed. Unlike poll(), this drops no answer and ends no halt.
+// The agent says something changed. Unlike poll(), this drops no answer and ends no halt, save the one of a sign-out
+// with a site loaded: the live socket opens only for someone signed in, and that may be the only sign of it.
 async function refresh() {
   const g = gen, overtaken = new Promise(done => { overtake = done; });
   await Promise.race([ticking, overtaken]); // that answer may be older than the change
-  if (g !== gen || bk.halted) return;
+  if (g !== gen || (bk.halted && !renewDue?.out)) return;
   clearTimeout(timer);
   ticking = tick();
   return Promise.race([ticking, overtaken]);
@@ -1896,9 +1964,14 @@ function listen() {
   live.sync();
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) poll();
+  if (!document.hidden) {
+    renewDue = { out: renewDue?.out }; // the agent may have restarted, and another tab signed in, while this one saw nothing
+    poll();
+  }
   live?.sync();
 });
+// A sign-in in a new window beside this one, as an installed dashboard opens it, never hides this page.
+addEventListener('focus', () => { if (renewDue?.out) { renewDue.said = false; poll(); } });
 
 /* ---------- Agent setup (the thin clients: Android and Windows) ----------
    These builds carry their own UI, so — unlike the PWA, which the agent itself
@@ -2163,8 +2236,9 @@ let agentChecked = false;
 /// Once per launch, after the first good poll. Anything that stops the check
 /// from finishing is "can't tell", which is not "out of date" — stay quiet.
 /// A dialog held back by a chat comes with the first good poll after it.
+/// The app's own page only: a computer's page is served by the agent it would ask about.
 async function checkAgent() {
-  if (agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
+  if (pageMode !== 'bundled' || agentChecked || (chatOpenName && $('#more').classList.contains('has-update'))) return;
   agentChecked = true;
   try {
     if (!SHELL[await hostPlatform()]) return await checkTools(); // the agent runs in process here
@@ -2180,7 +2254,7 @@ async function checkAgent() {
 /// The desktop apps on Linux and macOS: says so when nothing could be launched here.
 /// Once closed with ✕ it stays away: some people only open other computers in this app.
 async function checkTools() {
-  if (pageMode !== 'bundled' || store.get('cdash-tools-dismissed')) return;
+  if (store.get('cdash-tools-dismissed')) return;
   const { missing } = await api('/api/hostinfo');
   const has = cmd => !missing.includes(cmd);
   if (has('tmux') && (has('claude') || (has('node') && (has('codex') || has('opencode'))))) return;
@@ -2251,10 +2325,12 @@ $('#setup-copy').onclick = async () => {
 };
 
 // Whether that is open which has this key in the history.
-const over = key => ({ term, browser: browserView, menu: !moreMenu.hidden || !$('#popup').hidden, panel: $('#panel.on') })[key] ?? dialogs[key]?.open;
+const over = key => ({ term, browser: browserView, site: cdashSites.isOpen(), menu: !moreMenu.hidden || !$('#popup').hidden, panel: $('#panel.on') })[key] ?? dialogs[key]?.open;
 // What opening something else would throw away: edited settings, a question for the side sheet that was not asked yet, a pairing code, a new name, and a folder typed for a new session.
 const unsaved = () => typed() || ($('#chat-settings').open && cdashMenu.dirty()) || ($('#chat-sheet').open && !!$('.chat-aside-q:enabled')?.value.trim())
   || ($('#remote').open && !!$('#remote-body input')?.value.trim()) || (renameDlg.open && $('#rename-name').value.trim() !== renaming.name);
+// Before cdashHome.start: on Back the view has closed by the time home.js looks.
+cdashSites.start({ api, toast, popup: cdashPopup, askPort, openExternal, pageMode, platform: hostPlatform, transition: leave });
 cdashHome.start({ api, toast, openNew, openChat, closeChat, openTerm, openBrowser, poll, endSearch, findMore, over, unsaved, pickHtml, resumePayload, openRename, copy: copyText, stale, told: paintBars, tooShort: cdashChat.tooShort });
 poll();
 
@@ -2299,14 +2375,17 @@ if (pageMode !== 'web') document.body.addEventListener('click', e => {
   const a = e.target.closest('a[target="_blank"]');
   if (!a?.href) return;
   e.preventDefault();
+  openExternal(a.href);
+});
+function openExternal(url) {
   // `invoke` throws synchronously when the IPC is missing, so the rejection
   // path alone would not catch it.
   try {
-    invoke('open_external', { url: a.href })
+    invoke('open_external', { url })
       .catch(err => toast(String(err?.message ?? err)));
   } catch (err) {
     toast(String(err?.message ?? err));
   }
-});
+}
 
 })();

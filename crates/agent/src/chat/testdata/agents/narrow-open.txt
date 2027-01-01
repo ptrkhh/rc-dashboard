@@ -1,0 +1,10 @@
+● Working on it.
+
+ Beta loop with quite a long descriptive n… ─
+❯ Message @general-purpose…
+─────────────────────────────────────────────
+  ↑/↓ to select
+
+  ◯ main
+  ◯ general-purpose  A… 2s · ↓ 21.8k tokens
+❯ ● general-purpose  B… 1s · ↓ 21.8k tokens

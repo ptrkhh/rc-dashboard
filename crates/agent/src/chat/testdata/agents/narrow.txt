@@ -1,0 +1,10 @@
+● Working on it.
+
+─────────────────────────────────────────────
+❯ 
+─────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · ← for agents …
+
+  ● main
+  ◯ general-purpose  A… 1s · ↑ 21.6k tokens
+  ◯ general-purpose  B… 0s · ↑ 21.6k tokens
