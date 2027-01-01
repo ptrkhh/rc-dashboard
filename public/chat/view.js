@@ -119,10 +119,11 @@
     $('#chat-chip').addEventListener('click', () => { if (c) cdashSheets.refresh(c); }); // Usage, as the settings open
     $('#chat-running').addEventListener('click', () => { if (c) cdashSheets.openRunning(c); });
     $('#chat-browser').addEventListener('click', () => c?.opts.openBrowser());
+    $('#chat-sites').addEventListener('click', () => c?.opts.sites($('#chat-sites')));
     $('#chat-term').addEventListener('click', () => c?.opts.openTerm());
     // Only CSS knows what the bar has room for. The rest is in the menu.
     $('#chat-more').addEventListener('click', () => {
-      const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
+      const x = c, rest = [['#chat-search', cdashFind.open], ['#chat-running', cdashSheets.openRunning], ['#chat-changes', cdashSheets.openDiff], ['#chat-sites', x => x.opts.sites($('#chat-more'))]].map(([id, run]) => [$(id), run]).filter(([b]) => !b.hidden && !b.getClientRects().length);
       x?.opts.menu($('#chat-more'), rest.map(([b, run]) => ({ label: b.textContent, run: () => { if (c === x) run(x); } })));
     });
     log.addEventListener('click', e => {

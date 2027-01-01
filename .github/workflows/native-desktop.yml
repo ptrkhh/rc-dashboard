@@ -87,6 +87,17 @@ jobs:
           path: dist/cdash-tauri-macos-arm64.dmg
           if-no-files-found: error
 
+  # macOS finds a project's sites through `lsof`, which no Linux run reaches. No release
+  # waits for this. Nothing to install: the runner has cmake and python3, and arm64 needs no nasm.
+  macos-agent-tests:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.94.1
+      # Quoted: a plain value may not end in a colon.
+      - run: "cargo test -p cdash-agent --lib --locked sites::"
+
   windows-clients:
     runs-on: ubuntu-22.04
     steps:

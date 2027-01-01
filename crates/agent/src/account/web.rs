@@ -2,21 +2,23 @@
 //! second time, behind an account session instead of `CDASH_AUTH`.
 //!
 //! Everything here comes from `LinkState` and the configured relay domain.
-//! `Host`, `X-Forwarded-*` and `Cf-*` are the visitor's (the relay only routes),
-//! so nothing is read from them, and there is no peer address to trust.
+//! `Host`, `X-Forwarded-*` and `Cf-*` are the visitor's (the relay only routes).
+//! `Host` tells a site's address from the dashboard's (`sites::front`) and grants
+//! nothing; nothing is read from the others, and there is no peer address to trust.
 
 use super::service::ServiceError;
 use super::sessions::{AccountSessions, ACCOUNT_SESSION_TTL};
 use super::state::LinkState;
 use super::Account;
-use crate::auth::cookie::{read_cookie, set_cookie, COOKIE_NAME_SECURE};
+use crate::auth::cookie::{cookie, set_cookie, COOKIE_NAME_SECURE};
 use crate::auth::layer::unauthorized;
 use crate::collect::ctx::Ctx;
 use crate::http::serve::{embedded_asset, frame_deny, guarded_router};
+use crate::sites::front::{self, Door, Front};
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
-    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN,
-    REFERRER_POLICY, SET_COOKIE, UPGRADE,
+    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, LOCATION, ORIGIN, REFERRER_POLICY,
+    SET_COOKIE, UPGRADE,
 };
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state, Next};
@@ -67,17 +69,21 @@ pub fn relay_router(ctx: Arc<Ctx>, account: Arc<Account>, state: &LinkState) -> 
     let guarded = guarded_router()
         .fallback_service(Router::new().fallback(get(embedded_asset)))
         .layer(from_fn_with_state(Arc::clone(&web), account_guard))
-        .with_state(ctx);
+        .with_state(Arc::clone(&ctx));
     let open = Router::new()
         .route("/api/health", get(get_health))
         .route("/auth/account", get(get_auth_account))
         .with_state(Arc::clone(&web));
 
-    open.merge(guarded)
+    let dashboard = open
+        .merge(guarded)
         .layer(from_fn_with_state(web, origin_check))
         .layer(Extension(visit))
         .layer(from_fn(frame_deny))
-        .layer(from_fn(no_store))
+        .layer(from_fn(no_store));
+    // In front of all of it: a site's address is not the dashboard's.
+    let door = Door::Relay { address: state.address.clone() };
+    front::wrap(Front { door, ctx, recheck: front::RECHECK }, dashboard)
 }
 
 /// Where the relay's page signs a visitor in to this computer and sends them back.
@@ -90,9 +96,7 @@ fn open_url(w: &Web, next_path: &str) -> String {
 }
 
 async fn account_guard(State(w): State<Arc<Web>>, req: Request, next: Next) -> Response {
-    let cookie = req.headers().get(COOKIE).and_then(|v| v.to_str().ok());
-    if read_cookie(cookie, COOKIE_NAME_SECURE).is_some_and(|sid| w.account.sessions.is_valid(&sid))
-    {
+    if cookie(req.headers(), COOKIE_NAME_SECURE).is_some_and(|sid| w.account.sessions.is_valid(&sid)) {
         return next.run(req).await;
     }
     if req.uri().path().starts_with("/api/") {
@@ -226,6 +230,12 @@ pub fn safe_next(address: &str, next: Option<&str>) -> String {
 /// the edge either.
 pub async fn no_store(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
+    never_cached(&mut res);
+    res
+}
+
+/// `no_store`'s rule, for an answer that no layer passes.
+pub(crate) fn never_cached(res: &mut Response) {
     let kept = res.headers().get_all(CACHE_CONTROL).iter().any(|v| {
         v.to_str().is_ok_and(|v| {
             v.split(',').any(|d| {
@@ -240,5 +250,4 @@ pub async fn no_store(req: Request, next: Next) -> Response {
         res.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    res
 }

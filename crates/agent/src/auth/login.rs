@@ -1,6 +1,6 @@
 use super::boot::PasswordPolicy;
 use super::cookie::{
-    clear_cookie, read_cookie, set_cookie, COOKIE_NAME_INSECURE, COOKIE_NAME_SECURE,
+    clear_cookie, cookie, set_cookie, COOKIE_NAME_INSECURE, COOKIE_NAME_SECURE,
 };
 use super::password::verify_password;
 use super::session::{Sessions, SESSION_TTL};
@@ -86,9 +86,8 @@ impl PasswordState {
     }
 
     /// The guard leg: a present, unexpired sid.
-    pub fn authenticated(&self, cookie_header: Option<&str>) -> bool {
-        read_cookie(cookie_header, self.cookie_name())
-            .is_some_and(|sid| self.sessions.is_valid(&sid))
+    pub fn authenticated(&self, headers: &HeaderMap) -> bool {
+        cookie(headers, self.cookie_name()).is_some_and(|sid| self.sessions.is_valid(&sid))
     }
 }
 
@@ -152,9 +151,7 @@ pub async fn post_login(State(st): State<PasswordState>, Json(body): Json<LoginB
 }
 
 pub async fn post_logout(st: &PasswordState, headers: &HeaderMap) -> Response {
-    if let Some(sid) =
-        read_cookie(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()), st.cookie_name())
-    {
+    if let Some(sid) = cookie(headers, st.cookie_name()) {
         st.sessions.revoke(&sid);
     }
     (

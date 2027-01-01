@@ -87,6 +87,13 @@ or pulls need a login.
 
 ## Agents
 
+**Update the relay before the agents.** An older relay does not know the sites'
+addresses, `<label>-<port>.<relay-domain>`, and answers them with its "This
+computer isn't connected" page, so the dashboard says "The site could not be
+opened." In `deploy/relay`, run `docker compose pull` and `docker compose up -d`.
+If you build the image yourself, update the checkout and run
+`docker compose up -d --build`.
+
 An agent is built with `CDASH_RELAY_DOMAIN`, `CDASH_ACCOUNT_URL` and
 `CDASH_ACCOUNT_KEY` compiled in, or is given them at run time. Until all three are
 set it offers no remote access. This repository's release builds, the apps and the
@@ -106,7 +113,9 @@ branch on devices.
 ## Bandwidth
 
 Every visit crosses the operator's connection in and out, the remote browser's
-video included. Visitors share its upload speed.
+video included. Visitors share its upload speed. A computer's sites count too;
+together they get at most 128 of its 256 connections, so a page with many files
+cannot stop the dashboard.
 
 The landing page's pictures keep fixed names and are kept for a day, by browsers
 and by Cloudflare: after changing one, purge it in Cloudflare or wait a day.
@@ -125,3 +134,5 @@ and by Cloudflare: after changing one, purge it in Cloudflare or wait a day.
   Playwright, set up as for `scripts/screenshots.mjs`. It loads the page about 33
   times, so a slow uplink can fail it.
 - A linked computer left alone stays Online for an hour.
+- On a linked computer with a website running in a session's folder, **Sites** in
+  that session's chat opens it.
