@@ -83,6 +83,29 @@ test('chat gets the store, copy, api and limits', () => {
   for (const s of ['store,', 'copy:', 'api,', 'limits:']) assert.ok(open.includes(s), s);
 });
 
+test('a chat opens its subagents one below the other, and only a session’s own answers its notification', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat('));
+  const run = (at, ...args) => {
+    const went = [], cleared = [];
+    let opts;
+    runInNewContext(`${code}; openChat(...args);`, {
+      args, chatOpenName: null, wsUrl() {}, toast() {}, showSheet() {}, store: {}, api() {}, paintBars() {}, pageMode: 'app', navigator: {}, invoke: async (...a) => { cleared.push(a[1].name); },
+      cdashHome: { where: () => ({ agent: at }), go: to => went.push({ ...to }) }, cdashChat: { open: o => { opts = o; } },
+    });
+    return { opts, went, cleared };
+  };
+  const main = run(null, 'a', null, 'a1');
+  assert.deepEqual([main.opts.name, main.opts.agent, main.opts.left, main.cleared], ['a', null, 'a1', ['a']]);
+  main.opts.openAgent('a1');
+  assert.deepEqual(main.went, [{ agent: 'a1' }]);
+  const sub = run('a1', 'a', 'a1', null);
+  assert.deepEqual([sub.opts.agent, sub.opts.left, sub.opts.nested, sub.cleared], ['a1', null, false, []]);
+  assert.equal(run('a1/a2', 'a', 'a2', null).opts.nested, true);
+  sub.opts.openAgent('a2'); sub.opts.openAgent('a2'); sub.opts.openMain();
+  assert.deepEqual(sub.went, [{ agent: 'a1/a2' }, { agent: 'a1/a2' }, { agent: null }], 'a second tap leads to the same place');
+});
+
 test('terminal scripts load before app.js', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const at = s => html.indexOf(`<script src="${s}"></script>`);
@@ -1141,7 +1164,7 @@ test('the Sites menu comes only where it is still wanted', () => {
   let still, popup, dialog;
   const context = {
     chatOpenName: null, term: null, browserView: null, pageMode: 'web', navigator: {}, wsUrl: 0, toast: 0, showSheet: 0, store: 0, api: 0, paintBars() {},
-    cdashChat: { open: opts => opts.sites('button') }, cdashSites: { menu: (name, button, f) => { still = f; } },
+    cdashHome: { where: () => ({}) }, cdashChat: { open: opts => opts.sites('button') }, cdashSites: { menu: (name, button, f) => { still = f; } },
     $: () => popup, document: { querySelector: () => dialog },
   };
   runInNewContext(app.slice(app.indexOf('function openChat('), app.indexOf('function closeChat(')), context);
@@ -1301,13 +1324,13 @@ test('older history is asked for while the list cannot scroll, and Send again ke
   assert.equal(needPage(at({ more: false }), false, 9000, 600, true), false);
   assert.equal(moved([['e50', 10], ['e52', 60]], k => ({ e44: 300, e52: 400 })[k]), 340, 'the first row merged into an older one: the next one says how far');
   assert.equal(moved([], () => 5), 0);
-  const s = { mine: [{ cid: 'c1', text: 'hi', status: 'unconfirmed', seq: null }] };
+  const s = { ...globalThis.cdashChatStore.initial(), mine: [{ cid: 'c1', text: 'hi', status: 'unconfirmed', seq: null }] };
   assert.equal(resend(s, 'c1', () => false), false);
   assert.deepEqual(s.mine.map(m => m.cid), ['c1'], 'offline: the row and its text stay');
   assert.equal(resend(s, 'c1', text => text === 'hi'), true);
   assert.deepEqual(s.mine, []);
   const files = [{ id: '0123456789abcdef', name: 'a.png', kind: 'image', size: 8, mime: 'image/png' }];
-  const t = { mine: [{ cid: 'c2', text: '', status: 'unconfirmed', seq: null, files }] };
+  const t = { ...globalThis.cdashChatStore.initial(), mine: [{ cid: 'c2', text: '', status: 'unconfirmed', seq: null, files }] };
   assert.equal(resend(t, 'c2', (text, fs) => text === '' && fs === files), true, 'Send again carries the attachments');
 });
 

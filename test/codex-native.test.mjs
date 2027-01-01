@@ -59,10 +59,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(m.method==='initialize')send({});
  if(m.method==='account/read')send({account:{type:'apiKey'},requiresOpenaiAuth:false});
  if(['thread/start','thread/resume'].includes(m.method))send({thread:{id:'01234567-1234-1234-1234-0123456789ab',cwd:process.env.CDASH_CHECK_ROOT},model:'gpt-check',reasoningEffort:'low'});
- if(m.method==='thread/read')send({thread:{id:m.params.threadId,parentThreadId:'01234567-1234-1234-1234-0123456789ab',agentNickname:'Scout'}});
+ const thread=fs.existsSync(process.env.CDASH_CHECK_ROOT+'/threads.json')&&JSON.parse(fs.readFileSync(process.env.CDASH_CHECK_ROOT+'/threads.json','utf8'))[m.params?.threadId];
+ if(m.method==='thread/read'&&thread===null)process.stdout.write(JSON.stringify({id:m.id,error:{code:-32600,message:'thread not found'}})+'\\n');
+ else if(m.method==='thread/read')send({thread:{id:m.params.threadId,parentThreadId:'01234567-1234-1234-1234-0123456789ab',agentNickname:'Scout',...thread?.read}});
  if(m.method==='thread/name/set')send({});
  if(m.method==='thread/revert')send({thread:{id:'01234567-1234-1234-1234-0123456789ab',turns:[]}});
- if(m.method==='thread/turns/list'&&process.env.CDASH_CHECK_HISTORY)send(JSON.parse(process.env.CDASH_CHECK_HISTORY));
+ if(m.method==='thread/turns/list'&&thread?.turns)send({data:thread.turns,nextCursor:null});
+ else if(m.method==='thread/turns/list'&&process.env.CDASH_CHECK_HISTORY)send(JSON.parse(process.env.CDASH_CHECK_HISTORY));
  else if(m.method==='thread/turns/list')send({data:[{id:'t1',items:[
    {id:'u1',type:'userMessage',content:[{type:'text',text:'hello'},{type:'image',url:'data:image/png;base64,'+Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.from('hist')]).toString('base64')}]},
    {id:'a1',type:'agentMessage',text:'hi there',phase:'final'}]}],nextCursor:null});
@@ -117,7 +120,9 @@ setInterval(()=>{const marker=process.env.CDASH_CHECK_ROOT+'/stop-remote';if(fs.
   };
   const rpc = method => readFileSync(wire, 'utf8').split('\n').slice(0, -1).map(JSON.parse)
     .filter(m => m.rpc?.method === method).at(-1)?.rpc;
-  return { dir, state, messages, child, wait, alive, output:()=>output, native, inject, rpc };
+  // What the app server says of threads other than the session's, by ID: `read` and `turns`, or null for one it does not have.
+  const threads = async all => { await writeFile(join(dir, 'threads.tmp'), JSON.stringify(all)); await rename(join(dir, 'threads.tmp'), join(dir, 'threads.json')); };
+  return { dir, state, messages, child, wait, alive, output:()=>output, native, inject, rpc, threads };
 }
 
 async function client(path, first) {
@@ -125,7 +130,8 @@ async function client(path, first) {
   socket.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { sizes.push(i); lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); } });
   await new Promise(r => socket.once('connect', r));
   socket.write(JSON.stringify(first) + '\n');
-  return { lines, sizes, write: o => socket.write(JSON.stringify(o) + '\n'), close: () => socket.destroy() };
+  const gone = new Promise(r => socket.once('close', r));
+  return { lines, sizes, gone, write: o => socket.write(JSON.stringify(o) + '\n'), close: () => socket.destroy() };
 }
 const SID = '01234567-1234-1234-1234-0123456789ab';
 const res = async (c, rid) => { await until(() => c.lines.some(l => l.t === 'res' && l.rid === rid)); return c.lines.find(l => l.t === 'res' && l.rid === rid); };
@@ -799,4 +805,236 @@ test('a Codex side question answers at once, and a cancel during a slow fork clo
   assert.equal(f.rpc('turn/start'), undefined, 'a cancelled side question never starts a turn');
   assert.ok(!c.lines.some(l => l.t === 'aside'), 'a cancelled question sends nothing');
   c.close();
+});
+
+/* ---------- Subagents ----------
+   Items and their order as Codex 0.179.0 sent them. */
+const KID = '01a2c7bb-2db0-7c20-a054-9707f1c41059', NESTED = '01a2c7bb-3db0-7c20-a054-9707f1c41060', T0 = 1798647262646;
+const at = ms => new Date(T0 + ms).toISOString();
+const spawned = (parent, path, nick) => ({ parentThreadId: parent, agentNickname: nick, source: { subAgent: { thread_spawn: { parent_thread_id: parent, depth: 1, agent_path: path, agent_nickname: nick } } } });
+const GODEL = { read: spawned(SID, '/root/sleep_sequence', 'Godel') };
+const activity = (id, kind, ms, more) => ({ type: 'subAgentActivity', model: null, reasoningEffort: null, id, kind, agentThreadId: KID, agentPath: '/root/sleep_sequence', startedAtMs: T0 + ms, completedAtMs: T0 + ms, ...more });
+const sleeps = (id, ms, done = ms + 3000) => ({ type: 'commandExecution', id, command: 'sleep 3', cwd: '/p', status: done ? 'completed' : 'inProgress', ...(done && { exitCode: 0, aggregatedOutput: '' }), startedAtMs: T0 + ms, completedAtMs: done && T0 + done });
+const says = (id, text, ms) => ({ type: 'agentMessage', id, text, phase: 'final', startedAtMs: T0 + ms, completedAtMs: T0 + ms });
+const prompt = (id, text, ms) => ({ type: 'userMessage', id, content: [{ type: 'text', text }], startedAtMs: T0 + ms, completedAtMs: T0 + ms });
+const passOn = (id, path, text) => `The user has a message for your subagent \`${path}\` (\`${id}\`). Pass it on word for word so that it acts on it now: use followup_task if it has finished, send_message if it is still running. Do nothing else for it:\n\n${text}`;
+const evs = c => c.lines.slice(c.lines.findLastIndex(l => l.t === 'hello')).filter(l => l.t === 'ev').map(l => l.ev);
+const agents = c => evs(c).filter(e => e.subtype === 'agent').map(({ type, subtype, uuid, ...e }) => e);
+// What an event shows, in short.
+const brief = e => e.subtype === 'agent' ? `${e.state} ${e.agent}` : e.type === 'result' ? `end ${e.subtype}` : e.message.content.map(b => b.text ? `${e.src ?? e.type}: ${b.text}` : `${b.type} ${b.id ?? b.tool_use_id}`).join();
+async function native(t, resuming, threads, opts) {
+  const f = await fixture(t, '', process.platform, resuming, opts);
+  await f.threads(threads);
+  await f.wait(() => f.native()?.chat_sock);
+  const open = async agent => { const c = await client(f.native().chat_sock, { after: 0, epoch: null, agent }); t.after(c.close); await until(() => c.lines.some(l => l.t === 'ready')); return c; };
+  // Started and completed, as Codex sends every item.
+  const item = async (threadId, turnId, it) => { await f.inject({ method: 'item/started', params: { threadId, turnId, startedAtMs: it.startedAtMs, item: { ...it, completedAtMs: null, ...(it.status && { status: 'inProgress' }) } } }); if (it.completedAtMs) await f.inject({ method: 'item/completed', params: { threadId, turnId, completedAtMs: it.completedAtMs, item: it } }); };
+  const turn = (threadId, id, status, more) => f.inject({ method: status === 'inProgress' ? 'turn/started' : 'turn/completed', params: { threadId, turn: { id, status, ...more } } });
+  const status = (threadId, type) => f.inject({ method: 'thread/status/changed', params: { threadId, status: { type } } });
+  return Object.assign(f, { open, item, turn, status });
+}
+
+test('a Codex subagent’s feed has its earlier and its live turns; the main one has its line', { timeout: 30000 }, async t => {
+  const history = { data: [{ id: 't1', status: 'inProgress', startedAt: Math.floor(T0 / 1000) - 4, items: [prompt('u1', 'Use a subagent', -4000), activity('call_1', 'started', 0), prompt('u2', passOn(KID, '/root/sleep_sequence', 'go on'), 4200), activity('call_2', 'interacted', 4500)] }], nextCursor: null };
+  const f = await native(t, true, { [KID]: { ...GODEL, turns: [{ id: 'k1', status: 'inProgress', startedAt: Math.floor(T0 / 1000), items: [sleeps('s1', 1000), sleeps('s2', 5000, 0), { ...says('a1', 'Do', 9000), completedAtMs: null }] }] } }, { history });
+  const main = await f.open();
+  assert.equal(main.lines[0].agents, true);
+  const [use, started, result] = evs(main).slice(1);
+  assert.deepEqual([use.message.content, use.ts], [[{ type: 'tool_use', id: 'call_1', name: 'Agent', input: { description: 'sleep sequence' } }], at(0)]);
+  assert.deepEqual({ ...started, uuid: 0 }, { type: 'cdash', subtype: 'agent', state: 'started', agent: KID, call: 'call_1', title: 'sleep sequence', ts: at(0), uuid: 0 });
+  assert.equal(result.message.content[0].tool_use_id, 'call_1', 'one that fails says nothing more: its line must not spin on');
+  assert.equal(new Set(evs(main).map(e => e.uuid)).size, 6);
+
+  await f.status(KID, 'active');
+  await until(() => main.lines.findLast(l => l.t === 'tasks').tasks.length === 1);
+  assert.deepEqual(main.lines.findLast(l => l.t === 'tasks').tasks.map(x => [x.id, x.kind, x.title]), [[KID, 'agent', 'sleep sequence']], 'called as its line is');
+  const before = main.lines.length;
+  const kid = await f.open(KID);
+  assert.deepEqual([kid.lines[0].agent, kid.lines[0].title], [KID, 'sleep sequence']);
+  assert.deepEqual(evs(kid).map(e => [brief(e), e.ts]), [['tool_use s1', at(1000)], ['tool_result s1', at(4000)], ['passed: go on', at(4500)], ['tool_use s2', at(5000)]], 'with what the session passed on before it was resumed');
+  await f.item(KID, 'k1', sleeps('s2', 5000));
+  await f.inject({ method: 'item/agentMessage/delta', params: { threadId: KID, turnId: 'k1', itemId: 'a1', delta: 'Do' } });
+  await f.item(KID, 'k1', says('a1', 'Done?', 9000));
+  await f.item(KID, 'k1', activity('call_n', 'started', 9500, { agentThreadId: NESTED, agentPath: '/root/sleep_sequence/count' }));
+  await f.turn(KID, 'k1', 'failed', { error: { message: 'usage limit reached' } });
+  await until(() => evs(kid).some(e => e.type === 'result'));
+  assert.deepEqual(evs(kid).slice(4).map(brief), ['tool_result s2', 'assistant: Done?', 'tool_use call_n', `started ${NESTED}`, 'tool_result call_n', 'end error_during_execution']);
+  assert.equal(evs(kid).at(-1).error, 'usage limit reached');
+  assert.deepEqual(kid.lines.find(l => l.t === 'delta'), { t: 'delta', id: 'a1', text: 'Do' });
+  assert.ok(!main.lines.slice(before).some(l => l.t !== 'tasks'), 'nothing of it in the main conversation, its state or its deltas');
+
+  // What it starts itself runs in its own list too.
+  await f.threads({ [KID]: GODEL, [NESTED]: { read: spawned(KID, '/root/sleep_sequence/count', 'Bohr') } });
+  await f.status(NESTED, 'active');
+  await until(() => kid.lines.findLast(l => l.t === 'tasks').tasks.length === 1);
+  assert.deepEqual([main, kid].map(c => c.lines.findLast(l => l.t === 'tasks').tasks.map(x => x.title)), [['sleep sequence', 'count'], ['count']]);
+
+  // Gone with its last client, and read anew for the next: a turn that failed still says so.
+  kid.close();
+  await f.threads({ [KID]: { ...GODEL, turns: [{ id: 'k1', status: 'failed', error: { message: 'usage limit reached' }, startedAt: Math.floor(T0 / 1000), completedAt: Math.floor(T0 / 1000) + 10, items: [says('a1', 'Done?', 9000)] }] } });
+  const reads = () => readFileSync(join(f.dir, 'wire.jsonl'), 'utf8').split('"thread/turns/list"').length;
+  const count = reads();
+  let next = await f.open(KID);
+  while (next.lines[0].epoch === kid.lines[0].epoch) { next.close(); next = await f.open(KID); }  // the bridge may not have heard yet that the first one left
+  assert.deepEqual(evs(next).map(brief), ['passed: go on', 'assistant: Done?', 'end error_during_execution']);
+  const both = await f.open(KID);
+  assert.deepEqual([both.lines[0].epoch, reads()], [next.lines[0].epoch, count + 1], 'one feed for all who look');
+});
+
+test('completed and interrupted end it, interacted is told', { timeout: 20000 }, async t => {
+  const f = await native(t, false, { [KID]: { read: { parentThreadId: SID, agentNickname: 'Godel' } } });
+  const c = await f.open();
+  await f.turn(SID, 't1', 'inProgress');
+  await f.item(SID, 't1', activity('call_1', 'started', 0, { agentPath: '' }));
+  await f.item(SID, 't1', activity('call_2', 'interacted', 1000));
+  await f.item(SID, 't1', activity('subagent-completed-k1', 'completed', 2000));
+  await f.item(SID, 't1', activity('call_3', 'interrupted', 3000));
+  await f.item(SID, 't1', activity('call_4', 'dreaming', 4000));
+  await f.item(SID, 't1', says('a1', 'Bye', 5000));
+  await until(() => evs(c).some(e => brief(e) === 'assistant: Bye'));
+  assert.deepEqual(agents(c), [
+    { state: 'started', agent: KID, call: 'call_1', title: 'Godel', ts: at(0) },  // without a path, the nickname
+    { state: 'told', agent: KID, title: 'sleep sequence', ts: at(1000) }, { state: 'ended', agent: KID, ts: at(2000) }, { state: 'ended', agent: KID, ts: at(3000) },
+  ]);
+  assert.equal(evs(c).length, 7, 'a kind that nobody knows shows nothing');
+});
+
+test('a thread of another session is refused', { timeout: 20000 }, async t => {
+  const id = n => `01a2c7bb-0000-7c20-a054-00000000000${n}`;
+  const f = await native(t, false, {
+    [KID]: GODEL, [NESTED]: { read: spawned(KID, '/root/sleep_sequence/count', 'Bohr') },
+    [id(1)]: { read: { parentThreadId: null } },                                       // another session
+    [id(2)]: { read: spawned(id(1), '/root/theirs', 'Curie') },                         // a subagent of it
+    [id(3)]: null, [id(4)]: { read: { parentThreadId: id(5) } }, [id(5)]: { read: { parentThreadId: id(4) } },
+    [SID]: { read: { parentThreadId: null } },
+    [KID.toUpperCase()]: { read: { ...GODEL.read, id: KID } },                         // found, but its events come under another name
+  });
+  const c = await f.open();
+  await f.turn(SID, 't1', 'inProgress');
+  const send = async (rid, agent) => { c.write({ t: 'req', rid, op: 'agent_send', id: agent, text: 'hi' }); return res(c, rid); };
+  for (const [i, bad] of [id(1), id(2), id(3), id(4), SID, KID.toUpperCase()].entries()) {
+    const other = await client(f.native().chat_sock, { after: 0, epoch: null, agent: bad });
+    await other.gone;
+    assert.deepEqual(other.lines, [], bad);
+    assert.deepEqual(await send(i + 1, bad), { t: 'res', rid: i + 1, ok: false, error: 'no such agent in this session' });
+    await f.status(bad === SID ? id(1) : bad, 'active');
+  }
+  assert.deepEqual((await send(10, KID)).data, { path: '/root/sleep_sequence' });
+  assert.deepEqual((await send(11, NESTED)).data, { path: '/root/sleep_sequence/count' });
+  assert.equal((await f.open(NESTED)).lines[0].agent, NESTED, 'one that a subagent of the session started is the session’s');
+  assert.equal(f.rpc('turn/start') ?? f.rpc('turn/steer'), undefined, 'asking whose it is sends nothing');
+  assert.deepEqual(c.lines.findLast(l => l.t === 'tasks').tasks, []);
+  // A side question is a thread of its own, and none of the session's subagents.
+  c.write({ t: 'req', rid: 20, op: 'aside', id: 'q1', text: 'what did I ask?' });
+  await until(() => f.rpc('turn/start')?.params.threadId === 'side-1');
+  assert.equal((await send(21, 'side-1')).ok, false);
+});
+
+test('a passed-on message shows in the subagent’s feed once `interacted` came', { timeout: 30000 }, async t => {
+  const turns = [{ id: 'k1', status: 'inProgress', startedAt: Math.floor(T0 / 1000), items: [sleeps('s1', 1000)] }];
+  const f = await native(t, false, { [KID]: { ...GODEL, turns } });
+  const main = await f.open();
+  let kid = await f.open(KID);
+  const lines = () => evs(kid).map(brief), passed = () => evs(kid).filter(e => e.src === 'passed').map(e => [e.message.content[0].text, e.ts]);
+  await f.turn(SID, 't1', 'inProgress');
+  await f.item(KID, 'k1', sleeps('s2', 5000, 0));
+  await f.item(SID, 't1', activity('call_2', 'interacted', 5500));  // the session said something of its own
+  await f.item(SID, 't1', prompt('u1', passOn(KID, '/root/sleep_sequence', 'one\n\nand more'), 6000));
+  await f.item(SID, 't1', prompt('u2', passOn(NESTED, '/root/sleep_sequence/count', 'not for this one'), 6500));
+  await until(() => evs(main).some(e => brief(e).includes('not for this one')));
+  assert.deepEqual(passed(), [], 'only asked for so far');
+  await f.item(SID, 't1', activity('call_3', 'interacted', 7000));
+  await until(() => passed().length);
+  await f.item(KID, 'k1', sleeps('s2', 5000));
+  await until(() => lines().includes('tool_result s2'));
+  assert.deepEqual(passed(), [['one\n\nand more', at(7000)]]);
+  const live = evs(kid), shown = lines();
+  assert.deepEqual(shown, ['tool_use s1', 'tool_result s1', 'tool_use s2', 'passed: one\n\nand more', 'tool_result s2']);
+
+  // Asked for in a turn that ends without it: a later word to the subagent is not that message.
+  await f.item(SID, 't1', prompt('u3', passOn(KID, '/root/sleep_sequence', 'two'), 9000));
+  await f.turn(SID, 't1', 'completed');
+  await f.turn(SID, 't2', 'inProgress');
+  await f.item(SID, 't2', activity('call_4', 'interacted', 12000));
+  // The next one starts a finished subagent again: it stands before what that says.
+  await f.item(SID, 't2', prompt('u4', passOn(KID, '/root/sleep_sequence', 'three'), 13000));
+  await f.item(SID, 't2', activity('call_5', 'interacted', 14000));
+  await f.item(KID, 'k2', says('a2', 'GOT three', 16000));
+  await until(() => lines().includes('assistant: GOT three'));
+  assert.deepEqual(lines().slice(shown.length), ['passed: three', 'assistant: GOT three']);
+
+  // Closed and opened again: it is in no history, and still stands where it stood. Also with an older Codex, whose items have no times.
+  const timeless = its => its.map(({ startedAtMs, completedAtMs, ...it }) => it);
+  const later = [{ id: 'k1', status: 'inProgress', startedAt: Math.floor(T0 / 1000), items: [sleeps('s1', 1000), sleeps('s2', 5000)] }, { id: 'k2', status: 'inProgress', startedAt: Math.floor((T0 + 14000) / 1000), items: [says('a2', 'GOT three', 16000)] }];
+  const anew = async all => { const { epoch } = kid.lines[0]; kid.close(); await f.threads({ [KID]: { ...GODEL, turns: all } }); do { kid.close(); kid = await f.open(KID); } while (kid.lines[0].epoch === epoch); };
+  await anew(later);
+  assert.deepEqual(evs(kid).slice(0, live.length), live);
+  assert.deepEqual(lines().slice(live.length), ['passed: three', 'assistant: GOT three']);
+  await anew(later.map(turn => ({ ...turn, items: timeless(turn.items) })));
+  assert.deepEqual(lines(), ['tool_use s1', 'tool_result s1', 'tool_use s2', 'tool_result s2', 'passed: one\n\nand more', 'passed: three', 'assistant: GOT three']);
+  // One that nothing followed yet.
+  await f.item(SID, 't2', prompt('u5', passOn(KID, '/root/sleep_sequence', 'four'), 17000));
+  await f.item(SID, 't2', activity('call_6', 'interacted', 18000));
+  await until(() => lines().at(-1) === 'passed: four');
+  await anew(later);
+  assert.equal(lines().at(-1), 'passed: four');
+});
+
+test('replaying history gives the same events as living through it', { timeout: 30000 }, async t => {
+  const said = [prompt('u1', 'Use a subagent', -4000), activity('call_1', 'started', 0), prompt('u2', passOn(KID, '/root/sleep_sequence', 'one'), 6000), activity('call_2', 'interacted', 7000), activity('subagent-completed-k1', 'completed', 9000), says('a1', 'It is done.', 10000)];
+  const did = [sleeps('s1', 1000), { ...sleeps('s2', 5000), status: 'failed', exitCode: 1 }, says('a2', 'Done', 8900)];
+  const secs = ms => Math.floor((T0 + ms) / 1000);
+  const f = await native(t, false, { [KID]: { ...GODEL, turns: [] } }, { history: { data: [{ id: 't1', status: 'completed', startedAt: secs(-4000), completedAt: secs(10000), items: said }], nextCursor: null } });
+  const main = await f.open(), kid = await f.open(KID);
+  await f.turn(SID, 't1', 'inProgress');
+  for (const it of said.slice(0, 2)) await f.item(SID, 't1', it);
+  await f.item(KID, 'k1', did[0]);
+  await f.inject({ method: 'item/started', params: { threadId: KID, turnId: 'k1', startedAtMs: did[1].startedAtMs, item: { ...did[1], status: 'inProgress', completedAtMs: null } } });
+  for (const it of said.slice(2, 4)) await f.item(SID, 't1', it);
+  for (const it of did.slice(1)) await f.inject({ method: 'item/completed', params: { threadId: KID, turnId: 'k1', completedAtMs: it.completedAtMs, item: it } });
+  await f.turn(KID, 'k1', 'completed');
+  for (const it of said.slice(4)) await f.item(SID, 't1', it);
+  await f.turn(SID, 't1', 'completed');
+  await until(() => [main, kid].every(c => evs(c).some(e => e.type === 'result')));
+  const lived = [main, kid].map(evs);
+  assert.deepEqual(lived[1].map(brief), ['tool_use s1', 'tool_result s1', 'tool_use s2', 'passed: one', 'tool_result s2', 'assistant: Done', 'end success']);
+
+  await f.inject({ method: 'thread/reverted', params: { threadId: SID } });  // reads the session's history again
+  await until(() => main.lines.filter(l => l.t === 'ready').length === 2);
+  assert.deepEqual(evs(main), lived[0].filter(e => e.type !== 'result'), 'the history of the session has no ends of turns');
+  assert.deepEqual(evs(kid), lived[1], 'and what was passed on is there once');
+  kid.close();
+  await f.threads({ [KID]: { ...GODEL, turns: [{ id: 'k1', status: 'completed', startedAt: secs(0), completedAt: secs(8900), items: did }] } });
+  let again;
+  do { again?.close(); again = await f.open(KID); } while (again.lines[0].epoch === kid.lines[0].epoch);
+  const untimed = all => all.map(e => e.type === 'result' ? { ...e, ts: 0 } : e);  // Codex says only the second
+  assert.deepEqual(untimed(evs(again)), untimed(lived[1]));
+});
+
+// Codex's model knows them by path alone. By ID and nickname it took another one's word for it, with 0.179.0 and two of them.
+test('the session is told by path which subagent is meant, and is not left to guess', { timeout: 20000 }, async t => {
+  const nameless = { read: { parentThreadId: SID, agentNickname: null } };
+  const f = await native(t, false, { [KID]: { read: { parentThreadId: SID, agentNickname: 'Godel' } }, [NESTED]: nameless });
+  const c = await f.open();
+  const send = async (rid, id) => { c.write({ t: 'req', rid, op: 'agent_send', id, text: 'hi' }); const { ok, data, error } = await res(c, rid); return ok ? data : error; };
+  assert.deepEqual(await send(1, KID), { path: 'Godel' }, 'its only one');
+  await f.status(NESTED, 'active');
+  await until(() => c.lines.findLast(l => l.t === 'tasks').tasks.length === 1);
+  const guess = 'The main session cannot tell this agent from the others';
+  assert.deepEqual([await send(2, KID), await send(3, NESTED)], [guess, guess]);
+  await f.turn(SID, 't1', 'inProgress');
+  await f.item(SID, 't1', activity('call_1', 'started', 0));
+  await until(() => agents(c).length);
+  assert.deepEqual([await send(4, KID), await send(5, NESTED)], [{ path: '/root/sleep_sequence' }, guess], 'the item had it');
+  // After a rewind another one can have got the same path. A message for the first would reach the one that has it now.
+  await f.item(SID, 't1', activity('call_2', 'started', 1000, { agentThreadId: NESTED }));
+  await until(() => agents(c).length === 2);
+  assert.deepEqual([await send(6, KID), await send(7, NESTED)], [guess, guess]);
+});
+
+test('a subagent that was forked shows its own turns only', { timeout: 20000 }, async t => {
+  const secs = Math.floor(T0 / 1000), turn = (id, startedAt, items) => ({ id, status: 'interrupted', startedAt, items });
+  const turns = [turn('t0', secs - 5, [says('m1', 'of the session', -4000)]), turn('t1', secs - 1, []), turn('k0', null, [says('a0', 'at some time', 100)]), turn('k1', secs, [says('a1', 'its first', 500)]), turn('k2', secs + 9, [])];
+  const f = await native(t, false, { [KID]: { read: { ...GODEL.read, createdAt: secs }, turns } });
+  assert.deepEqual(evs(await f.open(KID)).map(brief), ['assistant: at some time', 'end interrupted', 'assistant: its first', 'end interrupted', 'end interrupted']);
 });

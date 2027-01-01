@@ -8,6 +8,7 @@ use super::CAP;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 /// Only the fields the rules read; serde skips the rest, so a multi-megabyte
 /// `api-request-blob` costs a scan, not an allocation.
@@ -36,6 +37,9 @@ struct Rec {
     transcript_only: Option<bool>,
     #[serde(rename = "promptSource")]
     source: Option<String>,
+    /// Who sent a message to a subagent; an attachment has its own.
+    #[serde(default)]
+    origin: Value,
     operation: Option<String>,
     content: Option<Value>,
     attachment: Option<Value>,
@@ -76,8 +80,19 @@ pub struct Listed {
     pub after_compact: bool,
 }
 
+/// Whose record a `Tap` reads.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Whose {
+    #[default]
+    Main,
+    /// A subagent's, before its task.
+    New { fork: bool },
+    Sub,
+}
+
 #[derive(Default)]
 pub struct Tap {
+    whose: Whose,
     open: bool,
     seen: usize,
     understood: bool,
@@ -89,10 +104,14 @@ pub struct Tap {
     anchor: Option<String>,
     /// The listed prompts by uuid, on any branch.
     prompts: HashMap<String, Listed>,
-    /// Tool calls whose results tell us something: id to (name, input).
-    calls: HashMap<String, (String, Value)>,
+    /// Tool calls whose results tell us something, oldest first.
+    calls: Vec<Call>,
+    /// The `Agent` calls that ended without saying whom they had started, as after a Stop.
+    stopped: Vec<String>,
     todo: Vec<Item>,
     tasks: Vec<Value>,
+    /// The subagents, for those that are started again or go on unlisted.
+    known: Vec<Known>,
     cwd: Option<String>,
     model: Option<String>,
     /// input, output, cache_read, cache_write; the message id last counted.
@@ -101,16 +120,31 @@ pub struct Tap {
     used: Option<u64>,
 }
 
+struct Known {
+    id: String,
+    title: String,
+    /// The hash of its last queued notification.
+    note: Option<u64>,
+}
+
 struct Item {
     id: Option<String>,
     text: String,
     status: String,
 }
 
+struct Call {
+    id: String,
+    name: String,
+    input: Value,
+    at: Option<String>,
+}
+
 // Transcript content is untrusted: each list a session keeps is bounded.
 const MAX_CALLS: usize = 64;
 const MAX_TASKS: usize = 50;
 const MAX_TODOS: usize = 100;
+pub(super) const MAX_AGENTS: usize = 500;
 const STATUSES: [&str; 3] = ["pending", "in_progress", "completed"];
 
 // ponytail: one entry per model family, each read from a status-line sample; unknown models show tokens only.
@@ -130,6 +164,12 @@ fn id_of(v: &Value) -> Option<String> {
 }
 
 impl Tap {
+    /// For a subagent's own file, from its first line on: the first prompt is the task.
+    /// A `fork`'s starts with the main session's reply, which is left out.
+    pub fn sub(fork: bool) -> Tap {
+        Tap { whose: Whose::New { fork }, ..Tap::default() }
+    }
+
     pub fn usage(&self) -> Value {
         let model = self.model.as_deref();
         let context = self.used.map(|used| json!({"used":used,"window":model.and_then(context_window)}));
@@ -146,56 +186,85 @@ impl Tap {
         json!({"type":"cdash","subtype":"todo","items":items})
     }
 
-    fn start_task(&mut self, id: String, kind: &str, title: &str, started: Option<&String>) {
+    /// The `Agent` calls without a result, oldest first: their id, description and start.
+    pub fn open_agents(&self) -> Vec<(String, String, Option<String>)> {
+        let open = self.calls.iter().filter(|c| c.name == "Agent");
+        open.map(|c| (c.id.clone(), clip(c.input["description"].as_str().unwrap_or(""), 80), c.at.clone())).collect()
+    }
+
+    /// The `Agent` calls that ended without naming a subagent, oldest first.
+    pub fn stopped_agents(&self) -> &[String] {
+        &self.stopped
+    }
+
+    fn stopped(&mut self, call: String) {
+        if self.stopped.len() >= MAX_CALLS {
+            self.stopped.remove(0);
+        }
+        self.stopped.push(call);
+    }
+
+    /// A subagent that was not listed yet gives its event; `call` is the `Agent` call that started it.
+    fn start_task(&mut self, id: String, kind: &str, title: &str, started: Option<&String>, call: Option<&str>) -> Option<Value> {
         if self.tasks.iter().any(|t| t["id"] == id.as_str()) {
-            return;
+            return None;
         }
         if self.tasks.len() >= MAX_TASKS {
             self.tasks.remove(0);
         }
+        let ev = (kind == "agent").then(|| started_event(&id, title, call));
         self.tasks.push(json!({"id":id,"kind":kind,"title":clip(title, 80),"started":started}));
+        ev
     }
 
-    fn end_task(&mut self, id: &str) {
-        self.tasks.retain(|t| t["id"] != id);
+    fn end_task(&mut self, id: &str) -> Option<Value> {
+        let at = self.tasks.iter().position(|t| t["id"] == id)?;
+        (self.tasks.remove(at)["kind"] == "agent").then(|| agent_event("ended", id))
     }
 
     /// `<task-notification>` text, wherever it was recorded: a finished task ends. An agent whose own
-    /// background work still runs is `completed` too, but may go on, and then notifies again.
-    fn notified(&mut self, text: &str) {
+    /// background work still runs is `completed` too, but may go on, and then notifies again. So does one that read
+    /// a message as it ended: no record says that it went on, so it ends unlisted. `first` is false for a notification
+    /// that was in an earlier record too. Claude sometimes queues the same one twice within a second: that is one end.
+    fn notified(&mut self, text: &str, first: bool) -> Vec<Value> {
+        let mut out = Vec::new();
         for chunk in text.split("<task-notification>").skip(1) {
             let done = between(chunk, "<status>", "</status>").is_some_and(|s| ["completed", "failed", "killed", "stopped"].contains(&s.trim()));
             let waits = between(chunk, "<summary>", "</summary>").is_some_and(|s| s.trim().ends_with("is waiting on its own background work"));
-            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>")) {
-                self.end_task(id.trim());
+            if let (true, Some(id)) = (done && !waits, between(chunk, "<task-id>", "</task-id>").map(str::trim)) {
+                let note = BuildHasherDefault::<DefaultHasher>::default().hash_one(chunk);
+                let known = self.known.iter_mut().find(|k| first && k.id == id);
+                let unlisted = known.is_some_and(|k| k.note.replace(note) != Some(note));
+                out.extend(self.end_task(id).or_else(|| unlisted.then(|| agent_event("ended", id))));
             }
         }
+        out
     }
 
-    /// What a record tells us beyond its events: usage, the checklist, running tasks.
+    /// What a record tells us beyond its events: usage, the checklist, running tasks and subagents.
     fn facts(&mut self, r: &Rec) -> Vec<Value> {
         let mut out = Vec::new();
         match r.kind.as_str() {
             "assistant" => self.assistant_facts(r, &mut out),
             "user" => match r.message.as_ref().map(|m| &m["content"]) {
                 Some(Value::Array(blocks)) => blocks.iter().filter(|b| b["type"] == "tool_result").for_each(|b| self.result_facts(r, b, &mut out)),
-                Some(Value::String(text)) => self.notified(text),
+                Some(Value::String(text)) => out = self.notified(text, false),
                 _ => {}
             },
             "queue-operation" if r.operation.as_deref() == Some("enqueue") => {
                 if let Some(t) = r.content.as_ref().and_then(Value::as_str) {
-                    self.notified(t);
+                    out = self.notified(t, true);
                 }
             }
             "attachment" => {
                 let a = r.attachment.as_ref().unwrap_or(&Value::Null);
                 match a["type"].as_str() {
-                    Some("queued_command") => self.notified(a["prompt"].as_str().unwrap_or("")),
+                    Some("queued_command") => out = self.notified(a["prompt"].as_str().unwrap_or(""), false),
                     Some("task_status") if a["status"] == "running" => {
                         if let Some(id) = id_of(&a["taskId"]) {
                             let kind = if a["taskType"] == "local_bash" { "shell" } else { "agent" };
                             let title = a["description"].as_str().or(a["shell"]["command"].as_str()).unwrap_or("");
-                            self.start_task(id, kind, title, r.timestamp.as_ref());
+                            out.extend(self.start_task(id, kind, title, r.timestamp.as_ref(), None));
                         }
                     }
                     _ => {}
@@ -240,35 +309,52 @@ impl Tap {
                     .collect();
                 out.push(self.todo_event());
             } else if ["Bash", "Agent", "SendMessage", "TaskCreate", "TaskUpdate", "TaskStop"].contains(&name) {
+                self.calls.retain(|c| c.id != id);
                 if self.calls.len() >= MAX_CALLS {
-                    self.calls.clear(); // results that never came
+                    self.calls.remove(0); // its result never came
                 }
-                self.calls.insert(id.to_string(), (name.to_string(), b["input"].clone()));
+                self.calls.push(Call { id: id.to_string(), name: name.to_string(), input: b["input"].clone(), at: r.timestamp.clone() });
             }
         }
     }
 
     fn result_facts(&mut self, r: &Rec, b: &Value, out: &mut Vec<Value>) {
-        let Some((name, input)) = b["tool_use_id"].as_str().and_then(|id| self.calls.remove(id)) else { return };
+        let Some(i) = self.calls.iter().position(|c| b["tool_use_id"] == c.id.as_str()) else { return };
+        let Call { id: call, name, input, at } = self.calls.remove(i);
         let res = r.tool_use_result.as_ref().unwrap_or(&Value::Null);
         let ok = b["is_error"].as_bool() != Some(true);
         match name.as_str() {
             "Bash" => {
                 if let Some(id) = id_of(&res["backgroundTaskId"]) {
                     let title = input["description"].as_str().or(input["command"].as_str()).unwrap_or("");
-                    self.start_task(id, "shell", title, r.timestamp.as_ref());
+                    self.start_task(id, "shell", title, r.timestamp.as_ref(), None);
                 }
             }
-            "Agent" if res["isAsync"] == true => {
-                if let Some(id) = id_of(&res["agentId"]) {
-                    self.start_task(id, "agent", input["description"].as_str().unwrap_or(""), r.timestamp.as_ref());
+            "Agent" => {
+                let Some(id) = id_of(&res["agentId"]) else { return self.stopped(call) };
+                let title = input["description"].as_str().unwrap_or("");
+                if self.known.len() >= MAX_AGENTS {
+                    self.known.remove(0);
+                }
+                self.known.push(Known { id: id.clone(), title: clip(title, 80), note: None });
+                if res["isAsync"] == true {
+                    out.extend(self.start_task(id, "agent", title, r.timestamp.as_ref(), Some(&call)));
+                } else {
+                    out.extend(waited_for(&id, title, at, Some(&call)));
                 }
             }
-            // A message to an agent that had ended or failed runs it again.
-            "SendMessage" => {
-                if let Some(id) = id_of(&res["resumedAgentId"]) {
-                    let title = input["summary"].as_str().or(input["message"].as_str()).unwrap_or("");
-                    self.start_task(id, "agent", title, r.timestamp.as_ref());
+            // A `msg_id` means that it went to another session.
+            "SendMessage" if ok && res["success"] != false && res["msg_id"].is_null() => {
+                // `to` may be a name; the result says whose.
+                let Some(id) = [&res["pin"]["id"], &res["resumedAgentId"], &input["to"]].into_iter().find_map(id_of) else { return };
+                out.push(agent_event("told", &id));
+                let known = self.known.iter().find(|k| k.id == id).map(|k| k.title.clone());
+                let title = known.unwrap_or_else(|| input["summary"].as_str().or(input["message"].as_str()).unwrap_or("").to_string());
+                // It had ended or failed, and runs again.
+                if !res["resumedAgentId"].is_null() {
+                    out.extend(self.start_task(id, "agent", &title, r.timestamp.as_ref(), None));
+                } else if res["inlineHandback"].is_object() {
+                    out.extend(waited_for(&id, &title, at, None));
                 }
             }
             "TaskCreate" if ok => {
@@ -296,7 +382,7 @@ impl Tap {
             }
             "TaskStop" => {
                 if let Some(id) = id_of(&res["task_id"]) {
-                    self.end_task(&id);
+                    out.extend(self.end_task(&id));
                 }
             }
             _ => {}
@@ -342,17 +428,19 @@ impl Tap {
 
     pub fn feed(&mut self, line: &str) -> Vec<Value> {
         let Ok(r) = serde_json::from_str::<Rec>(line) else { return Vec::new() };
-        if r.sidechain == Some(true) {
+        if r.sidechain == Some(true) && self.whose == Whose::Main {
             return Vec::new();
         }
+        let sent = self.sent(&r);
         // On the main chain but never shown: bookkeeping only.
-        let hidden = [r.meta, r.compact, r.transcript_only].contains(&Some(true));
+        let hidden = sent.is_none() && [r.meta, r.compact, r.transcript_only].contains(&Some(true));
         if r.cwd.is_some() {
             self.cwd.clone_from(&r.cwd);
         }
-        let facts = if hidden { Vec::new() } else { self.facts(&r) };
+        let facts = if hidden || sent.is_some() { Vec::new() } else { self.facts(&r) };
         let mut out = match r.kind.as_str() {
             _ if hidden => Vec::new(),
+            _ if sent.is_some() => sent.unwrap_or_default(),
             "queue-operation" => match (r.operation.as_deref(), r.content.as_ref().and_then(parts)) {
                 (Some("enqueue"), Some((text, _))) if !injected(&text) => vec![json!({"type":"cdash","subtype":"queued","text":clean(&text).0})],
                 _ => Vec::new(),
@@ -392,7 +480,8 @@ impl Tap {
                     ev["uuid"] = json!(u);
                 }
             }
-            if let Some(t) = &r.timestamp {
+            // A subagent the session waited for started before its record.
+            if let Some(t) = r.timestamp.as_ref().filter(|_| ev["ts"].is_null()) {
                 ev["ts"] = json!(t);
             }
         }
@@ -415,12 +504,55 @@ impl Tap {
         }
         for ev in &out {
             match ev["type"].as_str() {
-                Some("result") => self.open = false,
+                Some("result") => {
+                    self.open = false;
+                    let open: Vec<Call> = self.calls.extract_if(.., |c| c.name == "Agent").collect();
+                    open.into_iter().for_each(|c| self.stopped(c.id)); // before their results
+                }
                 Some("user") if ev["message"]["content"].is_string() => self.open = true,
                 _ => {}
             }
         }
         out
+    }
+
+    /// What a subagent was sent: its task, then messages. Their `origin` says from whom, never the text.
+    /// `None`: a record to read as the main session's.
+    fn sent(&mut self, r: &Rec) -> Option<Vec<Value>> {
+        let (content, origin) = match (r.kind.as_str(), &r.message, &r.attachment) {
+            ("user", Some(m), _) => (&m["content"], &r.origin),
+            ("attachment", _, Some(a)) if a["type"] == "queued_command" => (&a["prompt"], &a["origin"]),
+            _ => (&Value::Null, &Value::Null),
+        };
+        let (src, text, files) = match self.whose {
+            Whose::Main => return None,
+            Whose::New { fork } => {
+                // A fork's directive stands beside a tool result, which `parts` refuses.
+                let (text, files) = parts(content).unwrap_or_else(|| (flatten(content), Vec::new()));
+                let task = if fork { text.split_once("Your directive:").map(|(_, task)| task) } else { Some(text.as_str()) };
+                let Some(task) = task.filter(|_| r.kind == "user") else { return fork.then(Vec::new) };
+                self.whose = Whose::Sub;
+                ("task", task.trim().to_string(), files)
+            }
+            Whose::Sub => {
+                let kind = origin["kind"].as_str()?;
+                let (raw, mut files) = parts(content)?;
+                let src = match kind {
+                    "human" => "steer",
+                    "coordinator" => "main",
+                    "peer" => "agent",
+                    "task-notification" => return Some(self.notified(&raw, true)),
+                    _ => return None,
+                };
+                // Attachments are bare; only another agent's message has its tag there too.
+                let message = if r.kind == "user" || kind == "peer" { unwrap_message(kind, &raw) } else { &raw };
+                let (text, attached) = clean(message);
+                files.extend(attached);
+                (src, text, files)
+            }
+        };
+        let empty = text.is_empty() && files.is_empty();
+        Some(if empty { Vec::new() } else { vec![prompt_event(r.uuid.as_deref(), &text, src, files)] })
     }
 
     /// Rule 7: a `user` record with string content, or Part 3's image prompt.
@@ -435,7 +567,8 @@ impl Tap {
             let stderr = between(t, "<bash-stderr>", "</bash-stderr>").unwrap_or("");
             return vec![json!({"type":"cdash","subtype":"shell_output","uuid":r.uuid,"stdout":stdout,"stderr":stderr})];
         }
-        if r.source.as_deref() == Some("system") || injected(t) {
+        // In a subagent's record only `origin` says that somebody wrote it: a fork in its own worktree gets a note from Claude.
+        if r.source.as_deref() == Some("system") || injected(t) || self.whose != Whose::Main {
             return Vec::new();
         }
         let slash = between(t, "<command-name>", "</command-name>");
@@ -510,8 +643,47 @@ fn unwrap_pastes(text: &str) -> String {
     if changed { out.trim().to_string() } else { out }
 }
 
+/// A message to a subagent without the words Claude Code puts around it. Without exactly these it is left as written.
+fn unwrap_message<'a>(kind: &str, raw: &'a str) -> &'a str {
+    let (first, last) = match kind {
+        "human" => ("The user sent a new message while you were working:\n", "\n\nThis is how Claude Code surfaces messages"),
+        "coordinator" => ("The coordinator sent a message while you were working:\n", "\n\nAddress this before completing your current task."),
+        _ => {
+            let tag = raw.strip_prefix("Another Claude session sent a message while you were working:\n").unwrap_or(raw);
+            let inner = tag.strip_prefix("<agent-message from=\"").and_then(|t| t.split_once("\">")).and_then(|(_, t)| t.rsplit_once("</agent-message>"));
+            return inner.map_or(raw, |(message, _)| message);
+        }
+    };
+    raw.strip_prefix(first).and_then(|t| t.rsplit_once(last)).map_or(raw, |(message, _)| message)
+}
+
 pub(crate) fn is_cut(ev: &Value) -> bool {
     ev["type"] == "cdash" && ev["subtype"] == "cut"
+}
+
+pub(crate) fn is_agent(ev: &Value) -> bool {
+    ev["type"] == "cdash" && ev["subtype"] == "agent"
+}
+
+/// What the record says of a subagent: it `started`, `ended` or was `told` something.
+fn agent_event(state: &str, id: &str) -> Value {
+    json!({"type":"cdash","subtype":"agent","state":state,"agent":id})
+}
+
+fn started_event(id: &str, title: &str, call: Option<&str>) -> Value {
+    let mut ev = agent_event("started", id);
+    ev["title"] = json!(clip(title, 80));
+    if let Some(call) = call {
+        ev["call"] = json!(call);
+    }
+    ev
+}
+
+/// A subagent the session waited for ran from the call, made `at`, to the result just read. It was never listed as running.
+fn waited_for(id: &str, title: &str, at: Option<String>, call: Option<&str>) -> [Value; 2] {
+    let mut started = started_event(id, title, call);
+    started["ts"] = json!(at);
+    [started, agent_event("ended", id)]
 }
 
 /// Text tools inject for the model's benefit; never shown as a user message.
@@ -570,11 +742,10 @@ fn strip_image_tokens(text: &str) -> String {
 }
 
 /// Image tokens, pastes and upload lines out; what is left is what was typed.
-fn clean(text: &str) -> (String, Vec<Value>) {
+pub(super) fn clean(text: &str) -> (String, Vec<Value>) {
     let (t, files) = split_attached(&unwrap_pastes(&strip_image_tokens(text)));
     (t.trim().to_string(), files)
 }
-
 
 /// Rule 5: one event per `text`, `tool_use` or readable `thinking` block. An API error's is marked
 /// `failed`, for `TurnReader`; chat pages do not read it.
@@ -967,7 +1138,7 @@ mod tests {
         send(&mut tap, json!({"to":"other","message":"hi"}), json!({"success":true,"message":"Message queued for delivery"}));
         assert!(tap.tasks().is_empty(), "a message that resumes nobody starts nothing");
         send(&mut tap, json!({"to":"ac01226bd47b85051","summary":"Resume the clip","message":"Go on."}), resumed.clone());
-        assert_eq!(tap.tasks(), row("Resume the clip"));
+        assert_eq!(tap.tasks(), row("Resume the clip"), "this record does not say what it was started for");
         tap.feed(&ended("completed", "Agent \"Clip\" is waiting on its own background work", "Interim."));
         assert_eq!(tap.tasks(), row("Resume the clip"), "its shell still runs, and it notifies again");
         tap.feed(&ended("completed", "Agent \"Clip\" finished", "It is waiting on its own background work"));
@@ -976,6 +1147,166 @@ mod tests {
         assert_eq!(tap.tasks(), row("Go on."), "a message without a summary");
         tap.feed(&ended("failed", "Agent \"Clip\" failed", ""));
         assert!(tap.tasks().is_empty());
+    }
+
+    /// An assistant record with one tool call, and the record of its result.
+    fn call(id: &str, name: &str, ts: &str, input: Value) -> String {
+        json!({"type":"assistant","uuid":format!("c-{id}"),"timestamp":ts,"message":{"id":"m","content":[{"type":"tool_use","id":id,"name":name,"input":input}]}}).to_string()
+    }
+    fn returned(id: &str, ts: &str, res: Value) -> String {
+        json!({"type":"user","uuid":format!("r-{id}"),"timestamp":ts,"toolUseResult":res,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}}).to_string()
+    }
+    /// As Claude Code 2.1.354 writes it, first queued and then handed to the main session.
+    fn notification(id: &str, ts: &str, status: &str) -> [String; 2] {
+        let text = format!("<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>toolu_a</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"Alpha loop\" finished</summary>\n<result>Counted until {ts}.</result>\n</task-notification>");
+        [json!({"type":"queue-operation","operation":"enqueue","timestamp":ts,"content":text}).to_string(),
+         json!({"type":"attachment","uuid":"n","timestamp":T[5],"attachment":{"type":"queued_command","commandMode":"task-notification","prompt":text}}).to_string()]
+    }
+    const ALPHA: &str = "a79523a098cb38a00";
+    const T: [&str; 6] = ["2026-12-30T10:00:00.000Z", "2026-12-30T10:00:01.000Z", "2026-12-30T10:00:02.000Z", "2026-12-30T10:00:03.000Z", "2026-12-30T10:00:04.000Z", "2026-12-30T10:00:05.000Z"];
+    fn in_background() -> [String; 2] {
+        [call("toolu_a", "Agent", T[0], json!({"description":"Alpha loop","prompt":"Count."})), returned("toolu_a", T[1], json!({"isAsync":true,"status":"async_launched","agentId":ALPHA}))]
+    }
+    fn in_foreground() -> [String; 2] {
+        [call("toolu_a", "Agent", T[0], json!({"description":"Alpha loop","prompt":"Count."})), returned("toolu_a", T[1], json!({"status":"completed","agentId":ALPHA,"content":[]}))]
+    }
+    /// The `agent` events, without what every event of the chat has.
+    fn agents(tap: &mut Tap, lines: &[String]) -> Vec<Value> {
+        lines.iter().flat_map(|l| tap.feed(l)).filter(|e| e["subtype"] == "agent").map(|mut e| {
+            let e = e.as_object_mut().unwrap();
+            assert_eq!((e.remove("type"), e.remove("subtype")), (Some(json!("cdash")), Some(json!("agent"))));
+            json!(e)
+        }).collect()
+    }
+    #[test]
+    fn a_background_agent_starts_with_its_result_and_ends_with_its_notification() {
+        for status in ["completed", "killed"] {
+            let mut tap = Tap::default();
+            let lines = [&in_background()[..], &notification(ALPHA, T[2], status)[..]].concat();
+            assert_eq!(agents(&mut tap, &lines), [
+                json!({"state":"started","agent":ALPHA,"call":"toolu_a","title":"Alpha loop","ts":T[1],"uuid":"r-toolu_a"}),
+                json!({"state":"ended","agent":ALPHA,"ts":T[2]}),
+            ], "{status}: it ends once, when the notification is queued");
+            assert!(tap.tasks().is_empty());
+        }
+        let mut tap = Tap::default();
+        agents(&mut tap, &in_background());
+        let stop = [call("toolu_s", "TaskStop", T[2], json!({"task_id":ALPHA})), returned("toolu_s", T[3], json!({"task_id":ALPHA,"task_type":"local_agent"}))];
+        assert_eq!(agents(&mut tap, &stop), [json!({"state":"ended","agent":ALPHA,"ts":T[3],"uuid":"r-toolu_s"})]);
+    }
+    #[test]
+    fn an_agent_that_read_a_message_as_it_ended_ends_again() {
+        // No record says that it went on: a second notification comes without a start.
+        // Claude sometimes queues the same notification twice within a second.
+        let mut twice: Value = serde_json::from_str(&notification(ALPHA, T[2], "completed")[0]).unwrap();
+        twice["timestamp"] = json!(T[3]);
+        let [queued, read] = notification(ALPHA, T[2], "completed");
+        let lines = [&in_background()[..], &[queued, twice.to_string(), read], &notification(ALPHA, T[4], "completed")[..]].concat();
+        let ends = |tap: &mut Tap, lines: &[String]| agents(tap, lines).iter().filter(|e| e["state"] == "ended").map(|e| e["ts"].clone()).collect::<Vec<_>>();
+        assert_eq!(ends(&mut Tap::default(), &lines), [T[2], T[4]], "each end once, though each notification is there twice");
+        assert_eq!(ends(&mut Tap::default(), &notification("b46d9p935", T[2], "completed")), [""; 0], "not one of its agents");
+        // In a subagent's own record a notification is there once, as a message.
+        let note = |ts: &str| {
+            let mut note: Value = serde_json::from_str(&notification(ALPHA, ts, "completed")[1]).unwrap();
+            note["attachment"]["origin"] = json!({"kind":"task-notification"});
+            note.to_string()
+        };
+        let mut tap = Tap::sub(false);
+        tap.feed(SUBAGENT.lines().next().unwrap());
+        assert_eq!(ends(&mut tap, &[&in_background()[..], &[note(T[2]), note(T[4])]].concat()), [T[5], T[5]]);
+    }
+    #[test]
+    fn a_background_command_is_no_agent() {
+        let evs = feed_all(FACTS);
+        let ids: Vec<&Value> = evs.iter().filter(|e| e["subtype"] == "agent").map(|e| &e["agent"]).collect();
+        assert_eq!(ids, ["a6cc68d2a048556bd", "a6cc68d2a048556bd"], "neither shell, nor the one Claude names again");
+    }
+    #[test]
+    fn an_agent_the_session_waited_for_starts_and_ends_with_its_result() {
+        let mut tap = Tap::default();
+        assert_eq!(agents(&mut tap, &in_foreground()), [
+            json!({"state":"started","agent":ALPHA,"call":"toolu_a","title":"Alpha loop","ts":T[0],"uuid":"r-toolu_a"}),
+            json!({"state":"ended","agent":ALPHA,"ts":T[1],"uuid":"r-toolu_a"}),
+        ], "it ran from the call to the result");
+        assert!(tap.tasks().is_empty());
+        let refused = [call("toolu_b", "Agent", T[2], json!({"description":"Beta"})), returned("toolu_b", T[3], json!("Error: no such agent type"))];
+        assert!(agents(&mut tap, &refused).is_empty(), "nothing ran");
+    }
+    #[test]
+    fn a_resumed_agent_is_listed_under_its_description() {
+        let to = json!({"to":ALPHA,"summary":"Go on","message":"Go on."});
+        let again = |res: Value| [call("toolu_m", "SendMessage", T[3], to.clone()), returned("toolu_m", T[4], res)];
+        for first in [[&in_background()[..], &notification(ALPHA, T[2], "completed")[..]].concat(), in_foreground().to_vec()] {
+            let mut tap = Tap::default();
+            agents(&mut tap, &first);
+            assert_eq!(agents(&mut tap, &again(json!({"success":true,"resumedAgentId":ALPHA}))), [
+                json!({"state":"told","agent":ALPHA,"ts":T[4],"uuid":"r-toolu_m"}),
+                json!({"state":"started","agent":ALPHA,"title":"Alpha loop","ts":T[4],"uuid":"r-toolu_m"}),
+            ]);
+            assert_eq!(tap.tasks(), [json!({"id":ALPHA,"kind":"agent","title":"Alpha loop","started":T[4]})]);
+        }
+        // Sometimes the session waits for it: its report comes with the result, and no notification follows.
+        let mut tap = Tap::default();
+        agents(&mut tap, &in_foreground());
+        assert_eq!(agents(&mut tap, &again(json!({"success":true,"message":"Resumed agent.","inlineHandback":{"content":[]}}))), [
+            json!({"state":"told","agent":ALPHA,"ts":T[4],"uuid":"r-toolu_m"}),
+            json!({"state":"started","agent":ALPHA,"title":"Alpha loop","ts":T[3],"uuid":"r-toolu_m"}),
+            json!({"state":"ended","agent":ALPHA,"ts":T[4],"uuid":"r-toolu_m"}),
+        ]);
+        assert!(tap.tasks().is_empty());
+    }
+    #[test]
+    fn a_message_from_the_main_session_is_told() {
+        let mut tap = Tap::default();
+        agents(&mut tap, &in_background());
+        let mut send = |to: &str, res: Value| agents(&mut tap, &[call("toolu_m", "SendMessage", T[2], json!({"to":to,"message":"hi"})), returned("toolu_m", T[3], res)]);
+        let told = [json!({"state":"told","agent":ALPHA,"ts":T[3],"uuid":"r-toolu_m"})];
+        assert_eq!(send(ALPHA, json!({"success":true,"message":"Message queued for delivery"})), told);
+        assert_eq!(send("scout", json!({"success":true,"pin":{"id":ALPHA,"name":"scout","ref":"x"}})), told, "Claude says whom a name means");
+        assert!(send(ALPHA, json!({"success":false,"message":"No such agent"})).is_empty());
+        assert!(send("uds:/tmp/other.sock", json!({"success":true,"msg_id":"1","display":"x"})).is_empty(), "another session is no subagent");
+        let failed = returned("toolu_m", T[3], json!("Error")).replace(r#""type":"tool_result""#, r#""type":"tool_result","is_error":true"#);
+        assert!(agents(&mut tap, &[call("toolu_m", "SendMessage", T[2], json!({"to":ALPHA})), failed]).is_empty());
+    }
+    #[test]
+    fn open_agents_lists_calls_without_a_result_until_the_turn_ends() {
+        let mut tap = Tap::default();
+        let open = |tap: &Tap| tap.open_agents().into_iter().map(|(call, title, started)| format!("{call} {title} {}", started.unwrap())).collect::<Vec<_>>();
+        tap.feed(&call("toolu_b", "Agent", T[0], json!({"description":"Beta"})));
+        tap.feed(&call("toolu_x", "Bash", T[0], json!({"command":"ls","run_in_background":true})));
+        tap.feed(&call("toolu_a", "Agent", T[1], json!({"description":"Alpha loop"})));
+        assert_eq!(open(&tap), [format!("toolu_b Beta {}", T[0]), format!("toolu_a Alpha loop {}", T[1])], "in the order they were started");
+        tap.feed(&in_foreground()[1]);
+        assert_eq!(open(&tap), [format!("toolu_b Beta {}", T[0])]);
+        tap.feed(r#"{"type":"user","uuid":"i","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#);
+        assert!(open(&tap).is_empty(), "stopped before its result");
+        tap.feed(&call("toolu_c", "Agent", T[1], json!({"description":"Gamma"})));
+        tap.feed(&returned("toolu_c", T[2], json!("User rejected tool use")));
+        assert_eq!(tap.stopped_agents(), ["toolu_b", "toolu_c"], "their results never say whom they started");
+        tap.feed(&returned("toolu_x", T[2], json!({"backgroundTaskId":"b1"})));
+        assert_eq!(tap.tasks().len(), 1, "a command's result still counts");
+    }
+    #[test]
+    fn feeding_the_same_record_twice_gives_the_same_events() {
+        let lines = [&in_background()[..], &notification(ALPHA, T[2], "completed")[..], &in_foreground()[..]].concat().join("\n") + "\n" + FACTS;
+        let first = feed_all(&lines);
+        assert!(first.iter().filter(|e| e["subtype"] == "agent").count() > 4);
+        assert_eq!(first, feed_all(&lines));
+    }
+    #[test]
+    fn a_subagent_that_starts_others_shows_them_the_same_way() {
+        let side = |l: &String| { let mut v: Value = serde_json::from_str(l).unwrap(); v["isSidechain"] = json!(true); v.to_string() };
+        let mut tap = Tap::sub(false);
+        tap.feed(SUBAGENT.lines().next().unwrap());
+        let mut lines: Vec<String> = in_background().iter().map(side).collect();
+        // Its own record has a notification only as a message.
+        let mut note: Value = serde_json::from_str(&notification(ALPHA, T[2], "completed")[1]).unwrap();
+        note["attachment"]["origin"] = json!({"kind":"task-notification"});
+        lines.push(side(&note.to_string()));
+        assert_eq!(agents(&mut tap, &lines), [
+            json!({"state":"started","agent":ALPHA,"call":"toolu_a","title":"Alpha loop","ts":T[1],"uuid":"r-toolu_a"}),
+            json!({"state":"ended","agent":ALPHA,"ts":T[5],"uuid":"n"}),
+        ]);
     }
     #[test]
     fn what_a_session_keeps_is_bounded_and_odd_records_change_nothing() {
@@ -990,8 +1321,105 @@ mod tests {
         assert_eq!(tap.tasks()[0]["title"].as_str().unwrap().chars().count(), 80);
         assert!(tap.calls.len() <= MAX_CALLS);
         assert_eq!(tap.usage()["tokens"], Value::Null, "synthetic replies count for nothing");
+        for i in 0..=MAX_AGENTS {
+            agents(&mut tap, &[call("t", "Agent", T[0], json!({"description":"x".repeat(500)})), returned("t", T[1], json!({"agentId":format!("a{i}")}))]);
+        }
+        assert_eq!((tap.known.len(), tap.known[0].id.as_str(), tap.known[0].title.len()), (MAX_AGENTS, "a1", 80), "the oldest goes first");
         let odd = [r#"{"type":"user","toolUseResult":7,"message":{"content":[{"type":"tool_result","tool_use_id":5}]}}"#, r#"{"type":"attachment","attachment":{"type":"task_status","status":"running","taskId":[]}}"#, r#"{"type":"queue-operation","operation":"enqueue","content":"<task-notification><status>killed"}"#];
         for l in odd { tap.feed(l); }
         assert_eq!(tap.tasks().len(), MAX_TASKS);
+    }
+
+    const SUBAGENT: &str = include_str!("testdata/agents/subagent.jsonl");
+    /// Who said what: the `user` events with text.
+    fn prompts(mut tap: Tap, lines: &str) -> Vec<(String, String)> {
+        let evs = lines.lines().flat_map(|l| tap.feed(l)).filter(|e| e["type"] == "user");
+        evs.filter_map(|e| Some((e["src"].as_str()?.to_string(), e["message"]["content"].as_str()?.to_string()))).collect()
+    }
+    fn said(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter().map(|(src, text)| (src.to_string(), text.to_string())).collect()
+    }
+    /// A `user` record of a subagent as Claude writes a message after its last reply.
+    fn sent(kind: &str, text: &str) -> String {
+        json!({"type":"user","uuid":"m","isSidechain":true,"isMeta":true,"origin":{"kind":kind},"message":{"role":"user","content":text}}).to_string()
+    }
+    #[test]
+    fn a_subagents_record_shows_who_said_what() {
+        assert_eq!(prompts(Tap::sub(false), SUBAGENT), said(&[
+            ("task", "Review the auth code and list the problems."),
+            ("steer", "line one\nline two of it\nline three"),
+            ("steer", "A long one,\nin two lines."),
+            ("main", "Look at the login page first."),
+            ("agent", "The API is ready."),
+            ("steer", "What about logout?"),
+            ("main", "Also check the cookies."),
+            ("agent", "The API is ready."),
+        ]));
+    }
+    #[test]
+    fn a_subagents_replies_and_tools_read_as_the_main_sessions() {
+        let mut tap = Tap::sub(false);
+        let evs: Vec<Value> = SUBAGENT.lines().flat_map(|l| tap.feed(l)).collect();
+        let rest: Vec<String> = evs.iter().filter(|e| !e["src"].is_string()).map(tag).collect();
+        assert_eq!(rest, ["assistant:tool_use", "tool_result:toolu_1", "assistant:text", "assistant:text"]);
+        assert_eq!((evs[0]["uuid"].as_str(), evs[0]["ts"].as_str()), (Some("u1"), Some("2026-12-30T10:00:01.000Z")));
+        assert_eq!((evs[5]["uuid"].as_str(), evs[5]["ts"].as_str()), (Some("u6"), Some("2026-12-30T10:00:06.000Z")));
+    }
+    #[test]
+    fn a_forks_task_is_what_follows_your_directive() {
+        let fork = include_str!("testdata/agents/fork.jsonl");
+        assert_eq!(prompts(Tap::sub(true), fork), said(&[("task", "Check the login page.")]));
+        let mut tap = Tap::sub(true);
+        let tags: Vec<String> = fork.lines().flat_map(|l| tap.feed(l)).map(|e| tag(&e)).collect();
+        assert_eq!(tags, ["prompt:task:Check the login page.", "assistant:text"], "neither the main session's `Agent` call nor its result");
+        // A fork in its own worktree gets this next: no `origin`, so nobody said it.
+        let note = r#"{"type":"user","uuid":"w","isSidechain":true,"message":{"role":"user","content":"You've inherited the conversation context above"}}"#;
+        assert!(tap.feed(note).is_empty());
+    }
+    #[test]
+    fn a_main_record_still_skips_sidechain_records() {
+        let mut tap = Tap::default();
+        assert!(SUBAGENT.lines().all(|l| tap.feed(l).is_empty()));
+    }
+    #[test]
+    fn the_first_prompt_is_the_task_whatever_it_holds() {
+        for text in ["<task-notification> is a tag. Find it.", "<bash-input>ls</bash-input>", "Your directive: compare [Image #1] with this"] {
+            let first = json!({"type":"user","uuid":"t","isSidechain":true,"message":{"role":"user","content":text}}).to_string();
+            assert_eq!(prompts(Tap::sub(false), &first), said(&[("task", text)]));
+        }
+    }
+    #[test]
+    fn a_message_loses_only_the_wrapping_of_its_own_kind() {
+        let task = SUBAGENT.lines().next().unwrap();
+        let one = |kind: &str, text: &str| prompts(Tap::sub(false), &format!("{task}\n{}", sent(kind, text))).pop().unwrap().1;
+        let bare = "The user sent a new message while you were working:\nno closing paragraph";
+        assert_eq!(one("human", bare), bare, "shown whole");
+        assert_eq!(one("peer", "no tag"), "no tag");
+        let end = "Address this before completing your current task.";
+        assert_eq!(one("coordinator", &format!("The coordinator sent a message while you were working:\nIt ends with:\n\n{end}\n\nRemove that.\n\n{end}")),
+            format!("It ends with:\n\n{end}\n\nRemove that."), "a message may quote the wrapping");
+        assert_eq!(one("peer", "Another Claude session sent a message while you were working:\n<agent-message from=\"a1\">\nclose with </agent-message> please\n</agent-message>\n\nRules."),
+            "close with </agent-message> please");
+        // An attachment is bare, so what looks like the wrapping was typed.
+        let quote = "The user sent a new message while you were working:\nWhat is this?\n\nThis is how Claude Code surfaces messages the user sends mid-turn.";
+        let typed = json!({"type":"attachment","uuid":"m","isSidechain":true,"attachment":{"type":"queued_command","prompt":quote,"origin":{"kind":"human"}}});
+        assert_eq!(prompts(Tap::sub(false), &format!("{task}\n{typed}")).pop(), said(&[("steer", quote)]).pop(), "shown whole");
+    }
+    #[test]
+    fn only_a_notification_ends_a_subagents_background_task() {
+        // The recorded notes, as an attachment and as a `user` record, are about this command.
+        let notes: Vec<&str> = SUBAGENT.lines().filter(|l| l.contains("<task-id>b46d9p935")).collect();
+        assert_eq!(notes.len(), 2);
+        for note in notes {
+            let mut tap = Tap::sub(false);
+            tap.feed(SUBAGENT.lines().next().unwrap());
+            tap.feed(r#"{"type":"assistant","uuid":"c","isSidechain":true,"message":{"id":"m","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"npm test"}}]}}"#);
+            tap.feed(r#"{"type":"user","uuid":"r","isSidechain":true,"toolUseResult":{"backgroundTaskId":"b46d9p935"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}}"#);
+            let quote = "<task-notification>\n<task-id>b46d9p935</task-id>\n<status>completed</status>\n</task-notification>";
+            assert_eq!(tap.feed(&sent("coordinator", quote))[0]["src"], "main");
+            assert_eq!(tap.tasks().len(), 1, "a message that quotes a note ends nothing");
+            assert!(tap.feed(note).is_empty());
+            assert!(tap.tasks().is_empty());
+        }
     }
 }

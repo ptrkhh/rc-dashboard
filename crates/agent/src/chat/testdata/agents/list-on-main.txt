@@ -1,0 +1,14 @@
+● Working on it.
+
+───────────────────────────────────────────────────────────────────────────────────────────────── my-session ─
+❯ Show me the results once they finish
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑/↓ to select
+
+❯ ● main
+  ◯ general-purpose  Running sleep 6 run 4 of 5                                         31s · ↓ 23.9k tokens
+  ◯ general-purpose  Running sleep 6 (run 5 of 5)                                       30s · ↓ 23.9k tokens
+  ◯ general-purpose  Charlie                                                            30s · ↓ 23.9k tokens
+  ◯ general-purpose  Delta                                                              29s · ↓ 23.9k tokens
+  ◯ general-purpose  Echo                                                               29s · ↓ 23.8k tokens
+  ↓ 2 more

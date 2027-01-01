@@ -2,7 +2,8 @@
 //! The supervisor (`chat-feed.mjs`) numbers events and replays from a
 //! position, so this side only remembers the last position and epoch it saw.
 
-use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, Sent};
+use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, Sent, ToAgent};
+use super::sub::pass_on;
 use crate::host::log::LogBuffer;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -18,6 +19,8 @@ use tokio::sync::{mpsc, oneshot};
 
 /// How long a send waits for its ack, and a page for the source.
 pub(crate) const ACK_WAIT: Duration = Duration::from_secs(10);
+/// It was asked, and can have done it all the same.
+pub(super) const NO_ANSWER: &str = "no answer from the session";
 const RETRY: Duration = Duration::from_secs(1);
 /// Consecutive failed connects before the session counts as gone.
 const GIVE_UP: u32 = 5;
@@ -26,6 +29,9 @@ const GIVE_UP: u32 = 5;
 struct Hello<'a> {
     after: u64,
     epoch: Option<&'a str>,
+    /// Whose feed: a subagent's, or the session's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -56,6 +62,7 @@ struct Shared {
 pub struct NativeEngine {
     shared: Arc<Shared>,
     sock: PathBuf,
+    agent: Option<String>,
 }
 
 impl NativeEngine {
@@ -80,10 +87,10 @@ impl NativeEngine {
         }
         match tokio::time::timeout(ACK_WAIT, rx).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("not connected".into()),
+            Ok(Err(_)) => Err(NO_ANSWER.into()),
             Err(_) => {
                 self.shared.reqs.lock().unwrap_or_else(|e| e.into_inner()).remove(&rid);
-                Err("no answer from the session".into())
+                Err(NO_ANSWER.into())
             }
         }
     }
@@ -91,6 +98,11 @@ impl NativeEngine {
 
 impl Engine for NativeEngine {
     async fn send(&self, text: &str, steer: bool, cid: &str, files: &[Attachment]) -> Result<Sent, String> {
+        // A request to pass something on has no `cid`. A late answer to one must not count for the next.
+        let own = cid.is_empty().then(|| format!("pass-{}", self.shared.next_rid.fetch_add(1, Ordering::Relaxed)));
+        let cid = own.as_deref().unwrap_or(cid);
+        // It may have arrived, and called refused it would be sent again. The record shows whether it did.
+        let lost = |e: &str| if own.is_some() { Ok(Sent::Unconfirmed) } else { Err(e.to_string()) };
         let (tx, rx) = oneshot::channel();
         self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).insert(cid.to_string(), tx);
         let line = serde_json::to_string(&SendFrame { t: "send", cid, text, steer, files }).map_err(|e| e.to_string())?;
@@ -101,16 +113,32 @@ impl Engine for NativeEngine {
         match tokio::time::timeout(ACK_WAIT, rx).await {
             // The supervisor's own API confirmed it: the hub need not wait for the record.
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("not connected".into()),
+            Ok(Err(_)) => lost("not connected"),
             Err(_) => {
                 self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
-                Err("no answer from the session".into())
+                lost(NO_ANSWER)
             }
         }
     }
 
     async fn stop(&self) -> Result<(), String> {
         self.write(r#"{"t":"stop"}"#.into()).await
+    }
+
+    async fn to_agent(&self, id: &str, text: &str) -> Result<ToAgent, String> {
+        let taken = match self.request("agent_send", json!({"id": id, "text": text})).await {
+            // "timed out" is what the supervisor says of an operation that it still waits for.
+            Err(e) if [NO_ANSWER, "timed out"].contains(&e.as_str()) => return Ok(ToAgent::Unsure),
+            r => r?,
+        };
+        if taken["typed"] == true {
+            return Ok(ToAgent::Typed);
+        }
+        if taken["unsure"] == true {
+            return Ok(ToAgent::Unsure);
+        }
+        let path = taken["path"].as_str().ok_or("not supported")?;
+        Ok(ToAgent::PassOn(pass_on(id, Some(path), text)))
     }
 
     async fn answer(&self, id: &str, a: &Answer) -> Result<(), String> {
@@ -154,7 +182,7 @@ impl Engine for NativeEngine {
     async fn history(&self, from: u64, to: u64) -> Result<Vec<Value>, String> {
         let epoch = self.shared.epoch.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("not connected")?;
         let (r, mut w) = UnixStream::connect(&self.sock).await.map_err(|e| e.to_string())?.into_split();
-        let hello = serde_json::to_string(&Hello { after: from.saturating_sub(1), epoch: Some(&epoch) }).map_err(|e| e.to_string())?;
+        let hello = serde_json::to_string(&Hello { after: from.saturating_sub(1), epoch: Some(&epoch), agent: self.agent.as_deref() }).map_err(|e| e.to_string())?;
         w.write_all(format!("{hello}\n").as_bytes()).await.map_err(|e| e.to_string())?;
         let (mut lines, mut out) = (BufReader::new(r).lines(), Vec::new());
         while let Ok(Some(line)) = lines.next_line().await {
@@ -178,19 +206,22 @@ impl Engine for NativeEngine {
     }
 }
 
-pub fn start(sock: PathBuf, log: Arc<LogBuffer>, name: String) -> (NativeEngine, mpsc::Receiver<EngineMsg>) {
+/// Reads the session's own feed, or with `agent` that of its subagent. The first message of a subagent's is then a `Sub`
+/// with its title, or `Ended` if the supervisor does not know it.
+pub fn start(sock: PathBuf, log: Arc<LogBuffer>, name: String, agent: Option<String>) -> (NativeEngine, mpsc::Receiver<EngineMsg>) {
     // Roomy: the hub reads this channel while it waits on an ack the reader
     // routes, and Codex streams deltas.
     let (tx, rx) = mpsc::channel(4096);
     let shared = Arc::new(Shared { reqs: Mutex::new(HashMap::new()), asides: Mutex::new(HashMap::new()), next_rid: AtomicU64::new(1), writer: tokio::sync::Mutex::new(None), acks: Mutex::new(HashMap::new()), epoch: Mutex::new(None) });
-    tokio::spawn(run(sock.clone(), Arc::clone(&shared), tx, log, name));
-    (NativeEngine { shared, sock }, rx)
+    tokio::spawn(run(sock.clone(), Arc::clone(&shared), tx, log, name, agent.clone()));
+    (NativeEngine { shared, sock, agent }, rx)
 }
 
-async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, log: Arc<LogBuffer>, name: String) {
+async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, log: Arc<LogBuffer>, name: String, agent: Option<String>) {
     let mut after = 0u64;
     let mut epoch: Option<String> = None;
     let mut failures = 0;
+    let mut can = false;
     loop {
         let stream = match UnixStream::connect(&sock).await {
             Ok(s) => s,
@@ -207,24 +238,50 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
         };
         failures = 0;
         let (r, mut w) = stream.into_split();
+        // A subagent's writer waits here until the feed has said that it is the subagent's.
+        let mut unproven = None;
         {
             // Stored before the first line goes out, so a send right after the
             // supervisor's hello finds the connection.
             let mut slot = shared.writer.lock().await;
-            let hello = serde_json::to_string(&Hello { after, epoch: epoch.as_deref() }).unwrap_or_default();
+            let hello = serde_json::to_string(&Hello { after, epoch: epoch.as_deref(), agent: agent.as_deref() }).unwrap_or_default();
             if w.write_all(format!("{hello}\n").as_bytes()).await.is_ok() {
-                *slot = Some(w);
+                *(if agent.is_some() { &mut unproven } else { &mut *slot }) = Some(w);
             }
         }
         let mut lines = BufReader::new(r).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let (mut greeted, mut stranger) = (false, false);
+        loop {
+            let line = tokio::select! {
+                line = lines.next_line() => line,
+                // The supervisor keeps a subagent's feed for as long as somebody reads it.
+                _ = tx.closed() => break,
+            };
+            let Ok(Some(line)) = line else { break };
             let Ok(mut v) = serde_json::from_str::<Value>(&line) else { continue };
+            if let (Some(id), false) = (&agent, std::mem::replace(&mut greeted, true)) {
+                // A supervisor started before this version shows everyone the session's own conversation.
+                stranger = v["t"] != "hello" || v["agent"] != id.as_str();
+                if stranger {
+                    break;
+                }
+                *shared.writer.lock().await = unproven.take();
+                if tx.send(EngineMsg::Sub(json!({"title":v["title"]}))).await.is_err() {
+                    break;
+                }
+            }
             let msg = match v["t"].as_str() {
                 Some("hello") => {
                     let e = v["epoch"].as_str().map(str::to_string);
                     let replaced = epoch.is_some() && e != epoch;
                     epoch = e;
                     shared.epoch.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&epoch);
+                    if agent.is_none() && can != (v["agents"] == true) {
+                        can = !can;
+                        if tx.send(EngineMsg::Agents(can)).await.is_err() {
+                            break;
+                        }
+                    }
                     if !replaced {
                         continue;
                     }
@@ -249,6 +306,7 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
                 Some("settings") => EngineMsg::Settings(v["settings"].take()),
                 Some("usage") => EngineMsg::Usage(v["usage"].take()),
                 Some("tasks") => EngineMsg::Tasks(v["tasks"].as_array().cloned().unwrap_or_default()),
+                Some("waits") => EngineMsg::Waits(v["waits"].as_array().cloned().unwrap_or_default()),
                 Some("aside") => {
                     let id = v["id"].as_str().unwrap_or_default();
                     let done = v["done"] == true;
@@ -291,7 +349,7 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
                 _ => continue,
             };
             if tx.send(msg).await.is_err() {
-                return; // the hub is gone
+                break; // the hub is gone
             }
         }
         *shared.writer.lock().await = None;
@@ -300,6 +358,21 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
         shared.reqs.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Dropping the senders ends pending side answers (the socket reads that as a failure).
         shared.asides.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if tx.is_closed() {
+            return;
+        }
+        drop((lines, unproven));
+        if stranger {
+            log.push(format!("chat feed of another conversation {name}"));
+            let _ = tx.send(EngineMsg::Unreadable).await;
+            let _ = tx.send(EngineMsg::Ready).await;
+            return tx.closed().await;
+        }
+        if agent.is_some() && !greeted {
+            // It was hung up on: no subagent of this session has that id.
+            let _ = tx.send(EngineMsg::Ended).await;
+            return;
+        }
         tokio::time::sleep(RETRY).await;
     }
 }
@@ -307,6 +380,7 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::sub::pass_on;
     use crate::chat::tmux_io::tests::tempfile_path;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
@@ -355,7 +429,7 @@ mod tests {
     #[tokio::test]
     async fn events_state_and_ready_flow_through_and_a_dropped_socket_resumes_without_repeats() {
         let (sock, mut sup) = fake_supervisor("flow");                      // accepts connections, exposes read_line()/write_line()
-        let (_engine, mut rx) = start(sock, log(), "cdash-a".into());
+        let (_engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
         assert_eq!(sup.read_line().await, r#"{"after":0,"epoch":null}"#);
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":1}"#).await;
         sup.write_line(r#"{"t":"ev","seq":1,"ev":{"type":"result","subtype":"success"}}"#).await;
@@ -372,9 +446,119 @@ mod tests {
         assert!(matches!(rx.recv().await, Some(EngineMsg::Reset)));
     }
     #[tokio::test]
+    async fn a_subagents_feed_is_asked_for_by_id_and_says_whose_it_is() {
+        let (sock, mut sup) = fake_supervisor("agent");
+        let (engine, mut rx) = start(sock, log(), "cdash-a/a1".into(), Some("a1".into()));
+        assert_eq!(sup.read_line().await, r#"{"after":0,"epoch":null,"agent":"a1"}"#);
+        assert_eq!(engine.stop().await, Err("not connected".into()), "nothing goes out before it has said whose it is");
+        sup.write_line(r#"{"t":"hello","epoch":"k1","head":1,"agent":"a1","title":"Scout"}"#).await;
+        sup.write_line(r#"{"t":"ev","seq":1,"ev":{"type":"result","subtype":"success"}}"#).await;
+        assert!(matches!(rx.recv().await, Some(EngineMsg::Sub(s)) if s == json!({"title":"Scout"})));
+        assert!(matches!(rx.recv().await, Some(EngineMsg::Ev(_))));
+        engine.stop().await.unwrap();
+        assert_eq!(sup.read_line().await, r#"{"t":"stop"}"#);
+        // Older pages too are asked for with its id.
+        let engine = Arc::new(engine);
+        let e = Arc::clone(&engine);
+        let reading = tokio::spawn(async move { e.history(1, 1).await });
+        assert_eq!(answer_once(&sup, concat!(r#"{"t":"hello","epoch":"k1","agent":"a1"}"#, "\n", r#"{"t":"ev","seq":1,"ev":{"n":1}}"#, "\n")).await, r#"{"after":0,"epoch":"k1","agent":"a1"}"#);
+        assert_eq!(reading.await.unwrap(), Ok(vec![json!({"n":1})]));
+        // Nobody reads it any more: the supervisor hears of it at once, not with the next line it writes.
+        drop((rx, engine));
+        assert_eq!(sup.read_line().await, "", "closed");
+    }
+    #[tokio::test]
+    async fn another_conversation_than_the_subagents_is_not_read() {
+        for hello in [r#"{"t":"hello","epoch":"e1","head":1}"#, r#"{"t":"hello","epoch":"e1","head":1,"agent":"a2"}"#, r#"{"t":"ev","seq":1,"ev":{"n":1}}"#] {
+            let (sock, mut sup) = fake_supervisor("stranger");
+            let (engine, mut rx) = start(sock, log(), "cdash-a/a1".into(), Some("a1".into()));
+            sup.read_line().await;
+            sup.write_line(&format!("{hello}\n{}\n{}", r#"{"t":"ev","seq":1,"ev":{"type":"user"}}"#, r#"{"t":"ready"}"#)).await;
+            assert!(matches!(rx.recv().await, Some(EngineMsg::Unreadable)), "{hello}");
+            assert!(matches!(rx.recv().await, Some(EngineMsg::Ready)));
+            assert_eq!(engine.send("hi", false, "c1", &[]).await, Err("not connected".into()));
+            assert_eq!(sup.read_line().await, "", "and it is not asked again");
+            assert!(tokio::time::timeout(RETRY * 2, sup.listener.accept()).await.is_err());
+            assert!(rx.try_recv().is_err(), "{hello}");
+            let _ = std::fs::remove_dir_all(tempfile_path("native-stranger"));
+        }
+        // An id that the supervisor does not know: it hangs up.
+        let (sock, mut sup) = fake_supervisor("unknown");
+        let (_engine, mut rx) = start(sock, log(), "cdash-a/a1".into(), Some("a1".into()));
+        sup.read_line().await;
+        sup.drop_connection().await;
+        assert!(matches!(rx.recv().await, Some(EngineMsg::Ended)));
+        assert!(rx.recv().await.is_none());
+    }
+    #[tokio::test]
+    async fn the_supervisor_says_whether_subagents_can_be_opened_and_how_one_is_written_to() {
+        let (sock, mut sup) = fake_supervisor("to-agent");
+        let (engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
+        sup.read_line().await;
+        sup.write_line(r#"{"t":"hello","epoch":"e1","head":0,"agents":true}"#).await;
+        assert!(matches!(rx.recv().await, Some(EngineMsg::Agents(true))));
+        let engine = Arc::new(engine);
+        for (answer, taken) in [
+            (json!({"ok":true,"data":{"path":"/root/scout"}}), Ok(ToAgent::PassOn(pass_on("a1", Some("/root/scout"), "hi")))),
+            (json!({"ok":true,"data":{"typed":true}}), Ok(ToAgent::Typed)),
+            (json!({"ok":true,"data":{"unsure":true}}), Ok(ToAgent::Unsure)),
+            (json!({"ok":false,"error":"timed out"}), Ok(ToAgent::Unsure)),
+            (json!({"ok":true,"data":null}), Err("not supported".to_string())),
+            (json!({"ok":false,"error":"no such agent in this session"}), Err("no such agent in this session".to_string())),
+        ] {
+            let e = Arc::clone(&engine);
+            let asking = tokio::spawn(async move { e.to_agent("a1", "hi").await });
+            let mut req: Value = serde_json::from_str(&sup.read_line().await).unwrap();
+            let mut res = answer.clone();
+            (res["t"], res["rid"]) = (json!("res"), req["rid"].take());
+            assert_eq!(req, json!({"t":"req","rid":null,"op":"agent_send","id":"a1","text":"hi"}));
+            sup.write_line(&res.to_string()).await;
+            assert_eq!(asking.await.unwrap(), taken, "{answer}");
+        }
+        let e = Arc::clone(&engine);
+        let asking = tokio::spawn(async move { e.to_agent("a1", "hi").await });
+        sup.read_line().await;
+        // One started before this version took its place.
+        sup.drop_connection().await;
+        assert_eq!(asking.await.unwrap(), Ok(ToAgent::Unsure), "it was asked, and may have done it");
+        sup.read_line().await;
+        sup.write_line(r#"{"t":"hello","epoch":"e2","head":0}"#).await;
+        assert!(matches!(rx.recv().await, Some(EngineMsg::Agents(false))));
+    }
+    #[tokio::test]
+    async fn a_request_to_pass_on_whose_answer_is_lost_may_have_arrived() {
+        let (sock, mut sup) = fake_supervisor("lost");
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
+        let engine = Arc::new(engine);
+        sup.read_line().await;
+        sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
+        let send = |text: &'static str, cid: &'static str| {
+            let e = Arc::clone(&engine);
+            tokio::spawn(async move { e.send(text, true, cid, &[]).await })
+        };
+        let cid = |line: String| serde_json::from_str::<Value>(&line).unwrap()["cid"].as_str().unwrap().to_string();
+        let first = send("one", "");
+        let one = cid(sup.read_line().await);
+        sup.drop_connection().await;
+        assert_eq!(first.await.unwrap(), Ok(Sent::Unconfirmed), "the record tells; asked again, it would arrive twice");
+        sup.read_line().await;
+        sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
+        while engine.stop().await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await; }
+        sup.read_line().await;
+        let second = send("two", "");
+        let two = cid(sup.read_line().await);
+        assert_ne!(one, two, "a late answer to the first is none to the second");
+        sup.write_line(&json!({"t":"ack","cid":two,"ok":false,"error":"no turn"}).to_string()).await;
+        assert_eq!(second.await.unwrap(), Err("no turn".into()));
+        let own = send("three", "c3");
+        sup.read_line().await;
+        sup.drop_connection().await;
+        assert_eq!(own.await.unwrap(), Err("not connected".into()), "as before for the session's own");
+    }
+    #[tokio::test]
     async fn send_waits_for_the_ack_and_stop_is_fire_and_forget() {
         let (sock, mut sup) = fake_supervisor("send");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
         let sending = tokio::spawn(async move { (engine.send("hi", true, "c1", &[]).await, engine) });
@@ -409,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn history_reads_a_range_over_a_second_connection_and_refuses_another_epoch() {
         let (sock, mut sup) = fake_supervisor("history");
-        let (engine, mut rx) = start(sock, log(), "cdash-a".into());
+        let (engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":4}"#).await;
         sup.write_line(r#"{"t":"ready"}"#).await;
@@ -434,7 +618,7 @@ mod tests {
     #[tokio::test]
     async fn requests_carry_their_own_rid_and_each_resolves_with_its_response() {
         let (sock, mut sup) = fake_supervisor("req");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         let engine = Arc::new(engine);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
@@ -458,7 +642,7 @@ mod tests {
     #[tokio::test]
     async fn asks_and_settings_lines_become_engine_messages() {
         let (sock, mut sup) = fake_supervisor("asks");
-        let (_engine, mut rx) = start(sock, log(), "cdash-a".into());
+        let (_engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
         sup.write_line(r#"{"t":"asks","asks":[{"id":"41","kind":"question"}]}"#).await;
@@ -470,7 +654,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_request_times_out_ignores_its_late_response_and_a_dropped_connection_fails_pending_ones() {
         let (sock, mut sup) = fake_supervisor("reqtimeout");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         let engine = Arc::new(engine);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
@@ -483,13 +667,14 @@ mod tests {
         let pending = tokio::spawn(async move { e.request("y", json!({})).await });
         sup.read_line().await;
         sup.drop_connection().await;
-        assert_eq!(pending.await.unwrap(), Err("not connected".to_string()));
+        assert_eq!(pending.await.unwrap(), Err("no answer from the session".to_string()));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_supervisor_that_is_gone_ends_the_engine() {
         let sock = tempfile_path("gone").join("chat.sock");                  // nothing listens there
-        let (_engine, mut rx) = start(sock, log(), "cdash-a".into());
+        let (engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
+        assert_eq!(engine.to_agent("a1", "hi").await, Err("not connected".into()), "sure not to have arrived");
         assert!(matches!(rx.recv().await, Some(EngineMsg::Ended)));
     }
 
@@ -497,7 +682,7 @@ mod tests {
     async fn attachments_travel_to_the_supervisor_as_paths_never_bytes() {
         use crate::chat::hub::Kind;
         let (sock, mut sup) = fake_supervisor("files");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
         let files = [Attachment { path: "/u/up/a.png".into(), kind: Kind::Image, mime: "image/png".into(), name: "a.png".into(), size: 8 }];
@@ -509,13 +694,15 @@ mod tests {
     #[tokio::test]
     async fn usage_tasks_and_side_answers_reach_the_hub_and_the_asker() {
         let (sock, mut sup) = fake_supervisor("p5");
-        let (engine, mut rx) = start(sock, log(), "cdash-a".into());
+        let (engine, mut rx) = start(sock, log(), "cdash-a".into(), None);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
         sup.write_line(r#"{"t":"usage","usage":{"cwd":"/w"}}"#).await;
         sup.write_line(r#"{"t":"tasks","tasks":[{"id":"b1"}]}"#).await;
+        sup.write_line(r#"{"t":"waits","waits":[{"id":"a1"}]}"#).await;
         assert!(matches!(tokio::time::timeout(Duration::from_secs(30), rx.recv()).await, Ok(Some(EngineMsg::Usage(u))) if u["cwd"] == "/w"));
         assert!(matches!(rx.recv().await, Some(EngineMsg::Tasks(t)) if t.len() == 1));
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(30), rx.recv()).await, Ok(Some(EngineMsg::Waits(w))) if w == [json!({"id":"a1"})]));
         let asking = tokio::spawn(async move { let r = engine.aside("q1", "why?").await; (r, engine) });
         let req: Value = serde_json::from_str(&sup.read_line().await).unwrap();
         assert_eq!((req["op"].as_str(), req["id"].as_str(), req["text"].as_str()), (Some("aside"), Some("q1"), Some("why?")));
@@ -550,7 +737,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_connection_ends_pending_side_answers() {
         let (sock, mut sup) = fake_supervisor("p5-drop");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
         let asking = tokio::spawn(async move { let r = engine.aside("q1", "why?").await; (r, engine) });
@@ -565,7 +752,7 @@ mod tests {
     #[tokio::test]
     async fn rewind_and_undo_are_requests_whose_results_come_back() {
         let (sock, mut sup) = fake_supervisor("p5-rewind");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         let engine = Arc::new(engine);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;
@@ -584,7 +771,7 @@ mod tests {
     #[tokio::test]
     async fn an_asker_that_never_reads_cannot_stall_the_reader() {
         let (sock, mut sup) = fake_supervisor("p5-slow");
-        let (engine, _rx) = start(sock, log(), "cdash-a".into());
+        let (engine, _rx) = start(sock, log(), "cdash-a".into(), None);
         let engine = Arc::new(engine);
         sup.read_line().await;
         sup.write_line(r#"{"t":"hello","epoch":"e1","head":0}"#).await;

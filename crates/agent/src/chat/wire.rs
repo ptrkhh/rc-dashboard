@@ -29,6 +29,8 @@ pub enum ClientFrame {
     Aside { id: String, text: String },
     #[serde(rename = "aside_cancel")]
     AsideCancel { id: String },
+    /// The user has seen what became of a message to a subagent.
+    Forget { cid: String },
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -104,5 +106,6 @@ mod tests {
         assert!(matches!(f(r#"{"t":"aside","id":"a1","text":"why?"}"#), Ok(ClientFrame::Aside { id, text }) if id == "a1" && text == "why?"));
         assert!(matches!(f(r#"{"t":"aside_cancel","id":"a1"}"#), Ok(ClientFrame::AsideCancel { id }) if id == "a1"));
         assert!(f(r#"{"t":"rewindundo"}"#).is_err());
+        assert!(matches!(f(r#"{"t":"forget","cid":"c1"}"#), Ok(ClientFrame::Forget { cid }) if cid == "c1"));
     }
 }
