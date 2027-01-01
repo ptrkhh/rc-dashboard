@@ -109,7 +109,7 @@ No desktop on that computer? See [On a server or in Docker](#on-a-server).
 | **Terminal interface** | Yes | Yes | Yes | Yes | Yes | Yes |
 | **Watch and use the agent's web browser** | Yes | No | No | Yes | No | Yes |
 | **Continue in the Claude app** | Yes | No | No | No | No | No |
-| **AI summaries of past chats** | Yes, [searchable](#a-closer-look) | No, [third-party plugin](https://github.com/christianblessing-me/fzf-sessions#previews-and-summaries) for Apple Intelligence Macs | No | No | No | No |
+| **AI summaries of past chats** | Yes, [searchable](#a-closer-look) | No | No | No | No | No |
 | **Remote access through a built-in relay** | Yes, [web and apps](#open-it-from-anywhere) | No, [SSH](https://herdr.dev/tui/docs/how-to-work/) | No, [Tailscale or SSH](https://github.com/IvoryHeart/herdr-world/blob/v0.4.0/docs/DEPLOYMENT.md#private-remote-access) | Yes, [Orca Relay for mobile](https://orca.dev/docs/mobile#pairing) | Yes, [device pairing with direct connections when possible](https://www.superlogical.com/rex/docs/security/privacy#pairing) | Yes, [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/t3-connect-troubleshooting.md) |
 | **Account needed** | Only for relay access | No | No, local password or token | For Orca Cloud features, including its relay | No | Only for T3 Connect |
 | **Coding agents** | Claude Code, Codex, OpenCode | Any terminal agent | Any terminal agent | Any terminal agent | Any terminal agent | Built-in and ACP agents |
