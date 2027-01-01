@@ -1,4 +1,5 @@
-//! A site's address, `<label>-<port>.<relay-domain>` through the relay and `<port>.localhost` here.
+//! A site's address, `<label>-<port>.<relay-domain>` through the relay and `<port>.localhost` here, or a port of its own
+//! for the macOS and Linux apps.
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Site {
@@ -37,9 +38,15 @@ pub fn on_this_machine(host: Option<&str>) -> Option<Site> {
     Some(Site {
         port,
         origin: format!("http://{host}"),
-        // The last is the Windows app's own page.
+        // The last is the own page of the Windows and Android apps.
         framers: vec![format!("http://localhost{rest}"), format!("http://127.0.0.1{rest}"), "http://tauri.localhost".into()],
     })
+}
+
+/// For the macOS and Linux apps, whose own page is `tauri://localhost`. In a frame of it, WebKit hides a site's cookies from
+/// the site's scripts at `<port>.localhost`, but not at a port of `localhost`.
+pub fn on_own_port(port: u16, own: u16) -> Site {
+    Site { port, origin: format!("http://localhost:{own}"), framers: vec!["tauri://localhost".into()] }
 }
 
 pub fn relay_origin(address: &str, port: u16) -> String {
@@ -86,6 +93,9 @@ mod tests {
         let s = on_this_machine(Some("8888.LocalHost")).unwrap();
         assert_eq!(s.origin, "http://8888.localhost");
         assert_eq!(s.framers, ["http://localhost", "http://127.0.0.1", "http://tauri.localhost"]);
+        let s = on_own_port(8888, 40000);
+        assert_eq!((s.port, s.origin.as_str()), (8888, "http://localhost:40000"));
+        assert_eq!(s.framers, ["tauri://localhost"]);
         for no in [
             "localhost:23274",
             "a.localhost",

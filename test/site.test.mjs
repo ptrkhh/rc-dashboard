@@ -231,47 +231,54 @@ test('the button is busy while the menu is asked for, and a second tap does noth
   assert.equal(of('popup').length, 1, 'not over what has been opened meanwhile');
 });
 
-test('an app on a platform not yet checked opens a site in the system browser', async () => {
-  for (const mode of ['bundled', 'remote']) {
-    start(mode);
+test('an app from before sites, which does not say its platform, opens a site in the system browser', async () => {
+  platform = async () => 'unknown';
+  try {
+    start('remote');
     await flush();
     calls = [];
-    replies.push({ url: 'http://8888.localhost:7433/', enter: 'http://8888.localhost:7433/.cdash/enter?code=c', direct: 'http://localhost:8888/' });
     await sites.open(8888, 'JupyterLab');
-    assert.deepEqual(of('api'), [['api', '/api/sites/open', { port: 8888 }]], mode);
-    assert.deepEqual(of('external'), [['external', 'http://localhost:8888/']], mode);
-    await sites.open(8888, 'JupyterLab');
-    assert.equal(of('external')[1][1], address(8888).enter, 'through the relay there is no direct');
-    assert.deepEqual([sites.isOpen(), ids.site.hidden, at, frames().length, of('fetch').length], [false, true, 0, 0, 0], mode);
-  }
+    assert.deepEqual(of('api'), [['api', '/api/sites/open', { port: 8888 }]]);
+    assert.deepEqual(of('external'), [['external', address(8888).enter]]);
+    assert.deepEqual([sites.isOpen(), ids.site.hidden, at, frames().length, of('fetch').length], [false, true, 0, 0, 0]);
+  } finally { platform = async () => 'linux'; }
 });
 
-test('the Windows app frames a site, on its own page and on a computer’s', async () => {
-  platform = async () => 'windows';
+test('every app frames a site, on its own page and on a computer’s', async () => {
   try {
-    for (const mode of ['bundled', 'remote']) {
+    for (const os of ['windows', 'android', 'macos', 'linux']) for (const mode of ['bundled', 'remote']) {
+      platform = async () => os;
       start(mode);
       await flush();
       calls = [];
       await sites.open(8888, 'JupyterLab');
-      assert.deepEqual([sites.isOpen(), frames().map(f => f.src), of('external')], [true, [address(8888).url], []], mode);
+      assert.deepEqual([sites.isOpen(), frames().map(f => f.src), of('external')], [true, [address(8888).url], []], `${os} ${mode}`);
       sites.leave();
       await close(8888);
     }
   } finally { platform = async () => 'linux'; }
 });
 
-test('a site that the Windows app cannot frame opens in the system browser, as an app opens no tab', async () => {
-  platform = async () => 'windows';
+test('the own page of the macOS and Linux apps asks for a site at a port of its own', async () => {
+  globalThis.location = { protocol: 'tauri:' };
   try {
     start('bundled');
     await flush();
     calls = [];
-    ping = false;
-    replies.push({ url: 'http://8888.localhost:7433/', enter: 'http://8888.localhost:7433/.cdash/enter?code=c', direct: 'http://localhost:8888/' });
     await sites.open(8888, 'JupyterLab');
-    assert.deepEqual([sites.isOpen(), frames().length, of('window.open'), of('external')], [false, 0, [], [['external', 'http://localhost:8888/']]]);
-  } finally { platform = async () => 'linux'; }
+    await ids['site-out'].onclick();
+    assert.deepEqual(of('api').map(c => c[2]), [{ port: 8888, own_port: true }, { port: 8888, own_port: true }]);
+  } finally { delete globalThis.location; }
+});
+
+test('a site that an app cannot frame opens in the system browser, as an app opens no tab', async () => {
+  start('bundled');
+  await flush();
+  calls = [];
+  ping = false;
+  replies.push({ url: 'http://8888.localhost:7433/', enter: 'http://8888.localhost:7433/.cdash/enter?code=c', direct: 'http://localhost:8888/' });
+  await sites.open(8888, 'JupyterLab');
+  assert.deepEqual([sites.isOpen(), frames().length, of('window.open'), of('external')], [false, 0, [], [['external', 'http://localhost:8888/']]]);
 });
 
 test('the view and its step are there before anything is awaited, then sign-in, ping and the frame in that order', async () => {

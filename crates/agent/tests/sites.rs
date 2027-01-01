@@ -762,6 +762,66 @@ async fn the_same_works_on_the_local_port() {
 }
 
 #[tokio::test]
+async fn the_macos_and_linux_apps_get_a_site_at_a_port_of_its_own() {
+    let s = site().await;
+    let b = serve(cfg(tempdir("own"), None, GuardKind::None)).await.unwrap();
+    let a = b.addr.to_string();
+    let ask = |port: u16| format!("{{\"port\":{port},\"own_port\":true}}");
+    let v: serde_json::Value = post_open(&a, &[], &ask(s.port)).await.json().await.unwrap();
+    let host = v["url"].as_str().unwrap().strip_prefix("http://").unwrap().trim_end_matches('/').to_string();
+    let own: u16 = host.strip_prefix("localhost:").unwrap().parse().unwrap();
+    assert!(own != s.port && own != b.addr.port());
+    assert_eq!(v["enter"], format!("http://{host}/.cdash/enter"));
+    let again: serde_json::Value = post_open(&a, &[], &ask(s.port)).await.json().await.unwrap();
+    assert_eq!(again, v, "one port for each site");
+
+    let site_at = format!("127.0.0.1:{own}");
+    let app = "Origin: tauri://localhost";
+    let r = at(&site_at, &host, "GET", "/.cdash/ping", &[app]).await;
+    assert_eq!(header(&r, "access-control-allow-origin"), Some("tauri://localhost"));
+    assert_eq!(r.text().await.unwrap(), r#"{"ok":false}"#, "a browser that keeps no cookie is told apart");
+    let r = at(&site_at, &host, "GET", "/.cdash/enter", &["Sec-Fetch-Mode: no-cors"]).await;
+    assert_eq!((r.status().as_u16(), header(&r, "set-cookie")), (204, Some("cdash_kept=1; HttpOnly; Path=/")));
+    let r = at(&site_at, &host, "GET", "/.cdash/ping", &[app, "Cookie: a=1; cdash_kept=1"]).await;
+    assert_eq!(r.text().await.unwrap(), r#"{"ok":true}"#);
+    // ↗ loads it as a page, in the system browser.
+    let r = at(&site_at, &host, "GET", "/.cdash/enter", &[PAGE]).await;
+    assert_eq!((r.status().as_u16(), header(&r, "location")), (302, Some("/")));
+
+    let r = at(&site_at, &host, "GET", "/", &["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate"]).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(header(&r, "content-security-policy"), Some("frame-ancestors 'self' tauri://localhost"));
+    assert_eq!(r.text().await.unwrap(), "the site");
+
+    // Another website: by a request of its own, and by a name of its own that points here.
+    let before = s.seen().len();
+    let r = at(&site_at, &host, "GET", "/x", &["Sec-Fetch-Site: same-site", "Sec-Fetch-Mode: no-cors"]).await;
+    assert_eq!(r.status(), 403);
+    for name in ["evil.test".to_string(), format!("evil.test:{own}"), format!("127.0.0.1:{own}")] {
+        assert_eq!(at(&site_at, &name, "GET", "/", &[PAGE]).await.status(), 403, "{name}");
+    }
+    assert_eq!(s.seen().len(), before);
+    assert_eq!(post_open(&a, &[], &ask(own)).await.status(), 403, "not a site itself");
+
+    b.stop().await;
+    let closed = async {
+        while tokio::net::TcpStream::connect(&site_at).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), closed).await.expect("the port closes with the agent");
+
+    // Whoever can connect to such a port gets through, so a dashboard with a sign-in opens none.
+    let policy = decide(Some(&hash_password("a good long password").unwrap()), "127.0.0.1".parse().unwrap(), None, false).unwrap();
+    let b = serve(cfg(tempdir("own-pw"), Some(PasswordState::new(policy, DEFAULT_PENDING_MAX)), GuardKind::Password)).await.unwrap();
+    let a = b.addr.to_string();
+    let body = Some(("application/json", "{\"password\":\"a good long password\"}"));
+    let signed_in = format!("Cookie: {}", cookie(&send(&a, "POST", "/api/login", &[], body).await));
+    let v: serde_json::Value = post_open(&a, &[&signed_in], &ask(s.port)).await.json().await.unwrap();
+    assert_eq!(v["url"], format!("http://{}.localhost:{}/", s.port, b.addr.port()));
+}
+
+#[tokio::test]
 async fn the_dashboards_own_address_is_untouched() {
     let h = setup().await;
     let s = site().await;

@@ -27,6 +27,8 @@ struct Maps {
 #[derive(Default)]
 pub struct SiteSessions {
     maps: Mutex<Maps>,
+    /// The sites served at a port of their own, and that port; see `front::own_port`.
+    pub own_ports: Mutex<HashMap<u16, u16>>,
 }
 
 impl SiteSessions {

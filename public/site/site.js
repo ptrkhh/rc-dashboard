@@ -1,6 +1,5 @@
 /* A site that runs on the computer, over the whole window. Its frame stays loaded after ×. Same IIFE shape as chat/store.js. */
 (function (g) {
-  const FRAMES_IN_APP = new Set(['windows']);  // the platforms whose app was checked: elsewhere a site opens in the system browser
   // All a site may do here. It may not move the whole window.
   const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
   const doc = g.document, $ = id => doc.getElementById(id);
@@ -22,9 +21,12 @@
     } catch { return false; }
   }
 
+  // On the own page of the macOS and Linux apps, WebKit keeps a site's cookies only at a port of its own.
+  const address = (port, within) => api('/api/sites/open', { port, ...(g.location?.protocol === 'tauri:' && { own_port: true }) }, within);
+
   // A new code, swapped for the cookie in the background so that it stays out of the history, and whether the cookie was kept.
   async function signIn(port, within) {
-    const at = await api('/api/sites/open', { port }, within);
+    const at = await address(port, within);
     let ok = false;
     if (at.url) try {
       await g.fetch(at.enter, { mode: 'no-cors', credentials: 'include', signal: within });
@@ -96,7 +98,7 @@
   async function open(port, name) {
     if (!$('term').hidden || !$('browser').hidden) return;  // one overlay at a time
     if (pageMode !== 'web' && !inApp) {
-      try { const at = await api('/api/sites/open', { port }); openExternal(at.direct ?? at.enter); } catch (e) { toast(e.message); }
+      try { const at = await address(port); openExternal(at.direct ?? at.enter); } catch (e) { toast(e.message); }
       return;
     }
     const mine = show(port, name);  // before anything is awaited: a menu takes its own step back on a timer, and would take this one
@@ -135,7 +137,7 @@
     const tab = web ? g.open('', '_blank') : null;  // at once: after the request the browser would block it
     if (tab) tab.opener = null;
     try {
-      const at = await api('/api/sites/open', { port: shown.port });
+      const at = await address(shown.port);
       const url = at.enter ?? at.direct;
       if (tab) tab.location = url;
       else newTab(url);
@@ -184,7 +186,8 @@
 
   function start(d) {
     ({ api, toast, popup, askPort, openExternal, pageMode, transition } = d);
-    if (pageMode !== 'web') d.platform().then(p => { inApp = FRAMES_IN_APP.has(p); });
+    // An app from before sites does not say its platform to a computer's page: there a site opens in the system browser.
+    if (pageMode !== 'web') d.platform().then(p => { inApp = p !== 'unknown'; });
     $('site-back').onclick = () => g.history.back();
     $('site-reload').onclick = reload;
     $('site-out').onclick = out;

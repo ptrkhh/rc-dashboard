@@ -165,7 +165,18 @@ port. Names under `.localhost` always mean the same machine. There:
   and `localhost` as two sites. Without it Jupyter's own sign-in fails in the
   frame. "Who may ask" below still keeps other pages out.
 - The framing policy and the `Origin` rule name the local addresses instead. The
-  framing policy also names `http://tauri.localhost`, the Windows app's own page.
+  framing policy also names `http://tauri.localhost`, the own page of the Windows
+  and Android apps.
+
+**The macOS and Linux apps get a site at a port of its own,**
+`http://localhost:<free port>/`. Their own page is `tauri://localhost`, and WebKit
+keeps no cookie for `8888.localhost` in a frame of it that the site's script can
+read, which Jupyter needs. Only their page asks for it (`own_port` in
+`POST /api/sites/open`), and only a dashboard that asks for no sign-in gives one.
+The port listens on `127.0.0.1`, opens with the first request for that site, and
+closes with the agent. It takes no other `Host` than its own, so another website
+cannot reach it by a name that points here. `SameSite`, `Secure` and `Partitioned`
+are taken off the site's cookies, because WebKit drops those over plain HTTP.
 
 ### Agent: opening a site
 
@@ -357,16 +368,26 @@ for a place like any other.
 
 **In the apps:**
 
-- *On Windows* both kinds of page frame sites like the web does: the app's own
-  local page, and a computer opened through the account. The own page may call
-  every app function. Tauri goes by the origin that asks, so a framed site is
-  refused them all. The own page also sends `frame-ancestors 'none'`: otherwise a
-  site could load it inside itself and have the user press its buttons unseen.
-- *Elsewhere* sites open in the system browser until the check under
-  [Order of work](#order-of-work) was done there.
+- Both kinds of page frame sites like the web does: the app's own local page, and a
+  computer opened through the account. The own page may call every app function. On
+  Windows and Android, Tauri goes by the origin that asks, so a framed site is
+  refused them all. On macOS and Linux a frame never gets Tauri's invoke key,
+  without which nothing is answered.
+- The own page also sends `frame-ancestors 'none'`: otherwise a site could load it
+  inside itself and have the user press its buttons unseen. WebKit does not obey
+  that for `tauri://` (seen in WebKitGTK 2.54), but the page has no invoke key
+  there either, so its buttons do nothing.
+- The Linux app accepts third-party cookies. To WebKitGTK a site in a frame of
+  `tauri://localhost` is another party, and it would drop every cookie that comes
+  in an answer.
 - A site that cannot be framed opens in the system browser. An app has no tabs.
-- A site's links that open a new tab do nothing in the Windows app, which refuses
-  new windows. ↗ opens the site in the browser, where they work.
+- An app from before sites does not say its platform to a computer's page, and
+  sites open in the system browser there.
+- A site's links that open a new tab do nothing in the apps. ↗ opens the site in
+  the browser, where they work.
+- On macOS and Linux the app also sees where a frame goes. A site that loads the
+  relay's own address in its frame moves the whole window to the server list, or to
+  one of the user's computers. Tauri does not say which frame asks.
 
 Checked on Windows on 2027-01-01, on the app's own page (WebView2, a release build
 against an agent in WSL): JupyterLab signs in, runs a cell and keeps its page after
@@ -375,6 +396,19 @@ was still refused all it asked for: through `invoke`, a request of its own with 
 forged `Origin`, and raw messages. It could not move the window, nor load the app's
 page inside itself. Still to do: a computer opened through the account, once the
 relay knows the sites' addresses.
+
+Checked on Android on 2027-01-01, in the app built from this branch (WebView 159) on
+its own page: a site opens over the window, keeps its cookies and its page after ×,
+and has its WebSocket. A hostile site held the invoke key. What it asked for, through
+`invoke` and as a raw message with a forged `Origin`, did not run, and the same call
+from the app's page did. It could not move the window, open a tab, nor load the app's
+page inside itself.
+
+Checked for Linux on 2027-01-01 in WebKitGTK 2.54 in a window set up as the app's is,
+not in the app: the site keeps its cookies at a port of its own once third-party
+cookies are accepted, and none that comes in an answer before. Not checked on macOS:
+if WebKit drops the cookies there, `/.cdash/ping` says so and the site opens in the
+system browser.
 
 ### Known limits
 
@@ -434,10 +468,9 @@ relay knows the sites' addresses.
    visitor to sign in, so nothing opens. A new agent behind an old relay says
    that the site could not be opened.
 2. **Agent and dashboard,** in one release.
-3. **The apps,** per platform. Until a platform has been checked, its sites open
-   in the system browser. The check: is the frame's navigation caught by
+3. **The apps.** The check for each platform: is the frame's navigation caught by
    `on_navigation` (`tauri-app/src/servers.rs`), and can the framed page call an
-   app function? Passing it is one more name in a list in the dashboard.
+   app function?
 
 ## Testing
 
@@ -487,7 +520,7 @@ relay knows the sites' addresses.
   at once.
 - After an agent restart the dashboard asks before reloading if a site is open.
 - On an app's own local page, sites open in the system browser. Changed by the
-  user on 2027-01-01: over the window, as on the web. Done for Windows.
+  user on 2027-01-01: over the window, as on the web.
 - Signing out cuts open sites within 10 seconds.
 - Browser debugging ports and the agent's own ports cannot be opened.
 - On Android the list shows every site on the device, not only the project's.

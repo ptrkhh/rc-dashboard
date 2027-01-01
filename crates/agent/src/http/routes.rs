@@ -8,7 +8,7 @@ use crate::collect::validate::{BadRequest, Refused};
 use crate::parse::search::Query as SearchQuery;
 use crate::sites::address::{local_origin, relay_origin};
 use crate::sites::find::{find, Found};
-use crate::sites::front::{debugging, refused, Door};
+use crate::sites::front::{debugging, own_port, refused, Door};
 use crate::sites::sessions::Live;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -419,6 +419,7 @@ pub async fn post_sites_open(
     State(ctx): State<Arc<Ctx>>,
     axum::Extension(door): axum::Extension<Door>,
     relay: Option<axum::Extension<RelayVisit>>,
+    stop: Option<axum::Extension<tokio::sync::watch::Receiver<bool>>>,
     headers: axum::http::HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
@@ -441,6 +442,14 @@ pub async fn post_sites_open(
     let sid = |name| cookie(&headers, name).unwrap_or_default();
     let local = local_origin(header(axum::http::header::HOST), port);
     let direct = (!matches!(door, Door::Relay { .. })).then(|| format!("http://localhost:{port}/"));
+    // The macOS and Linux apps ask for this; see `address::on_own_port`.
+    if body["own_port"] == true && matches!(door, Door::LocalOpen) {
+        let origin = own_port(&ctx, port, stopped(stop)).map_err(|e| {
+            refuse("no port", StatusCode::INTERNAL_SERVER_ERROR, &format!("The site could not be opened: {e}"))
+        })?;
+        let (url, enter) = (format!("{origin}/"), format!("{origin}/.cdash/enter"));
+        return Ok(Json(serde_json::json!({ "url": url, "enter": enter, "direct": direct })).into_response());
+    }
     let site: Option<(String, Live)> = match door {
         Door::Relay { address } => relay.map(|axum::Extension(visit)| {
             let sid = sid(COOKIE_NAME_SECURE);

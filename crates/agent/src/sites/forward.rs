@@ -156,10 +156,12 @@ pub fn from_site(headers: &mut HeaderMap, site: &Site) {
         headers.insert(LOCATION, value(path));
     }
 
-    // On this machine the dashboard and the site are two sites to the browser, so
-    // the frame only gets back a cookie that says it may.
-    let cross_site = site.origin.starts_with("http://");
-    let dropped: &[&str] = if cross_site { &["domain", "samesite", "secure", "partitioned"] } else { &["domain"] };
+    // At `<port>.localhost` the dashboard and the site are two sites to the browser, so
+    // the frame only gets back a cookie that says it may. At a port of its own they are one,
+    // and WebKit keeps no `Secure` cookie over http.
+    let local = site.origin.starts_with("http://");
+    let cross_site = local && !site.origin.starts_with("http://localhost:");
+    let dropped: &[&str] = if local { &["domain", "samesite", "secure", "partitioned"] } else { &["domain"] };
     let cookies: Vec<HeaderValue> = headers
         .get_all(SET_COOKIE)
         .iter()
@@ -267,7 +269,7 @@ pub async fn forward(site: &Site, live: Live, recheck: Duration, mut req: Reques
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sites::address::{on_this_machine, through_relay};
+    use crate::sites::address::{on_own_port, on_this_machine, through_relay};
     use axum::{
         extract::ws::{WebSocket, WebSocketUpgrade},
         http::{HeaderName, HeaderValue, StatusCode},
@@ -416,6 +418,12 @@ mod tests {
         assert_eq!(
             answered(&local, "set-cookie", &[xsrf, "domain=2; secure; samesite=strict; Partitioned; DOMAIN=localhost"]),
             ["_xsrf=1; Path=/; SameSite=None; Secure; Partitioned", "domain=2; SameSite=None; Secure; Partitioned"]
+        );
+
+        // At a port of its own it is the same site, and WebKit drops `SameSite=None` and `Secure` over http.
+        assert_eq!(
+            answered(&on_own_port(8888, 40000), "set-cookie", &[xsrf, "b=2; Secure; HttpOnly; SameSite=None; Domain=localhost"]),
+            ["_xsrf=1; Path=/", "b=2; HttpOnly"]
         );
     }
 

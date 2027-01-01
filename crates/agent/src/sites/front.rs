@@ -6,7 +6,7 @@ use crate::auth::cookie::{cookie, set_site_cookie, SITE_COOKIE};
 use crate::auth::login::PasswordState;
 use crate::collect::browser::{read_port_map, PROBE_DEADLINE};
 use crate::collect::ctx::Ctx;
-use crate::sites::address::{on_this_machine, through_relay, Site};
+use crate::sites::address::{on_own_port, on_this_machine, through_relay, Site};
 use crate::sites::forward::{forward, send, Unanswered};
 use crate::sites::sessions::Live;
 use axum::body::{to_bytes, Body};
@@ -20,7 +20,9 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json, Router};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::future::Future;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 /// How often what is still open asks whether its sign-in stands.
@@ -62,6 +64,51 @@ async fn by_host(State(front): State<Front>, req: Request, next: Next) -> Respon
     };
     let Some(site) = site else { return next.run(req).await };
     let mut res = answer(&front, &site, req).await;
+    never_cached(&mut res);
+    res
+}
+
+/// Says only that the browser keeps a cookie that a site sets in the frame. Not `Secure`, which WebKit drops over http.
+const KEPT_COOKIE: &str = "cdash_kept";
+
+/// The origin of the site on `port` at a port of its own, opened by the first call, until `stop`. Whoever can connect gets
+/// through, so only for a dashboard that asks for no sign-in.
+pub fn own_port(ctx: &Arc<Ctx>, port: u16, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<String> {
+    let mut ports = ctx.sites.own_ports.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(own) = ports.get(&port) {
+        return Ok(on_own_port(port, *own).origin);
+    }
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let own = listener.local_addr()?.port();
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let site = on_own_port(port, own);
+    let origin = site.origin.clone();
+    let front = Front { door: Door::LocalOpen, ctx: Arc::clone(ctx), recheck: RECHECK };
+    let app = Router::new().fallback(by_own_port).with_state((front, site));
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = axum::serve(listener, app) => {}
+            _ = stop => {}
+        }
+    });
+    ports.insert(port, own);
+    Ok(origin)
+}
+
+async fn by_own_port(State((front, site)): State<(Front, Site)>, req: Request) -> Response {
+    // Another website can point a name of its own at this machine, but not this one.
+    let host = req.headers().get(HOST).map(HeaderValue::as_bytes);
+    let mut res = if host != site.origin.strip_prefix("http://").map(str::as_bytes) {
+        refusal(&front.ctx, &site, "host", "Open this from the dashboard")
+    } else if req.uri().path() == "/.cdash/enter" {
+        let status = if page_load(req.method(), req.headers()) { StatusCode::FOUND } else { StatusCode::NO_CONTENT };
+        (status, [(SET_COOKIE, format!("{KEPT_COOKIE}=1; HttpOnly; Path=/"))], [(LOCATION, "/")]).into_response()
+    } else if req.uri().path() == "/.cdash/ping" {
+        ping(&site, req.headers(), cookie(req.headers(), KEPT_COOKIE).is_some())
+    } else {
+        answer(&front, &site, req).await
+    };
     never_cached(&mut res);
     res
 }
@@ -164,6 +211,7 @@ fn may_ask(site: &Site, page_load: bool, method: &Method, headers: &HeaderMap) -
 /// The agent's own ports and those in `cdash-browsers.json`.
 pub async fn refused(ctx: &Ctx, port: u16) -> bool {
     [ctx.port, ctx.hook_port].contains(&Some(port))
+        || ctx.sites.own_ports.lock().unwrap_or_else(PoisonError::into_inner).values().any(|own| *own == port)
         || read_port_map(&ctx.claude_dir).await.iter().any(|(_, mapped)| *mapped == port)
 }
 
