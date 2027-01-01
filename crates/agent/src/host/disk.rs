@@ -9,6 +9,13 @@ pub struct DiskUsage {
     pub total_kb: u64,
 }
 
+/// The mount that holds the user's data. Android's / is the full, read-only
+/// system image. Found at run time: Termux runs the Linux (musl) build, where
+/// `target_os` is not "android".
+pub fn main_mount() -> &'static str {
+    if std::path::Path::new("/system/bin/app_process").exists() { "/data" } else { "/" }
+}
+
 /// Disk usage for one named mount. The caller supplies the label, so no mount
 /// column is parsed and a path containing a space cannot shift the numbers.
 pub fn disk_usage(mount: &str) -> Option<DiskUsage> {
@@ -33,6 +40,12 @@ mod tests {
         assert_eq!(u.mount, "/");
         assert!(u.total_kb > 0);
         assert!(u.free_kb <= u.total_kb);
+    }
+
+    #[test]
+    fn the_main_mount_is_not_androids_full_system_image() {
+        let u = disk_usage(main_mount()).expect("the main mount must be statvfs-able");
+        assert!(u.free_kb > 0);
     }
 
     #[test]
