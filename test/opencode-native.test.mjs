@@ -23,8 +23,9 @@ test('project model query uses a private metadata lease and strips Claude creden
   await writeFile(join(dir, 'opencode'), `#!${process.execPath}
 const http = require('node:http'), fs = require('node:fs');
 fs.writeFileSync(process.env.CDASH_TEST_LOG, JSON.stringify({args:process.argv.slice(2), leaked:!!process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN, config:JSON.parse(process.env.OPENCODE_CONFIG_CONTENT)}));
-let asked = 0; // like OpenCode 2.4.3, the first answer comes before the catalog has loaded
-const server = http.createServer((req,res) => { if (req.headers.authorization !== 'Basic '+Buffer.from('opencode:'+process.env.OPENCODE_PASSWORD).toString('base64')) { res.writeHead(401); return res.end(); } res.end(JSON.stringify({ data: asked++ ? [{providerID:'fixture',id:'model/one',name:'Project Model',variants:[{id:'deep'}]}] : [] })); });
+let asked = 0; // like OpenCode 2.6.6: nothing before the catalog has loaded, then for a moment only the built-in models
+const own = {providerID:'fixture',id:'model/one',name:'Project Model',variants:[{id:'deep'}]}, builtIn = {providerID:'opencode',id:'free',name:'Free',variants:[]};
+const server = http.createServer((req,res) => { if (req.headers.authorization !== 'Basic '+Buffer.from('opencode:'+process.env.OPENCODE_PASSWORD).toString('base64')) { res.writeHead(401); return res.end(); } res.end(JSON.stringify({ data: [[], [builtIn]][asked++] || [own, builtIn] })); });
 server.listen(0, '127.0.0.1', () => console.log(JSON.stringify({url:'http://127.0.0.1:'+server.address().port})));
 process.stdin.resume(); process.stdin.on('end',()=>server.close());
 `, { mode: 0o700 });
@@ -38,12 +39,26 @@ process.stdin.resume(); process.stdin.on('end',()=>server.close());
     child.once('error', reject);
     child.once('exit', code => code ? reject(Error(stderr)) : done(JSON.parse(stdout)));
   });
-  assert.equal(result[0].value, 'opencode:fixture/model/one');
+  assert.deepEqual(result.map(m => m.value), ['opencode:fixture/model/one', 'opencode:opencode/free']);
   assert.deepEqual(result[0].variants, ['deep']);
   const server = JSON.parse(await readFile(log, 'utf8'));
   assert.equal(server.leaked, false);
   assert.ok(server.config.plugins.includes('-opencode.config.mcp'));
   assert.equal(server.args.includes('--service'), false);
+});
+
+test('what fails is answered with its reason: the agent reads nothing but the answer', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cdash-oc-fails-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'opencode'), '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+  await writeFile(join(dir, 'ses_a.owned.json'), JSON.stringify({ sid: 'ses_a', dir, display_name: 'a' }));
+  for (const args of [['--models', '--dir', dir], ['--threads', '--root', dir, '--limit', '9'], ['--delete', '--root', dir, '--session', 'ses_a']]) {
+    const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), ...args], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'ignore'] });
+    let stdout = '';
+    child.stdout.on('data', value => stdout += value);
+    const code = await new Promise((done, reject) => { child.once('error', reject); child.once('close', done); });
+    assert.deepEqual([args[0], code, JSON.parse(stdout || '{}')], [args[0], 0, { error: 'OpenCode exited before readiness' }]);
+  }
 });
 
 // Runs `--threads` against a fake `opencode` serving one session per `<sid>.owned.json` in `dir`.
@@ -242,7 +257,15 @@ else {
  if(path==='/api/agent')return send(res,{data:[{id:'build',name:'build',mode:'primary',hidden:false},{id:'plan',name:'plan',mode:'primary',hidden:false},{id:'explore',name:'explore',mode:'subagent',hidden:false},{id:'title',name:'title',mode:'primary',hidden:true}]});
  if(path==='/api/model')return send(res,{data:[{providerID:'fixture',id:'model',name:'Model',variants:[{id:'high'}],limit:{context:200000}},{providerID:'fixture',id:'other',name:'Other',variants:[]}]});
  if(req.method==='POST'&&/\\/(agent|model|command)$/.test(path)){res.writeHead(204);return res.end();}
+ const mcp=process.env.CDASH_TEST_MCP_FORMS;if(path==='/api/session/global/form'&&fs.existsSync(mcp))return send(res,{data:JSON.parse(fs.readFileSync(mcp,'utf8'))});
  if(path.endsWith('/form')||path.endsWith('/permission'))return send(res,{data:[]});
+ if(path.endsWith('/prompt')&&body.text==='drop')return req.socket.destroy();
+ if(path.endsWith('/prompt')&&body.text.startsWith('http ')){res.writeHead(Number(body.text.slice(5)));return res.end();}
+ if(path.endsWith('/prompt')&&body.text==='cut'){res.writeHead(200,{'content-length':'100'});res.write('{');return setTimeout(()=>req.socket.destroy(),50);}
+ if(path.endsWith('/prompt')&&body.text==='garbled')return res.end('{');
+ if(path.endsWith('/prompt')&&body.text==='huge')return res.end(' '.repeat(9*1024*1024));
+ if(path.endsWith('/prompt')&&body.text==='unmatched')return send(res,{data:{id:'msg_other'}});
+ if(path.endsWith('/prompt')&&body.text==='stop listening'){server.close();setTimeout(()=>server.closeAllConnections(),50);}
  if(path.endsWith('/prompt'))return send(res,{data:{id:body.id,sessionID:sid,type:'user'}});
  if(path.endsWith('/interrupt'))return send(res,{data:true});
  if(path.endsWith('/generate')&&body.prompt.endsWith('slow'))return res.on('close',()=>log({kind:'aborted',path}));
@@ -254,7 +277,7 @@ else {
 `, { mode: 0o700 });
   await writeFile(join(dir, 'claude'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(process.env.CDASH_TEST_LOG,JSON.stringify({kind:'claude'})+'\\n');process.exit(1);`, { mode: 0o700 });
   const child = spawn(process.execPath, [resolve('crates/agent/src/collect/opencode-remote.mjs'), '--state', state, '--name', 'cdash-fixture', ...args], {
-    cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_TEST_SESSIONS: join(dir, 'sessions.json'), CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CDASH_TEST_LOG: log, CDASH_TEST_MARKER: marker, CDASH_TEST_SESSIONS: join(dir, 'sessions.json'), CDASH_MEDIA_DIR: mediaDir ?? join(dir, 'media'), ...(startRevert && { CDASH_TEST_REVERT: startRevert }), ...(active && { CDASH_TEST_ACTIVE: '1' }), ...(testRows && { CDASH_TEST_ROWS: JSON.stringify(testRows) }), ...(withFiles && { CDASH_TEST_FILES: withFiles === true ? '1' : withFiles }), CDASH_TEST_FAILMSG: join(dir, 'fail-msg'), CDASH_TEST_MCP_FORMS: join(dir, 'mcp-forms'), ...(flakyMessages && { CDASH_TEST_FLAKY: join(dir, 'failed-once') }) }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
   child.stdout.on('data', b => { output += b; });
@@ -422,6 +445,49 @@ test('a card for a form settled while the bridge restarts is dropped by the new 
   await writeFile(join(f.dir, 'fail-msg'), '1');                // the next history read fails: the bridge stops and is replaced
   await f.emit({ type: 'session.execution.succeeded', data: { sessionID: f.native().sid } });
   await until(() => asksNow(c).length === 0);                    // GET form lists nothing: settled in the TUI meanwhile
+  c.close();
+});
+
+// What an MCP server asks for, as OpenCode 2.6.6 files it: under "global", not under the conversation.
+const mcpForm = (id, ...fields) => ({ id, sessionID: 'global', title: 'mail is requesting input', metadata: { kind: 'mcp-elicitation', server: 'mail', message: 'Send the reply?' }, fields });
+const waits = c => c.lines.findLast(l => l.t === 'state')?.waiting;
+test('a form of an MCP server needs the user, with a card or in Terminal, until it is settled', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => c.lines.some(l => l.t === 'ready'));
+  await f.emit({ type: 'form.created', data: { form: { ...form('frm_other'), sessionID: 'ses_other' } } });
+  await f.emit({ type: 'form.created', data: { form: mcpForm('frm_text', { key: 'to', type: 'string', title: 'To', required: true }, { key: 'cc', type: 'string', title: 'Copy to' }) } });
+  await until(() => asksNow(c).length > 0);
+  assert.deepEqual(asksNow(c), [{ id: 'frm_text', kind: 'question', tool: 'opencode', questions: [
+    { id: 'to', header: 'To', question: 'Send the reply?', multi: false, other: true, secret: false, options: [] },
+    { id: 'cc', header: 'Copy to', question: 'Copy to', multi: false, other: true, secret: false, options: [] }] }], "another session's form is not this one's");
+  await until(() => waits(c) === true);
+  c.write({ t: 'req', rid: 1, op: 'answer', id: 'frm_text', answer: { answers: { to: { text: 'Ann' }, cc: { text: 'Bo' } } } });
+  assert.equal((await res(c, 1)).ok, true);
+  assert.deepEqual(f.posted('/api/session/global/form/frm_text/reply'), { answer: { to: 'Ann', cc: 'Bo' } });
+  await f.emit({ type: 'form.replied', data: { id: 'frm_text', sessionID: 'global', answer: {} } });
+  await until(() => waits(c) === false);
+  await f.emit({ type: 'form.created', data: { form: mcpForm('frm_tui', { key: 'to', type: 'string', title: 'To' }) } });
+  await until(() => asksNow(c)[0]?.id === 'frm_tui' && waits(c) === true);
+  await f.emit({ type: 'form.replied', data: { id: 'frm_tui', sessionID: 'global', answer: { to: 'Ann' } } }); // answered in Terminal
+  await until(() => waits(c) === false);
+  assert.deepEqual(asksNow(c), [], 'its card is gone');
+  await f.emit({ type: 'form.created', data: { form: mcpForm('frm_yes', { key: 'confirm', type: 'boolean', title: 'Send it', required: true }) } });
+  await until(() => waits(c) === true);
+  assert.deepEqual(asksNow(c), [], 'no card can answer it');
+  await f.emit({ type: 'form.cancelled', data: { id: 'frm_yes', sessionID: 'global' } });
+  await until(() => waits(c) === false);
+  c.close();
+});
+test('a form of an MCP server that is still open shows again after the bridge restarts', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  await writeFile(join(f.dir, 'mcp-forms'), JSON.stringify([mcpForm('frm_open', { key: 'to', type: 'string', title: 'To' })]));
+  await writeFile(join(f.dir, 'fail-msg'), '1');                // the next history read fails: the bridge stops and is replaced
+  await f.emit({ type: 'session.execution.succeeded', data: { sessionID: f.native().sid } });
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => asksNow(c)[0]?.id === 'frm_open' && waits(c) === true);
   c.close();
 });
 
@@ -963,4 +1029,30 @@ test('a session with another parentID is refused', { timeout: 30000 }, async t =
   }
   assert.deepEqual(f.prompts().map(p => p.path), [KID, NESTED].map(id => `/api/session/${id}/prompt`));
 });
+});
+
+test('a failed prompt is marked unknown unless nothing can have arrived', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  await f.wait(() => f.native()?.chat_sock);
+  const c = await client(f.native().chat_sock, { after: 0, epoch: null });
+  await until(() => c.lines.some(l => l.t === 'ready'));
+  const send = async text => {
+    c.write({ t: 'send', cid: text, text });
+    await until(() => c.lines.some(l => l.t === 'ack' && l.cid === text));
+    const { ok, error, unknown } = c.lines.find(l => l.t === 'ack' && l.cid === text);
+    return [ok, error, unknown];
+  };
+  // The server read the whole prompt before each of these.
+  assert.deepEqual(await send('drop'), [false, 'OpenCode API request failed', true]);
+  assert.deepEqual(await send('http 500'), [false, 'OpenCode API returned HTTP 500', true]);
+  assert.deepEqual(await send('cut'), [false, 'OpenCode API response failed', true]);
+  assert.deepEqual(await send('garbled'), [false, 'Invalid OpenCode API JSON response', true]);
+  assert.deepEqual(await send('huge'), [false, 'OpenCode API response too large', true]);
+  assert.deepEqual(await send('unmatched'), [false, 'OpenCode returned an unmatched prompt', true]);
+  // Nothing arrived: the server said no, or there was none.
+  assert.deepEqual(await send('http 400'), [false, 'OpenCode API returned HTTP 400', undefined]);
+  assert.deepEqual(await send('stop listening'), [true, undefined, undefined]);
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual(await send('nobody home'), [false, 'OpenCode API request failed', undefined]);
+  c.close();
 });

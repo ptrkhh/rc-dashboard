@@ -62,6 +62,9 @@ pub struct Session {
     /// Its conversation is pinned. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// It is a scheduled run that is still followed: the id of its schedule. Omitted for any other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     #[serde(flatten)]
     pub status: Status,
 }
@@ -231,6 +234,7 @@ pub async fn external_sessions(
             chat: false,
             matched: false,
             pinned: false,
+            schedule: None,
             status,
         });
     }

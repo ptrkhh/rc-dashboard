@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 for (const file of ['home/sessions.js', 'chat/store.js', 'chat/view.js']) await import(`../public/${file}`);
-const { statusText, asking } = globalThis.cdashChat, S = globalThis.cdashChatStore;
+const { statusText, asking, isGuide } = globalThis.cdashChat, S = globalThis.cdashChatStore;
 
 const NOW = Date.UTC(2026, 11, 24, 12), min = n => NOW - n * 60000;
 const reply = { t: 'ev', seq: 1, ev: { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Done.' }] } } };
@@ -23,6 +23,11 @@ test('the status is the first that fits', () => {
   assert.equal(says({}, { ...done, state: 'seen', background: true }), 'Finished 2h ago, still running in background');
   assert.equal(says({}, done, []), '', 'nothing was said yet');
   assert.equal(says({}, { state: 'starting', since: NOW }), '');
+});
+test('what the agent itself wrote into the chat is no reply that finished', () => {
+  const own = { t: 'ev', seq: 2, ev: { ...reply.ev, own: true } }, done = { state: 'finished', since: min(130) };
+  assert.equal(says({}, done, [own]), '', 'above "The setup did not start."');
+  assert.equal(says({}, done, [reply, own]), 'Finished 2h ago');
 });
 test('the status in the first minute, and where nobody knows since when', () => {
   assert.equal(says({ working: true }, { state: 'working', since: min(0.5) }), 'work: Working');
@@ -730,4 +735,10 @@ test('another session, or the same one opened from the list, starts anew', async
   globalThis.cdashChat.close();
   await goTo(p, null, 'a1', { t: 'state' });
   assert.equal(p.socket.url, 'ws://agent/api/chat?name=cdash-a');
+});
+
+test('the setup guide of a schedule is known by its first words, and nothing else is', () => {
+  const guide = readFileSync(new URL('../crates/agent/src/schedule/guide.md', import.meta.url), 'utf8');
+  assert.equal(isGuide(guide), true, 'view.js and guide.md begin alike');
+  for (const text of [undefined, '', 'Read this: ' + guide, 'This is a run of the schedule "Client data", due at 03:00. '.repeat(200)]) assert.equal(isGuide(text), false);
 });

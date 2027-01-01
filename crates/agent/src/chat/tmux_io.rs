@@ -1,6 +1,7 @@
 //! Typing into a Claude pane through tmux. Every call goes through `Runner`.
 
 use super::screen::on_border;
+use super::hub::NO_ANSWER;
 use crate::host::cmd::Runner;
 use std::path::Path;
 use std::time::Duration;
@@ -18,7 +19,8 @@ pub const PASTE_PAUSE: Duration = Duration::from_millis(400);
 pub async fn paste(runner: &Runner, name: &str, text: &str) -> Result<(), String> {
     paste_raw(runner, name, text).await?;
     tokio::time::sleep(PASTE_PAUSE).await;
-    key(runner, name, "Enter").await
+    // A tmux that answered too late may still have pressed it.
+    key(runner, name, "Enter").await.map_err(|e| if e.contains(": timed out after ") { NO_ANSWER.into() } else { e })
 }
 
 /// Paste `text` with bracketed paste, without Enter. The text goes through
@@ -168,18 +170,26 @@ pub struct Pane {
     pub bare: bool,
     /// The token Claude's permission hook sends, when it was launched with one.
     pub hook: Option<String>,
+    /// The folder its tool runs in.
+    pub dir: Option<String>,
 }
 
 pub async fn pane(runner: &Runner, name: &str) -> Option<Pane> {
     let out = runner
-        .run_checked("tmux", &["display-message", "-p", "-t", &target(name), "#{pane_pid}|#{@cdash_kind}|#{@cdash_hook}"], "tmux chat pane")
+        .run_checked("tmux", &["display-message", "-p", "-t", &target(name), "#{pane_pid}|#{@cdash_kind}|#{@cdash_hook}|#{pane_current_path}"], "tmux chat pane")
         .await
         .ok()?;
-    let mut f = out.trim().split('|');
+    let mut f = out.trim().splitn(4, '|'); // the folder last: its name can hold a `|`
     let pid = f.next()?.parse().ok()?;
     let bare = f.next()? == "terminal";
-    let hook = f.next().filter(|h| !h.is_empty()).map(String::from);
-    Some(Pane { pid, bare, hook })
+    let mut text = || f.next().filter(|s| !s.is_empty()).map(String::from);
+    Some(Pane { pid, bare, hook: text(), dir: text() })
+}
+
+/// Whether the pane is a scheduled run that nobody has taken over.
+pub async fn scheduled(runner: &Runner, name: &str) -> bool {
+    let out = runner.run_checked("tmux", &["display-message", "-p", "-t", &target(name), "run:#{@cdash_schedule}"], "tmux chat run").await;
+    out.ok().is_some_and(|o| o.trim().strip_prefix("run:").is_some_and(|id| !id.is_empty()))
 }
 
 #[cfg(test)]
@@ -290,6 +300,19 @@ pub(crate) mod tests {
         panic!("never happened: {what}");
     }
 
+    /// So many seconds go by on the paused clock. A process starts and ends in each: a call to a stub that is under way
+    /// meanwhile takes as long as that on a loaded machine, and would run into its limit of 5 s if the clock jumped.
+    #[allow(clippy::disallowed_types)] // the Runner's own limit would run on the paused clock
+    pub(crate) async fn pass(secs: u64) {
+        tokio::time::pause();
+        for _ in 0..secs {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let took = tokio::task::spawn_blocking(|| std::process::Command::new("sh").args(["-c", "sleep 0.01"]).status());
+            assert!(took.await.unwrap().unwrap().success());
+        }
+        tokio::time::resume();
+    }
+
     #[tokio::test]
     async fn paste_loads_a_private_file_pastes_bracketed_then_presses_enter() {
         let (runner, dir) = stub_runner("paste");
@@ -303,6 +326,28 @@ pub(crate) mod tests {
         assert!(!std::path::Path::new(file).exists(), "the temp file is removed");
     }
     #[tokio::test]
+    async fn a_paste_whose_enter_got_no_answer_may_have_been_sent() {
+        for (tag, enter, error) in [("enter-silent", "exec /bin/sleep 30", NO_ANSWER), ("enter-failed", "exit 1", "tmux send-keys: exit 1")] {
+            let dir = tempfile_path(tag);
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = format!("#!/bin/sh\necho \"$1\" >> '{}/tmux-args'\n[ \"$1\" != send-keys ] || {enter}\n", dir.display());
+            let runner = Runner::new(install_stub(&dir, "tmux", &script), Arc::new(LogBuffer::new()));
+            let pasting = tokio::spawn(async move { paste(&runner, "cdash-a", "hi").await });
+            // Only for the silent one: a paused clock would also run out on a stub that is still starting.
+            let silent = error == NO_ANSWER;
+            if silent {
+                let args = dir.join("tmux-args");
+                eventually("Enter is pressed", || std::fs::read_to_string(&args).is_ok_and(|a| a.contains("send-keys"))).await;
+                tokio::time::pause();
+            }
+            assert_eq!(pasting.await.unwrap(), Err(error.to_string()), "{tag}");
+            if silent {
+                tokio::time::resume();
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn escape_and_clear_send_only_those_keys() {
         let (runner, dir) = stub_runner("keys");
         escape(&runner, "cdash-a").await.unwrap();
@@ -314,13 +359,14 @@ pub(crate) mod tests {
         assert!(lines[1].split(' ').skip(3).all(|k| k == "C-u"));
     }
     #[tokio::test]
-    async fn pane_reads_the_pid_the_kind_and_the_hook_token() {
-        for (i, (answer, bare, hook)) in [("4242|", false, None), ("4242|terminal|", true, None), ("4242||tok-1", false, Some("tok-1"))].into_iter().enumerate() {
+    async fn pane_reads_the_pid_the_kind_the_hook_token_and_the_folder() {
+        let cases = [("4242|", false, None, None), ("4242|terminal||", true, None, None), ("4242||tok-1|/w/a|b", false, Some("tok-1"), Some("/w/a|b"))];
+        for (i, (answer, bare, hook, folder)) in cases.into_iter().enumerate() {
             let dir = tempfile_path(&format!("pane-{i}"));
             std::fs::create_dir_all(&dir).unwrap();
             let runner = Runner::new(stub_tmux(&dir, answer, 0), Arc::new(LogBuffer::new()));
             let p = pane(&runner, "cdash-a").await.unwrap();
-            assert_eq!((p.pid, p.bare, p.hook.as_deref()), (4242, bare, hook));
+            assert_eq!((p.pid, p.bare, p.hook.as_deref(), p.dir.as_deref()), (4242, bare, hook, folder));
         }
     }
     #[test]

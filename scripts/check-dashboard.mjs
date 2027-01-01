@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Checks the main screen in Chromium, at six widths and on five kinds of days, side by side.
+/* Checks the main screen in Chromium, at six widths and on six kinds of days, side by side.
 
      PLAYWRIGHT=... CHROME=... [SHOTS=folder] node scripts/check-dashboard.mjs
 
@@ -16,7 +16,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ORIGIN = 'http://127.0.0.1:23998'; // nothing listens here
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.woff2': 'font/woff2' };
 
-/* ---------- Five kinds of days ---------- */
+/* ---------- Six kinds of days ---------- */
 const NOW = Date.now(), HOUR = 60, DAY = 24 * HOUR, min = n => NOW - n * 60_000;
 const LONG = 'a-project-with-a-name-that-is-longer-than-any-column-of-this-page-can-show-in-one-line';
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -71,8 +71,23 @@ const DAYS = {
   ]),
   none: day([]),
   waiting: day([...Array.from({ length: 10 }, (_, i) => ask(NAMES[i % 7], `Question ${i + 1}`, (i + 2) * DAY, 'Should I go on with the second part?', { need: 'reply' })), run('storefront', 'Checkout v2', 'working', 5)]),
+  runs: day([...usual, run('storefront', 'Morning summary', 'finished', 40, { name: 'cdash-morning', schedule: '0a1b2c3d' }), ask('infra', 'Client data', 9, 'One file has two rows for the same client. Which one counts?', { name: 'cdash-client', need: 'reply', schedule: '1a1b2c3d' })]),
   old: { ...day(usual.map(({ state, since, need, needText, background, pinned, ...s }) => s)), projects: undefined, pinned: undefined, remoteControl: undefined, autoAllowDeletes: undefined },
 };
+
+// As the agent says them. One has a name without a space, instructions as long as they may be, and a run of every kind.
+const ended = (date, more) => ({ open: false, session: `cdash-run-${slug(date)}`, sid: `sid-run-${slug(date)}`, text: `Finished, ${date} at 07:00`, ...more });
+const schedule = (id, name, more) => ({
+  id, name, on: true, dir: '/proj/storefront', model: 'opus', instructions: 'Read the new mail and the calendar, and tell me what I should do today.\n\nKeep it to ten lines. Do not answer any mail.', when: 'Mon–Fri at 07:00, Jakarta time',
+  late: 'Starts up to 3 hours late', next: 'Next run in 9 hours 23 minutes: tomorrow', last: 'Last run: finished, today at 07:00', going: false, runs: [ended('Tue 29 Dec'), ended('Mon 28 Dec')], ...more,
+});
+const SCHEDULES = { otherAgent: false, broken: ['ffffffff'], schedules: [
+  schedule('0a1b2c3d', 'Morning summary', { runs: [
+    { open: true, session: 'cdash-morning', sid: 'sid-morning', text: 'Finished, today at 07:00' }, { open: false, text: 'Skipped, Wed 30 Dec at 07:00: computer or agent was off until 10:41' },
+    { open: false, session: 'cdash-run-unsent', text: 'Failed, Tue 29 Dec at 07:00: the first message could not be sent' }, ...Array.from({ length: 20 }, (_, i) => ended(`${28 - i} Dec`))] }),
+  schedule('1a1b2c3d', 'Client data', { when: 'Every day at 03:00, Jakarta time', next: 'Next run in 5 hours 23 minutes: tomorrow', last: 'Last run: skipped, computer or agent was off until 03:41', going: true, runs: [{ open: true, text: 'Running since 09:50' }] }),
+  schedule('2a1b2c3d', 'x'.repeat(120), { on: false, instructions: 'word '.repeat(4900) + 'y'.repeat(300), next: 'Switched off, so there is no next run.', last: 'No runs yet', runs: [] }),
+] };
 
 const MODELS = [
   { value: 'sonnet', label: 'Claude Sonnet 5.5' }, { value: 'opus', label: 'Claude Opus 5.5' }, { value: 'codex:gpt-6.1-sol', model: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', efforts: ['low', 'high'] },
@@ -123,6 +138,9 @@ async function answer(route, page) {
       if (ended.sid) page.past = [{ ...PAST[0], sid: ended.sid, displayName: ended.displayName, dir: ended.dir, ts: NOW }, ...page.past];
       if (ended.pinned) page.pins = [...page.pins, ended.sid];
     }
+    if (url.pathname === '/api/schedules/switch') page.schedules = { ...page.schedules, schedules: page.schedules.schedules.map(s => s.id === body.id ? { ...s, on: body.on } : s) };
+    if (url.pathname === '/api/schedules/delete') page.schedules = { ...page.schedules, schedules: page.schedules.schedules.filter(s => s.id !== body.id), broken: page.schedules.broken.filter(id => id !== body.id) };
+    if (['/api/schedules/run', '/api/schedules/setup'].includes(url.pathname)) return json({ name: 'new-session' });
     if (['/api/purge', '/api/delete'].includes(url.pathname)) page.past = page.past.filter(s => s.sid !== body.sid);
     return json(begins ? { name: 'new-session' } : { ok: true });
   }
@@ -140,6 +158,7 @@ async function answer(route, page) {
     const own = page.past.filter(s => (dir === null || s.dir === dir) && !page.data.running.some(r => r.sid === s.sid)).sort((a, b) => b.ts - a.ts), rest = own.filter(s => !pinned(s) && s.ts < before);
     return json({ pinned: before === Infinity ? own.filter(pinned) : [], sessions: rest.slice(0, 20), more: rest.length > 20 });
   }
+  if (url.pathname === '/api/schedules') return json(page.schedules);
   if (url.pathname === '/api/remote') return json({ available: true, via_relay: false, address: null, status: { state: 'not_linked' } });
   if (url.pathname === '/api/models') return json(await page.models[url.searchParams.get('dir')] || MODELS);
   if (url.pathname === '/api/places') return json({ recents: ['/proj/infra'], favorites: ['/proj/mobile-app'] });
@@ -193,7 +212,7 @@ async function open(width, { height = width < 720 ? 844 : 900, theme = 'light', 
   browsers.push(browsers.shift());
   const context = await browsers[0].newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: calm ? 'reduce' : 'no-preference', locale: 'en-GB', serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: process.env.SHOTS ? 2 : 1 });
   const page = await context.newPage();
-  Object.assign(page, { data, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {}, sockets: [], dials: 0, lines: new Set(), by: new Map() });
+  Object.assign(page, { data, schedules: SCHEDULES, posts: [], asked: [], live: [], errors: [], slow: 0, models: {}, past: data === DAYS.none ? [] : PAST, pins: PINS.map(s => s.sid), pages: [], limits: [], states: {}, chats: {}, sent: [], terms: {}, sockets: [], dials: 0, lines: new Set(), by: new Map() });
   page.setDefaultTimeout(8_000);
   await context.route('**/*', r => new URL(r.request().url()).origin === ORIGIN ? answer(r, page) : r.fulfill({ contentType: 'text/html', body: 'elsewhere' }));
   await context.routeWebSocket(() => true, ws => socket(ws, page));
@@ -286,6 +305,21 @@ async function fits(width, theme) {
       await page.locator('#search-clear').click();
     }
     if (name === 'none') { await page.locator('#home .h-quiet').first().click(); await look('quiet project'); continue; }
+    if (name === 'runs') {
+      await page.emulateMedia({ reducedMotion: 'reduce' }); // sheets that slide over a blurred page, in twelve pages at once, take this script over its minute
+      await fromMore('#schedules-open')(page);
+      await page.locator('#schedules-list .pk-main').first().waitFor();
+      await still2(page);
+      await look('the schedules');
+      for (const [title, what] of [['Morning summary', 'a schedule'], ['xxx', 'the longest schedule']]) {
+        await page.locator('#schedules-list .pk-main', { hasText: title }).click();
+        await still2(page);
+        await look(what);
+        await page.locator('#schedule-close').click();
+      }
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      continue;
+    }
     await tab(page, 'api-gateway').click();
     await look('project');
     await page.locator('#home [data-chat]').first().click();
@@ -967,6 +1001,7 @@ async function newSession(width) {
   await until(() => over(page), 'new', 'a choice closes the picker');
   assert.deepEqual([await dir.inputValue(), await focus(page)], ['/proj/mobile-app', 'launch']);
 
+  await page.waitForTimeout(650);  // on a phone Launch lies where Select was, and popup.js takes a tap there within 600 ms for the second of two
   page.refusal = 'not a directory: /proj/mobile-app';
   await launch.click();
   await until(() => page.locator('#launch-error').innerText(), page.refusal, 'the refusal');
@@ -1130,7 +1165,7 @@ async function forward() {
 /* Back closes what lies on top and nothing under it; so do its other ways out, and all of them leave the history as it was before. A notification takes it away first, and Forward does not bring it back. */
 async function onTop(width) {
   const shell = 'infra-terminal', step = page => page.evaluate(() => `${navigation.currentEntry.index} ${JSON.stringify(history.state)}`);
-  const tops = page => page.evaluate(() => ['#more-menu', '#popup', '#term', '#rename', '#remote', '#chat-sheet'].filter(s => { const e = document.querySelector(s); return e && (e.open ?? !e.hidden); }).join(' '));
+  const tops = page => page.evaluate(() => ['#more-menu', '#popup', '#term', '#rename', '#remote', '#chat-sheet', '#schedules', '#schedule'].filter(s => { const e = document.querySelector(s); return e && (e.open ?? !e.hidden); }).join(' '));
   const item = (button, name) => async page => { await page.locator(button).click(); await page.locator('#popup [role=menuitem]', { hasText: name }).click(); };
   const more = async page => page.locator('#more').click(), beside = page => page.mouse.click(width - 6, 700), escape = page => page.keyboard.press('Escape');
   const chat = async page => { await tab(page, 'storefront').click(); await inChat(page, CHECKOUT); page.chats[CHECKOUT]({ t: 'ev', seq: 3, ev: { type: 'assistant', ts: min(12), message: { id: 'm3', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } } }); await page.locator('[data-tools]').waitFor(); };
@@ -1146,6 +1181,8 @@ async function onTop(width) {
     ['Rename in a chat', chat, item('#chat-more', 'Rename'), '#rename', [escape, x('#rename-close'), x('#rename-cancel'), page => page.mouse.click(5, 5)]],
     ['Rename of a past session', past, item('#home [data-menu]', 'Rename'), '#rename', [escape, x('#rename-close')]],
     ['Remote access', list, async page => { await more(page); await x('#remote-toggle')(page); }, '#remote', [escape, x('#remote-close')]],
+    ['Schedules', list, fromMore('#schedules-open'), '#schedules', [escape, x('#schedules-close'), page => page.mouse.click(5, 5)]],
+    ['a schedule', async page => { await list(page); await fromMore('#schedules-open')(page); }, x('#schedules-list .pk-main >> nth=1'), '#schedules #schedule', [escape, x('#schedule-close'), page => page.mouse.click(5, 5)]],
     ['Changes', chat, async page => await page.locator('#chat-changes').isVisible() ? x('#chat-changes')(page) : item('#chat-more', 'Changes')(page), '#chat-sheet', [escape, x('#chat-sheet-close')]],
     ['what a tool did', chat, x('[data-tools]'), '#chat-sheet', [escape, x('#chat-sheet-close')]],
   ].map(async ([what, start, show, want, ways]) => {
@@ -1206,6 +1243,8 @@ async function dialogs(width, height) {
     ['#picker', async page => { await page.locator('#new-fab').click(); await page.locator('#browse').click(); await page.locator('.pk-row').first().waitFor(); }],
     ['#logs-dialog', fromMore('#logs-open')],
     ['#remote', fromMore('#remote-toggle')],
+    ['#schedules', async page => { await fromMore('#schedules-open')(page); await page.locator('#schedules-list .pk-row').first().waitFor(); }],
+    ['#schedule', async page => { await fromMore('#schedules-open')(page); await page.locator('#schedules-list .pk-main', { hasText: 'Morning' }).press('Enter'); }], // a click there could pass for the second of two in the menu
     ['#rename', fromChat('Rename')],
     ['#chat-settings', async page => { await inChat(page, CHECKOUT); await page.locator('.chat-sub').click(); await page.locator('#chat-set-form').waitFor(); }],
     ['#chat-sheet', async page => { await openChanges(page); await page.locator('.chat-diff-file').first().waitFor(); }],
@@ -2556,6 +2595,22 @@ async function twoTaps(ms, closes) {
   await twice(phone, launch); await quiet('the folder picker over Launch');
   const left = await phone.evaluate(([x, y]) => [document.querySelector('#picker').open, document.querySelector('#new').open, document.querySelector('#dir').value, document.elementFromPoint(x, y).id].join(), launch);
   if (left !== 'false,true,/proj/storefront,launch') went.push(`after the folder picker: ${left}`);
+  await phone.locator('#new-cancel').press('Enter');
+
+  // A schedule opens over the list, with a closed run where its row was.
+  for (const page of [wide, phone]) {
+    page.schedules = { otherAgent: false, broken: [], schedules: Array.from({ length: 9 }, (_, i) => schedule(`${i}b1b2c3d`, `Job ${i}`, { runs: SCHEDULES.schedules[0].runs.slice(3) })) };
+    await page.evaluate(() => window.cdashSchedules.open());
+    const rows = page.locator('#schedules-list .pk-main');
+    await rows.nth(4).press('Enter'); await still2(page);
+    const at = await middle(page.locator('#schedule-runs .pk-main').nth(1));
+    await page.locator('#schedule-close').press('Enter'); await still2(page);
+    if (!await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('#schedules-list .pk-main'), at)) went.push('no row of the schedules lies over that run');
+    await twice(page, at);
+    if (!await page.locator('#schedule').evaluate(d => d.open)) went.push('the schedule did not stay open');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Escape');
+    await quiet(`a row of the schedules over a run, ${page === phone ? 'phone' : 'wide'}`);
+  }
   nothing();
 }
 
@@ -2812,6 +2867,66 @@ async function searchesChat(width) {
   assert.deepEqual(page.errors, []);
 }
 
+/* The guide that sets up a schedule is the first message of its chat, ten screens long: it comes folded, and only it does. */
+async function foldsGuide(width, theme) {
+  const page = await open(width, { theme }), text = await readFile(join(ROOT, 'crates/agent/src/schedule/guide.md'), 'utf8'), long = 'A long message of the user. '.repeat(150);
+  const say = (...frames) => frames.forEach(f => page.chats[GUEST](f)), ev = (seq, ev) => ({ t: 'ev', seq, ev });
+  const mine = text => ({ type: 'user', uuid: text.slice(0, 9), message: { role: 'user', content: text } }), reply = text => ({ type: 'assistant', uuid: text, message: { id: text, role: 'assistant', content: [{ type: 'text', text }] } });
+  const hello = more => ({ t: 'hello', epoch: 'setup', tool: 'claude', find: true, first: 1, head: 2, reset: true, ...more });
+  const guide = page.locator('#chat-log details'), top = guide.locator('summary'), log = page.locator('#chat-log'), at = async () => Math.round((await top.boundingBox()).y), isOpen = () => guide.evaluate(e => e.open);
+  page.states[GUEST] = { working: false };
+  await inChat(page, GUEST);
+  say(hello(), ev(1, mine(text)), ev(2, reply('What is the job?')));
+  await until(() => page.locator('#chat-log [data-row]').count(), 2, 'its messages');
+  assert.deepEqual([await isOpen(), await guide.innerText()], [false, 'Setup guide']);
+  const { height } = await top.boundingBox();
+  assert.ok(height >= 44 && height < 60 && height === (await guide.boundingBox()).height, `one line that a finger hits, and all of it opens: ${height}`);
+
+  // It is read from its top, whatever comes below.
+  const was = await at();
+  await top.click();
+  await until(isOpen, true, 'a tap opens it');
+  for (let n = 3; n < 6; n++) { say(ev(n, reply(`Word ${n}. ${'And more. '.repeat(40)}`))); await page.waitForTimeout(60); }
+  assert.deepEqual([await isOpen(), await at(), await page.locator('#chat-jump').isHidden(), await page.locator('.chat-actions').count()], [true, was, false, 0], 'the next frames leave it as it is');
+  assert.equal(await log.evaluate(e => e.scrollWidth <= e.clientWidth), true, 'nothing is wider than the chat');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/guide-${width}-${theme}.png` });
+
+  // Its text is a message like any other.
+  await page.evaluate(() => { window.copied = []; navigator.clipboard.writeText = async text => { window.copied.push(text); }; });
+  await guide.click({ position: { x: 40, y: 200 } });
+  await until(() => page.locator('.chat-actions button').allInnerTexts().then(all => all.join()), 'Copy,Rewind to here', 'what can be done with it');
+  assert.equal(await isOpen(), true, 'though its row was drawn anew');
+  await page.locator('.chat-actions button', { hasText: 'Copy' }).click();
+  await until(() => page.evaluate(() => window.copied.join()), text, 'all of it is copied');
+  await top.focus();
+  await page.keyboard.press('Enter');
+  await until(isOpen, false, 'a key closes it');
+  assert.equal(await top.evaluate(e => e === document.activeElement), true, 'and stays there');
+
+  // A match inside opens it, once: who closes it is not fought.
+  await page.keyboard.press('Control+f');
+  await page.keyboard.type('nobody there');
+  await until(async () => [await page.locator('#chat-find-n').innerText(), await isOpen()].join(), '1 of 1,true', 'the match opens it');
+  const seen = () => page.evaluate(() => { const [r] = CSS.highlights.get('chat-find-now'), x = document.createRange(); x.setStart(r.startContainer, r.startOffset); x.setEnd(r.endContainer, r.endOffset); const a = x.getBoundingClientRect(), log = document.querySelector('#chat-log').getBoundingClientRect(); return a.height > 0 && a.top >= log.top && a.bottom <= log.bottom; });
+  assert.equal(await seen(), true, 'in sight');
+  await top.click();
+  say(ev(6, reply('One more.')));
+  await page.waitForTimeout(100);
+  assert.equal(await isOpen(), false);
+  await page.keyboard.press('Control+f');
+  await page.keyboard.press('Escape');
+
+  // Among older messages, which come above what is read. Every other long message stays as it is.
+  say(hello({ epoch: 'later', first: 31, head: 32 }), ev(31, mine(long)), ev(32, reply('The latest')));
+  await until(() => page.sent.some(f => f.t === 'page'), true, 'older ones are wanted');
+  assert.equal(await guide.count(), 0);
+  const last = page.locator('#chat-log [data-row]').last(), place = async () => Math.round((await last.boundingBox()).y), before = await place();
+  say({ t: 'page', events: Array.from({ length: 30 }, (_, i) => ({ seq: i + 1, ev: i ? reply(`Line ${i}`) : mine(text) })), more: false });
+  await until(() => guide.count(), 1, 'the guide is there');
+  assert.deepEqual([await isOpen(), Math.abs(await place() - before) <= 1, await page.locator('div.chat-bubble').innerText()], [false, true, long]);  // a scroll position is whole pixels, a height is not
+  assert.deepEqual(page.errors, []);
+}
+
 /* What the bar says follows the list; what it cannot know it leaves out. */
 async function chatStatus() {
   const page = await open(1280), status = () => page.locator('#chat-state').innerText(), change = more => news(page, { ...page.data, running: page.data.running.map(r => r.name === BINARIES ? { ...r, ...more } : r) });
@@ -2842,6 +2957,21 @@ async function chatStatus() {
   assert.equal(await older.locator('.chat-end').isVisible(), false, 'no End session before the feed has said that it rests');
   older.chats[CHECKOUT](state({}));
   await until(() => older.locator('#chat-state').innerText(), 'Working', 'without a time');
+
+  // Only a line of the agent's own stands there: nothing finished, and the session can still be ended.
+  const say = (seq, text, more) => page.chats[BINARIES]({ t: 'ev', seq, ev: { type: 'assistant', ts: min(9), message: { id: `o${seq}`, content: [{ type: 'text', text }] }, ...more } });
+  page.chats[BINARIES]({ t: 'hello', epoch: 'own', tool: 'claude', first: 1, reset: true });
+  say(1, 'The setup did not start.', { own: true });
+  page.chats[BINARIES](state({ working: false }));
+  await change({ state: 'finished', need: null, since: min(9), background: false });
+  await until(() => page.locator('.chat-end').isVisible(), true, 'End session under the line');
+  assert.equal(await status(), '');
+  const short = () => page.evaluate(name => cdashChat.tooShort(name), BINARIES);
+  say(2, 'One.'); say(3, 'Two.');
+  await until(status, 'Finished 9m ago', 'a reply');
+  assert.equal(await short(), true, 'the line is none of the three');
+  say(4, 'Three.');
+  await until(short, false, 'three replies');
   assert.deepEqual([...page.errors, ...older.errors], []);
 }
 
@@ -3181,6 +3311,7 @@ const checks = [
   ...[[320, 640], [390, 844], [720, 900], [844, 390], [1010, 700], [1280, 900]].map(([w, h]) => [`the chat's bar at ${w} × ${h} px`, () => chatBar(w, h)]),
   ...[[[], 'no'], [TASKS, '2']].map(([tasks, n]) => [`the chat's bar from 320 to 1600 px, ${n} running`, () => chatBarAtEveryWidth(tasks)]),
   ...[320, 390, 1280].map(width => [`search in a chat at ${width} px`, () => searchesChat(width)]),
+  ...[[320, 'light'], [390, 'dark'], [1280, 'light']].map(([width, theme]) => [`the setup guide is folded at ${width} px, ${theme}`, () => foldsGuide(width, theme)]),
   ['the chat says where its session stands', chatStatus],
   ['the question in a reply stands out', chatAsks],
   ...[390, 1280].map(width => [`End session under the last reply at ${width} px`, () => endBelow(width)]),

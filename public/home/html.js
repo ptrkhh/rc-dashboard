@@ -13,6 +13,7 @@
     globe: svg('<path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9.5h17M3.5 14.5h17M12 3c-5 5.5-5 12.5 0 18M12 3c5 5.5 5 12.5 0 18"/>', 18),
     chev: svg('<path d="M9 5l7 7-7 7"/>', 15, 2.6),
     pin: svg('<path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v6"/>', 14),
+    clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 14),
     more: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   };
 
@@ -25,8 +26,8 @@
 
   // The space before each part keeps a screen reader from joining two words.
   const part = (cls, text, attrs = '') => text ? ` <span class="${cls}"${attrs}>${esc(text)}</span>` : '';
-  const time = (text, pinned, attrs = '') => text || pinned
-    ? ` <span class="h-time"${attrs}>${pinned ? `<span class="h-pin" role="img" aria-label="Pinned">${ICON.pin}</span> ` : ''}${text}</span>` : '';
+  const time = (text, { pinned, schedule } = {}, attrs = '') => text || pinned || schedule
+    ? ` <span class="h-time"${attrs}>${pinned ? `<span class="h-pin" role="img" aria-label="Pinned">${ICON.pin}</span> ` : ''}${schedule ? `<span class="h-clock" role="img" aria-label="Scheduled">${ICON.clock}</span> ` : ''}${text}</span>` : '';
 
   function find(model, dir) {
     const listed = [...model.live, ...model.quiet];
@@ -56,7 +57,7 @@
   // A running session, as a row or a card, and its shortcut beside it.
   function item(r, kind, title, lines, { model, chat, now }) {
     const tap = r.state === 'starting' ? 'aria-disabled="true"' : `data-${r.opens}="${esc(r.name)}"`;
-    return `<div class="h-item"><button type="button" class="${kind} ${esc(r.state)}" ${tap} data-key="session:${key(r)}"${held(r.sid)}${r.name === chat ? ' aria-current="true"' : ''}>${mark(r.state)}${part('h-title', title)}${time(S.ago(r.since, now), r.pinned)}${lines}</button>${claude(r, model.rc)}</div>`;
+    return `<div class="h-item"><button type="button" class="${kind} ${esc(r.state)}" ${tap} data-key="session:${key(r)}"${held(r.sid)}${r.name === chat ? ' aria-current="true"' : ''}>${mark(r.state)}${part('h-title', title)}${time(S.ago(r.since, now), r)}${lines}</button>${claude(r, model.rc)}</div>`;
   }
   function row(r, view, full) {
     const branch = full ? S.branch(r.git) : '';
@@ -83,7 +84,7 @@
     const all = s.summary || `↳ ${s.prompts.length ? s.prompts.join(' · ') : 'No conversation preview available'}`, match = s.matchLine && `↳ "${s.matchLine}"`;
     const both = open && (s.summary || s.prompts.length) && match, said = both ? all : match || all;  // unfolded, a match has the summary below it
     const about = ['time', project && 'project', both && 'match', 'about'].filter(Boolean).map(name => `h-${name}-${sid}`).join(' ');
-    const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}"${held(s.sid)} aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), pinned, id('time'))}${part('h-line', project, id('project'))}${part('h-about brief', both, id('match'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
+    const button = `<button type="button" class="h-row past" data-past="${sid}" data-key="past:${sid}"${held(s.sid)} aria-expanded="${open}" aria-labelledby="h-title-${sid}" aria-describedby="${about}">${part('h-title', S.title(s), id('title'))}${time(S.when(s.ts, now), { pinned }, id('time'))}${part('h-line', project, id('project'))}${part('h-about brief', both, id('match'))}${part(said === s.summary ? 'h-about' : 'h-about brief', said, id('about'))}</button>`;
     if (!open) return `<div class="h-item">${button}</div>`;
     return `<div class="h-item open">${button}<div class="h-open">${part('h-facts', [TOOLS[S.tool(s)], s.branch].filter(Boolean).join(', '))}${pick(s)}<button type="button" class="h-resume" data-resume="${sid}" data-key="resume:${sid}">Resume</button><button type="button" class="h-menu" data-menu="past" data-sid="${sid}" data-key="menu:${sid}" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More">${ICON.more}</button></div></div>`;
   }

@@ -150,7 +150,7 @@ body {
 ::selection { background: var(--selection); color: var(--text); }
 /* Touch: an app, not a document. A long press selects only what is worth copying. */
 :where(html.touch) body { -webkit-user-select: none; user-select: none; }
-:where(html.touch) :is(.chat-log, .chat-cards, .chat-sheet-body, #logs, #toast) { -webkit-user-select: text; user-select: text; }
+:where(html.touch) :is(.chat-log, .chat-cards, .chat-sheet-body, #logs, #schedule-text, #toast) { -webkit-user-select: text; user-select: text; }
 :where(html.touch) :is(.chat-log, .chat-cards, .chat-sheet-body) :is(button, label) { -webkit-user-select: none; user-select: none; }
 a { color: inherit; }
 button, input, select, textarea { font: inherit; }
@@ -424,7 +424,7 @@ button, input, select, textarea { font: inherit; }
   .dialog { --away: translateY(8px) scale(0.985); --tall: min(100dvh - 32px, 660px); width: min(520px, calc(100% - 32px)); margin: auto; }
   .dialog-body { padding-bottom: 0; border-width: 1px; border-radius: 18px; }
 }
-:is(#logs-dialog, #picker, #chat-sheet:is([data-kind="diff"], [data-kind="aside"])) .dialog-body { height: var(--tall); }
+:is(#logs-dialog, #picker, #schedules, #schedule, #chat-sheet:is([data-kind="diff"], [data-kind="aside"])) .dialog-body { height: var(--tall); }
 #chat-settings .dialog-body { min-height: min(var(--tall), 500px); }
 #servers .dialog-body { min-height: min(var(--tall), 420px); }
 :is(#remote, #chat-sheet[data-kind="running"]) .dialog-body { min-height: min(var(--tall), 280px); }
@@ -468,12 +468,13 @@ button, input, select, textarea { font: inherit; }
 
 .picker-list { flex: 1; overflow-y: auto; padding: 0 10px; -webkit-overflow-scrolling: touch; }
 .pk-row { display: flex; align-items: center; border-radius: var(--r-md); }
-:where(html:not(.touch)) .pk-row:hover { background: var(--fill-hover); }
-.pk-main {
+:where(html:not(.touch)) .pk-row:has(.pk-main):hover { background: var(--fill-hover); }
+.pk-main, .pk-text {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
   min-height: 48px; padding: 6px 12px; cursor: pointer; background: none; border: 0;
   color: var(--text); font-size: var(--fs-lg); text-align: left; font-family: inherit;
 }
+.pk-text { color: var(--text-muted); cursor: auto; }
 .pk-icon { flex: none; color: var(--text-muted); display: grid; place-items: center; }
 .pk-icon svg { width: 18px; height: 18px; display: block; }
 .pk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
@@ -505,6 +506,24 @@ button, input, select, textarea { font: inherit; }
 .picker-current-path { font-family: var(--font-mono); font-size: var(--fs-md); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #picker-select { grid-area: action; }
 
+/* Schedules: the list and what a schedule is, in the picker's rows. */
+:is(#schedules, #schedule) :is(.pk-main, .pk-text) { overflow-wrap: anywhere; }
+.pk-line { font-size: var(--fs-md); color: var(--text-muted); }
+.pk-switch { flex: none; align-self: flex-start; display: grid; place-items: center; min-height: 44px; padding: 0 12px 0 4px; cursor: pointer; }
+#schedule-text { font: inherit; font-size: var(--fs-base); word-break: normal; overflow-wrap: anywhere; user-select: text; }
+#schedule .server-head { margin-top: 20px; }
+#schedule-close { align-self: flex-start; }  /* beside the first line of a long name */
+#schedule-runs { list-style: none; margin: -6px -12px 0; padding: 0; }
+#schedule-runs .pk-main::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 0 auto; rotate: -45deg;
+  border: solid var(--text-faint); border-width: 0 1.5px 1.5px 0;
+}
+#schedules-list .btn { flex: none; margin-right: 12px; }
+:is(#schedules-list, #schedule) .btn { padding: 0 12px; }
+:is(#schedules-list, #schedule) .btn-danger { min-width: 98px; }  /* room for its second step, so that nothing beside it moves */
+:is(#schedules, #schedule) .dialog-foot { flex-wrap: wrap; }
+:is(#schedules, #schedule) .dialog-error { flex: 1 1 100%; }
+
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;
       transition-duration: 0.001ms !important; }
@@ -512,7 +531,7 @@ button, input, select, textarea { font: inherit; }
 
 /* Agent setup (Android app only) and rename */
 .setup-body { padding: 4px 22px; overflow: auto; }
-#remote-body .setup-body:focus, #servers-body .setup-body:focus { outline: none; }
+:is(#remote-body .setup-body, #servers-body .setup-body, #schedules-list, #schedule-about, #schedule-runs):focus { outline: none; }
 .server-head { font-size: var(--fs-md); font-weight: 400; color: var(--text-muted); margin: 0 0 4px; }
 :is(.server-row, .server-group, .setup-lede) + .server-head { margin-top: 24px; }
 .server-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; }
@@ -765,6 +784,8 @@ html:has(.site:not([hidden])) { overflow: hidden; }
   background: var(--mine); color: var(--text); line-height: 1.6;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* The setup guide of a schedule. All of the closed bubble opens it. */
+.chat-bubble summary { margin: -10px -16px; padding: 10px 16px; border-radius: inherit; cursor: pointer; }
 .chat-user.chat-sending .chat-bubble, .chat-user.chat-queued .chat-bubble { opacity: 0.65; }
 .chat-user:is(.chat-refused, .chat-returned, .chat-unconfirmed) .chat-bubble { background: transparent; box-shadow: inset 0 0 0 1px var(--danger); }
 .chat-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
@@ -907,7 +928,7 @@ html:has(.site:not([hidden])) { overflow: hidden; }
 .chat-cards:empty { display: none; }
 .chat-card { flex: none; display: flex; flex-direction: column; gap: 12px; padding: 17px 18px; background: var(--wash); border-radius: var(--r-lg); }
 .chat-card-head { font-size: var(--fs-md); font-weight: 600; color: var(--you-ink); }
-.chat-card-text { font-size: 17px; font-weight: 650; letter-spacing: -0.014em; line-height: 1.35; overflow-wrap: anywhere; }
+.chat-card-text { font-size: 17px; font-weight: 650; letter-spacing: -0.014em; line-height: 1.35; white-space: pre-line; overflow-wrap: anywhere; }
 .chat-card-q { display: flex; flex-direction: column; gap: 12px; }
 .chat-card-head + .chat-card-text { margin-top: -8px; }
 .chat-card-code {
@@ -980,16 +1001,16 @@ label.chat-card-opt .chat-card-desc { grid-column: 2; }
 .chat-set-row { display: flex; min-height: 44px; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: var(--fs-base); }
 /* Settings: the launcher's dropdowns, sharing a row. */
 .chat-set-form { display: flex; flex-direction: column; gap: 12px; }
-#chat-set-plan {
+:is(#chat-set-plan, .switch) {
   appearance: none; flex: none; position: relative; width: 46px; height: 28px; margin: 0; cursor: pointer;
   background: var(--text-faint); border-radius: var(--r-pill); transition: background-color var(--dur) var(--ease);
 }
-#chat-set-plan::before {
+:is(#chat-set-plan, .switch)::before {
   content: ""; position: absolute; inset: 3px auto 3px 3px; width: 22px; border-radius: 50%;
   background: var(--bg); transition: translate var(--dur) var(--ease);
 }
-#chat-set-plan:checked { background: var(--accent-solid); }
-#chat-set-plan:checked::before { translate: 18px; }
+:is(#chat-set-plan, .switch):checked { background: var(--accent-solid); }
+:is(#chat-set-plan, .switch):checked::before { translate: 18px; }
 #chat-set-plan:disabled { opacity: 0.5; cursor: default; }
 .chat-set-picks { display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-set-picks .cb-select { flex: 1 1 auto; min-width: 0; }

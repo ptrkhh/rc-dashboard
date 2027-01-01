@@ -1,4 +1,4 @@
-use super::routes;
+use super::{routes, schedules};
 use crate::auth::config::{AuthConfig, GuardKind};
 use crate::auth::layer::{guard_mw, GuardState};
 use crate::collect::ctx::Ctx;
@@ -76,6 +76,11 @@ crate::guarded_routes! {
     post "/api/delete" => routes::post_delete,
     post "/api/logout" => routes::post_logout,
     post "/api/sites/open" => routes::post_sites_open,
+    get "/api/schedules" => schedules::get_schedules,
+    post "/api/schedules/switch" => schedules::post_switch,
+    post "/api/schedules/run" => schedules::post_run,
+    post "/api/schedules/delete" => schedules::post_delete,
+    post "/api/schedules/setup" => schedules::post_setup,
     get "/api/remote" => routes::get_remote,
     post "/api/remote/code" => routes::post_remote_code,
     post "/api/remote/link" => routes::post_remote_link,
@@ -204,6 +209,10 @@ pub(crate) async fn embedded_asset(uri: OriginalUri, req: axum::http::HeaderMap)
         "servers.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../public/servers.js"),
+        ),
+        "schedules.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../public/schedules.js"),
         ),
         "home/sessions.js" => (
             "text/javascript; charset=utf-8",
@@ -417,6 +426,8 @@ pub async fn frame_deny(req: axum::extract::Request, next: axum::middleware::Nex
 /// Errors rather than logging-and-aborting because the in-process caller has no
 /// stderr to scrape and no child to have exited.
 pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
+    crate::schedule::text::remember_executable(&cfg.claude_dir);
+    let _ = crate::collect::codex::executable();
     // Fetched before binding: a cf-access origin that cannot verify anything
     // must fail as a service that did not start, with a named reason, rather
     // than as a successful SSO followed by 401 on every request.
@@ -482,6 +493,7 @@ pub async fn serve(cfg: Config) -> std::io::Result<Bound> {
         .layer(axum::Extension(stop_rx.clone()))
         .layer(axum::Extension(routes::LocalPort(addr.port())));
     crate::chat::notify::spawn(Arc::clone(&ctx), stop_rx.clone());
+    crate::schedule::runner::spawn(Arc::clone(&ctx), stop_rx.clone());
     // ponytail: one sweeper per serve() call; an embedder that restarts the server in-process starts a second one, which is harmless.
     tokio::spawn(crate::chat::media::sweep_daily());
     let hook = hook_listener.map(|l| {

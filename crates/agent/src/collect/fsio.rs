@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -50,9 +52,26 @@ pub async fn write_atomic(file: &Path, contents: &str, tmp_suffix: &str) -> std:
 
 /// `write_atomic` for secrets: the temp file is born 0600 (a stale one is
 /// removed first, so an old mode cannot survive), then renamed over `file`.
+/// Once this returned, a power loss brings back neither the old file nor half
+/// of the new one, where the file system can sync: a schedule whose run was
+/// forgotten would start it again.
 pub async fn write_atomic_private(file: &Path, contents: &str) -> std::io::Result<()> {
     let tmp = write_private(file, contents, ".tmp").await?;
-    tokio::fs::rename(&tmp, file).await
+    let synced = tokio::fs::File::open(&tmp).await?.sync_all().await;
+    synced.or_else(|e| if cannot_sync(&e) { Ok(()) } else { Err(e) })?;
+    tokio::fs::rename(&tmp, file).await?;
+    // The new name: the file is there all the same.
+    if let Ok(dir) = tokio::fs::File::open(file.parent().unwrap_or(file)).await {
+        let _ = dir.sync_all().await;
+    }
+    Ok(())
+}
+
+/// Whether the file system has no sync at all, such as a network share on a Mac.
+/// Any other error can be a write that failed and shows only now: a full disk.
+fn cannot_sync(e: &io::Error) -> bool {
+    // By number: `ErrorKind::Unsupported` may not cover both of a Mac's ENOTSUP and EOPNOTSUPP.
+    e.raw_os_error().is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS].contains(&code))
 }
 
 /// `write_atomic` for a file of the user's: it keeps its mode, and a new one is private.
@@ -81,6 +100,19 @@ async fn write_private(file: &Path, contents: &str, tmp_suffix: &str) -> std::io
     Ok(tmp)
 }
 
+/// `Ok(None)`: another open file description holds the lock, in this process or
+/// another (`flock` locks belong to the open file, so two agents in one test
+/// process exclude each other too). Closing the file frees it.
+pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(f)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +122,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn a_lock_is_taken_once_until_the_file_is_dropped() {
+        let f = tempdir("lock").join("a.lock");
+        let held = try_lock(&f).unwrap().expect("a free lock");
+        assert!(try_lock(&f).unwrap().is_none());
+        drop(held);
+        // Another test's fork holds the descriptor for a moment, until its exec.
+        crate::chat::tmux_io::tests::eventually("it is free again", || try_lock(&f).unwrap().is_some()).await;
     }
 
     #[cfg(unix)]
@@ -103,6 +145,14 @@ mod tests {
         write_atomic_private(&f, "two").await.unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn only_a_file_system_that_cannot_sync_is_forgiven() {
+        let forgiven = |code| cannot_sync(&io::Error::from_raw_os_error(code));
+        assert!([libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS].into_iter().all(forgiven));
+        assert!(![libc::ENOSPC, libc::EDQUOT, libc::EIO].into_iter().any(forgiven), "a write that failed");
+        assert!(!cannot_sync(&io::Error::other("no number")));
     }
 
     #[tokio::test]

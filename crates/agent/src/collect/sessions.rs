@@ -183,7 +183,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 provider: Some("terminal".into()), native_terminal: None, browser: false,
                 rc_link: None, rc_unavailable: true,
                 git: git.as_deref().map(parse_git_status), working: false, last_message: None, sid: None,
-                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false, matched: false, pinned: false,
+                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: false, matched: false, pinned: false, schedule: None,
                 status: Status { since: launched, ..Default::default() },
             }));
             continue;
@@ -209,7 +209,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 provider: Some("opencode".into()), native_terminal: Some(s.native_terminal), browser: false,
                 rc_link: super::opencode::link(ctx, &p.name).await, rc_unavailable: s.rc_unavailable,
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0, last_message: s.last_message, sid: s.sid,
-                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(), matched: false, pinned: false,
+                cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms, external: false, chat: s.chat_sock.is_some(), matched: false, pinned: false, schedule: None,
                 status,
             }));
             continue;
@@ -238,7 +238,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
                 git: git.as_deref().map(parse_git_status), working: s.working || s.tasks > 0,
                 last_message: s.last_message, sid: s.sid,
                 cpu: cpu.cpu, rss_kb: cpu.rss_kb, cpu_sample_age_ms: cpu.cpu_sample_age_ms,
-                external: false, chat: s.native_terminal && s.chat_sock.is_some(), matched: false, pinned: false,
+                external: false, chat: s.native_terminal && s.chat_sock.is_some(), matched: false, pinned: false, schedule: None,
                 status,
             }));
             continue;
@@ -345,6 +345,7 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
             chat: true,
             matched: false,
             pinned: false,
+            schedule: None,
             status,
         }));
     }
@@ -358,8 +359,11 @@ pub async fn collect_sessions(ctx: &Arc<Ctx>, limit: usize, query: Option<&Query
     let dirs: Vec<_> = browser_panes.iter().map(|p| p.path.as_str()).collect();
     let flags = super::browser::browser_flags(&ctx.claude_dir, &dirs).await;
     let live: HashSet<_> = browser_panes.into_iter().zip(flags).filter(|(_, on)| *on).map(|(p, _)| p.name.as_str()).collect();
+    // Before the sessions of other terminals are added: they can have any name.
+    let runs = ctx.schedules.runs.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for row in &mut running {
         row.browser = live.contains(row.name.as_str());
+        row.schedule = runs.get(&row.name).cloned();
     }
 
     // Switched off, no link is coming: nothing may report "waiting for a link".
@@ -577,6 +581,40 @@ pub(crate) mod tests {
             let pinned = |name: &str| r["running"].as_array().unwrap().iter().find(|s| s["name"] == name).unwrap().get("pinned").and_then(|p| p.as_bool());
             assert_eq!(["cdash-c", "cdash-o", "cdash-t"].map(pinned), want);
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_names_its_schedule_in_every_tool_and_no_other_row_has_the_field() {
+        let d = tempdir("run-rows");
+        std::fs::write(d.join("history.jsonl"), "").unwrap();
+        for (tool, name, pid, sid) in [("codex", "cdash-c", 4242, "codex-1"), ("opencode", "cdash-o", 4343, "ses_1")] {
+            let root = d.join(format!("cdash-{tool}"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(format!("{name}.json")), serde_json::json!({"sid": sid, "dir": "/proj", "pid": pid}).to_string()).unwrap();
+        }
+        let ctx = quiet(d.clone(), "cdash-a|4141|1785050000||/proj\ncdash-c|4242|1785050000||/proj\ncdash-o|4343|1785050000||/proj\ncdash-t|4444|1785050000|terminal|/proj");
+        // One in another terminal, which its user gave the name of a run.
+        let bin = crate::chat::tmux_io::tests::install_stub(&d.join("elsewhere"), "claude", "#!/bin/sh\nread _\n");
+        let claude = ctx.runner.spawn_piped(&format!("{bin}/claude"), &[], &d).unwrap();
+        let outside = serde_json::json!({"sessionId": "s-1", "cwd": "/proj", "entrypoint": "cli", "name": "cdash-a"});
+        std::fs::write(d.join(format!("sessions/{}.json", claude.id().unwrap())), outside.to_string()).unwrap();
+        let keys = || async {
+            let r = serde_json::to_value(collect_sessions(&ctx, RESUMABLE_MAX, None).await).unwrap();
+            let mut keys: Vec<_> = r["running"].as_array().unwrap().iter()
+                .map(|s| (s["name"].as_str().unwrap().to_string(), s.get("external").is_some(), s.get("schedule").cloned()))
+                .collect();
+            keys.sort_by_key(|(name, external, _)| (*external, name.clone()));
+            keys
+        };
+        let row = |name: &str, external, id: Option<&str>| (name.to_string(), external, id.map(serde_json::Value::from));
+        let plain = [row("cdash-a", false, None), row("cdash-c", false, None), row("cdash-o", false, None), row("cdash-t", false, None), row("cdash-a", true, None)];
+        assert_eq!(keys().await, plain);
+        let runs = [("cdash-a", "0a1b2c3d"), ("cdash-c", "0a1b2c3d"), ("cdash-o", "ffffffff")];
+        *ctx.schedules.runs.lock().unwrap() = runs.map(|(name, id)| (name.into(), id.into())).into();
+        let [_, _, _, terminal, outside] = plain;
+        assert_eq!(keys().await, [
+            row("cdash-a", false, Some("0a1b2c3d")), row("cdash-c", false, Some("0a1b2c3d")), row("cdash-o", false, Some("ffffffff")), terminal, outside,
+        ]);
     }
 
     #[tokio::test]
@@ -1367,7 +1405,7 @@ pub(crate) mod tests {
             name: "x".into(), dir: "/x".into(), pid: 1, uptime_sec: 0,
             model: None, effort: None, variant: None, provider: None, native_terminal: None, browser: false, rc_link: None, rc_unavailable: false, git: None, working: false,
             last_message: None, sid: None, cpu: None, rss_kb: 0,
-            cpu_sample_age_ms: 0, external: false, chat: false, matched: false, pinned: false, status: Default::default(),
+            cpu_sample_age_ms: 0, external: false, chat: false, matched: false, pinned: false, schedule: None, status: Default::default(),
         };
         let j = serde_json::to_string(&s).unwrap();
         assert!(!j.contains("external"));

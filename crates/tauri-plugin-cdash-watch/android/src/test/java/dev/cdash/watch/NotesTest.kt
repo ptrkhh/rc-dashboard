@@ -20,6 +20,7 @@ class NotesTest {
     @Test fun textsAndChannels() {
         assertEquals("Finished", textFor("done")); assertEquals("Stopped with an error", textFor("error"))
         assertEquals("Needs your answer", textFor("ask")); assertNull(textFor("later"))
+        assertEquals("Scheduled run skipped", textFor("missed")); assertEquals(CHANNEL_REPLIES, channelFor("missed"))
         assertEquals(CHANNEL_REPLIES, channelFor("ask")); assertEquals(CHANNEL_REPLIES, channelFor("error")); assertEquals(CHANNEL_DONE, channelFor("done"))
     }
     @Test fun tagsKeepComputersApart() {
@@ -61,5 +62,10 @@ class NotesTest {
         listOf(302, 307, 401, 403).forEach { assertEquals(Outcome.ENDED, outcomeOf(it)) }
         listOf(404, 500, 502, 503).forEach { assertEquals(Outcome.RETRY, outcomeOf(it)) }
         assertEquals("Open Workstation to reconnect", reconnectText("Workstation"))
+    }
+    @Test fun aNoteThatComesAgainAfterAReconnectIsShownOnce() {
+        assertEquals(listOf(true, true, false), listOf(isNew("a", "error", 5), isNew("b", "error", 5), isNew("a", "error", 5)))
+        assertEquals(listOf(true, true), listOf(isNew("a", "ask", 5), isNew("a", "ask", 6)))
+        assertEquals(listOf(true, true), listOf(isNew("c", "done", 0), isNew("c", "done", 0))) // without a time nothing tells them apart
     }
 }

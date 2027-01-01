@@ -216,7 +216,7 @@ async fn pump(
 #[cfg(test)]
 mod tests {
     use crate::chat::claude::tests::{append, fixture_lines, fixture_with, write_session};
-    use crate::chat::hub::{Attachment, Engine, EngineMsg, Hub, Sent};
+    use crate::chat::hub::{Attachment, Engine, EngineMsg, Hub, NotSent, Sent};
     use crate::chat::media;
     use crate::chat::tmux_io::tests::{eventually, tempfile_path};
     use crate::collect::ctx::Ctx;
@@ -340,7 +340,7 @@ mod tests {
     /// Takes every message, and says so.
     struct Taken(Arc<tokio::sync::Notify>);
     impl Engine for Taken {
-        async fn send(&self, _text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, String> {
+        async fn send(&self, _text: &str, _steer: bool, _cid: &str, _files: &[Attachment]) -> Result<Sent, NotSent> {
             self.0.notify_one();
             Ok(Sent::Unconfirmed)
         }

@@ -315,7 +315,7 @@
       } else if (e.type === 'assistant') {
         for (const b of e.message?.content || []) {
           if (b.type === 'thinking') out.push({ kind: 'thinking', key: 'e' + q + 'k', text: b.thinking ?? '', ts: e.ts });
-          if (b.type === 'text') out.push({ kind: 'text', key: 'e' + q, text: b.text, streaming: false, ts: e.ts });
+          if (b.type === 'text') out.push({ kind: 'text', key: 'e' + q, text: b.text, streaming: false, ts: e.ts, ...(e.own && { own: true }) });
           if (b.type === 'tool_use') {
             const c = { id: b.id, name: b.name, input: b.input, result: null, error: false, done: false, at: q };
             calls.set(b.id, c);

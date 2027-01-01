@@ -2,7 +2,7 @@
 //! file, and types through tmux.
 
 use super::asks::Cards;
-use super::hub::{place_cut, says, Agents, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, Sent, ToAgent, SHORT, WINDOW};
+use super::hub::{place_cut, says, Agents, Answer, AsideChunk, Attachment, Engine, EngineMsg, Kind, NotSent, Sent, ToAgent, SHORT, WINDOW};
 use super::media;
 use super::picker;
 use super::rewind::{self, Tui};
@@ -30,6 +30,9 @@ pub(super) const TICK: Duration = Duration::from_millis(150);
 /// How often an idle session nobody watches has its status file read and its
 /// transcript's length checked.
 const SLOW_TICK: Duration = Duration::from_secs(1);
+/// How long a subagent that waits on its own work writes nothing before it counts as waiting, and not as working again.
+/// shortcut: one that runs a single command for longer passes for waiting; read its last record if a run starts beside one.
+const AGENT_QUIET: Duration = Duration::from_secs(60);
 /// How often `has-session` checks the pane is still there.
 const ALIVE_EVERY: Duration = Duration::from_secs(2);
 /// The same while its process lives: each check starts a `tmux`, for every open hub.
@@ -217,7 +220,7 @@ struct Shared {
 }
 
 impl Engine for ClaudeEngine {
-    async fn send(&self, text: &str, _steer: bool, _cid: &str, files: &[Attachment]) -> Result<Sent, String> {
+    async fn send(&self, text: &str, _steer: bool, _cid: &str, files: &[Attachment]) -> Result<Sent, NotSent> {
         // ponytail: attachments on a command are ignored; refuse them if owners hit it.
         match picker::route(text) {
             // A paste cannot be confirmed by the TUI; the transcript confirms it.
@@ -227,7 +230,8 @@ impl Engine for ClaudeEngine {
                 let (images, others): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.kind == Kind::Image);
                 let body = media::with_attached(text, &others.iter().map(|f| f.path.as_path()).collect::<Vec<_>>());
                 if images.is_empty() {
-                    return tmux_io::paste(runner, name, &body).await.map(|()| Sent::Unconfirmed);
+                    tmux_io::paste(runner, name, &body).await?;
+                    return Ok(Sent::Unconfirmed);
                 }
                 let paths = |n: usize| images[..n].iter().map(|i| i.path.to_string_lossy()).collect::<Vec<_>>().join("\n");
                 // Each path alone becomes a chip; text on the same line would stay text.
@@ -247,11 +251,15 @@ impl Engine for ClaudeEngine {
                 if sent.is_err() {
                     self.leave(paths(images.len()) + &text).await;
                 }
-                sent.map(|()| Sent::Unconfirmed)
+                sent?;
+                Ok(Sent::Unconfirmed)
             }
             // The engine ran it itself: no prompt will ever show it.
-            picker::Route::Set(what, v) => self.set(what, &v).await.map(|()| Sent::Done),
-            picker::Route::Refuse(why) => Err(why),
+            picker::Route::Set(what, v) => {
+                self.set(what, &v).await?;
+                Ok(Sent::Done)
+            }
+            picker::Route::Refuse(why) => Err(why.into()),
         }
     }
 
@@ -850,7 +858,13 @@ async fn run(
                         return;
                     }
                 }
-                let tasks = c.tap.tasks();
+                let mut tasks = c.tap.tasks();
+                // The end of its own background work wakes a subagent that waits. Only its own transcript shows that.
+                for t in tasks.iter_mut().filter(|t| t["waits"] == true) {
+                    let log = c.tail.path.with_extension("").join(format!("subagents/agent-{}.jsonl", t["id"].as_str().unwrap_or_default()));
+                    let quiet = tokio::fs::metadata(log).await.and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+                    t["waits"] = json!(quiet.is_none_or(|quiet| quiet > AGENT_QUIET));
+                }
                 // An empty list is never sent first: the hub starts with none.
                 let first_empty = last_tasks.is_none() && tasks.is_empty();
                 if last_tasks.as_ref() != Some(&tasks) {
@@ -1429,7 +1443,7 @@ pub(crate) mod tests {
     async fn act(e: &ClaudeEngine, what: &str) -> Result<(), String> {
         match what {
             "stop" => e.stop().await,
-            "send" => e.send("hello", false, "c1", &[]).await.map(drop),
+            "send" => e.send("hello", false, "c1", &[]).await.map(drop).map_err(|e| e.why),
             "set" => e.set("plan", &json!(false)).await,
             "rewind" => {
                 let p = Listed { uuid: "u1".into(), text: "hi".into(), raw: "hi".into(), pasted: false, images: false, after_compact: false };
@@ -1647,7 +1661,7 @@ pub(crate) mod tests {
         write_session(&dir, r#"{"sessionId":"sid-1","cwd":"/proj","status":"idle"}"#);
         chip_stub(&dir, None);
         let engine = engine(&ctx, Duration::from_millis(300));
-        assert_eq!(engine.send("x", false, "c1", &[att("/u/up/a.png", Kind::Image)]).await, Err("image did not attach".to_string()));
+        assert_eq!(engine.send("x", false, "c1", &[att("/u/up/a.png", Kind::Image)]).await, Err("image did not attach".into()));
         let args = std::fs::read_to_string(dir.join("tmux-args")).unwrap();
         assert!(args.lines().last().unwrap().starts_with("send-keys -t =cdash-a: C-u") && !args.contains("Enter"));
         assert_eq!(*engine.shared.leftover.lock().unwrap(), None, "cleared");
@@ -1659,7 +1673,7 @@ pub(crate) mod tests {
         chip_stub(&dir, Some("❯ [Image #1]"));
         let engine = engine(&ctx, Duration::from_millis(300));
         let files = [att("/u/up/a.png", Kind::Image), att("/u/up/b.png", Kind::Image)];
-        assert_eq!(engine.send("x", false, "c1", &files).await, Err("image did not attach".to_string()));
+        assert_eq!(engine.send("x", false, "c1", &files).await, Err("image did not attach".into()));
         assert_eq!(std::fs::read_to_string(dir.join("pastes")).unwrap(), "/u/up/a.png\n--\n", "the second image is not pasted");
         assert!(!std::fs::read_to_string(dir.join("tmux-args")).unwrap().contains("send-keys"), "no key into the dialog");
         assert_eq!(engine.shared.leftover.lock().unwrap().as_deref(), Some("/u/up/a.png"), "the next send clears it");

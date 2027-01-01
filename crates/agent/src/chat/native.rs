@@ -2,7 +2,7 @@
 //! The supervisor (`chat-feed.mjs`) numbers events and replays from a
 //! position, so this side only remembers the last position and epoch it saw.
 
-use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, Sent, ToAgent};
+use super::hub::{Answer, AsideChunk, Attachment, Engine, EngineMsg, NotSent, Sent, ToAgent, NO_ANSWER};
 use super::sub::pass_on;
 use crate::host::log::LogBuffer;
 use serde::Serialize;
@@ -20,7 +20,6 @@ use tokio::sync::{mpsc, oneshot};
 /// How long a send waits for its ack, and a page for the source.
 pub(crate) const ACK_WAIT: Duration = Duration::from_secs(10);
 /// It was asked, and can have done it all the same.
-pub(super) const NO_ANSWER: &str = "no answer from the session";
 const RETRY: Duration = Duration::from_secs(1);
 /// Consecutive failed connects before the session counts as gone.
 const GIVE_UP: u32 = 5;
@@ -44,7 +43,7 @@ struct SendFrame<'a> {
     files: &'a [Attachment],
 }
 
-type Acks = Mutex<HashMap<String, oneshot::Sender<Result<Sent, String>>>>;
+type Acks = Mutex<HashMap<String, oneshot::Sender<Result<Sent, NotSent>>>>;
 
 type Reqs = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
 
@@ -97,23 +96,24 @@ impl NativeEngine {
 }
 
 impl Engine for NativeEngine {
-    async fn send(&self, text: &str, steer: bool, cid: &str, files: &[Attachment]) -> Result<Sent, String> {
+    async fn send(&self, text: &str, steer: bool, cid: &str, files: &[Attachment]) -> Result<Sent, NotSent> {
         // A request to pass something on has no `cid`. A late answer to one must not count for the next.
         let own = cid.is_empty().then(|| format!("pass-{}", self.shared.next_rid.fetch_add(1, Ordering::Relaxed)));
         let cid = own.as_deref().unwrap_or(cid);
         // It may have arrived, and called refused it would be sent again. The record shows whether it did.
-        let lost = |e: &str| if own.is_some() { Ok(Sent::Unconfirmed) } else { Err(e.to_string()) };
+        let lost = |e: &str| if own.is_some() { Ok(Sent::Unconfirmed) } else { Err(NotSent::from(e)) };
         let (tx, rx) = oneshot::channel();
         self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).insert(cid.to_string(), tx);
         let line = serde_json::to_string(&SendFrame { t: "send", cid, text, steer, files }).map_err(|e| e.to_string())?;
         if let Err(e) = self.write(line).await {
             self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
-            return Err(e);
+            return Err(e.into());
         }
         match tokio::time::timeout(ACK_WAIT, rx).await {
             // The supervisor's own API confirmed it: the hub need not wait for the record.
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => lost("not connected"),
+            // The connection dropped, but the text had left.
+            Ok(Err(_)) => lost(NO_ANSWER),
             Err(_) => {
                 self.shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
                 lost(NO_ANSWER)
@@ -341,7 +341,16 @@ async fn run(sock: PathBuf, shared: Arc<Shared>, tx: mpsc::Sender<EngineMsg>, lo
                     let cid = v["cid"].as_str().unwrap_or_default();
                     let waiter = shared.acks.lock().unwrap_or_else(|e| e.into_inner()).remove(cid);
                     if let Some(w) = waiter {
-                        let result = if v["ok"] == true { Ok(if v["done"] == true { Sent::Done } else { Sent::Confirmed }) } else { Err(v["error"].as_str().unwrap_or("not sent").to_string()) };
+                        let error = v["error"].as_str().unwrap_or("not sent");
+                        let result = if v["ok"] == true {
+                            Ok(if v["done"] == true { Sent::Done } else { Sent::Confirmed })
+                        } else {
+                            let unknown = v["unknown"] == true;
+                            if unknown {
+                                log.push(format!("chat send unanswered {name}: {error}"));
+                            }
+                            Err(NotSent { why: error.into(), unknown })
+                        };
                         let _ = w.send(result);
                     }
                     continue;
@@ -553,7 +562,7 @@ mod tests {
         let own = send("three", "c3");
         sup.read_line().await;
         sup.drop_connection().await;
-        assert_eq!(own.await.unwrap(), Err("not connected".into()), "as before for the session's own");
+        assert_eq!(own.await.unwrap(), Err(NO_ANSWER.into()), "the session's own says that nothing can tell");
     }
     #[tokio::test]
     async fn send_waits_for_the_ack_and_stop_is_fire_and_forget() {
@@ -575,7 +584,7 @@ mod tests {
         sup.read_line().await;
         sup.write_line(r#"{"t":"ack","cid":"c2","ok":false,"error":"no turn"}"#).await;
         let (failed, engine) = failing.await.unwrap();
-        assert_eq!(failed, Err("no turn".to_string()));
+        assert_eq!(failed, Err("no turn".into()));
         engine.stop().await.unwrap();
         assert_eq!(sup.read_line().await, r#"{"t":"stop"}"#);
     }

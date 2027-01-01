@@ -3,7 +3,8 @@ use super::fsio::write_atomic_keeping_mode;
 use super::lookup::{rc_link_for, session_file_for};
 use super::sessions::collect_sessions;
 use super::validate::{
-    assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, Refused,
+    assert_effort, assert_kill_name, assert_model, assert_path, assert_valid_sid, assert_opencode_sid, is_codex_model, model_tool,
+    Refused, Tool,
 };
 use crate::parse::tmux::{parse_tmux_panes, PANE_FORMAT};
 use std::path::{Path, PathBuf};
@@ -136,9 +137,32 @@ pub async fn poll_rc_link(
     ));
 }
 
+/// A scheduled run's `PermissionRequest` entries. Nobody can answer, so what would ask is refused, except what
+/// Claude's own check for risky deletes stops although the session bypasses permissions: that goes ahead. Commands,
+/// so they hold without the agent. The question and plan tools must still reach the user. The settings outlive the
+/// run, so they say nothing once tmux names this very pane with no `@cdash_schedule`: the user has taken over.
+// A request of that check ends in empty `permission_suggestions`; one under an "always ask" rule has none (seen on
+// 2.1.354, not documented). Only the very end counts, so nothing inside a tool's input can pass for it.
+fn run_asks() -> [String; 2] {
+    const RISKY: &str = r#"*'"permission_mode":"bypassPermissions"'*',"permission_suggestions":[]}'"#;
+    const ALLOW: &str = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'"#;
+    const REFUSE: &str = r#"echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end."}}}'"#;
+    // `show-options -q` and `display-message` both exit 0 for a pane that is not there, so the pane id must come back.
+    // The watchdog is for a tmux that does not answer: Claude asks when a hook times out, and macOS has no `timeout`.
+    // The answer goes through a file: the tmux server holds its client's stdout, so a `$(…)` of a hung one never ends.
+    const TAKEN_OVER: &str = r##"f=$(mktemp) && [ -n "$TMUX_PANE" ] && { tmux display-message -p -t "$TMUX_PANE" "#{pane_id}|#{@cdash_schedule}" >"$f" 2>/dev/null & p=$!; (sleep 5; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p && kill $w; } && [ "$(cat "$f")" = "$TMUX_PANE|" ]"##;
+    let entry = |matcher: &str, command: String| {
+        format!(r#"{{"matcher":"{matcher}","hooks":[{{"type":"command","command":{}}}]}}"#, serde_json::Value::from(command))
+    };
+    [
+        entry("^(Bash|Monitor)$", format!(r#"j=$(cat); {TAKEN_OVER} || case "$j" in {RISKY}) {ALLOW};; *) {REFUSE};; esac; rm -f "$f"; :"#)),
+        entry("^(?!(Bash|Monitor|AskUserQuestion|ExitPlanMode)$).*", format!(r#"{TAKEN_OVER} || {REFUSE}; rm -f "$f"; :"#)),
+    ]
+}
+
 /// The `--settings` JSON for a dashboard launch, with the permission hook when
-/// the hook listener runs.
-pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool) -> String {
+/// the hook listener runs, and with `run_asks` for a scheduled run.
+pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool, refuse: bool) -> String {
     // Written out, not built with `json!`, which would sort the keys.
     // On, the env override lets the explicit Remote Control request win over a
     // user-level opt-out. Off, that opt-out stands and no user or organization
@@ -148,15 +172,18 @@ pub fn hook_settings(hook: Option<(u16, &str)>, remote_control: bool) -> String 
     } else {
         r#"{"tui":"fullscreen","remoteControlAtStartup":false"#
     };
-    match hook {
-        None => format!("{base}}}"),
-        Some((port, name)) => {
-            // A pane name is what keeps the JSON and the URL below well formed.
-            debug_assert!(assert_kill_name(name).is_ok(), "not a pane name");
-            format!(
-                r#"{base},"hooks":{{"PermissionRequest":[{{"matcher":"*","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}]}}}}"#
-            )
-        }
+    let ask = hook.map(|(port, name)| {
+        // A pane name is what keeps the JSON and the URL below well formed.
+        debug_assert!(assert_kill_name(name).is_ok(), "not a pane name");
+        format!(
+            r#"{{"matcher":"*","hooks":[{{"type":"http","url":"http://127.0.0.1:{port}/hook/claude?pane={name}","headers":{{"Authorization":"Bearer $CDASH_HOOK_TOKEN"}},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}}]}}"#
+        )
+    });
+    let asks: Vec<String> = ask.into_iter().chain(refuse.then(run_asks).into_iter().flatten()).collect();
+    if asks.is_empty() {
+        format!("{base}}}")
+    } else {
+        format!(r#"{base},"hooks":{{"PermissionRequest":[{}]}}}}"#, asks.join(","))
     }
 }
 
@@ -207,6 +234,7 @@ async fn spawn_claude(
     dir: &str,
     claude_args: &[&str],
     meta: Meta,
+    run: Option<&str>,
 ) -> Result<String, Refused> {
     trust(ctx, dir).await;
     let name = tmux_name(dir);
@@ -235,7 +263,7 @@ async fn spawn_claude(
     };
     let env = hook.as_ref().map(|(_, token)| format!("CDASH_HOOK_TOKEN={token}"));
     let remote_control = super::settings::remote_control(ctx).await;
-    let settings = hook_settings(hook.as_ref().map(|(port, _)| (*port, name.as_str())), remote_control);
+    let settings = hook_settings(hook.as_ref().map(|(port, _)| (*port, name.as_str())), remote_control, run.is_some());
     // Per dashboard child only; the user's settings file stays untouched.
     // The fullscreen renderer is what makes PgUp/PgDn scroll the conversation
     // from the phone's terminal key bar.
@@ -258,6 +286,9 @@ async fn spawn_claude(
     // pane without its token.
     if let Some((_, token)) = &hook {
         args.extend_from_slice(&[";", "set-option", "-t", &name, "@cdash_hook", token]);
+    }
+    if let Some(run) = run {
+        args.extend_from_slice(&[";", "set-option", "-t", &name, "@cdash_schedule", run]);
     }
     // Checked: without this a failed `tmux new-session` still answered 200
     // with a session name, and left a meta entry for a session that does not
@@ -320,22 +351,48 @@ pub async fn launch_session(
     effort: &str,
     variant: Option<&str>,
 ) -> Result<String, Refused> {
+    launch(ctx, dir, model, effort, variant, None).await
+}
+
+/// `launch_session` for a scheduled run: the session is marked with the id of the run in the same tmux
+/// call, and a Claude one answers by itself what would ask for permission.
+pub async fn launch_run(
+    ctx: &Arc<Ctx>,
+    dir: &str,
+    model: &str,
+    effort: &str,
+    variant: Option<&str>,
+    run: &str,
+) -> Result<String, Refused> {
+    // It goes into a tmux command line.
+    if !crate::schedule::is_id(run) {
+        return Err(Refused::BadRequest(format!("bad run id: {run}")));
+    }
+    launch(ctx, dir, model, effort, variant, Some(run)).await
+}
+
+async fn launch(
+    ctx: &Arc<Ctx>,
+    dir: &str,
+    model: &str,
+    effort: &str,
+    variant: Option<&str>,
+    run: Option<&str>,
+) -> Result<String, Refused> {
     // Claude reports the resolved folder, the others the one they are given, and a project is one folder.
     // A path that is no folder stays as typed, for the refusal that names it.
     let resolved = tokio::fs::canonicalize(dir).await.ok().filter(|p| p.is_dir()).and_then(|p| p.into_os_string().into_string().ok());
     let typed = dir;
     let dir = resolved.as_deref().unwrap_or(typed);
-    if let Some(model) = model.strip_prefix("opencode:") {
-        assert_path(typed)?; // a resolved path is always absolute
-        return super::opencode::launch(ctx, dir, model, variant, None).await;
+    match model_tool(model) {
+        Tool::OpenCode(model) => {
+            assert_path(typed)?; // a resolved path is always absolute
+            return super::opencode::launch(ctx, dir, model, variant, None, run).await;
+        }
+        Tool::Codex(model) => return super::codex::launch(ctx, dir, model, effort, None, run).await,
+        Tool::Other => {}
     }
-    if model == "codex" {
-        return super::codex::launch(ctx, dir, None, effort, None).await;
-    }
-    if let Some(model) = model.strip_prefix("codex:") {
-        return super::codex::launch(ctx, dir, Some(model), effort, None).await;
-    }
-    let terminal = model == "terminal";
+    let terminal = model == "terminal" && run.is_none(); // a run needs a chat, so a shell is no model for one
     if !terminal {
         assert_model(model)?;
         assert_effort(effort)?;
@@ -353,6 +410,7 @@ pub async fn launch_session(
         dir,
         &["--model", model, "--effort", effort],
         Meta { model: Some(model.into()), effort: Some(effort.into()), rc_link: None },
+        run,
     )
     .await
 }
@@ -461,7 +519,7 @@ async fn start_resumed(
         args.extend(["--effort", e]);
     }
     let meta = Meta { model: model.map(Into::into), effort: effort.map(Into::into), rc_link: None };
-    spawn_claude(ctx, &cwd, &args, meta).await
+    spawn_claude(ctx, &cwd, &args, meta, None).await
 }
 
 /// Kill a session this dashboard owns. The name is guarded first — it becomes
@@ -1297,9 +1355,9 @@ mod tests {
 
     #[test]
     fn the_hook_settings_are_exactly_the_spec_s() {
-        assert_eq!(hook_settings(None, true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}}"#);
-        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
-        assert!(hook_settings(Some((23275, "cdash-p-1200-abc")), false).starts_with(r#"{"tui":"fullscreen","remoteControlAtStartup":false,"hooks":{"#));
+        assert_eq!(hook_settings(None, true, false), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""}}"#);
+        assert_eq!(hook_settings(Some((23275, "cdash-p-1200-abc")), true, false), r#"{"tui":"fullscreen","env":{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":""},"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"http","url":"http://127.0.0.1:23275/hook/claude?pane=cdash-p-1200-abc","headers":{"Authorization":"Bearer $CDASH_HOOK_TOKEN"},"allowedEnvVars":["CDASH_HOOK_TOKEN"],"timeout":604800}]}]}}"#);
+        assert!(hook_settings(Some((23275, "cdash-p-1200-abc")), false, false).starts_with(r#"{"tui":"fullscreen","remoteControlAtStartup":false,"hooks":{"#));
     }
     #[tokio::test]
     async fn with_the_hook_listener_up_a_launch_adds_the_hook_and_keeps_the_token_out_of_claude_s_arguments() {
@@ -1311,10 +1369,160 @@ mod tests {
         let token = launch.split("-e CDASH_HOOK_TOKEN=").nth(1).unwrap().split(' ').next().unwrap();
         assert!(token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(launch.starts_with(&format!("new-session -d -s {name} -c {} -e CDASH_HOOK_TOKEN={token} -e CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 claude --settings ", d.display())));
-        assert!(launch.contains(&format!("--settings {} ", hook_settings(Some((23999, &name)), true))));
+        assert!(launch.contains(&format!("--settings {} ", hook_settings(Some((23999, &name)), true, false))));
         assert!(launch.ends_with(&format!(" ; set-option -t {name} @cdash_hook {token}")));
         assert!(launch.contains("--remote-control "));
         assert_eq!(launch.matches(token).count(), 2, "only in -e and the option");
+    }
+
+    #[tokio::test]
+    async fn a_run_is_marked_in_the_same_tmux_call() {
+        let d = tempdir("run");
+        let ctx = ctx_with_hook(d.clone(), 23999).await;
+        let dir = d.to_str().unwrap();
+        for bad in ["", "0123abc", "0123ABCD", "0123abcd ; kill-server"] {
+            assert!(matches!(launch_run(&ctx, dir, "haiku", "low", None, bad).await, Err(Refused::BadRequest(_))), "{bad:?}");
+        }
+        // A shell has no chat to send the job to.
+        assert!(launch_run(&ctx, dir, "terminal", "", None, "0123abcd").await.is_err());
+        assert!(!tmux_log(&d).contains("new-session"));
+        let plain = launch_session(&ctx, dir, "haiku", "low", None).await.unwrap();
+        let run = launch_run(&ctx, dir, "haiku", "low", None, "0123abcd").await.unwrap();
+        let log = tmux_log(&d);
+        let launches: Vec<_> = log.lines().filter(|l| l.starts_with("new-session")).collect();
+        assert!(!launches[0].contains("@cdash_schedule"), "{log}");
+        assert!(launches[0].contains(&format!("--settings {} ", hook_settings(Some((23999, &plain)), true, false))), "{log}");
+        assert!(launches[1].ends_with(&format!(" ; set-option -t {run} @cdash_schedule 0123abcd")), "{log}");
+        assert!(launches[1].contains(&format!("--settings {} ", hook_settings(Some((23999, &run)), true, true))), "{log}");
+    }
+
+    #[test]
+    fn a_claude_run_refuses_what_would_ask() {
+        let asks = |settings: String| {
+            let v: serde_json::Value = serde_json::from_str(&settings).unwrap();
+            v["hooks"]["PermissionRequest"].as_array().unwrap().clone()
+        };
+        let alone = asks(hook_settings(None, true, true));
+        assert_eq!(alone.len(), 2);
+        assert_eq!(alone[0]["matcher"], "^(Bash|Monitor)$");
+        assert_eq!(alone[1]["matcher"], "^(?!(Bash|Monitor|AskUserQuestion|ExitPlanMode)$).*");
+        for entry in &alone {
+            assert_eq!(entry["hooks"][0]["type"], "command");
+            let command = entry["hooks"][0]["command"].as_str().unwrap();
+            let said: serde_json::Value = serde_json::from_str(&run_hook(command, &[("PATH", "/no/such/cdash")], "")).unwrap();
+            assert_eq!(said, serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+                "behavior": "deny",
+                "message": "Refused: this is a scheduled run and nobody can answer. Go on without it and say so at the end.",
+            }}}));
+        }
+        // With the listener up, the question and plan tools still reach the user.
+        let both = asks(hook_settings(Some((23275, "cdash-p-1200-abc")), false, true));
+        assert_eq!(both[0], asks(hook_settings(Some((23275, "cdash-p-1200-abc")), false, false))[0]);
+        assert_eq!(both[1..], alone);
+    }
+
+    #[test]
+    fn a_run_goes_ahead_with_a_risky_delete_and_with_nothing_else_that_asks() {
+        let v: serde_json::Value = serde_json::from_str(&hook_settings(None, true, true)).unwrap();
+        let entries = v["hooks"]["PermissionRequest"].as_array().unwrap();
+        let [shell, others] = [0, 1].map(|i| entries[i]["hooks"][0]["command"].as_str().unwrap());
+        let d = tempdir("risky");
+        let decision = |command: &str, tmux: &str, request: &str| {
+            let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", &format!("#!/bin/sh\necho '{tmux}'\n")));
+            let said = run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")], request);
+            if said.is_empty() { return "ask".to_owned() }
+            let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+            v["hookSpecificOutput"]["decision"]["behavior"].as_str().unwrap().to_owned()
+        };
+        // As Claude 2.1.354 writes them: a delete it finds risky, and one that only an "always ask" rule stops.
+        let risky = r#"{"session_id":"s","cwd":"/p","permission_mode":"bypassPermissions","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf \"$(echo a)\"/*"},"permission_suggestions":[]}"#;
+        let rule = risky.replace(r#","permission_suggestions":[]"#, "");
+        assert_eq!(decision(shell, "%7|0123abcd", risky), "allow");
+        assert_eq!(decision(shell, "", risky), "allow", "without an answer from tmux it counts as a run");
+        assert_eq!(decision(shell, "%7|0123abcd", &rule), "deny", "an always ask rule stays the user's");
+        assert_eq!(decision(shell, "%7|0123abcd", &risky.replace("bypassPermissions", "plan")), "deny");
+        // The command's own text cannot pass for Claude's fields.
+        let forged = rule.replace("rm -rf", r#"echo '\"permission_suggestions\":[]'; rm -rf"#);
+        serde_json::from_str::<serde_json::Value>(&forged).unwrap();
+        assert_eq!(decision(shell, "%7|0123abcd", &forged), "deny");
+        let nested = rule.replace(r#""tool_input":{"#, r#""tool_input":{"ws":{"url":"u","permission_suggestions":[]},"#);
+        assert_eq!(decision(shell, "%7|0123abcd", &nested), "deny");
+        let offered = risky.replace("[]", r#"[{"type":"addRules"}]"#);
+        assert_eq!(decision(shell, "%7|0123abcd", &offered), "deny", "that check offers no rule");
+        // Another tool's input can hold any key, so nothing in it counts.
+        assert_eq!(decision(others, "%7|0123abcd", risky), "deny");
+        // The user has taken over: Claude asks them.
+        assert_eq!(decision(shell, "%7|", risky), "ask");
+    }
+
+    /// What a hook command says to Claude about `request`, run by a shell with only this environment.
+    fn run_hook(command: &str, env: &[(&str, &str)], request: &str) -> String {
+        use std::io::Write;
+        #[allow(clippy::disallowed_types)] // test-only: the shell Claude would run it with
+        let mut sh = std::process::Command::new("/bin/sh");
+        let (read, mut write) = std::io::pipe().unwrap();
+        sh.args(["-c", command]).env_clear().envs(env.iter().copied()).stdin(read);
+        write.write_all(request.as_bytes()).unwrap();
+        drop(write);
+        let out = sh.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_refusal_ends_only_when_tmux_says_the_mark_is_gone() {
+        let v: serde_json::Value = serde_json::from_str(&hook_settings(None, true, true)).unwrap();
+        std::thread::scope(|s| {
+            for (tag, entry) in ["refusal-shell", "refusal"].into_iter().zip(v["hooks"]["PermissionRequest"].as_array().unwrap()) {
+                s.spawn(move || the_refusal_holds(tag, entry["hooks"][0]["command"].as_str().unwrap()));
+            }
+        });
+    }
+
+    fn the_refusal_holds(tag: &str, command: &str) {
+        let d = tempdir(tag);
+        // A tmux that answers only the one question, about pane %7.
+        let tmp = d.join("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let tmp_dir = tmp.to_str().unwrap();
+        let tmux = |answer: &str| {
+            let stub = format!("#!/bin/sh\n[ \"$*\" = 'display-message -p -t %7 #{{pane_id}}|#{{@cdash_schedule}}' ] || exit 9\n{answer}\n");
+            let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", &stub));
+            let started = Instant::now();
+            (run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7"), ("TMPDIR", tmp_dir)], ""), started.elapsed())
+        };
+        // Claude reads the decision from stdout, so nothing else may be on it.
+        let refused = |said: &str| serde_json::from_str::<serde_json::Value>(said).is_ok_and(|v| v["hookSpecificOutput"]["decision"]["behavior"] == "deny");
+        let (said, took) = tmux("echo '%7|'");
+        assert_eq!(said, "", "gone: Claude asks as usual");
+        assert!(took < Duration::from_secs(4), "nothing it started may keep Claude waiting: {took:?}");
+        for (case, answer) in [
+            ("the mark is there", "echo '%7|0123abcd'"),
+            ("no such pane", "echo '|'"),
+            ("no answer", "exit 0"),
+            ("tmux fails", "echo '%7|'; exit 1"),
+            // A child that keeps stdout open, as the server of a real tmux does with its client's.
+            ("tmux is slow", "sleep 30; :"),
+        ] {
+            let (said, took) = tmux(answer);
+            assert!(refused(&said) && took < Duration::from_secs(7), "{case}: {said:?} after {took:?}");
+        }
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "no file is left behind");
+        // Everything the command needs, but no tmux.
+        let tools = d.join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        for tool in ["cat", "mktemp", "rm", "sleep"] {
+            let real = ["/bin", "/usr/bin"].iter().map(|dir| Path::new(dir).join(tool)).find(|p| p.exists()).unwrap();
+            std::os::unix::fs::symlink(real, tools.join(tool)).unwrap();
+        }
+        assert!(refused(&run_hook(command, &[("PATH", tools.to_str().unwrap()), ("TMUX_PANE", "%7")], "")), "no tmux at all");
+        let path = format!("{}:/usr/bin:/bin", crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '|'\n"));
+        assert!(refused(&run_hook(command, &[("PATH", &path)], "")), "no TMUX_PANE");
+        // A full disk: tmux would say the mark is gone, but there is no file to hear it in.
+        crate::chat::tmux_io::tests::install_stub(&d, "tmux", "#!/bin/sh\necho '%7|'\n");
+        crate::chat::tmux_io::tests::install_stub(&d, "mktemp", "#!/bin/sh\nexit 1\n");
+        assert!(refused(&run_hook(command, &[("PATH", &path), ("TMUX_PANE", "%7")], "")), "no temp file");
     }
 
     #[test]
@@ -1338,10 +1546,16 @@ mod tests {
         let args = std::fs::read_to_string(d.join("tmux-args")).unwrap();
         assert_eq!(args.lines().filter(|l| *l == "-V").count(), 1, "checked once");
         for launch in args.lines().filter(|l| l.starts_with("new-session")) {
-            assert!(launch.contains(&format!("--settings {} ", hook_settings(None, true))), "{launch}");
+            assert!(launch.contains(&format!("--settings {} ", hook_settings(None, true, false))), "{launch}");
             assert!(!launch.contains("CDASH_HOOK_TOKEN") && !launch.contains("@cdash_hook") && launch.contains("--remote-control "));
         }
         assert_eq!(ctx.host.log.lines().iter().filter(|l| l.contains("hook off:")).count(), 1);
+        // A run is refused without the hook too: the refusal needs no listener.
+        let name = launch_run(&ctx, d.to_str().unwrap(), "haiku", "low", None, "0123abcd").await.unwrap();
+        let log = tmux_log(&d);
+        let run = log.lines().filter(|l| l.starts_with("new-session")).nth(2).unwrap();
+        assert!(run.contains(&format!("--settings {} ", hook_settings(None, true, true))), "{run}");
+        assert!(run.ends_with(&format!(" ; set-option -t {name} @cdash_schedule 0123abcd")), "{run}");
     }
 
     #[tokio::test]

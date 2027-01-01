@@ -25,7 +25,7 @@ export async function submitPrompt(client, state, remoteId, text, save, files = 
   const path = `/api/session/${encodeURIComponent(state.sid)}`;
   try {
     const result = await client.request(`${path}/prompt`, { method: 'POST', body: { id: entry.id, text, delivery: 'steer', ...(files.length ? { files } : {}) } });
-    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw Object.assign(new Error('OpenCode returned an unmatched prompt'), { unmatched: true });
+    if (result?.data?.id !== entry.id || result.data.sessionID !== state.sid || result.data.type !== 'user') throw Object.assign(new Error('OpenCode returned an unmatched prompt'), { unmatched: true, unknown: true });
   } catch (error) {
     if (error.status !== 409) throw error;
     const inbox = (await client.request(`${path}/inbox`))?.data;
@@ -207,17 +207,20 @@ export class RemoteBridge {
     } catch { return; } // only links: the conversation goes on, and the next event tries again
     this.remote.waits(waits);
   }
+  // OpenCode files what an MCP server asks for under "global", also when a subagent or a `/new` conversation
+  // caused it. A pane has a server of its own, so all of it waits in this pane's Terminal.
+  ownsForm(sessionID) { return sessionID === this.state.sid || sessionID === 'global'; }
   async nativeEvent(event) {
     const data = event.data || {};
-    if (event.type === 'form.created' && data.form?.sessionID === this.state.sid) { await this.showForm(data.form.id); return; }
+    if (event.type === 'form.created' && this.ownsForm(data.form?.sessionID)) { await this.showForm(data.form.id); return; }
     if (event.type === 'session.created' && data.parentID === this.state.sid) return this.syncWaits();
+    if (['form.replied', 'form.cancelled'].includes(event.type) && this.ownsForm(data.sessionID)) { this.forms.delete(data.id); await this.syncPermissions(); return; }
     if (data.sessionID !== this.state.sid) return;
     if (event.type === 'session.tool.progress' && data.metadata?.sessionID) { this.named.set(`${data.assistantMessageID}/${data.id}`, data.metadata.sessionID); return this.syncWaits(); }
-    if (event.type === 'form.replied' || event.type === 'form.cancelled') { this.forms.delete(data.id); await this.syncPermissions(); return; }
     if (event.type === 'permission.asked' || event.type === 'permission.replied') { await this.syncPermissions(); return; }
     if (event.type === 'session.execution.started') {
       this.state.working = true; this.completedSinceStart = false;
-      await this.remote.state('running');
+      if (!this.forms.size) await this.remote.state('running');
       if (!this.activity) await this.startActivity();
       await this.save();
       return;
@@ -257,10 +260,14 @@ export class RemoteBridge {
     await this.remote.event({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'OpenCode needs input. Use Terminal to answer the pending form.' }] } });
     await this.remote.state('requires_action', { tool_name: 'Terminal', action_description: 'Answer the pending form in Terminal.' });
   }
+  async openForms() {
+    const own = (await this.client.request(`${this.path}/form`)).data;
+    const mcp = (await this.client.request('/api/session/global/form')).data;
+    if (!Array.isArray(own) || !Array.isArray(mcp)) throw new Error('Invalid OpenCode form list');
+    return [...own, ...mcp].filter(form => this.ownsForm(form.sessionID));
+  }
   async syncForms() {
-    const forms = (await this.client.request(`${this.path}/form`)).data;
-    if (!Array.isArray(forms)) throw new Error('Invalid OpenCode form list');
-    const ids = new Set(forms.filter(form => form.sessionID === this.state.sid).map(form => form.id));
+    const ids = new Set((await this.openForms()).map(form => form.id));
     for (const id of this.forms) if (!ids.has(id)) this.forms.delete(id);
     for (const id of ids) await this.showForm(id);
   }
@@ -448,8 +455,9 @@ function modelRef(model, variant) {
 export function formAsk(form) {
   const fields = form?.fields;
   if (!Array.isArray(fields) || !fields.length || !fields.every(f => ['string', 'multiselect'].includes(f.type) && f.when === undefined)) return null;
-  return { id: form.id, kind: 'question', tool: 'opencode', questions: fields.map(f => ({
-    id: f.key, header: f.title ?? '', question: f.description ?? f.title ?? '', multi: f.type === 'multiselect',
+  // An MCP server says what it wants in the message; its fields are often no more than a name.
+  return { id: form.id, kind: 'question', tool: 'opencode', questions: fields.map((f, i) => ({
+    id: f.key, header: f.title ?? '', question: [i ? '' : form.metadata?.message, f.description].filter(Boolean).join('\n') || (f.title ?? ''), multi: f.type === 'multiselect',
     other: f.custom === true || !f.options?.length, secret: false,
     options: (f.options ?? []).map(o => ({ label: o.label ?? o.value, description: o.description ?? '' })) })) };
 }
@@ -570,7 +578,7 @@ async function supervise(statePath, name, remote) {
       answer: async ({ id, answer }) => {
         const form = forms.get(id);
         if (!form) throw new Error('already answered');
-        try { await client.request(`${sessionPath}/form/${encodeURIComponent(id)}/reply`, { method: 'POST', body: { answer: formAnswer(form, answer?.answers) } }); }
+        try { await client.request(`/api/session/${encodeURIComponent(form.sessionID)}/form/${encodeURIComponent(id)}/reply`, { method: 'POST', body: { answer: formAnswer(form, answer?.answers) } }); }
         catch (error) { if (error.status === 409 || error.status === 404) { dropForm(id); bridge?.forms.delete(id); bridge?.syncPermissions().catch(() => {}); throw new Error('already answered'); } throw error; }
         dropForm(id);
       },
@@ -767,10 +775,10 @@ async function supervise(statePath, name, remote) {
       }
       async nativeEvent(event) {
         const data = event.data || {};
-        if (event.type === 'form.created' && data.form?.sessionID === this.state.sid) return this.addForm(data.form);
+        if (event.type === 'form.created' && this.ownsForm(data.form?.sessionID)) return this.addForm(data.form);
+        if (['form.replied', 'form.cancelled'].includes(event.type) && this.ownsForm(data.sessionID)) dropForm(data.id);
         if (data.sessionID === this.state.sid) {
-          if (event.type === 'form.replied' || event.type === 'form.cancelled') dropForm(data.id);
-          else if (event.type === 'session.model.selected') { updateModel(this.state, data.model); publishSettings(); }
+          if (event.type === 'session.model.selected') { updateModel(this.state, data.model); publishSettings(); }
           else if (event.type === 'session.agent.selected') { this.state.agent = data.agent; publishSettings(); }
         }
         return super.nativeEvent(event);
@@ -790,7 +798,7 @@ async function supervise(statePath, name, remote) {
         await this.remote.state('requires_action', { tool_name: 'Terminal', action_description: 'Answer the pending form.' });
       }
       async syncForms() {
-        const mine = (await list(`${this.path}/form`)).filter(form => form.sessionID === this.state.sid);
+        const mine = await this.openForms();
         const ids = new Set(mine.map(form => form.id));
         for (const id of new Set([...this.forms, ...forms.keys()])) if (!ids.has(id)) { this.forms.delete(id); dropForm(id); } // the shared Map outlives a replaced bridge
         for (const form of mine) await this.addForm(form);
@@ -933,8 +941,10 @@ async function supervise(statePath, name, remote) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
   const option = name => args[args.indexOf(name) + 1];
+  // The agent reads nothing but this, so a failure is told here too.
+  const answer = asked => asked.catch(error => ({ error: error.message })).then(value => console.log(JSON.stringify(value)));
   if (args[0] === '--models') {
-    models(option('--dir')).then(value => console.log(JSON.stringify(value)), error => { console.error(`OpenCode models: ${error.message}`); process.exitCode = 1; });
+    answer(models(option('--dir')));
   } else if (args[0] === '--worker' && args.includes('--sdk-url') && process.env.CLAUDE_CODE_SESSION_ACCESS_TOKEN) {
     worker(args).catch(error => { console.error(`OpenCode worker: ${error.message}`); process.exitCode = 1; });
   } else if (args[0] === '--worker') {
@@ -945,9 +955,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     supervise(option('--state'), option('--name'), !args.includes('--no-remote-control')).catch(error => { console.error(`OpenCode supervisor: ${error.message}`); process.exitCode = 1; });
   } else if (args[0] === '--threads') {
     const limit = Math.min(1000, Math.max(0, Number.parseInt(option('--limit'), 10) || 0));
-    threads(option('--root'), limit).then(value => console.log(JSON.stringify(value)), error => { console.error(`OpenCode history: ${error.message}`); process.exitCode = 1; });
+    answer(threads(option('--root'), limit));
   } else if (args[0] === '--delete') {
-    remove(option('--root'), option('--session')).then(value => console.log(JSON.stringify(value)), error => { console.error(`OpenCode delete: ${error.message}`); process.exitCode = 1; });
+    answer(remove(option('--root'), option('--session')));
   } else {
     console.error('Unsupported OpenCode command');
     process.exitCode = 1;
